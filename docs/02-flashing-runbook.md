@@ -1,0 +1,153 @@
+# Flashing runbook — itel IT9220 (Unisoc UMS9117)
+
+## How this device is flashed
+
+**There is no fastboot on this device.** No `fastboot flashing unlock`, no
+`fastboot flash`, no partition unlock. Those are Android/Qualcomm/MediaTek concepts.
+
+Unisoc feature phones use the **BSL (Boot Serial Loader)** protocol over plain USB:
+
+```
+1. Phone is in BROM/download mode  →  USB enumerates 1782:4d00
+2. Host → phone: "connect" handshake
+3. Host uploads FDL1 into RAM
+4. FDL1 runs: initialises DDR (LPDDR training, board-specific timings)
+5. Host uploads FDL2 into RAM
+6. FDL2 talks to the NAND controller and writes each partition,
+   addressed by the type-code in UMS9117.xml (0x6200 FDL1, 0x80000003 KERNEL_IMG, ...)
+7. NV (IMEI + RF calibration) is read out before, and written back after
+```
+
+So "flashing" = *re-uploading the loaders, then streaming partition images to NAND*.
+Recovery works even with a completely dead OS, because the loaders live in NAND
+partitions and are reached from the immutable SoC boot ROM.
+
+## Entering download mode
+
+1. Power the phone **off** (not reboot).
+2. Hold the **boot key** while connecting USB (or hold it and re-insert the battery).
+3. The phone enumerates as **USB VID `0x1782`, PID `0x4d00`**.
+
+Which key is the boot key varies per device. On Unisoc feature phones it is commonly
+**Volume Down**; `uniflash`'s notes mention Call / Soft Left / Soft Right / Center /
+`9` / `#` for other models. If it does not enumerate, cycle through the keys.
+
+Check it from Linux:
+
+```sh
+lsusb | grep -i 1782          # expect "1782:4d00"
+# or
+lsusb -d 1782:
+```
+
+Give the phone a moment — it takes several seconds to enumerate after the cable goes in.
+
+## udev rule (Linux, no sudo needed)
+
+```sh
+sudo tee /etc/udev/rules.d/80-spd-mtk.rules >/dev/null <<'EOF'
+SUBSYSTEMS=="usb", ATTR{idVendor}=="1782", MODE="0666"
+EOF
+sudo udevadm control --reload && sudo udevadm trigger
+```
+
+## Tools
+
+### Windows (official, already in `firmware/`)
+
+`firmware/SPD_Upgrade_Tool_R27.24.2301.zip` is Unisoc's own **SPD Upgrade Tool**
+(`ResearchDownload` / `UpgradeDownload`).
+
+1. Install the Unisoc USB driver (Windows only — in `firmware/.../Driver/`).
+2. Power off the phone, hold the boot key, plug in USB.
+3. Open the tool → **Load Packet** → pick
+   `UMS9117_LS2404_it9220_240X320BAR_64MB_EnFrArFa_EG.pac`.
+4. **Start Downloading**. The tool reads the partition map from the PAC's embedded
+   `UMS9117.xml` and writes each partition by type-code.
+5. It backs up and restores NV automatically.
+
+The official tool is the reference implementation — good for a first, known-good flash
+and for anything that touches NV/IMEI.
+
+### Linux (open source)
+
+| Tool | Repo (cloned into `tools/`) | Notes |
+|---|---|---|
+| uniflash | `luxferre/uniflash` (GitHub mirror `aravindanve/uniflash`) | Python + PyUSB. Has `ums9117_generic` FDL blobs matching this device. Also `stone-unpack` for STONE images and LZMA-SPD (LZMA-B3). |
+| spreadtrum_flash | `emtee40/spreadtrum_flash` | C. `read_flash`/`write_flash`/`erase`. Has `custom_fdl/` for building an FDL1 for the target. |
+| uflash | `ersascape/uflash` | C++17, libusb. PAC flashing + `--dump-firmware` readback. |
+| spd-tool-bun | `enigma550/spd-tool-bun` | TypeScript/Bun. `extract`, `flash`, `read-partition`, `write-imei`. |
+
+Upstream `uniflash` notes that the `ums9117_generic` target's *handshake* was not
+finished as of 2022, so expect to patch `unicmd.py`. `uflash` and `spd-tool-bun` both
+explicitly list `UMS9117` among supported feature-phone platforms and are the more
+likely-to-just-work options.
+
+## Safety
+
+- **Flash the exact `.pac` for your exact variant.** `240X320BAR_64MB` + the right
+  language/region set (`EnFrArFa_EG`). A mismatched `Size`/`Type` pair can brick.
+- **Never interrupt a write.** NAND writes are not transactional.
+- **Expect a factory reset.** User data is wiped.
+- **Protect the IMEI.** Back up NV first (see below) or you will need the
+  `WriteIMEI Tool` from the firmware package to get network service back.
+- **Keep the original `.pac`.** It is the only guaranteed recovery image.
+
+## Backing up NV / IMEI before you touch anything
+
+This is the single most important step. Read the NV partition out first.
+
+With the official tool: the NV backup/restore is automatic, but confirm it in its log.
+
+With `uniflash` (read the NV partition by its type-code):
+
+```sh
+python uniflash.py -l 0x90000001 read_flash 0x90000001 0 nv_backup.bin
+```
+
+With `spd-tool-bun`:
+
+```sh
+bun run spd-tool read-partition firmware.pac NV nv_backup.bin
+```
+
+Sanity-check the result before you rely on it: the backup should contain your IMEI
+as readable text.
+
+```sh
+strings -n 10 nv_backup.bin | head -40
+```
+
+Also photograph/write down both IMEIs (dial `*#06#`) and the serial number.
+
+## Full readback (recommended before any modification)
+
+Dump the whole flash so you can diff your modified image against the original and
+always get back to a known-good state:
+
+```sh
+spd-tool --dump-firmware ./backup        # spd-tool-bun
+# or
+uflash firmware.pac --dump-firmware ./backup
+```
+
+Keep that dump in `dump/` (gitignored — it is large and device-identifying).
+
+## Recovering from a soft brick
+
+Download mode does not depend on the OS, so the device still enumerates as
+`1782:4d00` and you can simply re-flash the original `.pac`. If it will not enter
+download mode at all, the boot ROM itself is the problem, which means the FDL/NAND
+partition is damaged — that is the one failure mode the open-source tools handle
+worst, because they need a working FDL1 to talk to the NAND at all.
+
+## Flashing a modified image
+
+The supported path is: modify a partition image → rebuild the `.pac` → flash the
+`.pac`. Rebuilding the `.pac` means re-serialising the header, the file table and
+the payload in the same layout the official tool expects — see
+`src/tools/pac_extract.py` for the format, which is the inverse of what a builder
+needs to do.
+
+Do **not** try to flash a bare partition image with `fastboot` (does not exist) or
+by dd-ing to a USB endpoint (not how BSL works).

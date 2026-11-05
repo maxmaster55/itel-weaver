@@ -7,7 +7,10 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems f;
-      pkgsFor = system: import nixpkgs { inherit system; };
+      pkgsFor = system: import nixpkgs {
+        inherit system;
+        config.allowUnfree = true;
+      };
     in
     {
       devShells = forAll (system:
@@ -19,12 +22,39 @@
             unicorn
             construct
             pyelftools
-            keystone
             r2pipe
+            # REA's ELF provider needs pwntools + pyelftools + unicorn.
+            pwntools
           ]);
         in
         {
-          default = pkgs.mkShell {
+          # Small shell for building our own kernel and talking to the phone.
+          # Kept deliberately light so it builds in seconds (the `re` shell
+          # pulls in Ghidra, which is a long build).
+          kernel = pkgs.mkShell {
+            name = "itel-os-kernel";
+
+            packages = with pkgs; [
+              gcc-arm-embedded
+              binutils
+              gnumake
+              cmake
+              ninja
+              qemu
+              python3
+              python3.withPackages (ps: with ps; [ pyusb capstone unicorn ]);
+            ];
+
+            shellHook = ''
+              echo "itel IT9220 kernel build environment"
+              echo "  arm-none-eabi-gcc : $(arm-none-eabi-gcc --version 2>/dev/null | head -1)"
+              echo "  build             : cd src/kernel && make"
+              echo "  package           : make package  (DHTB + PAC)"
+            '';
+          };
+
+          # Full reverse-engineering toolkit.
+          re = pkgs.mkShell {
             name = "itel-os";
 
             packages = with pkgs; [
@@ -47,7 +77,7 @@
               unicorn
               capstone
               qemu_full         # qemu-system-arm + gdb stub
-              gdb-multiarch
+              gdb               # nixpkgs gdb is multi-target
               openocd           # JTAG/SWD, if we ever get a test rig
 
               # --- building our own code ---
@@ -89,6 +119,8 @@
               echo "  docs/       device facts, runbooks, findings"
             '';
           };
+
+          default = self.devShells.${system}.re;
         });
     };
 }

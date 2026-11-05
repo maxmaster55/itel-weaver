@@ -1,0 +1,34 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permission": "allow",
+  "mcp": {
+    "rea": {
+      "type": "local",
+      "command": ["nix", "develop", "--command", "npx", "-y", "rea-agents@6.8.0", "mcp"],
+      "environment": {
+        "REA_MCP_INPUT_SCHEMA_PROFILE": "full",
+        "REA_IDA_MCP_CONFIG": "/home/maxmaster/.config/rea/ida-mcp.json"
+      },
+      "enabled": true
+    },
+    "ida": {
+      "type": "local",
+      "command": [
+        "/home/maxmaster/.nix-profile/bin/uv",
+        "run",
+        "--directory",
+        "/home/maxmaster/.codex/plugins/cache/HexRaysSA/ida-mcp/20261028.0.3",
+        "--no-dev",
+        "ida-mcp",
+        "stdio"
+      ],
+      "environment": {
+        "IDADIR": "/opt/ida-pro-9.5",
+        "IDAUSR": "/home/maxmaster/.idapro",
+        "IDAPYTHON_VENV_EXECUTABLE": "/home/maxmaster/.idapro/venv/bin/python3",
+        "IDA_NEXUS_IDALIB_ONLY": "1"
+      },
+      "enabled": true
+    }
+  }
+}

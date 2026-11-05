@@ -1,0 +1,16 @@
+# Firmware archives and extracted images are large and device-identifying.
+firmware/
+dump/
+work/
+
+# Third-party tools vendored into tools/
+tools/
+
+# Build artefacts
+result
+result-*
+*.o
+*.elf
+*.bin.payload
+__pycache__/
+*.pyc
