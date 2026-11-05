@@ -36,7 +36,6 @@ scan() {
     for d in /sys/bus/usb/devices/*/; do
         [ -f "$d/idVendor" ] || continue
         v=$(cat "$d/idVendor" 2>/dev/null)
-        [ "$v" = "$VID" ] || continue
         p=$(cat "$d/idProduct" 2>/dev/null)
         prod=$(cat "$d/product" 2>/dev/null)
         found=1
@@ -55,14 +54,32 @@ scan() {
     return $((1 - found))
 }
 
+# Snapshot every device on the bus, so we can see things that are NOT Unisoc
+# too (a phone stuck in charge-only mode shows up as something else entirely).
+snapshot() {
+    local d v p
+    for d in /sys/bus/usb/devices/*/; do
+        [ -f "$d/idVendor" ] || continue
+        v=$(cat "$d/idVendor" 2>/dev/null)
+        p=$(cat "$d/idProduct" 2>/dev/null)
+        printf '%s:%s:%s ' "$v" "$p" "$(basename "$d")"
+    done
+}
+
 echo "Watching for Unisoc ${VID}:*  ->  $LOG"
 echo "Phone must be powered OFF; hold a key while plugging in USB."
 echo
 
 t=0
 last=""
+prev_snap=""
 while :; do
     out=$(scan)
+    snap=$(snapshot)
+    if [ "$snap" != "$prev_snap" ]; then
+        echo "$(date +%H:%M:%S.%N)  BUS CHANGED: $snap" | tee -a "$LOG"
+        prev_snap="$snap"
+    fi
     if [ -n "$out" ]; then
         echo "$(date +%H:%M:%S.%N)  $out" | tee -a "$LOG"
         last="$out"

@@ -31,9 +31,28 @@ partitions and are reached from the immutable SoC boot ROM.
 3. The phone enumerates as **USB VID `0x1782`**.
 
 Which key is the boot key varies per device. On this phone there are no
-volume buttons, so the candidates are the **green Call key**, the **red
-End/power key**, the **centre OK key**, the **left/right soft keys**, or a
-number key such as **5**, **9** or **#**.
+volume buttons, so the candidates are the **green Call key**, the **centre OK
+key**, the **left/right soft keys**, or a number key such as **5**, **9** or
+**#**.
+
+> **Do not hold the red End key.** On the itel IT9220 the End key *is* the
+> power key. Holding it while plugging in USB boots the phone into its normal
+> operating system and its normal USB mode (charge-only / the Transsion PC
+> suite protocol) instead of the preloader. The phone then never enumerates
+> as `1782:4d01` at all — not even briefly. The boot key has to be a
+> **non-power** key.
+
+> **Reset the stored USB mode first.** If the phone has been connected to a PC
+> with "Connect to PC" selected, it remembers that choice, and the preloader
+> may then stay silent on the next power-up. In the phone's settings set the
+> USB connection to **Charge only** (not file transfer / Connect to PC) before
+> powering it down.
+
+> **Cold boot it.** If the phone has been powered down but still refuses to
+> enumerate, the SoC is not cold-booting into USB. Either hold the End key
+> for 10 seconds to force a power-off, or — if the battery is removable —
+> take it out and wait 20–30 seconds so the PMIC discharges, then plug in
+> USB.
 
 **This is not fatal if you get it wrong.** For SC6531E / UMS9117, plugging the
 cable in with the phone off makes it appear as `1782:4d01` for a second or
