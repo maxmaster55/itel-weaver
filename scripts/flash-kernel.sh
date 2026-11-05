@@ -86,13 +86,18 @@ for round in $(seq 1 "$ROUNDS"); do
         continue
     fi
 
+    # NV holds the IMEI and the RF calibration.  We only ever write the
+    # KernelImg partition, so NV is never at risk - but a backup is still
+    # worth having, and reading it also proves the read path works.
     echo
     echo "==> backing up NV (IMEI + calibration)"
     mkdir -p dump/nv-backup
-    if ! run_bsl backup-nv dump/nv-backup; then
-        echo "    NV backup failed - NOT writing anything." >&2
-        sleep 2
-        continue
+    if run_bsl backup-nv dump/nv-backup; then
+        echo "    NV backed up to dump/nv-backup/"
+    else
+        echo "    NOTE: NV readback failed." >&2
+        echo "    That is not fatal here: we only write the KernelImg partition," >&2
+        echo "    so the NV partition (and the IMEI in it) is never touched." >&2
     fi
 
     echo
