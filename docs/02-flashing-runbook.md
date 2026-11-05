@@ -31,9 +31,45 @@ partitions and are reached from the immutable SoC boot ROM.
 3. The phone enumerates as **USB VID `0x1782`**.
 
 Which key is the boot key varies per device. On this phone there are no
-volume buttons, so the candidates are the **green Call key**, the **centre OK
-key**, the **left/right soft keys**, or a number key such as **5**, **9** or
-**#**.
+volume buttons. **The best documented candidate for this exact chip platform
+is ASTERISK `*`**, not the green Call key.
+
+The evidence is `ilyakurdyukov/spreadtrum_flash` issue #44, for the Nokia
+2660 Flip TA-1480 (UMS9117 / T107, the same family as the it9220):
+
+> Boot Key: Remove the battery, hold **HANG UP + ASTERISK `*`** OR
+> **ASTERISK `*`** while connecting the USB to your computer.
+
+The same report notes that **HANG UP (the red End key) makes the USB
+interface stop appearing altogether**, while **ASTERISK `*` prolongs it**.
+That matches what we observed here: holding the red End key produced no
+enumeration whatsoever, while the green Call key produced a short `4d00`
+window.
+
+`fpdoom`'s tested-model table also lists `*` as the boot key for many
+UMS9117 devices (Nokia 110/106/3210 4G, Inoi 140 4G, IPRO K6, and others).
+
+### Recommended sequence
+
+1. Remove the battery (if removable) and wait **3–10 seconds** so the SoC is
+   fully powered down.
+2. Put the battery back in.
+3. **Hold ASTERISK `*` while plugging in USB.** Do not hold the red End key.
+4. If `*` alone does not keep the phone present, hold **HANG UP + `*`**
+   together while plugging in / reinserting the battery.
+5. Keep the key held for several seconds after the cable goes in.
+
+A `1782:4d00` window is the documented BSL PID and is fine; `4d01` is also
+seen on this device. The important part is that the correct key keeps the
+phone present for longer than the brief charge-mode timeout.
+
+### If you do not want to guess the boot key
+
+The same `spreadtrum_flash` README gives a cable alternative: **an OTG
+adapter with pins 4 (ID) and 5 (GND) shorted**, plus an AM-to-AM USB cable.
+That is a boot cable which avoids needing the boot key at all on the
+Unisoc feature-phone platforms.
+
 
 > **Do not hold the red End key.** On the itel IT9220 the End key *is* the
 > power key. Holding it while plugging in USB boots the phone into its normal
