@@ -1,41 +1,28 @@
 #!/usr/bin/env bash
-# Flash our custom kernel to the itel IT9220.
+# Flash our custom kernel to the itel IT9220, over raw USB (no fastboot,
+# no serial, no Windows).
 #
-#   ./scripts/flash-kernel.sh              # flash only KernelImg (safe)
-#   ./scripts/flash-kernel.sh --full       # flash the whole .pac
+#   ./scripts/flash-kernel.sh
 #
-# Before flashing, the phone must be in download mode:
-#   power off, hold a key (try Call / End / OK / 5 / 9 / #), plug in USB.
+# The phone must be in download mode: power it off, hold a key (try Call /
+# End / OK / 5 / 9 / #), plug in USB.  It enumerates as 1782:4d01.
 #
-# We only ever write the KERNEL_IMG partition by default, so the NV
-# partition — which holds the IMEI and the RF calibration — is never
-# touched.  A full flash still works because the tooling backs up and
-# restores NV, but the single-partition path is the one to use first.
+# The flow is:
+#   1. wait for the phone
+#   2. connect over USB and upload FDL1 + FDL2 (taken from the stock .pac)
+#   3. dump the device's own partition table
+#   4. back up the NV partitions - these hold the IMEI and the RF
+#      calibration, and we refuse to write anything if the backup fails
+#   5. write ONLY the KernelImg partition, so NV is never touched
 
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-PAC=firmware/patched.pac
-MODE=single
 WAIT_SECS="${WAIT_SECS:-900}"
-ROUNDS="${ROUNDS:-6}"
-
-for arg in "$@"; do
-    case "$arg" in
-        --full) MODE=full ;;
-        *) echo "unknown option: $arg" >&2; exit 2 ;;
-    esac
-done
-
-# bun lives in the nix store; find it whether or not we are in a dev shell.
-BUN="$(command -v bun 2>/dev/null || true)"
-if [ -z "$BUN" ]; then
-    BUN="$(ls -d /nix/store/*bun-*/bin/bun 2>/dev/null | head -1)"
-fi
-[ -n "$BUN" ] || { echo "bun not found (nix develop .#kernel)" >&2; exit 1; }
-SPD="$BUN run tools/spd-tool-bun/index.ts"
+ROUNDS="${ROUNDS:-8}"
+PID="${PID:-0x4d01}"
 
 device_present() {
     local d
@@ -55,12 +42,14 @@ wait_for_device() {
         dev=$(device_present) && { echo "$dev"; return 0; }
         sleep 0.15
         t=$((t + 1))
-        [ $((t % 20)) -eq 0 ] && printf '\r    waiting... %ds   ' "$t"
+        [ $((t % 20)) -eq 0 ] && printf '\r    waiting... %ds   ' "$t" >&2
     done
     return 1
 }
 
-mkdir -p dump/nv-backup
+run_bsl() {
+    python3 "$ROOT/src/tools/spd_flash.py" --pid "$PID" "$@"
+}
 
 for round in $(seq 1 "$ROUNDS"); do
     echo
@@ -77,40 +66,35 @@ for round in $(seq 1 "$ROUNDS"); do
     fi
 
     echo
-    echo "==> phone found"
-    echo "    $(cat "$DEV/idVendor"):$(cat "$DEV/idProduct")  $(cat "$DEV/product" 2>/dev/null)"
+    echo "==> phone found: $(cat "$DEV/idVendor"):$(cat "$DEV/idProduct")  $(cat "$DEV/product" 2>/dev/null)"
 
     echo
-    echo "==> backing up NV (IMEI + calibration)"
-    if ! $SPD backup-nv dump/nv-backup; then
-        echo "    NV backup failed - not writing anything." >&2
-        sleep 3
+    echo "==> dumping the device's partition table"
+    if ! run_bsl info; then
+        echo "    could not talk to the phone - retrying" >&2
+        sleep 2
         continue
     fi
 
     echo
-    echo "==> reading IMEI"
-    $SPD read-imei || echo "    (could not read IMEI; check dump/nv-backup)"
-
-    if [ "$MODE" = "single" ]; then
-        echo
-        echo "==> flashing ONLY the KernelImg partition"
-        $SPD flash "$PAC" --only KernelImg
-    else
-        echo
-        echo "==> flashing the whole .pac"
-        $SPD flash "$PAC"
+    echo "==> backing up NV (IMEI + calibration)"
+    mkdir -p dump/nv-backup
+    if ! run_bsl backup-nv dump/nv-backup; then
+        echo "    NV backup failed - NOT writing anything." >&2
+        sleep 2
+        continue
     fi
 
-    rc=$?
-    if [ $rc -eq 0 ]; then
+    echo
+    echo "==> flashing ONLY the KernelImg partition"
+    if run_bsl flash-kernel "$ROOT/src/kernel/build/kernel.payload.bin"; then
         echo
         echo "==> done.  Unplug the phone and hold the power key to boot it."
         exit 0
     fi
 
     echo
-    echo "    flash returned $rc - retrying" >&2
+    echo "    flash failed - retrying" >&2
     sleep 2
 done
 
