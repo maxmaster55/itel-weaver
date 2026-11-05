@@ -97,6 +97,9 @@ void kmain(u32 uart_base)
  * kmain().  BOOT1 jumps to 0x80E66000 with SP = 0x800A0000 already set.
  */
 
+extern u32 __bss_start[];
+extern u32 __bss_end[];
+
 void zero_bss(void)
 {
     u32 *p = __bss_start;

@@ -9,6 +9,12 @@
 #ifndef BOARD_H
 #define BOARD_H
 
+typedef unsigned char      u8;
+typedef unsigned short     u16;
+typedef unsigned int       u32;
+typedef signed int         s32;
+typedef unsigned long long u64;
+
 /*
  * Boot contract with BOOT1 (verified in sub_80001D7E):
  *
@@ -72,7 +78,8 @@
  * code reference, sub_8DE8.  BOOT1 goes through a different (table driven)
  * path, so UART0 is a plausible alternative.
  *
- * Override at build time with e.g.  make CONSOLE_UART_BASE=0x70000000
+ * The build system passes CONSOLE_UART_BASE in so that start.S and this
+ * header cannot disagree.
  */
 #ifndef CONSOLE_UART_BASE
 #define CONSOLE_UART_BASE  UART1_BASE

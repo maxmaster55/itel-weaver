@@ -43,6 +43,11 @@
               pkgs.qemu
               pkgs.python3
               (pkgs.python3.withPackages (ps: [ ps.pyusb ps.capstone ps.unicorn ]))
+              # Flashing the phone from Linux:
+              #   bun  -> runs tools/spd-tool-bun (PAC flashing, supports UMS9117)
+              #   libusb1 -> for the pyusb based tools
+              pkgs.bun
+              pkgs.libusb1
             ];
 
             shellHook = ''

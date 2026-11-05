@@ -29,12 +29,13 @@ _start:
 0:
     cmp     r0, r1
     bhs     1f
-    str     r0, [r0], #4
+    str     r0, [r0]
+    add     r0, r0, #4
     b       0b
 1:
 
-    /* kmain(UART0_BASE) */
-    ldr     r0, =UART0_BASE
+    /* kmain(CONSOLE_UART_BASE) */
+    ldr     r0, =CONSOLE_UART_BASE
     bl      kmain
 
     /* kmain never returns; if it somehow does, park the CPU. */

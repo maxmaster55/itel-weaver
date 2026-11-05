@@ -24,23 +24,47 @@ partitions and are reached from the immutable SoC boot ROM.
 
 ## Entering download mode
 
-1. Power the phone **off** (not reboot).
-2. Hold the **boot key** while connecting USB (or hold it and re-insert the battery).
-3. The phone enumerates as **USB VID `0x1782`, PID `0x4d00`**.
+1. Power the phone **off** (not reboot). If the battery is removable, take it
+   out and wait a few seconds so the SoC is fully powered down.
+2. Hold the **boot key** while connecting USB (or hold it and re-insert the
+   battery).
+3. The phone enumerates as **USB VID `0x1782`**.
 
-Which key is the boot key varies per device. On Unisoc feature phones it is commonly
-**Volume Down**; `uniflash`'s notes mention Call / Soft Left / Soft Right / Center /
-`9` / `#` for other models. If it does not enumerate, cycle through the keys.
+Which key is the boot key varies per device. On this phone there are no
+volume buttons, so the candidates are the **green Call key**, the **red
+End/power key**, the **centre OK key**, the **left/right soft keys**, or a
+number key such as **5**, **9** or **#**.
+
+**This is not fatal if you get it wrong.** For SC6531E / UMS9117, plugging the
+cable in with the phone off makes it appear as `1782:4d01` for a second or
+two before it drops back to charge mode. Holding the right key keeps it in
+download mode much longer. So:
+
+* `scripts/watch-unisoc.sh` polls every 100 ms and logs to `/tmp/itel-unisoc.log`,
+  so it will catch the brief window even without knowing the key.
+* Just retry with a different key held while the cable goes in.
+
+Observed PIDs:
+
+| PID | Product string | Meaning |
+|---|---|---|
+| `1782:4d01` | `Generic Disk1.0` | **preloader / BSL download mode — this is the one we want** |
+| `1782:4d00` | `SPRD U2S Diag` | diagnostic mode |
+| `1782:5d00` | — | FDL2 running |
+| `1782:1d00` | — | boot ROM (BROM) |
 
 Check it from Linux:
 
 ```sh
-lsusb | grep -i 1782          # expect "1782:4d00"
+lsusb | grep -i 1782              # expect "1782:4d01"
 # or
-lsusb -d 1782:
+for d in /sys/bus/usb/devices/*/; do
+    [ -f "$d/idVendor" ] && echo "$(cat $d/idVendor):$(cat $d/idProduct) $(cat $d/product 2>/dev/null)"
+done
 ```
 
-Give the phone a moment — it takes several seconds to enumerate after the cable goes in.
+Give the phone a moment — it takes several seconds to enumerate after the
+cable goes in.
 
 ## udev rule (Linux, no sudo needed)
 
