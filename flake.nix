@@ -57,6 +57,11 @@
           re = pkgs.mkShell {
             name = "itel-os";
 
+            # REA discovers Ghidra and its pwntools-backed ELF provider
+            # through these two variables.
+            GHIDRA_INSTALL_DIR = "${pkgs.ghidra}/lib/ghidra";
+            REA_PWNTOOLS_PYTHON = "${pythonEnv}/bin/python3";
+
             packages = with pkgs; [
               # --- firmware forensics / unpacking ---
               binwalk
@@ -100,6 +105,10 @@
               curl
               wget
               gnumake
+
+              # REA's MCP server is an npm package; nodejs_22 satisfies its
+              # >=22.19 requirement.
+              nodejs_22
             ];
 
             shellHook = ''
