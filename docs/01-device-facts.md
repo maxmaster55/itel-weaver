@@ -143,8 +143,27 @@ Nix flake at the repo root provides the whole environment: `nix develop`.
   Ships `ums9117_generic_0x00006200_fdl1.bin` and `ums9117_generic_0x80100000_fdl2.bin`,
   whose base addresses match this device's FDL1/FDL2 partition types exactly.
 - `tools/spreadtrum_flash` — C firmware dumper (emtee40 / eurekaP).
-- `tools/spd-tool-bun` — cross-platform PAC extractor/flasher (TypeScript).
+- `tools/spd-tool-bun` — cross-platform PAC extractor/flasher (TypeScript). Runs
+  under Bun and has `backup-nv`, `read-imei`, `flash --only <FileID>`.
 - Ghidra 12, RetDec 5, radare2 6, binwalk, Unicorn, QEMU, gcc-arm-embedded.
+
+### Cross-check against the vendor tool
+
+`firmware/SPD_Upgrade_Tool_R27.24.2301.zip` is Unisoc's official
+**UpgradeDownload** tool (Windows only: `UpgradeDownload.exe` plus the Unisoc
+USB driver).  Its `App/BMFileType.ini` confirms the platform independently:
+
+```ini
+[UMS9117]
+CODE=0xb000
+NAND_FDL=0x2200
+```
+
+Those are the per-file-type flag values, and they line up with the `nFileFlag`
+values in our `.pac` file table (`0x101` for FDL/FDL2, `0x1` for the code
+partitions, `0x2` for the embedded XML) — so our `.pac` parser is reading the
+vendor's format the way the vendor's own tool does.
 
 See `docs/02-flashing-runbook.md` for how the device is flashed, and
 `docs/03-modification-plan.md` for the plan to actually change the OS.
+
