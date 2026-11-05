@@ -34,15 +34,15 @@
           kernel = pkgs.mkShell {
             name = "itel-os-kernel";
 
-            packages = with pkgs; [
-              gcc-arm-embedded
-              binutils
-              gnumake
-              cmake
-              ninja
-              qemu
-              python3
-              python3.withPackages (ps: with ps; [ pyusb capstone unicorn ]);
+            packages = [
+              pkgs.gcc-arm-embedded
+              pkgs.binutils
+              pkgs.gnumake
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.qemu
+              pkgs.python3
+              (pkgs.python3.withPackages (ps: [ ps.pyusb ps.capstone ps.unicorn ]))
             ];
 
             shellHook = ''

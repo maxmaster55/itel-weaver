@@ -38,33 +38,45 @@
 /*
  * UART.
  *
- * The stock putchar (FDL1 sub_6C9E, BOOT1 sub_80001F7E) does:
+ * Confirmed from the stock code:
  *
- *     reg = *(u32 **)*(u32 *)(device_struct + 32);
- *     while (reg[3] & 0xFF00) ;      // wait for TX not busy
- *     *reg = ch;                      // write the byte
- *     while (reg[3] & 0xFF00) ;
+ *   FDL1 sub_8DE8:
+ *       while ((MEMORY[0x7010000C] & 0xFF00) != 0) ;
+ *       MEMORY[0x70100000] = byte;
  *
- * i.e. DATA at reg+0x00 and STATUS at reg+0x0C, with STATUS bit 0xFF00
+ * i.e. DATA at base+0x00 and STATUS at base+0x0C, with STATUS bit 0xFF00
  * meaning "transmitter busy".
  *
- * FDL1's default port configuration (sub_7A90) programs five 0x100-spaced
- * blocks at 0x30000300 .. 0x30000700, each with CTRL = 0x6A210301 and
- * STATUS = 0x80000008.  That layout matches the putchar access pattern with
- * the register block starting at CTRL-4, i.e. DATA at +0x04 and STATUS at
- * +0x10.
+ * The UART base addresses come from the kernel's own lookup
+ * (sub_200D0CC8 in sio.c):
  *
- * The base below is the best candidate from static analysis.  If the console
- * stays silent, try the next port: the five blocks are 0x100 apart.
+ *   port 0 -> 0x70000000
+ *   port 1 -> 0x70100000
+ *   port 2 -> 0x70200000
+ *
+ * BOOT1 — the last thing that runs before our kernel — prints through
+ * 0x70000000, so UART0 is the phone's console port.
  */
-#define UART0_BASE         0x30000300u
-#define UART1_BASE         0x30000400u
-#define UART2_BASE         0x30000500u
-#define UART3_BASE         0x30000600u
-#define UART4_BASE         0x30000700u
+#define UART0_BASE         0x70000000u
+#define UART1_BASE         0x70100000u
+#define UART2_BASE         0x70200000u
 
 #define UART_DATA(base)    (*(volatile u32 *)((base) + 0x00u))
 #define UART_STATUS(base)  (*(volatile u32 *)((base) + 0x0Cu))
+#define UART_TX_BUSY       0xFF00u
+
+/*
+ * Which UART to print on.
+ *
+ * FDL1's console uses UART1 (0x70100000) — that is confirmed by an actual
+ * code reference, sub_8DE8.  BOOT1 goes through a different (table driven)
+ * path, so UART0 is a plausible alternative.
+ *
+ * Override at build time with e.g.  make CONSOLE_UART_BASE=0x70000000
+ */
+#ifndef CONSOLE_UART_BASE
+#define CONSOLE_UART_BASE  UART1_BASE
+#endif
 
 /* ADI (Analog Device Interface) — slow register bus, used by the bootloaders. */
 #define ADI_BASE           0x40600000u

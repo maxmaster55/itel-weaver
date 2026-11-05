@@ -10,9 +10,16 @@
 
 #include "board.h"
 
+/*
+ * The TX-busy wait is bounded so that pointing this at the wrong UART
+ * cannot hang the kernel: an absent or uninitialised port simply reads back
+ * a status that never clears, and we time out and move on.
+ */
 static void uart_putc(u32 base, char c)
 {
-    while (UART_STATUS(base) & 0xFF00u)
+    u32 spin = 1000000u;
+
+    while ((UART_STATUS(base) & UART_TX_BUSY) && spin--)
         ;
     UART_DATA(base) = (u32)(u8)c;
 }
