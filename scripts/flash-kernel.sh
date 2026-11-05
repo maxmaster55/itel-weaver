@@ -20,9 +20,15 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# The BSL client needs PyUSB, which only exists in the nix dev shell.  If we
+# are not already inside it, re-exec ourselves there.
+if ! python3 -c 'import usb.core' >/dev/null 2>&1; then
+    echo "==> re-executing inside the nix dev shell (for PyUSB)"
+    exec nix develop "$ROOT#kernel" -c bash "$0" "$@"
+fi
+
 WAIT_SECS="${WAIT_SECS:-900}"
 ROUNDS="${ROUNDS:-8}"
-PID="${PID:-0x4d01}"
 
 device_present() {
     local d
@@ -50,7 +56,6 @@ wait_for_device() {
 run_bsl() {
     python3 "$ROOT/src/tools/spd_flash.py" --pid "$PID" "$@"
 }
-
 for round in $(seq 1 "$ROUNDS"); do
     echo
     echo "=============================================================="
@@ -67,6 +72,11 @@ for round in $(seq 1 "$ROUNDS"); do
 
     echo
     echo "==> phone found: $(cat "$DEV/idVendor"):$(cat "$DEV/idProduct")  $(cat "$DEV/product" 2>/dev/null)"
+
+    # Use whatever product ID the phone is actually presenting: 4d01 is the
+    # preloader, 4d00 is U2S Diag.
+    PID="0x$(cat "$DEV/idProduct")"
+    echo "    using --pid $PID"
 
     echo
     echo "==> dumping the device's partition table"
