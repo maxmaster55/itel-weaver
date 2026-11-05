@@ -79,8 +79,8 @@ for round in $(seq 1 "$ROUNDS"); do
     echo "    using --pid $PID"
 
     echo
-    echo "==> dumping the device's partition table"
-    if ! run_bsl info; then
+    echo "==> probing the boot ROM / loader"
+    if ! run_bsl probe; then
         echo "    could not talk to the phone - retrying" >&2
         sleep 2
         continue
