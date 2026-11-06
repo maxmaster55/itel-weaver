@@ -240,6 +240,7 @@ static WeaverState* init_state(void) {
     return s;
 }
 
+#ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
 
 void* wos_entry_ext_signal(void** sig_ptr_ptr) {
@@ -356,6 +357,8 @@ int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
     return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
 }
 
+#endif /* WOS_DIAG */
+
 // ------------------------------------------------------------ C runtime stubs
 
 void* malloc(size_t size) {
@@ -399,6 +402,7 @@ size_t strlen(const char* s) {
     return len;
 }
 
+#ifndef WOS_DIAG
 size_t* wos_text_size_slot(void) {
     WeaverState* s = get_state();
     if (!s) {
@@ -406,6 +410,7 @@ size_t* wos_text_size_slot(void) {
     }
     return &s->text_size;
 }
+#endif
 
 void wos_c_log(const uint8_t* p, size_t n) {
     (void)p;
