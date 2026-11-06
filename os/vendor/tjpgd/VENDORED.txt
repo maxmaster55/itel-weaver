@@ -1,0 +1,11 @@
+TJpgDec R0.03, by ChaN (2021)
+Primary upstream: https://elm-chan.org/fsw/tjpgd/00index.html
+Archive: https://elm-chan.org/fsw/tjpgd/arc/tjpgd3.zip
+Archive SHA-256: 052fe3efbc9a8be29f31597ad009c5b51a4f6905878eb28569e0ab3d46d0c013
+Fetched and verified: 2026-11-06
+Files src/tjpgd.c, src/tjpgd.h, src/tjpgdcnf.h extracted; CRLF normalized to LF.
+Local configuration: JD_FORMAT=1 (native-endian RGB565), scale enabled,
+JD_FASTDECODE=0 (3.5KiB work pool). No source-code modifications.
+License: permissive ChaN terms at the top of tjpgd.c, preserved verbatim.
+Upstream May 2023 patch1 affects fast grayscale, not this RGB565/basic build:
+https://elm-chan.org/fsw/tjpgd/patches.html
