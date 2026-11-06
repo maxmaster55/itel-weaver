@@ -7,9 +7,13 @@ out=/mnt/data/agent-scratch/weaveros-userimg-host
 mkdir -p "$out"
 (
   cd os/userimg
-  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$root/os/phone/tools/host-cc" \
+  # Rust comes from the flake (`rustStrict` in the kernel shell: a pinned
+  # nightly with rust-src). `-Zbuild-std` rebuilds core/alloc/compiler_builtins
+  # with the same target features, so the standard library is strict-aligned
+  # too; the prebuilt one keeps unaligned accesses (verified: core's integer
+  # formatting) and the stock kernel runs with alignment checking on.
   CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Crelocation-model=pic -Ctarget-feature=-neon,-d32,+strict-align" \
-  "$HOME/.local/bin/cargo" build --release --target armv7-linux-androideabi
+  nix develop "$root#kernel" -c cargo build --release -Zbuild-std=core,alloc --target armv7-linux-androideabi
 )
 cc() { nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding -fno-builtin -mno-unaligned-access "$@"; }
 nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"

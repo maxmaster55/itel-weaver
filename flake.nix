@@ -2,20 +2,37 @@
   description = "itel IT9220 (Unisoc UMS9117) custom OS / firmware RE toolkit";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+  # Rust toolchains as flake inputs (no rustup): the hosted WeaverOS blob must
+  # be built with the standard library itself compiled for strict alignment
+  # (the stock kernel runs with alignment checking on), which needs a nightly
+  # with rust-src and `-Zbuild-std`.
+  inputs.rust-overlay = {
+    url = "github:oxalica/rust-overlay";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, rust-overlay }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAll = f: nixpkgs.lib.genAttrs systems f;
       pkgsFor = system: import nixpkgs {
         inherit system;
         config.allowUnfree = true;
+        overlays = [ rust-overlay.overlays.default ];
       };
     in
     {
       devShells = forAll (system:
         let
           pkgs = pkgsFor system;
+          # Nightly pinned by flake.lock (the overlay's newest manifest at lock
+          # time), with the library sources and the phone's target. Used by
+          # scripts/build-weaveros-host.sh via `-Zbuild-std=core,alloc`.
+          rustStrict = pkgs.rust-bin.selectLatestNightlyWith (toolchain:
+            toolchain.minimal.override {
+              extensions = [ "rust-src" ];
+              targets = [ "armv7-linux-androideabi" ];
+            });
           pythonEnv = pkgs.python3.withPackages (ps: with ps; [
             pyusb
             capstone
@@ -35,6 +52,7 @@
             name = "itel-os-kernel";
 
             packages = [
+              rustStrict
               pkgs.gcc-arm-embedded
               pkgs.binutils
               pkgs.gnumake
@@ -63,6 +81,7 @@
             shellHook = ''
               echo "itel IT9220 kernel build environment"
               echo "  arm-none-eabi-gcc : $(arm-none-eabi-gcc --version 2>/dev/null | head -1)"
+              echo "  rust (strict)     : $(rustc --version 2>/dev/null)"
               echo "  build             : cd src/kernel && make"
               echo "  package           : make package  (DHTB + PAC)"
             '';
