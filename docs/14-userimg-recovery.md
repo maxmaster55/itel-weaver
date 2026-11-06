@@ -296,3 +296,14 @@ sha256sum /mnt/data/agent-scratch/user-verify.bin  # must equal the backup
    UserImg that breaks the kernel's fixed entry points will crash every
    boot. That is recoverable as above, but it cannot be tested from RAM in
    the current setup.
+
+## Device log (2026-11-06)
+
+- `scripts/userimg-readback.sh`: the first try dropped when FDL2 started
+  (`LIBUSB_ERROR_IO`, the phone rebooted to the listener). The retry read
+  the full partition and printed MATCH (`efb33902…cfe8cf`).
+- `scripts/userimg-write.sh firmware/userimg-passthrough-v1.bin` (sha256
+  `f67bb5d9…3f69`, the docs/15 pass-through): the write and read-back took
+  about a minute and printed VERIFIED. The phone boots normally on it. This
+  proves the patched UserImg path end to end: the 7 BLs, the appended page
+  past the old DHTB size, the paging and the writer.
