@@ -801,10 +801,14 @@ void sys_exit(void) {
  * turns the backlight off (see sys_brightness). Uses the 1 ms system timer; if
  * that timer is stopped, the screen stays dark at the first blink. */
 void sys_diag_blink(void) {
-	uint32_t r = 0x406081d8, v = adi_read(r), t;
-	adi_write(r, v | 1);
+	/* both backlight controls: the stock LCM path (ADI 0x40608480 bit 12) and
+	 * fpdoom's (0x406081d8 bit 0 = off) */
+	uint32_t a = adi_read(0x40608480), b = adi_read(0x406081d8), t;
+	adi_write(0x40608480, a & ~0x1000);
+	adi_write(0x406081d8, b | 1);
 	t = MEM4(0x4023000c); while (MEM4(0x4023000c) - t < 400);
-	adi_write(r, v & ~1);
+	adi_write(0x40608480, a | 0x1000);
+	adi_write(0x406081d8, b & ~1);
 	t = MEM4(0x4023000c); while (MEM4(0x4023000c) - t < 700);
 }
 
