@@ -14,8 +14,7 @@
  * Holding * and # for 3 s hands the phone back to the stock UI.
  *
  * Progress blinks (backlight, stock functions; proven visible on the device):
- *   1 hook reached   2 decoy blocks taken   3 WeaverOS initialised
- *   4 first frame on screen
+ *   1 hook reached; 2-7 inside wos_init_own (lib.rs); 8 first frame on screen
  *
  * Decoy blocks: every image that WROTE the first large (150 KB-class) blocks
  * the stock heap handed out reset the phone (heap self-test, LCD buffer tests,
@@ -178,25 +177,12 @@ int wos_entry_mmi_update(int argument) {
         n->magic = HOST_MAGIC;
         t[25] = (uint32_t)n;
         h = n;
-        for (int i = 0; i < 3; i++) /* decoys: taken, never written, never freed */
-            if (!SCI_ALLOC(153600u, 0x44444444u, "wos-decoy", 2)) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-        blink(); /* 2 */
-#ifdef WOS_HOST_BIGWRITE_TEST
-        { /* plain C: one more 153600-byte block, every word written and read back */
-            volatile uint32_t *w = (volatile uint32_t *)SCI_ALLOC(153600u, 0x44444444u, "wos-test", 3);
-            if (!w) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-            for (uint32_t i = 0; i < 153600u / 4u; i++) w[i] = 0x5a5a0000u | i;
-            for (uint32_t i = 0; i < 153600u / 4u; i++) if (w[i] != (0x5a5a0000u | i)) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-            blink(); /* 3: big write survived */
-        }
-#endif
         h->os = wos_init_own(GET_TICK());
         if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-        blink(); /* Os boxed: WeaverOS initialised */
         (void)wos_frame(h->os, GET_TICK());
         present(h);
         h->presented = 1;
-        blink(); /* first frame on screen */
+        blink(); /* 8: first frame on screen */
         (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
         return 0;
     }
