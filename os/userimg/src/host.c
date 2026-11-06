@@ -14,7 +14,14 @@
  * Holding * and # for 3 s hands the phone back to the stock UI.
  *
  * Progress blinks (backlight, stock functions; proven visible on the device):
- *   1 hook reached   2 WeaverOS initialised   3 first frame on screen
+ *   1 hook reached   2 decoy blocks taken   3 WeaverOS initialised
+ *   4 first frame on screen
+ *
+ * Decoy blocks: every image that WROTE the first large (150 KB-class) blocks
+ * the stock heap handed out reset the phone (heap self-test, LCD buffer tests,
+ * host image b714139f: blink 1 then reboot during wos_init's two buffers). The
+ * one image that survived (the bisect, diag.c) first took three 153600-byte
+ * blocks and never touched them, then ran wos_init. Do the same.
  *
  * Built with glue.c -DWOS_DIAG (allocator, services, fault screen).
  */
@@ -169,13 +176,16 @@ int wos_entry_mmi_update(int argument) {
         n->magic = HOST_MAGIC;
         t[25] = (uint32_t)n;
         h = n;
+        for (int i = 0; i < 3; i++) /* decoys: taken, never written, never freed */
+            if (!SCI_ALLOC(153600u, 0x44444444u, "wos-decoy", 2)) { h->to_stock = 1; return STOCK_UPDATE(argument); }
+        blink(); /* 2 */
         h->os = wos_init_own(GET_TICK());
         if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-        blink(); /* 2 */
+        blink(); /* 3 */
         (void)wos_frame(h->os, GET_TICK());
         present(h);
         h->presented = 1;
-        blink(); /* 3 */
+        blink(); /* 4 */
         (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
         return 0;
     }
