@@ -13,8 +13,10 @@ mod png;
 use std::path::{Path, PathBuf};
 
 use wp_living::Framebuffer;
+use wp_shell::prefs::Prefs;
 use wp_shell::{
-    epoch_min, Battery, CallEntry, CallKind, Contact, DirEntry, Key, Platform, Shell, UsbMode, WallTime,
+    epoch_min, Battery, CallEntry, CallKind, Contact, DeviceInfo, DirEntry, Key, Platform, Shell, SimInfo, StkPage,
+    StkResponse, UsbMode, WallTime,
 };
 
 struct SimPhone {
@@ -23,10 +25,23 @@ struct SimPhone {
     usb: UsbMode,
     contacts: Vec<Contact>,
     root: PathBuf,
+    prefs: Option<Vec<u8>>,
+    /// Clock set by hand: (time, sim ms when set).
+    set: Option<(WallTime, u32)>,
+    /// Where the fake SIM Toolkit session is.
+    stk: u8,
+}
+
+fn menu(title: &str, items: &[&str]) -> StkPage {
+    StkPage::Menu { title: title.into(), items: items.iter().map(|s| s.to_string()).collect() }
 }
 
 impl SimPhone {
     fn wall_at(&self) -> WallTime {
+        if let Some((w, at)) = self.set {
+            let s = w.hour as u32 * 3600 + w.minute as u32 * 60 + w.second as u32 + (self.t_ms - at) / 1000;
+            return WallTime { hour: (s / 3600 % 24) as u8, minute: (s / 60 % 60) as u8, second: (s % 60) as u8, ..w };
+        }
         // 2026-11-06 (Friday is 4 with Monday = 0) 21:47:30 + elapsed.
         let s = 21 * 3600 + 47 * 60 + 30 + self.t_ms / 1000;
         WallTime {
@@ -103,6 +118,70 @@ impl Platform for SimPhone {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         std::fs::read(self.root.join(path.trim_start_matches('/'))).ok()
     }
+    fn load_prefs(&self) -> Option<Vec<u8>> {
+        self.prefs.clone()
+    }
+    fn save_prefs(&mut self, data: &[u8]) -> bool {
+        self.prefs = Some(data.to_vec());
+        true
+    }
+    fn apply_prefs(&mut self, p: &Prefs) {
+        eprintln!(
+            "sim: apply airplane={} data={} wifi={} bt={} net={:?} tz={}",
+            p.airplane, p.mobile_data, p.wifi, p.bluetooth, p.network_mode, p.tz_offset_min
+        );
+    }
+    fn set_wall(&mut self, w: WallTime) -> bool {
+        eprintln!("sim: clock set to {:04}-{:02}-{:02} {:02}:{:02}", w.year, w.month, w.day, w.hour, w.minute);
+        self.set = Some((w, self.t_ms));
+        true
+    }
+    fn device_info(&self) -> DeviceInfo {
+        DeviceInfo {
+            model: "itel IT9220".into(),
+            imei: vec!["350000000000001".into(), "350000000000019".into()],
+            sims: vec![
+                SimInfo { slot: 0, present: true, operator: Some("Sim Mobile".into()), number: Some("+201029914996".into()) },
+                SimInfo { slot: 1, present: false, operator: None, number: None },
+            ],
+            storage_total_kb: Some(7_600_000),
+            storage_free_kb: Some(5_120_000),
+            ram_kb: Some(65_536),
+            base: "desktop simulator".into(),
+        }
+    }
+    fn stk_menu(&mut self, slot: u8) -> Option<StkPage> {
+        if slot != 0 {
+            return None;
+        }
+        self.stk = 0;
+        Some(menu("Carrier Services", &["My balance", "Internet bundles", "Mobile wallet", "Help"]))
+    }
+    fn stk_respond(&mut self, _slot: u8, r: StkResponse) -> StkPage {
+        eprintln!("sim: stk {:?} in state {}", r, self.stk);
+        match (self.stk, r) {
+            (_, StkResponse::Cancel) => StkPage::End,
+            (0, StkResponse::Select(0)) => StkPage::Text { text: "Your balance is 42.50 EGP, valid until 31/12/2026.".into() },
+            (0, StkResponse::Select(1)) => {
+                self.stk = 1;
+                menu("Internet bundles", &["1 GB - 10 EGP", "5 GB - 40 EGP", "Unlimited week - 60 EGP"])
+            }
+            (0, StkResponse::Select(2)) => {
+                self.stk = 2;
+                StkPage::Input { prompt: "Enter your 4-digit wallet PIN".into(), digits_only: true, min: 4, max: 4 }
+            }
+            (0, StkResponse::Select(_)) => StkPage::Text { text: "Call 888 for help with your line.".into() },
+            (1, StkResponse::Select(_)) => {
+                self.stk = 3;
+                StkPage::Input { prompt: "Confirm with your 4-digit PIN".into(), digits_only: true, min: 4, max: 4 }
+            }
+            (2 | 3, StkResponse::Input(_)) => {
+                self.stk = 4;
+                StkPage::Text { text: "Done. You will get an SMS shortly.".into() }
+            }
+            _ => StkPage::End,
+        }
+    }
     fn log(&mut self, msg: &str) {
         eprintln!("shell: {msg}");
     }
@@ -130,9 +209,20 @@ const DEFAULT: &str = "wait:3600 snap:home ok wait:700 snap:apps right wait:200 
     ok wait:800 snap:contacts down wait:300 ok wait:700 snap:contact r wait:500 r wait:600 \
     2 wait:900 snap:calls r wait:600 \
     7 wait:800 ok wait:900 snap:reader right wait:700 snap:reader-page r wait:400 r wait:600 \
-    5 wait:800 4 wait:150 4 wait:1100 3 wait:1100 l wait:900 snap:agent r r r wait:600 \
-    down down wait:600 ok wait:800 snap:usb down down wait:300 ok wait:800 snap:usb-confirm r wait:500 r wait:500 \
-    end wait:900 charge:on battery:64 wait:2500 snap:charging";
+    5 wait:800 4 wait:150 4 wait:1100 3 wait:1100 l wait:900 snap:agent end wait:600 \
+    down right right wait:500 ok wait:900 snap:settings \
+    ok wait:800 snap:display right wait:300 down wait:300 left wait:500 snap:display-adj r wait:600 \
+    down down wait:400 ok wait:800 ok wait:300 down down wait:400 snap:datetime \
+    ok wait:800 up up up wait:400 snap:set-time ok wait:900 snap:time-set \
+    down down down ok wait:300 down ok wait:500 snap:datetime-12h r wait:600 \
+    down ok wait:800 ok wait:600 snap:network ok wait:300 r wait:500 \
+    down down ok wait:600 ok wait:600 1 2 3 4 ok wait:500 1 2 3 4 wait:200 snap:pin-repeat ok wait:900 snap:security r wait:500 \
+    down down down down ok wait:900 snap:about r wait:500 \
+    down ok wait:700 snap:reset r wait:500 \
+    r wait:600 right right ok wait:900 snap:stk down ok wait:900 snap:stk-bundles ok wait:700 1 2 3 4 wait:200 snap:stk-input \
+    ok wait:700 snap:stk-done ok wait:600 r wait:600 r wait:600 \
+    wait:16000 5 wait:700 snap:lock l wait:200 star wait:800 1 2 wait:200 snap:pin 3 4 ok wait:900 snap:unlocked \
+    down down wait:600 end wait:900 charge:on battery:64 wait:2500 snap:charging";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -152,6 +242,9 @@ fn main() {
             Contact { name: "Karim".into(), number: "+201000000002".into() },
         ],
         root,
+        prefs: None,
+        set: None,
+        stk: 0,
     };
     let mut shell = Shell::new();
     let mut fb = Framebuffer::new();

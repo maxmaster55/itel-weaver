@@ -16,9 +16,11 @@ pub mod dialer;
 pub mod files;
 pub mod home;
 pub mod launcher;
+pub mod lock;
 pub mod messages;
 pub mod reader;
 pub mod settings;
+pub mod stk;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum App {
@@ -33,7 +35,7 @@ pub enum App {
     Battery,
     Settings,
     Usb,
-    About,
+    Sim,
 }
 
 pub struct AppInfo {
@@ -59,7 +61,7 @@ pub const APPS: [AppInfo; 12] = [
     AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: GREEN },
     AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: P::DIM },
     AppInfo { app: App::Usb, name: "USB", icon: &icon::USB, accent: P::COLD },
-    AppInfo { app: App::About, name: "About", icon: &icon::ABOUT, accent: P::DIM },
+    AppInfo { app: App::Sim, name: "SIM", icon: &icon::SIM, accent: [214, 186, 92] },
 ];
 
 pub fn open(app: App) -> Box<dyn Screen> {
@@ -75,6 +77,6 @@ pub fn open(app: App) -> Box<dyn Screen> {
         App::Battery => Box::new(settings::BatteryScreen::new()),
         App::Settings => Box::new(settings::Settings::new()),
         App::Usb => Box::new(settings::UsbScreen::new()),
-        App::About => Box::new(settings::About::new()),
+        App::Sim => Box::new(stk::Stk::new(0)),
     }
 }

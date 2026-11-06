@@ -9,6 +9,7 @@ use wp_living::{palette as P, text, Framebuffer, H, W};
 
 use crate::motion::{Anim, Policy};
 use crate::platform::{Battery, Key, UsbMode, WallTime};
+use crate::prefs::DateFormat;
 
 pub const STATUS_H: i32 = 16;
 pub const SOFT_H: i32 = 18;
@@ -23,15 +24,46 @@ pub struct Ctx {
     pub battery: Battery,
     pub signal: Option<u8>,
     pub usb: UsbMode,
+    pub clock_24h: bool,
+    pub date_format: DateFormat,
+    pub show_pct: bool,
+    pub airplane: bool,
 }
 
 pub const SURFACE: [u8; 3] = [14, 18, 26];
 pub const RAISED: [u8; 3] = [24, 31, 44];
 pub const SEAM: [u8; 3] = [32, 40, 56];
 
-pub fn hhmm(w: &WallTime) -> String {
+/// "21:47", or "9:47" in 12-hour mode (see [`am_pm`]).
+pub fn hhmm(w: &WallTime, h24: bool) -> String {
     let mut s = String::new();
-    let _ = write!(s, "{:02}:{:02}", w.hour, w.minute);
+    if h24 {
+        let _ = write!(s, "{:02}:{:02}", w.hour, w.minute);
+    } else {
+        let h = if w.hour % 12 == 0 { 12 } else { w.hour % 12 };
+        let _ = write!(s, "{}:{:02}", h, w.minute);
+    }
+    s
+}
+
+pub fn am_pm(w: &WallTime) -> &'static str {
+    if w.hour < 12 {
+        "AM"
+    } else {
+        "PM"
+    }
+}
+
+/// The date in the user's format, e.g. "FRI 6 NOV 2026" / "FRI NOV 6" / "2026-11-06".
+pub fn date_str(w: &WallTime, f: DateFormat) -> String {
+    let mut s = String::new();
+    let day = DAYS[w.weekday as usize % 7];
+    let mon = MONTHS[(w.month as usize + 11) % 12];
+    let _ = match f {
+        DateFormat::Dmy => write!(s, "{}  {} {} {}", day, w.day, mon, w.year),
+        DateFormat::Mdy => write!(s, "{}  {} {}, {}", day, mon, w.day, w.year),
+        DateFormat::Ymd => write!(s, "{}  {}-{:02}-{:02}", day, w.year, w.month, w.day),
+    };
     s
 }
 
@@ -44,13 +76,18 @@ pub const MONTHS: [&str; 12] = [
 pub fn status_bar(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
     fb.rect(0, 0, W as i32, STATUS_H, P::BG);
     fb.rect(0, STATUS_H - 1, W as i32, 1, SEAM);
-    text::draw(fb, 4, 2, &hhmm(&cx.wall), P::INK);
+    let mut t = hhmm(&cx.wall, cx.clock_24h);
+    if !cx.clock_24h {
+        t.push(' ');
+        t.push_str(am_pm(&cx.wall));
+    }
+    text::draw(fb, 4, 2, &t, P::INK);
 
     let mut x = W as i32 - 4;
     // Battery: 18x9 outline with a nub, fill by level.
     x -= 20;
     battery_icon(fb, x, 3, cx.battery, cx.now);
-    if let Some(p) = cx.battery.pct {
+    if let (Some(p), true) = (cx.battery.pct, cx.show_pct) {
         let mut s = String::new();
         let _ = write!(s, "{}%", p);
         x -= text::width(&s) + 3;
@@ -59,6 +96,9 @@ pub fn status_bar(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
     // Signal: four bars, or a dim cross when this build has no modem.
     x -= 16;
     match cx.signal {
+        _ if cx.airplane => {
+            text::draw(fb, x - 4, 2, "AIR", P::AMBER);
+        }
         Some(n) => {
             for i in 0..4 {
                 let h = 3 + i * 2;
@@ -139,6 +179,7 @@ pub mod icon {
     pub const BATTERY: [u8; 7] = [0b0011100, 0b0111110, 0b0100010, 0b0111110, 0b0111110, 0b0111110, 0b0111110];
     pub const SETTINGS: [u8; 7] = [0b0101010, 0b1111111, 0b0110110, 0b1100011, 0b0110110, 0b1111111, 0b0101010];
     pub const USB: [u8; 7] = [0b0001000, 0b0011100, 0b0001000, 0b1001001, 0b0101010, 0b0011100, 0b0001000];
+    pub const SIM: [u8; 7] = [0b1111100, 0b1000010, 0b1011101, 0b1010101, 0b1011101, 0b1000001, 0b1111111];
     pub const ABOUT: [u8; 7] = [0b0011100, 0b0011100, 0b0000000, 0b0011100, 0b0011100, 0b0011100, 0b0111110];
 }
 

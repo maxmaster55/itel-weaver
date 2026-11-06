@@ -32,22 +32,24 @@ impl ClockApp {
 
 impl Screen for ClockApp {
     fn key(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
-        let n = sys.alarms.len();
+        let n = sys.prefs.alarms.len();
         if self.list.key(k, n) {
             return Nav::Stay;
         }
         match k {
             Key::SoftL => return Nav::Push(Box::new(AlarmEdit::new(7, 0))),
             Key::Ok => {
-                if let Some(a) = sys.alarms.get_mut(self.list.sel) {
+                if let Some(a) = sys.prefs.alarms.get_mut(self.list.sel) {
                     a.on = !a.on;
                     let msg = if a.on { "Alarm on." } else { "Alarm off." };
+                    sys.changed();
                     sys.say(msg);
                 }
             }
             Key::Star => {
                 if self.list.sel < n {
-                    sys.alarms.remove(self.list.sel);
+                    sys.prefs.alarms.remove(self.list.sel);
+                    sys.changed();
                     sys.say("Alarm deleted.");
                 }
             }
@@ -63,7 +65,7 @@ impl Screen for ClockApp {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
         let w = cx.wall;
-        let s = ui::hhmm(&w);
+        let s = ui::hhmm(&w, cx.clock_24h);
         glyph::text_centred(fb, 5, 2, &s, P::wire(0.55));
         // Seconds as a row of 60 tiny cells filling left to right.
         let y = 18 * CS;
@@ -72,12 +74,13 @@ impl Screen for ClockApp {
             fb.rect(10 + i * 37 / 10, y, 2, 4, c);
         }
         text::draw(fb, 8, 126, "Alarms", P::DIM);
-        if sys.alarms.is_empty() {
+        if sys.prefs.alarms.is_empty() {
             text::draw(fb, 8, 146, "none - Add sets one", P::DIM);
             text::draw(fb, 8, 270, "* deletes the selected alarm", ui::SEAM);
             return cx.policy == Policy::Full;
         }
         let labels: Vec<String> = sys
+            .prefs
             .alarms
             .iter()
             .map(|a| {
@@ -87,6 +90,7 @@ impl Screen for ClockApp {
             })
             .collect();
         let rows: Vec<Row> = sys
+            .prefs
             .alarms
             .iter()
             .enumerate()
@@ -137,7 +141,8 @@ impl Screen for AlarmEdit {
                 }
             }
             Key::SoftL | Key::Ok => {
-                sys.alarms.push(Alarm { hour: self.h, minute: self.m, on: true });
+                sys.prefs.alarms.push(Alarm { hour: self.h, minute: self.m, on: true });
+                sys.changed();
                 let mut s = String::new();
                 let _ = write!(s, "Alarm set for {:02}:{:02}.", self.h, self.m);
                 sys.say(&s);
@@ -190,11 +195,16 @@ impl Screen for Ringing {
         true
     }
 
+    fn keeps_awake(&self) -> bool {
+        true
+    }
+
     fn key(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
         match k {
             Key::SoftL => {
                 let t = self.h as u32 * 60 + self.m as u32 + 5;
-                sys.alarms.push(Alarm { hour: (t / 60 % 24) as u8, minute: (t % 60) as u8, on: true });
+                sys.prefs.alarms.push(Alarm { hour: (t / 60 % 24) as u8, minute: (t % 60) as u8, on: true });
+                sys.changed();
                 sys.say("Snoozed 5 minutes.");
                 Nav::Pop
             }

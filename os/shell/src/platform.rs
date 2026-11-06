@@ -81,6 +81,49 @@ pub struct DirEntry {
     pub size: u32,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SimInfo {
+    pub slot: u8,
+    pub present: bool,
+    pub operator: Option<String>,
+    pub number: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DeviceInfo {
+    pub model: String,
+    pub imei: Vec<String>,
+    pub sims: Vec<SimInfo>,
+    pub storage_total_kb: Option<u32>,
+    pub storage_free_kb: Option<u32>,
+    pub ram_kb: Option<u32>,
+    /// Build of the platform underneath (e.g. the MOCOR kernel), if any.
+    pub base: String,
+}
+
+/// What the SIM Toolkit wants shown (3GPP TS 31.111 proactive commands,
+/// reduced to what a phone UI needs).
+#[derive(Clone, Debug)]
+pub enum StkPage {
+    /// SELECT ITEM / SET UP MENU.
+    Menu { title: String, items: Vec<String> },
+    /// DISPLAY TEXT.
+    Text { text: String },
+    /// GET INPUT.
+    Input { prompt: String, digits_only: bool, min: u8, max: u8 },
+    /// The session is over.
+    End,
+}
+
+#[derive(Clone, Debug)]
+pub enum StkResponse {
+    Select(usize),
+    Ok,
+    Input(String),
+    Back,
+    Cancel,
+}
+
 pub trait Platform {
     fn wall(&self) -> WallTime;
     fn battery(&self) -> Battery;
@@ -100,6 +143,23 @@ pub trait Platform {
     fn call_log(&self) -> Vec<CallEntry>;
     fn contacts(&self) -> Vec<Contact>;
     fn save_contact(&mut self, c: &Contact) -> bool;
+
+    /// Persisted settings blob (`Prefs::to_text`), if any was saved.
+    fn load_prefs(&self) -> Option<Vec<u8>>;
+    fn save_prefs(&mut self, data: &[u8]) -> bool;
+    /// Push settings to the hardware/radio (brightness, airplane mode,
+    /// data, network mode, volumes, Wi-Fi, Bluetooth, automatic time...).
+    /// Each build applies what it can.
+    fn apply_prefs(&mut self, p: &crate::prefs::Prefs);
+    /// Set the clock by hand (when automatic time is off).
+    fn set_wall(&mut self, w: WallTime) -> bool;
+    fn device_info(&self) -> DeviceInfo;
+
+    /// SIM Toolkit: the SIM card's own menu (carrier services). `None`
+    /// when the SIM has no toolkit or this build has no modem.
+    fn stk_menu(&mut self, slot: u8) -> Option<StkPage>;
+    /// Answer the page the SIM last showed; returns what it shows next.
+    fn stk_respond(&mut self, slot: u8, r: StkResponse) -> StkPage;
 
     fn list_dir(&self, path: &str) -> Vec<DirEntry>;
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;

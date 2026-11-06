@@ -194,7 +194,8 @@ impl Screen for Home {
 
         // Clock: HH:MM in scale-2 cells. A digit that just changed flares.
         let w = cx.wall;
-        let d = [w.hour / 10, w.hour % 10, w.minute / 10, w.minute % 10];
+        let hour = if cx.clock_24h { w.hour } else if w.hour % 12 == 0 { 12 } else { w.hour % 12 };
+        let d = [hour / 10, hour % 10, w.minute / 10, w.minute % 10];
         for i in 0..4 {
             if d[i] != self.digits[i] {
                 if self.digits[i] != 255 {
@@ -208,6 +209,9 @@ impl Screen for Home {
         let x0 = (COLS - glyph::advance(2, "00:00")) / 2;
         let mut flaring = false;
         for (i, slot) in [0usize, 1, 3, 4].iter().enumerate() {
+            if i == 0 && !cx.clock_24h && d[0] == 0 {
+                continue; // "9:47", not "09:47", in 12-hour mode
+            }
             let ch = (b'0' + d[i]) as char;
             let since = cx.now.wrapping_sub(self.changed_ms[i]) as f32;
             let flare = if self.changed_ms[i] != 0 && since < 900.0 { 1.0 - since / 900.0 } else { 0.0 };
@@ -219,13 +223,19 @@ impl Screen for Home {
         let colon_on = !full || w.second % 2 == 0;
         glyph::text(fb, x0 + 2 * 8, CLOCK_ROW, 2, ":", if colon_on { base } else { P::scale(base, 0.25) });
 
-        // Date and a line of context.
-        let mut s = String::new();
-        let _ = write!(s, "{}  {} {}", ui::DAYS[w.weekday as usize % 7], w.day, ui::MONTHS[(w.month as usize + 11) % 12]);
+        // Date and a line of context. AM/PM rides on the date line: the
+        // clock already spans the screen.
+        let mut s = ui::date_str(&w, cx.date_format);
+        if !cx.clock_24h {
+            s.push_str("  ");
+            s.push_str(ui::am_pm(&w));
+        }
         text::centred(fb, W as i32 / 2, (CLOCK_ROW + 11) * CS + 2, &s, P::INK);
         let mut info = String::new();
-        if let Some(a) = sys.alarms.iter().find(|a| a.on) {
+        if let Some(a) = sys.prefs.alarms.iter().find(|a| a.on) {
             let _ = write!(info, "alarm {:02}:{:02}", a.hour, a.minute);
+        } else if cx.airplane {
+            info.push_str("airplane mode");
         } else if cx.signal.is_none() {
             info.push_str("no network in this build");
         }

@@ -15,6 +15,7 @@ extern crate alloc;
 
 pub mod motion;
 pub mod platform;
+pub mod prefs;
 pub mod screens;
 pub mod ui;
 
@@ -33,14 +34,16 @@ pub use platform::*;
 
 /// State that outlives any one screen.
 pub struct Sys {
-    pub saver: bool,
-    pub brightness: u8,
-    pub alarms: Vec<Alarm>,
+    pub prefs: prefs::Prefs,
+    /// Set by screens after changing `prefs`; the shell saves and applies.
+    pub prefs_dirty: bool,
     /// Set by screens to ask the shell for a short message.
     pub toast: Option<String>,
+    /// Battery saver was switched on automatically (off again on charge).
+    auto_saver: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Alarm {
     pub hour: u8,
     pub minute: u8,
@@ -49,10 +52,23 @@ pub struct Alarm {
 
 impl Sys {
     pub fn policy(&self) -> Policy {
-        if self.saver {
+        if self.prefs.saver || self.prefs.reduce_motion {
             Policy::Saver
         } else {
             Policy::Full
+        }
+    }
+
+    /// Mark settings changed: saved and applied after this key.
+    pub fn changed(&mut self) {
+        self.prefs_dirty = true;
+    }
+
+    pub fn brightness(&self) -> u8 {
+        if self.prefs.saver {
+            self.prefs.brightness.min(40)
+        } else {
+            self.prefs.brightness
         }
     }
 
@@ -84,6 +100,14 @@ pub trait Screen {
     fn fullscreen(&self) -> bool {
         false
     }
+    /// The lock screen (so waking does not stack a second one).
+    fn is_lock(&self) -> bool {
+        false
+    }
+    /// Keep the screen on while this is showing (ringing, calls).
+    fn keeps_awake(&self) -> bool {
+        false
+    }
     /// Called every frame with the platform, e.g. to poll data.
     fn tick(&mut self, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) {}
 }
@@ -106,6 +130,8 @@ pub struct Shell {
     last: Box<[u16]>,
     last_alarm_min: u16,
     started: bool,
+    last_input_ms: u32,
+    asleep: bool,
 }
 
 /// What the host should do after a frame.
@@ -129,7 +155,7 @@ impl Shell {
     pub fn new() -> Self {
         Shell {
             stack: vec![Box::new(screens::home::Home::new()) as Box<dyn Screen>],
-            sys: Sys { saver: false, brightness: 70, alarms: Vec::new(), toast: None },
+            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false },
             boot: Some(screens::boot::Boot::new()),
             trans: None,
             toast: None,
@@ -137,12 +163,42 @@ impl Shell {
             last: vec![0u16; W * H].into_boxed_slice(),
             last_alarm_min: u16::MAX,
             started: false,
+            last_input_ms: 0,
+            asleep: false,
+        }
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
+    fn sleep(&mut self, p: &mut dyn Platform) {
+        self.asleep = true;
+        p.set_brightness(0);
+    }
+
+    fn wake(&mut self, p: &mut dyn Platform, now: u32) {
+        self.asleep = false;
+        self.last_input_ms = now;
+        p.set_brightness(self.sys.brightness());
+        let locked_already = self.stack.last().is_some_and(|s| s.is_lock());
+        if (self.sys.prefs.auto_keylock || self.sys.prefs.phone_lock) && !locked_already {
+            self.stack.push(Box::new(screens::lock::Lock::new()));
+        }
+    }
+
+    fn persist(&mut self, p: &mut dyn Platform) {
+        if self.sys.prefs_dirty {
+            self.sys.prefs_dirty = false;
+            p.save_prefs(self.sys.prefs.to_text().as_bytes());
+            p.apply_prefs(&self.sys.prefs);
+            p.set_brightness(self.sys.brightness());
         }
     }
 
     /// Frames per second the host should aim for while animating.
     pub fn fps(&self) -> u32 {
-        if self.sys.saver {
+        if self.sys.prefs.saver {
             15
         } else {
             30
@@ -155,11 +211,18 @@ impl Shell {
                 return;
             }
         }
+        if self.asleep {
+            // The first key only wakes the screen.
+            self.wake(p, now);
+            return;
+        }
+        self.last_input_ms = now;
         let nav = match self.stack.last_mut() {
             Some(top) => top.key(k, &mut self.sys, p, now),
             None => Nav::Home,
         };
         self.apply(nav);
+        self.persist(p);
     }
 
     fn begin_transition(&mut self, forward: bool) {
@@ -204,10 +267,16 @@ impl Shell {
         self.last_alarm_min = m;
         let ring = self
             .sys
+            .prefs
             .alarms
             .iter()
             .any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
         if ring {
+            if self.asleep {
+                self.asleep = false;
+                p.set_brightness(self.sys.brightness());
+            }
+            self.last_input_ms = w.second as u32; // keep awake while ringing
             self.apply(Nav::Push(Box::new(screens::clock::Ringing::new(w.hour, w.minute))));
         }
     }
@@ -215,15 +284,62 @@ impl Shell {
     pub fn frame(&mut self, now: u32, fb: &mut Framebuffer, p: &mut dyn Platform) -> Frame {
         if !self.started {
             self.started = true;
-            p.set_brightness(self.sys.brightness);
+            if let Some(b) = p.load_prefs() {
+                if let Ok(t) = core::str::from_utf8(&b) {
+                    self.sys.prefs = prefs::Prefs::from_text(t);
+                }
+            }
+            p.apply_prefs(&self.sys.prefs);
+            p.set_brightness(self.sys.brightness());
+            self.last_input_ms = now;
+            if self.sys.prefs.phone_lock {
+                self.stack.push(Box::new(screens::lock::Lock::new()));
+            }
         }
+        let battery = p.battery();
+        // Automatic battery saver.
+        let pr = &mut self.sys.prefs;
+        if let Some(pct) = battery.pct {
+            if !battery.charging && !pr.saver && pr.auto_saver_pct > 0 && pct <= pr.auto_saver_pct {
+                pr.saver = true;
+                self.sys.auto_saver = true;
+                self.sys.prefs_dirty = true;
+                self.sys.toast = Some(String::from("Battery low: saver turned on."));
+            }
+        }
+        if battery.charging && self.sys.auto_saver {
+            self.sys.auto_saver = false;
+            self.sys.prefs.saver = false;
+            self.sys.prefs_dirty = true;
+        }
+        self.persist(p);
+
+        // Screen timeout. Never while booting, ringing or charging on Home.
+        let ringing = self.stack.last().is_some_and(|s| s.keeps_awake());
+        let t = self.sys.prefs.screen_timeout_s as u32 * 1000;
+        if !self.asleep && self.boot.is_none() && t > 0 && !ringing && now.wrapping_sub(self.last_input_ms) > t {
+            self.sleep(p);
+        }
+        if self.asleep {
+            self.check_alarms(p);
+            if !self.asleep {
+                // An alarm woke us; draw normally below.
+            } else {
+                return Frame { changed: false, rows: (0, 0), animating: false };
+            }
+        }
+
         let cx = Ctx {
             now,
             policy: self.sys.policy(),
             wall: p.wall(),
-            battery: p.battery(),
-            signal: p.signal(),
+            battery,
+            signal: if self.sys.prefs.airplane { None } else { p.signal() },
             usb: p.usb_mode(),
+            clock_24h: self.sys.prefs.clock_24h,
+            date_format: self.sys.prefs.date_format,
+            show_pct: self.sys.prefs.show_battery_pct,
+            airplane: self.sys.prefs.airplane,
         };
         let mut animating = false;
 
@@ -245,7 +361,7 @@ impl Shell {
                 }
                 animating |= top.draw(fb, &cx, &self.sys);
                 if !full {
-                    ui::status_bar(fb, &cx, self.sys.saver);
+                    ui::status_bar(fb, &cx, self.sys.prefs.saver);
                     let (l, c, r) = top.softkeys();
                     ui::softkeys(fb, l, c, r);
                 }
