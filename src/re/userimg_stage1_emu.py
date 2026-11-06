@@ -144,18 +144,19 @@ def main():
     mmi_update()  # t = 10 s: still booting
     assert mu.mem_read(tx_thread_addr + 100, 4) == before, "slot touched while stock boots"
     assert not lcd_invalidations, "drew while stock boots"
-    # Paced takeover: state@45 s, Rust init@49 s, first frame@53 s, live@57 s.
-    # first_frame_done runs ST_INIT(1) -> ST_FRAME(2) -> ST_LIVEWAIT(3) -> ST_LIVE(4).
+    # Diagnostic takeover: state@45 s, heap alloc@48 s, heap write@51 s,
+    # wos_init@54 s, first frame@57 s, live@60 s. first_frame_done is the big
+    # on-screen digit: HS_STATE1 HS_ALLOC2 HS_WRITE3 HS_INIT4 HS_FRAME5 HS_LIVE6.
     stages = []
-    for t in (45000, 49000, 53000, 57000, 57500):
+    for t in (45000, 48000, 51000, 54000, 57000, 60000):
         sim_tick[0] = t
         mmi_update()
         st = struct.unpack("<I", mu.mem_read(tx_thread_addr + 100, 4))[0]
         stage = struct.unpack("<I", mu.mem_read(st + 32, 4))[0] if st != struct.unpack("<I", before)[0] else -1
         stages.append(stage)
         print(f"  update at {t} ms: stage {stage}")
-    assert stages == [1, 2, 3, 4, 4], f"paced stages wrong: {stages}"
-    print("Test 0 PASS: nothing before 45 s; state, init, frame, live paced ~4 s apart.")
+    assert stages == [1, 2, 3, 4, 5, 6], f"paced stages wrong: {stages}"
+    print("Test 0 PASS: state, heap alloc, heap write, wos_init, first frame, live.")
     sim_tick[0] = 60000
 
     print("--- Test 1: First ext_signal hook call (key event 0x201 DOWN, Down arrow 0x05) ---")
