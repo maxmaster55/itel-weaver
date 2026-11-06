@@ -41,6 +41,7 @@ extern "C" {
     fn wos_storage_write(path: *const core::ffi::c_char, data: *const u8, len: u32, overwrite: i32) -> i32;
     fn wos_storage_copy(from: *const core::ffi::c_char, to: *const core::ffi::c_char, move_file: i32) -> i32;
     fn wos_storage_remove(path: *const core::ffi::c_char) -> i32;
+    fn weaver_jpeg_decode(data: *const u8, len: u32, pixels: *mut u16, capacity: u32, width: *mut u32, height: *mut u32) -> i32;
 }
 
 // ------------------------------------------------------------ allocator
@@ -341,7 +342,35 @@ impl Platform for RamPhone {
     }
     fn load_image(&self, path: &str) -> Result<wp_shell::Picture, &'static str> {
         let b = self.read_file_prefix(path, 4 * 1024 * 1024).ok_or("Could not read image from storage.")?;
-        wp_shell::file::decode_bmp(&b)
+        if b.starts_with(b"\xff\xd8") {
+            const MAX_PIXELS: usize = 480 * 480;
+            let mut pixels = alloc::vec![0u16; MAX_PIXELS];
+            let mut width = 0u32;
+            let mut height = 0u32;
+            let code = unsafe {
+                weaver_jpeg_decode(
+                    b.as_ptr(),
+                    b.len() as u32,
+                    pixels.as_mut_ptr(),
+                    MAX_PIXELS as u32,
+                    &mut width,
+                    &mut height,
+                )
+            };
+            match code {
+                0 => {
+                    let total = (width as usize) * (height as usize);
+                    pixels.truncate(total);
+                    Ok(wp_shell::Picture { width, height, pixels })
+                }
+                2 => Err("Progressive or unusual JPEG is not supported in this build."),
+                3 => Err("Image dimensions exceed 16 megapixels."),
+                4 => Err("Decoded image is too large for the RAM buffer."),
+                _ => Err("Unsupported or damaged JPEG image."),
+            }
+        } else {
+            wp_shell::file::decode_bmp(&b)
+        }
     }
     fn pdf_text(&self, _path: &str) -> Result<String, &'static str> {
         Err("PDF decoding is not available in this RAM build.")
