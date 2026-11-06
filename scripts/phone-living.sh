@@ -31,7 +31,7 @@ echo "==> step 1: plug in now, holding *"
 $SUDO python3 -u "$PROBE" --autodl --enter 2>&1 | grep -v -- '-> 7e 00 00 00 00 08 00 fe 82 7e'
 
 echo "==> step 2: FDL1 (stock) + $(basename "$BIN") into RAM at 0x80100000"
-$SUDO "$SPD" --wait 30 keep_charge 1 fdl "$FDL1" 0x6200 fdl "$BIN" 0x80100000
+$SUDO "$SPD" --wait 30 ${SPDARGS:-} keep_charge 1 fdl "$FDL1" 0x6200 fdl "$BIN" 0x80100000
 
 echo "==> step 3: libc_server (Ctrl-C to stop; the phone keeps animating until unplugged)"
 cd "$WORK"

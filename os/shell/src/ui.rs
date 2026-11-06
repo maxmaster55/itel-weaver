@@ -74,6 +74,10 @@ pub const MONTHS: [&str; 12] = [
 
 /// The top bar: time, then from the right battery, signal, mode badges.
 pub fn status_bar(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
+    text::small(|| status_bar_small(fb, cx, saver))
+}
+
+fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
     fb.rect(0, 0, W as i32, STATUS_H, P::BG);
     fb.rect(0, STATUS_H - 1, W as i32, 1, SEAM);
     let mut t = hhmm(&cx.wall, cx.clock_24h);
@@ -153,6 +157,10 @@ pub fn battery_icon(fb: &mut Framebuffer, x: i32, y: i32, b: Battery, now: u32) 
 
 /// The bottom bar with the three softkey labels.
 pub fn softkeys(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
+    text::small(|| softkeys_small(fb, l, c, r))
+}
+
+fn softkeys_small(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
     let y = H as i32 - SOFT_H;
     fb.rect(0, y, W as i32, SOFT_H, P::BG);
     fb.rect(0, y, W as i32, 1, SEAM);
@@ -240,42 +248,46 @@ impl List {
     pub fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, y0: i32, h: i32, rows: &[Row]) -> bool {
         let n = rows.len();
         self.clamp(n);
-        let visible = (h / self.row_h).max(1) as usize;
+        // Rows grow with the text size so titles and subtitles never touch.
+        let lh = text::line();
+        let need = if rows.iter().any(|r| !r.sub.is_empty()) { 2 * lh + 4 } else { lh + 10 };
+        let rh = self.row_h.max(need);
+        let visible = (h / rh).max(1) as usize;
         // Keep the selection a row away from the edges when possible.
         let top = if n <= visible {
             0
         } else {
             (self.sel as i32 - visible as i32 / 2).clamp(0, (n - visible) as i32)
         };
-        self.scroll.to(top as f32 * self.row_h as f32);
-        self.bar.to(self.sel as f32 * self.row_h as f32);
+        self.scroll.to(top as f32 * rh as f32);
+        self.bar.to(self.sel as f32 * rh as f32);
         let sc = self.scroll.at(cx.now, cx.policy);
         let by = self.bar.at(cx.now, cx.policy);
 
         // Selection bar first, rows on top.
         let bar_y = y0 + (by - sc) as i32;
-        fb.rect(0, bar_y.max(y0), W as i32, (self.row_h - 1).min(y0 + h - bar_y.max(y0)), RAISED);
+        fb.rect(0, bar_y.max(y0), W as i32, (rh - 1).min(y0 + h - bar_y.max(y0)), RAISED);
         if let Some(r) = rows.get(self.sel) {
-            fb.rect(0, bar_y.max(y0), 3, (self.row_h - 1).min(y0 + h - bar_y.max(y0)), r.accent);
+            fb.rect(0, bar_y.max(y0), 3, (rh - 1).min(y0 + h - bar_y.max(y0)), r.accent);
         }
 
         for (i, r) in rows.iter().enumerate() {
-            let y = y0 + i as i32 * self.row_h - sc as i32;
-            if y + self.row_h <= y0 || y >= y0 + h {
+            let y = y0 + i as i32 * rh - sc as i32;
+            if y + rh <= y0 || y >= y0 + h {
                 continue;
             }
             let selected = i == self.sel;
             let tc = if selected { P::INK } else { P::mix(P::INK, P::DIM, 0.35) };
             if r.sub.is_empty() {
-                text::draw(fb, 10, y + (self.row_h - 12) / 2, r.title, tc);
+                text::draw(fb, 10, y + (rh - lh) / 2, r.title, tc);
             } else {
                 text::draw(fb, 10, y + 2, r.title, tc);
-                text::draw(fb, 10, y + 14, r.sub, P::DIM);
+                text::draw(fb, 10, y + 2 + lh, r.sub, P::DIM);
             }
             if !r.right.is_empty() {
-                text::right(fb, W as i32 - 8, y + (self.row_h - 12) / 2, r.right, P::DIM);
+                text::right(fb, W as i32 - 8, y + (rh - lh) / 2, r.right, P::DIM);
             }
-            fb.rect(10, y + self.row_h - 1, W as i32 - 20, 1, SURFACE);
+            fb.rect(10, y + rh - 1, W as i32 - 20, 1, SURFACE);
         }
         // Clip anything drawn above the list area by the status bar later.
         if n > visible {
@@ -372,6 +384,37 @@ impl TextInput {
         self.text.push(ch);
     }
 
+    /// A long press: a letter key types its digit instead of the letter
+    /// the press already put there; long 0 in number fields is '+'; long
+    /// Del clears the field. Returns true if the text changed.
+    pub fn long(&mut self, k: Key) -> bool {
+        match k {
+            Key::Digit(d) => {
+                if self.mode == InputMode::Digits {
+                    if d == 0 && self.text.ends_with('0') {
+                        self.text.pop();
+                        self.text.push('+');
+                        return true;
+                    }
+                    return false;
+                }
+                if matches!(self.pending, Some((pk, _, _)) if pk == d) {
+                    self.text.pop();
+                }
+                self.pending = None;
+                self.text.push((b'0' + d) as char);
+                true
+            }
+            Key::SoftR => {
+                self.pending = None;
+                let had = !self.text.is_empty();
+                self.text.clear();
+                had
+            }
+            _ => false,
+        }
+    }
+
     pub fn backspace(&mut self) -> bool {
         self.pending = None;
         self.text.pop().is_some()
@@ -394,19 +437,21 @@ impl TextInput {
 
 /// A text field box with a blinking caret.
 pub fn field(fb: &mut Framebuffer, x: i32, y: i32, w: i32, inp: &TextInput, now: u32, focus: [u8; 3]) {
-    fb.rect(x, y, w, 20, SURFACE);
-    fb.rect(x, y + 19, w, 1, focus);
-    let cols = ((w - 8) / text::ADV) as usize;
+    let (adv, lh) = (text::adv(), text::line());
+    let h = lh + 8;
+    fb.rect(x, y, w, h, SURFACE);
+    fb.rect(x, y + h - 1, w, 1, focus);
+    let cols = ((w - 8) / adv) as usize;
     let n = inp.text.chars().count();
     let skip = n.saturating_sub(cols.saturating_sub(1));
     let shown: String = inp.text.chars().skip(skip).collect();
     let end = text::draw(fb, x + 4, y + 4, &shown, P::INK);
     if inp.composing(now) {
-        fb.rect(end - text::ADV, y + 16, text::ADV - 1, 1, P::AMBER);
+        fb.rect(end - adv, y + 4 + lh, adv - 1, 1, P::AMBER);
     } else if (now / 500) % 2 == 0 {
-        fb.rect(end, y + 4, 1, 12, focus);
+        fb.rect(end, y + 4, 1, lh, focus);
     }
-    text::right(fb, x + w - 3, y - 12, inp.mode_label(), P::DIM);
+    text::small(|| text::right(fb, x + w - 3, y - 12, inp.mode_label(), P::DIM));
 }
 
 /// A centred title in cell type with a thin wire underline.

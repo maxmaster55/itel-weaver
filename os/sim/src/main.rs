@@ -5,7 +5,7 @@
 //!
 //! A script is whitespace-separated steps: a key name (`ok up down left
 //! right l r call end star hash 0-9`), `wait:MS`, `snap:NAME` (PNG), or
-//! `charge:on|off`, `battery:N`. The GIF records every frame at 30 fps.
+//! `charge:on|off`, `battery:N`, `hold:KEY:MS` (long press / repeat). The GIF records every frame at 30 fps.
 
 mod gif;
 mod png;
@@ -278,10 +278,19 @@ fn main() {
             phone.battery.charging = v == "on";
         } else if let Some(v) = step.strip_prefix("battery:") {
             phone.battery.pct = Some(v.parse().unwrap());
+        } else if let Some(h) = step.strip_prefix("hold:") {
+            // hold:KEY:MS - press, keep it down, release.
+            let (k, ms) = h.split_once(':').unwrap();
+            let k = key_of(k).unwrap();
+            let now = phone.t_ms;
+            shell.key(k, &mut phone, now);
+            run(&mut phone, &mut shell, &mut fb, &mut g, ms.parse().unwrap());
+            shell.key_up(k);
         } else if let Some(k) = key_of(step) {
             let now = phone.t_ms;
             shell.key(k, &mut phone, now);
             run(&mut phone, &mut shell, &mut fb, &mut g, frame_ms);
+            shell.key_up(k);
         } else {
             eprintln!("unknown step {step}");
         }

@@ -296,6 +296,13 @@ pub extern "C" fn wos_key(code: u32, now: u32) {
     }
 }
 
+#[no_mangle]
+pub extern "C" fn wos_key_up(code: u32) {
+    if let Some(k) = key_of(code) {
+        os().shell.key_up(k);
+    }
+}
+
 /// Draw one frame. Bit 0: the framebuffer changed (refresh the LCD).
 /// Bit 1: still animating (call again at `wos_fps`). Bit 2: the screen
 /// is asleep (backlight off; only keys and alarms matter).

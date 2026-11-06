@@ -33,6 +33,11 @@ impl Agent {
 }
 
 impl Screen for Agent {
+    fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+        self.q.long(k);
+        Nav::Stay
+    }
+
     fn key(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, now: u32) -> Nav {
         if self.q.key(k, now) {
             self.excite.kick(3.0);

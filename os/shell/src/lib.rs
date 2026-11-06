@@ -108,6 +108,16 @@ pub trait Screen {
     fn keeps_awake(&self) -> bool {
         false
     }
+    /// A key held down for a while (once per press; arrows repeat
+    /// instead). Text fields type the digit; see `TextInput::long`.
+    fn long(&mut self, _k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+        Nav::Stay
+    }
+    /// The screen uses the green Call key itself (dialing). Otherwise
+    /// Call opens the call history from anywhere.
+    fn uses_call(&self) -> bool {
+        false
+    }
     /// Called every frame with the platform, e.g. to poll data.
     fn tick(&mut self, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) {}
 }
@@ -132,7 +142,13 @@ pub struct Shell {
     started: bool,
     last_input_ms: u32,
     asleep: bool,
+    /// The key being held: (key, down at, next repeat/long at, long done).
+    held: Option<(Key, u32, u32, bool)>,
 }
+
+/// Hold this long for a long press; arrows then repeat at `REPEAT_MS`.
+const LONG_MS: u32 = 550;
+const REPEAT_MS: u32 = 90;
 
 /// What the host should do after a frame.
 pub struct Frame {
@@ -165,6 +181,7 @@ impl Shell {
             started: false,
             last_input_ms: 0,
             asleep: false,
+            held: None,
         }
     }
 
@@ -216,7 +233,59 @@ impl Shell {
             self.wake(p, now);
             return;
         }
+        self.held = Some((k, now, now + LONG_MS, false));
+        self.dispatch(k, p, now);
+    }
+
+    /// The key went up (hosts that can tell; others never get long press).
+    pub fn key_up(&mut self, k: Key) {
+        if self.held.is_some_and(|h| h.0 == k) {
+            self.held = None;
+        }
+    }
+
+    fn check_hold(&mut self, p: &mut dyn Platform, now: u32) {
+        let Some((k, _down, at, done)) = self.held else { return };
+        if (now.wrapping_sub(at) as i32) < 0 {
+            return;
+        }
+        if matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) {
+            self.held = Some((k, _down, now + REPEAT_MS, false));
+            self.dispatch(k, p, now);
+        } else if !done {
+            self.held = Some((k, _down, at, true));
+            self.last_input_ms = now;
+            if let Some(top) = self.stack.last_mut() {
+                let nav = top.long(k, &mut self.sys, p, now);
+                self.apply(nav);
+                self.persist(p);
+            }
+        }
+    }
+
+    fn dispatch(&mut self, k: Key, p: &mut dyn Platform, now: u32) {
         self.last_input_ms = now;
+        // The red and green keys mean the same thing everywhere, like on
+        // every keypad phone: red goes home (and off, from home), green
+        // opens the calls. Lock and ringing screens keep both for
+        // themselves.
+        let (special, uses_call) =
+            self.stack.last().map_or((false, false), |s| (s.is_lock() || s.keeps_awake(), s.uses_call()));
+        if !special {
+            if k == Key::End {
+                if self.stack.len() > 1 {
+                    self.apply(Nav::Home);
+                } else {
+                    self.sleep(p);
+                }
+                self.persist(p);
+                return;
+            }
+            if k == Key::Call && !uses_call {
+                self.apply(Nav::Push(Box::new(screens::calls::Calls::new())));
+                return;
+            }
+        }
         let nav = match self.stack.last_mut() {
             Some(top) => top.key(k, &mut self.sys, p, now),
             None => Nav::Home,
@@ -329,6 +398,7 @@ impl Shell {
             }
         }
 
+        text::set_size(self.sys.prefs.text_size as usize);
         let cx = Ctx {
             now,
             policy: self.sys.policy(),
@@ -352,6 +422,7 @@ impl Shell {
         }
 
         if self.boot.is_none() {
+            self.check_hold(p, now);
             self.check_alarms(p);
             if let Some(top) = self.stack.last_mut() {
                 top.tick(&mut self.sys, p, now);
@@ -446,8 +517,8 @@ impl Shell {
             self.toast = None;
             return false;
         }
-        let lines = text::wrap(None, 0, 0, 34, msg, 0, 4, P::INK).min(4) as i32;
-        let h = lines * text::LINE + 12;
+        let lines = text::wrap(None, 20, 0, 34, msg, 0, 4, P::INK).min(4) as i32;
+        let h = lines * text::line() + 12;
         let y = H as i32 - ui::SOFT_H - (v * (h + 8) as f32) as i32;
         fb.rect(12, y, W as i32 - 24, h, ui::RAISED);
         fb.rect(12, y, 2, h, P::COLD);

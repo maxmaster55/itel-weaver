@@ -60,6 +60,22 @@ pub fn place_call(number: &str, sys: &mut Sys, p: &mut dyn Platform) -> bool {
 }
 
 impl Screen for Dialer {
+    fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+        match k {
+            Key::Digit(0) if self.number.ends_with('0') => {
+                self.number.pop();
+                self.number.push('+');
+            }
+            Key::SoftR => self.number.clear(),
+            _ => {}
+        }
+        Nav::Stay
+    }
+
+    fn uses_call(&self) -> bool {
+        true
+    }
+
     fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
         if self.contacts.is_none() {
             self.contacts = Some(p.contacts());

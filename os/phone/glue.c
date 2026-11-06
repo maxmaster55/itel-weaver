@@ -11,6 +11,7 @@
 
 uint16_t *wos_init(uint32_t now);
 void wos_key(uint32_t code, uint32_t now);
+void wos_key_up(uint32_t code);
 uint32_t wos_frame(uint32_t now);
 uint32_t wos_fps(void);
 
@@ -29,6 +30,8 @@ void keytrn_init(void) {
 		for (i = 0; i < 64; i++)
 			sys_data.keytrn[j][i] = keymap[i] | j << 15;
 }
+
+int keypad_read_pb(void);
 
 void wos_c_log(const char *p, unsigned n) {
 	printf("%.*s\n", (int)n, p);
@@ -66,13 +69,33 @@ int main(int argc, char **argv) {
 
 	next = stat0 = sys_timer_ms();
 	for (;;) {
-		int type, key;
+		int type, key, pb;
+		static int pb_last, held;
 		uint32_t now, flags, a, step;
 		while ((type = sys_event(&key)) != EVENT_END) {
 			if (type == EVENT_QUIT) goto out;
-			if (type == EVENT_KEYDOWN) wos_key((uint32_t)key, sys_timer_ms());
+			if (type == EVENT_KEYDOWN) {
+				printf("key 0x%04x\n", key);
+				held++;
+				wos_key((uint32_t)key, sys_timer_ms());
+			} else if (type == EVENT_KEYUP) {
+				wos_key_up((uint32_t)key);
+				if (held) held--;
+			}
 			next = sys_timer_ms(); /* react to keys right away */
 		}
+		/* The red key is the power button: not in the keypad matrix, so
+		 * fpdoom only uses it as a modifier. Poll it and send it alone as
+		 * 0x8000 (End). */
+		pb = keypad_read_pb() & 1;
+		if (pb && !pb_last) {
+			printf("key 0x8000 (power)\n");
+			wos_key(0x8000, sys_timer_ms());
+			next = sys_timer_ms();
+		} else if (!pb && pb_last) {
+			wos_key_up(0x8000);
+		}
+		pb_last = pb;
 		now = sys_timer_ms();
 		if ((int32_t)(now - next) < 0) continue;
 
@@ -87,7 +110,9 @@ int main(int argc, char **argv) {
 		}
 		/* Animating: the shell's frame rate. Still: once every 250 ms is
 		 * enough for the clock. Asleep: only keys and alarms. */
-		step = flags & 2 ? 1000 / wos_fps() : 250;
+		/* A held key needs ticks for repeat/long press, so stay at the
+		 * frame rate while one is down. */
+		step = flags & 2 || held ? 1000 / wos_fps() : 250;
 		if (flags & 4) step = 500;
 		next = now + step;
 

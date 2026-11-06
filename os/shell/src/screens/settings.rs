@@ -237,7 +237,7 @@ impl Settings {
         Page::new(
             "Settings",
             alloc::vec![
-                item("Display", "brightness, sleep, motion", Kind::Open(|| Box::new(display()))),
+                item("Display", "brightness, text size, sleep", Kind::Open(|| Box::new(display()))),
                 item("Sound", "ringtone, volumes, vibration", Kind::Open(|| Box::new(sound()))),
                 item("Date & time", "auto time, zone, format", Kind::Open(|| Box::new(date_time()))),
                 item("Network", "airplane, data, Wi-Fi, BT", Kind::Open(|| Box::new(network()))),
@@ -280,6 +280,7 @@ fn display() -> Page {
                     timeout_names(),
                 ),
             ),
+            item("Text size", "", Kind::Choice(|p| p.text_size as usize, |p, i| p.text_size = i as u8, &wp_living::text::SIZES)),
             item("Auto keylock", "lock keys when it sleeps", Kind::Toggle(|p| p.auto_keylock, |p, v| p.auto_keylock = v)),
             item("Reduce motion", "calmer, saves battery", Kind::Toggle(|p| p.reduce_motion, |p, v| p.reduce_motion = v)),
             item("Battery percent", "in the status bar", Kind::Toggle(|p| p.show_battery_pct, |p, v| p.show_battery_pct = v)),

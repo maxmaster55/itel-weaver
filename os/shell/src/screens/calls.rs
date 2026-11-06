@@ -45,6 +45,10 @@ fn ago(now_min: u32, then: u32) -> String {
 }
 
 impl Screen for Calls {
+    fn uses_call(&self) -> bool {
+        true
+    }
+
     fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
         if self.log.is_none() {
             let mut l = p.call_log();

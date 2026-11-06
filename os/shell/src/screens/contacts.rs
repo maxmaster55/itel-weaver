@@ -31,6 +31,10 @@ impl Contacts {
 }
 
 impl Screen for Contacts {
+    fn uses_call(&self) -> bool {
+        true
+    }
+
     fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
         if self.all.is_none() {
             let mut v = p.contacts();
@@ -110,6 +114,10 @@ impl Detail {
 }
 
 impl Screen for Detail {
+    fn uses_call(&self) -> bool {
+        true
+    }
+
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
         match k {
             Key::Call | Key::Ok | Key::SoftL => {
@@ -178,6 +186,12 @@ impl NewContact {
 }
 
 impl Screen for NewContact {
+    fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+        let f = if self.on_number { &mut self.number } else { &mut self.name };
+        f.long(k);
+        Nav::Stay
+    }
+
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
         let field = if self.on_number { &mut self.number } else { &mut self.name };
         if field.key(k, now) {

@@ -70,6 +70,13 @@ impl Stk {
 }
 
 impl Screen for Stk {
+    fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+        if matches!(self.page, Some(StkPage::Input { .. })) {
+            self.input.long(k);
+        }
+        Nav::Stay
+    }
+
     fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
         if !self.asked {
             self.asked = true;

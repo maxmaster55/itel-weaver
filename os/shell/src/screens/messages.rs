@@ -23,6 +23,12 @@ impl Compose {
 }
 
 impl Screen for Compose {
+    fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+        let f = if self.on_body { &mut self.body } else { &mut self.to };
+        f.long(k);
+        Nav::Stay
+    }
+
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
         let f = if self.on_body { &mut self.body } else { &mut self.to };
         if f.key(k, now) {

@@ -19,6 +19,8 @@ pub struct Prefs {
     pub auto_keylock: bool,
     pub reduce_motion: bool,
     pub show_battery_pct: bool,
+    /// 0 small (6x12), 1 medium (8x14), 2 large (8x16).
+    pub text_size: u8,
 
     // Date and time
     pub clock_24h: bool,
@@ -100,6 +102,7 @@ impl Default for Prefs {
             auto_keylock: true,
             reduce_motion: false,
             show_battery_pct: true,
+            text_size: 0,
             clock_24h: true,
             auto_time: true,
             auto_zone: true,
@@ -153,6 +156,7 @@ impl Prefs {
         kv("auto_keylock", b(self.auto_keylock) as i32);
         kv("reduce_motion", b(self.reduce_motion) as i32);
         kv("show_battery_pct", b(self.show_battery_pct) as i32);
+        kv("text_size", self.text_size as i32);
         kv("clock_24h", b(self.clock_24h) as i32);
         kv("auto_time", b(self.auto_time) as i32);
         kv("auto_zone", b(self.auto_zone) as i32);
@@ -220,6 +224,7 @@ impl Prefs {
                 "auto_keylock" => p.auto_keylock = bv,
                 "reduce_motion" => p.reduce_motion = bv,
                 "show_battery_pct" => p.show_battery_pct = bv,
+                "text_size" => p.text_size = u8v.min(2),
                 "clock_24h" => p.clock_24h = bv,
                 "auto_time" => p.auto_time = bv,
                 "auto_zone" => p.auto_zone = bv,

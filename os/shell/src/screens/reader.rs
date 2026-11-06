@@ -12,9 +12,12 @@ use crate::screens::PAPER;
 use crate::ui::{self, Ctx};
 use crate::{Nav, Screen, Sys};
 
-const COLS: usize = 38;
 const TOP: i32 = ui::BODY_Y + 18;
-const LINES: usize = ((ui::BODY_H - 26) / text::LINE) as usize;
+
+/// Lines per page and columns per line for the current text size.
+fn page() -> (usize, usize) {
+    (((ui::BODY_H - 26) / text::line()) as usize, ((W as i32 - 12) / text::adv()) as usize)
+}
 
 pub struct Reader {
     title: String,
@@ -25,29 +28,33 @@ pub struct Reader {
     total: usize,
     line: usize,
     y: Anim,
+    /// Columns the layout was made for; re-wrapped when the size changes.
+    cols: usize,
 }
 
 impl Reader {
     pub fn new(title: &str, bytes: &[u8]) -> Self {
         let body = ui::printable(bytes);
-        let lines = layout(&body, COLS);
+        let cols = page().1;
+        let lines = layout(&body, cols);
         let total = lines.len();
-        Reader { title: String::from(title), body, lines, total, line: 0, y: Anim::new(0.0, 0.35, 0.0) }
+        Reader { title: String::from(title), body, lines, total, line: 0, y: Anim::new(0.0, 0.35, 0.0), cols }
     }
 
     fn max_line(&self) -> usize {
-        self.total.saturating_sub(LINES)
+        self.total.saturating_sub(page().0)
     }
 }
 
 impl Screen for Reader {
     fn key(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
         let m = self.max_line();
+        let lines = page().0;
         match k {
             Key::Down => self.line = (self.line + 1).min(m),
             Key::Up => self.line = self.line.saturating_sub(1),
-            Key::Right | Key::Digit(6) | Key::Ok => self.line = (self.line + LINES - 1).min(m),
-            Key::Left | Key::Digit(4) => self.line = self.line.saturating_sub(LINES - 1),
+            Key::Right | Key::Digit(6) | Key::Ok => self.line = (self.line + lines - 1).min(m),
+            Key::Left | Key::Digit(4) => self.line = self.line.saturating_sub(lines - 1),
             Key::Digit(8) => self.line = (self.line + self.total / 10).min(m),
             Key::Digit(2) => self.line = self.line.saturating_sub(self.total / 10),
             Key::SoftR | Key::End => return Nav::Pop,
@@ -61,27 +68,40 @@ impl Screen for Reader {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
+        let (lines, cols) = page();
+        let lh = text::line();
+        if cols != self.cols {
+            // Keep the reading position as a fraction of the book.
+            let f = self.line as f32 / self.total.max(1) as f32;
+            self.cols = cols;
+            self.lines = layout(&self.body, cols);
+            self.total = self.lines.len();
+            self.line = ((f * self.total as f32) as usize).min(self.max_line());
+            self.y.snap(self.line as f32);
+        }
         self.y.to(self.line as f32);
         let y = self.y.at(cx.now, cx.policy);
         let first = y as usize;
-        let frac = ((y - first as f32) * text::LINE as f32) as i32;
+        let frac = ((y - first as f32) * lh as f32) as i32;
 
         // Draw one extra line so the scroll can slide; clip to the page.
-        fb.rect(0, TOP - 2, W as i32, LINES as i32 * text::LINE + 4, [10, 9, 8]);
-        for (i, &(a, b)) in self.lines.iter().skip(first).take(LINES + 1).enumerate() {
+        fb.rect(0, TOP - 2, W as i32, lines as i32 * lh + 4, [10, 9, 8]);
+        for (i, &(a, b)) in self.lines.iter().skip(first).take(lines + 1).enumerate() {
             let ln = &self.body[a as usize..b as usize];
-            text::draw(fb, 6, TOP - frac + i as i32 * text::LINE, ln, PAPER);
+            text::draw(fb, 6, TOP - frac + i as i32 * lh, ln, PAPER);
         }
         // Clip what slid outside the page.
         fb.rect(0, ui::BODY_Y, W as i32, TOP - 2 - ui::BODY_Y, P::BG);
-        let bottom = TOP + LINES as i32 * text::LINE + 2;
+        let bottom = TOP + lines as i32 * lh + 2;
         fb.rect(0, bottom, W as i32, ui::BODY_Y + ui::BODY_H - bottom, P::BG);
 
-        text::draw(fb, 6, ui::BODY_Y + 3, &self.title, P::DIM);
         let pct = if self.max_line() == 0 { 100 } else { self.line * 100 / self.max_line() };
         let mut s = String::new();
         let _ = core::fmt::write(&mut s, format_args!("{}%", pct));
-        text::right(fb, W as i32 - 6, ui::BODY_Y + 3, &s, P::DIM);
+        text::small(|| {
+            text::draw(fb, 6, ui::BODY_Y + 3, &self.title, P::DIM);
+            text::right(fb, W as i32 - 6, ui::BODY_Y + 3, &s, P::DIM);
+        });
         // Progress wire under the page.
         let w = (W as i32 - 12) * pct as i32 / 100;
         fb.rect(6, bottom + 2, W as i32 - 12, 1, ui::SEAM);
