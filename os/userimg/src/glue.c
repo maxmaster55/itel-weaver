@@ -305,22 +305,25 @@ void wos_c_fault(const uint8_t* p, size_t n) {
  * take over), a status band until WeaverOS is on screen, and no Rust code
  * on modem signals (an incoming call just hands the screen back to stock).
  */
-#define TAKEOVER_MS 45000u
-static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
+/* Seconds to let the kernel, LCD and heap come up; then WeaverOS takes the
+ * screen and OWNS it (stock's flushes are dropped in lcd_gate). No long wait. */
+#define T_READY 3u
 
-/* Takeover staging; each value is the big on-screen digit = milestone survived.
- * WeaverOS now renders straight into the stock LCD buffer (no 150 KB stock-heap
+/* Each value is the big full-screen digit = milestone survived.
+ * WeaverOS renders straight into the stock LCD buffer (no 150 KB stock-heap
  * allocations, which is what faulted), so wos_init is light. */
-enum { ST_STATE = 1, ST_INIT = 2, ST_LCDTEST = 3, ST_FRAME = 4, ST_LIVE = 5 };
+enum { ST_STATE = 1, ST_INIT = 2, ST_LIVE = 3 };
 
 static void band(uint16_t* px, int stage) {
-    /* One big readable digit = the milestone survived so far:
-     *   0 state alloc failed   1 state block ok, about to run wos_init
-     *   2 wos_init ok          3 first frame ok, about to take over the screen
-     * The last number seen before a reset is where it died. Rows 0..45. */
-    for (int i = 0; i < 240 * 46; i++) px[i] = 0;
+    /* Fill the WHOLE screen and draw one big centred digit, so it cannot be
+     * missed and stock cannot paint over it. The full-screen fill also tests
+     * that the whole LCD buffer is writable (the thing that faulted next):
+     *   1 state block ok + full LCD write ok   2 wos_init ok
+     * Then the first live frame draws WeaverOS itself. A digit that stays on
+     * screen is the last step that survived. */
+    for (int i = 0; i < 240 * 320; i++) px[i] = 0x0008u; /* near-black */
     if (stage >= 0 && stage <= 9)
-        put_cell(px, 10, 3, FONT_DIGIT[stage], 8, 0x07e0u);
+        put_cell(px, 96, 120, FONT_DIGIT[stage], 16, 0x07e0u);
 }
 
 static int live(WeaverState* s) {
@@ -328,7 +331,6 @@ static int live(WeaverState* s) {
 }
 
 void* wos_entry_ext_signal(void** sig_ptr_ptr) {
-    if (booting()) return STOCK_EXT_DISPATCH(sig_ptr_ptr);
     WeaverState* s = get_state();
     if (!live(s) || !sig_ptr_ptr || !*sig_ptr_ptr) return STOCK_EXT_DISPATCH(sig_ptr_ptr);
 
@@ -369,26 +371,21 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
     return STOCK_EXT_DISPATCH(sig_ptr_ptr);
 }
 
-/* Paced takeover. Stock runs untouched until 45 s, then one step every ~3 s,
- * each shown as a big digit. WeaverOS renders STRAIGHT INTO the stock LCD buffer
- * (passed to wos_init), so there are no 150 KB stock-heap allocations -- the
- * exact thing that faulted. */
-#define T_STATE 45u
-#define T_INIT 48u
-#define T_LCD 51u
-#define T_FRAME 54u
-#define T_LIVE 57u
-
+/* Early takeover: let stock boot for T_READY seconds, then WeaverOS owns the
+ * screen. We still call the stock MMI update (keeps stock's timers and signals
+ * alive, so APP_Task keeps calling us and the radio keeps running), but stock's
+ * screen flushes are dropped in lcd_gate, so only WeaverOS is visible. Each
+ * step is a big full-screen digit; the first live frame is WeaverOS itself. */
 int wos_entry_mmi_update(int arg) {
-    int result = STOCK_MMI_UPDATE(arg);
+    int result = STOCK_MMI_UPDATE(arg); /* keep stock's machinery alive */
     uint32_t sec = SCI_GetTickCount() / 1000u;
-    if (sec < T_STATE) return result; /* booting: leave stock completely alone */
-
     uint16_t* px = LCD_GetMainBuffer();
-    WeaverState* s = get_state();
+    if (sec < T_READY || !px) return result; /* let stock boot and draw normally */
 
+    WeaverState* s = get_state();
     if (!s) {
-        /* 1: state block in the P_APP slot (no Rust yet) */
+        /* 1: state block in the P_APP slot, then a full-screen "1" -- which also
+         * proves the whole LCD buffer is writable (the next thing that faulted). */
         uint32_t* t = app_thread();
         if (t) {
             WeaverState* n = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), WEAVER_ALLOC_POOL, "weaveros", 1);
@@ -401,57 +398,46 @@ int wos_entry_mmi_update(int arg) {
                 t[25] = (uint32_t)n;
             }
         }
-        if (px) { band(px, get_state() ? ST_STATE : 0); LCD_InvalidateRect(0, 0, 0, 239, 45); }
+        band(px, get_state() ? ST_STATE : 0);
+        LCD_InvalidateRect(0, 0, 0, 239, 319);
         return result;
     }
     if (!s->active || s->panic_tripped) return result;
 
     uint32_t now = SCI_GetTickCount();
     switch (s->first_frame_done) {
-    case ST_STATE: /* 2 (>=48 s): Rust init, rendering into the LCD buffer (no big alloc) */
-        if (sec >= T_INIT && px) {
+    case ST_STATE: /* 2: Rust init, rendering into the LCD buffer (no big alloc) */
+        if (sec >= T_READY + 1u) {
             s->os_ptr = wos_init(now, px);
             if (!s->os_ptr) { s->active = 0; return result; }
             s->first_frame_done = ST_INIT;
         }
-        if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
+        band(px, s->first_frame_done);
+        LCD_InvalidateRect(0, 0, 0, 239, 319);
         return result;
-    case ST_INIT: /* 3 (>=51 s): C test -- write EVERY pixel of the LCD buffer */
-        if (sec >= T_LCD && px) {
-            for (int i = 0; i < 240 * 320; i++) px[i] = 0x001fu; /* full-screen write */
-            s->first_frame_done = ST_LCDTEST;
-        }
-        if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
-        return result;
-    case ST_LCDTEST: /* 4 (>=54 s): warm up the first Rust frame */
-        if (sec >= T_FRAME) {
-            (void)wos_frame(s->os_ptr, now);
-            s->first_frame_done = ST_FRAME;
-        }
-        if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
-        return result;
-    case ST_FRAME: /* 5 (>=57 s): take over the whole screen */
-        if (sec < T_LIVE) {
-            if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
+    case ST_INIT: /* hold "2" a moment, then go live */
+        if (sec < T_READY + 2u) {
+            band(px, ST_INIT);
+            LCD_InvalidateRect(0, 0, 0, 239, 319);
             return result;
         }
         s->first_frame_done = ST_LIVE;
-        /* fall through to the first live present */
-    default: /* live: clear, render WeaverOS straight into the LCD buffer, flush */
-        if (px) {
-            for (int i = 0; i < 240 * 320; i++) px[i] = 0;
-            (void)wos_frame(s->os_ptr, now);
-            LCD_InvalidateRect(0, 0, 0, 239, 319);
-        }
+        /* fall through to the first live frame */
+    default: /* live: WeaverOS renders the whole screen itself */
+        for (int i = 0; i < 240 * 320; i++) px[i] = 0;
+        (void)wos_frame(s->os_ptr, now);
+        LCD_InvalidateRect(0, 0, 0, 239, 319);
         return result;
     }
 }
 
 int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
-    /* Pure pass-through, exactly like the bisect image that kept running.
-     * Every image that did anything here after takeover (drop: 6666bf89,
-     * copy into the buffer: 5e6a0f66, dc815343) reset at that moment.
-     * WeaverOS redraws after each stock update instead (mmi_update). */
+    /* Once WeaverOS owns the screen, drop stock's flushes so stock can never
+     * paint over it. WeaverOS flushes with its own LCD_InvalidateRect, not
+     * through here, so this only stops the stock UI. */
+    WeaverState* s = get_state();
+    if (s && s->active && !s->panic_tripped)
+        return 0;
     return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
 }
 

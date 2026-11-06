@@ -139,24 +139,25 @@ def main():
         mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
         mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
 
-    print("--- Test 0: stock untouched while booting, then one paced step per ~4 s ---")
+    print("--- Test 0: stock untouched while booting, then early takeover ---")
     before = mu.mem_read(tx_thread_addr + 100, 4)
-    mmi_update()  # t = 10 s: still booting
+    sim_tick[0] = 1000  # 1 s: before T_READY (3 s)
+    mmi_update()
     assert mu.mem_read(tx_thread_addr + 100, 4) == before, "slot touched while stock boots"
     assert not lcd_invalidations, "drew while stock boots"
-    # Paced takeover: state@45, wos_init@48, full-screen C write@51, first frame@54, live@57.
-    # first_frame_done = big digit: ST_STATE1 ST_INIT2 ST_LCDTEST3 ST_FRAME4 ST_LIVE5.
+    # Early takeover: state@3 s, wos_init@4 s, live@5 s.
+    # first_frame_done = big full-screen digit: ST_STATE1 ST_INIT2 ST_LIVE3.
     stages = []
-    for t in (45000, 48000, 51000, 54000, 57000):
+    for t in (3000, 4000, 5000):
         sim_tick[0] = t
         mmi_update()
         st = struct.unpack("<I", mu.mem_read(tx_thread_addr + 100, 4))[0]
         stage = struct.unpack("<I", mu.mem_read(st + 32, 4))[0] if st != struct.unpack("<I", before)[0] else -1
         stages.append(stage)
         print(f"  update at {t} ms: stage {stage}")
-    assert stages == [1, 2, 3, 4, 5], f"paced stages wrong: {stages}"
-    print("Test 0 PASS: state, wos_init, LCD write, first frame, live.")
-    sim_tick[0] = 60000
+    assert stages == [1, 2, 3], f"stages wrong: {stages}"
+    print("Test 0 PASS: state, wos_init, live (WeaverOS owns the screen).")
+    sim_tick[0] = 6000  # stay near takeover so the shell is awake (no idle sleep)
 
     print("--- Test 1: First ext_signal hook call (key event 0x201 DOWN, Down arrow 0x05) ---")
     sig_addr = 0x70005000
@@ -187,7 +188,7 @@ def main():
     print("Test 1 PASS: WeaverOS initialized, key swallowed.")
 
     print("\n--- Test 2: mmi_update frame presentation ---")
-    sim_tick[0] = 60000 + 1033 # +33ms (initial frame)
+    sim_tick[0] = 6000 + 1033 # +33ms (initial frame)
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -196,7 +197,7 @@ def main():
     assert len(lcd_invalidations) > 0, "Expected LCD invalidation to be called on first frame!"
 
     # Second frame at 1800ms (+800ms) where boot animation renders visible cells
-    sim_tick[0] = 60000 + 1800
+    sim_tick[0] = 6000 + 1800
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -210,17 +211,16 @@ def main():
     assert non_zero > 0, "Expected rendered pixels in LCD buffer!"
     print("Test 2 PASS: Frame rendered and presented to LCD buffer.")
 
-    print("\n--- Test 3: lcd_gate is a pure pass-through ---")
-    regs_in = (11, 22, 33, 44)
-    for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), regs_in):
+    print("\n--- Test 3: lcd_gate drops stock's flush while WeaverOS owns the screen ---")
+    # WeaverOS is active (from Test 0), so the gate must return 0 and never
+    # reach the stock LCD core.
+    for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), (11, 22, 33, 44)):
         mu.reg_write(r, v)
-    sp_in = mu.reg_read(UC_ARM_REG_SP)
-    mu.reg_write(UC_ARM_REG_LR, 0x882BAE21)
-    mu.emu_start(0x882BAE1C | 1, STOCK_LCD_GATE, count=2000)
-    got = tuple(mu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
-    assert mu.reg_read(UC_ARM_REG_PC) == STOCK_LCD_GATE and got == regs_in, f"gate changed args {got}"
-    assert mu.reg_read(UC_ARM_REG_SP) == sp_in, "gate changed SP"
-    print("Test 3 PASS: stock flush reached unchanged.")
+    mu.reg_write(UC_ARM_REG_SP, stack_top)
+    mu.reg_write(UC_ARM_REG_LR, 0x88A60069)  # thumb return address
+    mu.emu_start(0x88CDB020 | 1, 0x88A60068, count=200000)  # hook_lcd_gate vector -> return
+    assert mu.reg_read(UC_ARM_REG_R0) == 0, "gate should return 0 (drop) while active"
+    print("Test 3 PASS: stock flush dropped while WeaverOS active.")
 
     print("\n--- Test 4: Incoming call (signal 41317) fallback to stock ---")
     sig_call = struct.pack("<HHIIII", 41317, 20, 0, 0, 11, 0)
