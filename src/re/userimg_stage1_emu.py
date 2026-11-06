@@ -56,6 +56,7 @@ def main():
     mu.mem_write(0x81C21F78, struct.pack("<I", tx_thread_addr))
     # Clear TX_THREAD fields
     mu.mem_write(tx_thread_addr, b"\x00" * 200)
+    mu.mem_write(tx_thread_addr - 8, struct.pack("<II", 0x20021201, 21))
     # The stock entry parameter initially points to its startup record,
     # not zero as in the old harness.
     mu.mem_write(tx_thread_addr + 100, struct.pack("<I", 0x81C58000))
@@ -91,8 +92,9 @@ def main():
             tag = uc.reg_read(UC_ARM_REG_R1)
             assert tag in pools, f"Unknown allocation pool {tag:#x}"
             pool = pools[tag]
-            align = 8
-            alloc_addr = (pool[0] + align - 1) & ~(align - 1)
+            # SCI adds a 36-byte debug header and guarantees only four
+            # byte alignment. Deliberately return 4 mod 8 on every call.
+            alloc_addr = ((pool[0] + 7) & ~7) + 4
             # Include the stock debug allocation's header overhead.
             end = alloc_addr + req_size + 38
             assert end <= pool[1], f"Pool {tag:#x} exhausted by {req_size} byte allocation"
@@ -151,6 +153,8 @@ def main():
     print(f"WeaverState magic: {hex(magic)} (expected 0x57454156), active: {active}")
     assert magic == 0x57454156, "Bad magic!"
     assert active == 1, "Expected active == 1"
+    os_ptr = struct.unpack("<I", mu.mem_read(saved_state + 20, 4))[0]
+    assert os_ptr and os_ptr % 8 == 0, f"Rust Os allocation is not 8-aligned: {os_ptr:#x}"
 
     r0 = mu.reg_read(UC_ARM_REG_R0)
     print(f"ext_signal return value: {hex(r0)} (expected 0 for swallowed key)")

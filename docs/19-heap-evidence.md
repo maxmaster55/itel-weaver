@@ -162,3 +162,56 @@ On the parent's rebuilt ELF it reported
 **PASS: 48513 instructions, 582 functions, zero violations, zero decode gaps**.
 This verifies instruction selection; it does not establish complete device
 boot, available heap headroom or stock service ABI correctness.
+
+## Follow-up after the d5df candidate also reset: alignment and thread scope
+
+The owner reported that the allocator/FP-fixed `d5df39cd...` candidate still
+boot-looped. The earlier findings remain defects, but are not a complete
+explanation of that second reset. No phone access was performed in this
+follow-up.
+
+The exact SCI allocator does **not** establish an eight-byte malloc contract:
+
+```
+8151e940  LDR   R4, [SP,...raw_byte_pool_result]
+8151e942  ADDS  R4, #0x20
+8151e946  ADR.W R0, (0x8151e410+1)
+8151e94a  STM   R4!, {R0}      ; stores release callback, advances by four
+...
+8151ea36  MOV   R0, R4        ; returned user pointer
+```
+
+A byte-pool allocation returns its native pointer plus **36 bytes** to SCI's
+caller. The fixed-block path similarly adds 32 bytes in `0x811955a2`, then
+four bytes in the same SCI success path. ThreadX's byte allocation entry
+`0x80e6916c` rounds requested size as `(size + 3) & ~3`, guaranteeing only
+word alignment. There is no eight-byte alignment step in the SCI wrapper.
+
+The failing Rust `CAlloc` forwards all layouts with alignment <=8 directly to
+that native function. Rust objects containing `u64`/`f64` need eight-byte
+alignment, so this assumption violates the allocator contract. Existing
+emulation explicitly rounded every returned allocation to eight bytes and
+therefore could not expose the mismatch. An alignment shim must preserve the
+original SCI pointer for `SCI_FREE`; the existing >8-alignment branch already
+uses the appropriate original-pointer pattern. Do not assume this defect
+always causes a hardware alignment abort: that depends on emitted
+instructions and processor configuration. It is nevertheless an ABI defect.
+
+The current-thread slot address itself is corroborated: `0x80f376ec` invokes
+the function at `current_thread + 96`, supplying the word at `+100`.
+`0x8151a512` copies the pointed-to 12-byte startup record onto its own stack
+before invoking the application entry. Reusing the parameter word while that
+application remains running is consistent with these two readers; a claim
+that no other code ever reads it still requires a complete audit.
+
+There is a separate scope issue: `get_state()` dereferences any nonzero
+entry-parameter value before establishing that the current thread is P_APP.
+The four LCD-gate hooks live in generic GUI invalidation paths, whose thread
+scope has not been proven. Exact `SCI_CreateThread` implementation
+`0x8151a528` initializes a MOCOR block with magic `0x20021201` at offset zero
+and thread ID at offset four, then gives ThreadX the block at offset eight.
+Thus the words at `current_thread - 8` and `current_thread - 4` identify the
+MOCOR wrapper and task ID. A check for P_APP ID 21 before looking through the
+entry-parameter pointer can prevent treating another task's parameter as a
+WeaverState pointer. This is a guard justified by the constructor, not proof
+that the existing LCD hook actually ran on another task during the reset.

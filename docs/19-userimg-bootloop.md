@@ -40,6 +40,14 @@ stock-UI animation is the next isolation step; see `20-boot-animation.md`.
    after `wos_init` cannot catch Rust's infallible Vec/Box allocation failure.
    Do not claim recovery to stock on panic. A real recoverable allocation
    design remains necessary for later hardening.
+4. Follow-up exact-kernel review found that SCI returns only four-byte
+   alignment, while the Rust allocator assumed eight for layouts containing
+   u64/f64. The wrapper now retains the original SCI pointer and aligns
+   every layout above four bytes. The emulator deliberately returns
+   4-mod-8 SCI pointers and checks the Rust Os pointer: d5df fails at
+   `0x8244b9e4`, while the corrected image passes. State access also now
+   verifies the MOCOR task header/ID and RAM bounds before dereferencing
+   the thread parameter. These fixes are not yet device verified.
 
 No new call/audio/FM binding is normally invoked during unattended boot;
 their existence alone does not identify this reset's cause. Their ABIs and
@@ -67,6 +75,13 @@ those paths. The failed image is rejected with
 reproduce the previous oversight; they do not execute a complete boot.
 
 ## Candidate and next device test
+
+The withdrawn d5df candidate described below has been superseded offline by
+SHA `40ecc84ebef7eb99d9651369965a28308e06c0ec21d9d39b169a884b2ae0cdbf`,
+with alignment and thread-scope guards. Its final ELF scan and bounded hook
+tests pass (48818 instructions, 309602 mock allocated bytes, 1180-byte stack
+peak). It has not been approved for flashing. The separately built C-only
+animation is currently the authorized physical diagnostic.
 
 Candidate path: `/mnt/data/agent-scratch/weaveros-userimg/user-weaveros.bin`.
 SHA-256: `d5df39cda174db637df3515a536f2f9ed69a48db76b706eb60982d5575198d29`.

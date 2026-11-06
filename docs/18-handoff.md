@@ -3,6 +3,32 @@
 Read `AGENTS.md` first (rules, build, layout). This file says where the work
 stopped and what to do next.
 
+## Current phone state: animation UserImg written and verified
+
+The owner explicitly asked this agent to flash the separate animation.
+The first attempt timed out starting FDL2, before partition writing. The
+retry succeeded and read back all 18350080 bytes, matching animation SHA
+`09a5bb9deb15efb114c753f44b836837e7b3a60e8cbad3a0751956985df830e9`.
+Read-back: `/mnt/data/agent-scratch/userimg-verify-20261106-165741.bin`.
+Log: `/mnt/data/agent-scratch/weaveros-userimg-animation/flash.log`.
+No flasher remains running. The owner was told to unplug/power on and
+report stock UI + cyan band / stock without band / repeated logo.
+Physical animation result is pending. Do not flash another image merely
+because the owner authorized this one.
+
+The full WeaverOS alignment and thread-scope fixes now build and pass the
+stronger emulator. New full-shell image SHA:
+`40ecc84ebef7eb99d9651369965a28308e06c0ec21d9d39b169a884b2ae0cdbf`.
+Immutable copy: `/mnt/data/agent-scratch/weaveros-userimg/user-weaveros-40ecc84e.bin`.
+It has **not been authorized for flashing or tested on the phone**.
+Tests: final ELF 48818 instructions, 582 functions, zero forbidden FP
+instructions/decode gaps; five bounded hook checks, 309602 mock allocated
+bytes, 1180-byte stack peak. With SCI returning four-byte-aligned pointers,
+the old d5df image fails `Rust Os allocation is not 8-aligned`; the new one
+passes. State lookup now validates RAM pointers and P_APP's thread header
+before using its parameter slot. See `19-heap-evidence.md`.
+No sub-agent is still working on this investigation.
+
 ## Most recent result: second image also reset; C-only diagnostic next
 
 The owner flashed `d5df39cd…98d29`, with matching read-back
@@ -23,12 +49,12 @@ test now; this is a specific override for this one UserImg test, not
 standing authorization for other images or partitions. Read-back and
 screen results must be recorded after the operation.
 
-Pending full-image fixes in the working tree: native SCI allocations are
+Full-image fixes now implemented and checked: native SCI allocations are
 only four-byte aligned, but Rust assumed eight; CAlloc now aligns layouts
 above four with a matching free shim. State access now checks the MOCOR
 thread header/task ID 21 and RAM bounds before using the TCB parameter.
-The emulator now supplies 4-mod-8 SCI pointers. These changes still need
-their own build/check/commit; do not claim them device verified.
+The emulator now supplies 4-mod-8 SCI pointers. Do not claim these changes
+device verified; the next test remains the separate animation.
 
 ## Latest update: boot-loop recovery and corrected offline candidate
 

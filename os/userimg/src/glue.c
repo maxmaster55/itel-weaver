@@ -187,21 +187,34 @@ typedef uint16_t* (*lcd_get_buffer_fn)(void);
 typedef int (*lcd_invalidate_fn)(int lcd_id, int left, int top, int right, int bottom);
 #define LCD_InvalidateRect ((lcd_invalidate_fn)0x80EAA149)
 
+static inline uint32_t *app_thread(void) {
+    uint32_t *thread = *(uint32_t **)0x81c21f78;
+    uintptr_t address = (uintptr_t)thread;
+    if (address < 0x80000008u || address > 0x83fff000u || (address & 3u))
+        return NULL;
+    /* MOCOR's header precedes TX_THREAD by eight bytes. LCD wrappers
+     * can be reached from other tasks; their entry parameter is not ours. */
+    if (thread[-2] != 0x20021201u || thread[-1] != 21u) return NULL;
+    return thread;
+}
+
 static inline WeaverState* get_state(void) {
     // Current thread is T_P_APP (thread id 21).
     // ThreadX _tx_thread_current_ptr is at 0x81C21F78.
-    uint32_t* cur_thread = *(uint32_t**)0x81C21F78;
+    uint32_t* cur_thread = app_thread();
     if (!cur_thread) return NULL;
     // tx_thread_entry_parameter is at offset 100 (0x64), i.e. cur_thread[25]
     WeaverState* s = (WeaverState*)(cur_thread[25]);
-    if (s && s->magic == WEAVER_MAGIC) {
+    uintptr_t address = (uintptr_t)s;
+    if (address >= 0x80000000u && address <= 0x84000000u - sizeof(*s)
+        && !(address & 3u) && s->magic == WEAVER_MAGIC) {
         return s;
     }
     return NULL;
 }
 
 static WeaverState* init_state(void) {
-    uint32_t* cur_thread = *(uint32_t**)0x81C21F78;
+    uint32_t* cur_thread = app_thread();
     if (!cur_thread) return NULL;
 
     WeaverState* s = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), WEAVER_ALLOC_POOL, "weaveros", 1);

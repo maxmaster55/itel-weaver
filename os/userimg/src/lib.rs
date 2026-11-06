@@ -35,7 +35,9 @@ struct CAlloc;
 
 unsafe impl GlobalAlloc for CAlloc {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        if l.align() <= 8 {
+        // SCI_MallocEx returns only four-byte alignment (stock metadata
+        // adds 36 bytes). Rust's u64/f64 layouts require eight bytes.
+        if l.align() <= 4 {
             return malloc(l.size().max(1));
         }
         let raw = malloc(l.size() + l.align() + 4);
@@ -48,7 +50,7 @@ unsafe impl GlobalAlloc for CAlloc {
     }
 
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        if l.align() <= 8 {
+        if l.align() <= 4 {
             free(p)
         } else {
             free(*(p as *mut *mut u8).sub(1))

@@ -25,6 +25,12 @@ hook sites. It never opens USB or writes a phone.
 Reviewed image SHA-256:
 `09a5bb9deb15efb114c753f44b836837e7b3a60e8cbad3a0751956985df830e9`.
 
+The owner then explicitly authorized the agent to flash this exact
+animation test. After a pre-write FDL2-start timeout, the retry wrote only
+UserImg and verified the complete 18350080-byte read-back with that hash.
+Read-back: `/mnt/data/agent-scratch/userimg-verify-20261106-165741.bin`.
+Physical boot/animation result is still pending at this update.
+
 The native blob is 336 bytes. Final ELF scan: 123 instructions, eight
 functions, zero forbidden FP instructions or decode gaps. The emulator
 checks all seven hooks, original signal/LCD argument forwarding, stock
