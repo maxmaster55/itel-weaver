@@ -179,13 +179,22 @@ int wos_entry_mmi_update(int argument) {
         for (int i = 0; i < 3; i++) /* decoys: taken, never written, never freed */
             if (!SCI_ALLOC(153600u, 0x44444444u, "wos-decoy", 2)) { h->to_stock = 1; return STOCK_UPDATE(argument); }
         blink(); /* 2 */
+#ifdef WOS_HOST_BIGWRITE_TEST
+        { /* plain C: one more 153600-byte block, every word written and read back */
+            volatile uint32_t *w = (volatile uint32_t *)SCI_ALLOC(153600u, 0x44444444u, "wos-test", 3);
+            if (!w) { h->to_stock = 1; return STOCK_UPDATE(argument); }
+            for (uint32_t i = 0; i < 153600u / 4u; i++) w[i] = 0x5a5a0000u | i;
+            for (uint32_t i = 0; i < 153600u / 4u; i++) if (w[i] != (0x5a5a0000u | i)) { h->to_stock = 1; return STOCK_UPDATE(argument); }
+            blink(); /* 3: big write survived */
+        }
+#endif
         h->os = wos_init_own(GET_TICK());
         if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-        blink(); /* 3 */
+        blink(); /* WeaverOS initialised */
         (void)wos_frame(h->os, GET_TICK());
         present(h);
         h->presented = 1;
-        blink(); /* 4 */
+        blink(); /* first frame on screen */
         (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
         return 0;
     }
