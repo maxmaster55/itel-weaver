@@ -31,4 +31,5 @@ echo "==> step 3: libc_server (Ctrl-C to stop; the phone keeps animating until u
 cd "$WORK"
 # FPARGS: fpdoom system options (LCD SPI mode etc.).
 # The default spi_mode 3 read LCD ID 0x00ff00 on this phone (2026-11-06).
-exec $SUDO "$LIBC" --wait 10 -- --bright ${BRIGHT:-50} ${FPARGS:---spi_mode 1} living "$@"
+# stdbuf: line-buffer the phone's printf output even when logged to a file.
+exec $SUDO stdbuf -oL "$LIBC" --wait 10 -- --bright ${BRIGHT:-50} ${FPARGS:---spi_mode 1} living "$@"

@@ -2,7 +2,7 @@
 # Build living.bin + the host tools (pack_reloc, libc_server) from the
 # vendored fpdoom system layer in os/vendor/fpdoom.  Run inside the kernel shell:
 #   nix develop .#kernel -c os/ramtest/build.sh
-#   LCD_HZ=48000000 nix develop .#kernel -c os/ramtest/build.sh   (LCD SPI clock)
+#   LCD_HZ=48000000 nix develop .#kernel -c os/ramtest/build.sh   (LCD SPI clock, default 48 MHz: ~30 fps, verified)
 set -euo pipefail
 cd "$(dirname "$0")"
 F=../vendor/fpdoom
@@ -15,7 +15,7 @@ mkdir -p "$BIN"
     $(pkg-config --cflags libusb-1.0) -o "$BIN/libc_server" "$F/libc_server/libc_server.c" \
     $(pkg-config --libs libusb-1.0)
 
-LCD_HZ=${LCD_HZ:-24000000}
+LCD_HZ=${LCD_HZ:-48000000}
 mkdir -p obj
 [ "$(cat obj/.lcd_hz 2>/dev/null)" = "$LCD_HZ" ] || { rm -f obj/sys/syscode.o; echo "$LCD_HZ" > obj/.lcd_hz; }
 make FPDOOM="$F" TOOLCHAIN=arm-none-eabi CC=arm-none-eabi-gcc \

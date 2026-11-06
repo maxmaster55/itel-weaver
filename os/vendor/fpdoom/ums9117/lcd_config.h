@@ -765,7 +765,7 @@ static const lcd_config_t lcd_config_t117[] = {
 
 /* itel IT9220 (ST7789H2 per its firmware) | --spi_mode 1 */
 #ifndef ITEL_LCD_HZ
-#define ITEL_LCD_HZ 24000000
+#define ITEL_LCD_HZ 48000000
 #endif
 
 	// Sitronix ST7789 over SPI
