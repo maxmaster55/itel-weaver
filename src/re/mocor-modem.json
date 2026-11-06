@@ -1,0 +1,373 @@
+{
+  "schema_version": 1,
+  "project": "WeaverOS",
+  "date": "2026-11-06",
+  "status": "exact-dump static reverse-engineering evidence; not a callable binding or tested modem implementation",
+  "runtime_prerequisite": "Initialized stock MOCOR kernel, scatter-loaded RW globals, heaps, RTOS and modem/SIM tasks, stock MMI service registration and T_P_APP dispatch must remain alive. No RAM-only bare-metal support.",
+  "callable_from_current_phone_ram_build": false,
+  "device_tests_performed": false,
+  "partition_writes_performed": false,
+  "images": {
+    "kernel": {
+      "path": "dump/hello-20261106-092734/kernel.bin",
+      "sha256": "de89d6c9d8bd2f1b80e794d51c4ef1dfe7b5e7ed66be507f58c5501a12cf7207",
+      "file_offset_zero_address": "0x80e65e00",
+      "payload_file_offset": 512,
+      "payload_address": "0x80e66000",
+      "payload_sha256": "5bd156e6684fe7be69f8a9ddcff39cda3275d19339b49b5bb67187ec8d7e7a02"
+    },
+    "user": {
+      "path": "dump/backup-20261106-093440/user.bin",
+      "sha256": "efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf",
+      "file_offset_zero_address": "0x88000000",
+      "payload_file_offset": 512,
+      "payload_address": "0x88000200"
+    },
+    "rejected_kernel_analysis": {
+      "path": "work/KERNEL_IMG.elf",
+      "payload_sha256": "8355dfde25661902c05cbb9cfaa3f66928b4a41d590935475be355220f10503f",
+      "reason": "Different bytes from phone dump, not just a base change; variable function shifts invalidate one-delta rebasing."
+    }
+  },
+  "analysis": {
+    "kernel_exact_elf": "/mnt/data/agent-scratch/itel-mocor/kernel-exact.elf",
+    "kernel_exact_ida_instance_when_observed": "079097f50f5f",
+    "user_exact_elf": "/mnt/data/agent-scratch/itel-mocor/user-analysis.elf",
+    "user_payload_compared_byte_for_byte": true,
+    "method": "Official IDA exact-image decompilation and disassembly, stock UserImg callsite cross-references, raw veneer words and exact-kernel byte fingerprints; no old src/tools utilities used."
+  },
+  "functions": [
+    {
+      "id": "call_originate",
+      "prototype": "int? (u32 sim, u32 call_type, mutable_address180 *number, optional_subaddress32 *subaddress, u32 arg5, u32 arg6, u32 arg7, u32 arg8, optional_bytes15 *arg9)",
+      "abi_status": "partial; nine word arguments observed, argument semantics and all return paths need completion",
+      "callsites": [
+        "0x880e051a",
+        "0x880e3a5e"
+      ],
+      "facts": [
+        "Stock caller selects call_type=0 for ordinary calls; 1/2 occur in emergency or special paths.",
+        "Callee reads u16 BCD byte count at number+8 and bytes at number+16; rejects count>20.",
+        "Callee can modify the supplied number and BCD byte count.",
+        "Optional subaddress copied as 32 bytes when u16 at +8 is nonzero.",
+        "arg5 is copied to the internal request at +240.",
+        "Internal helper 0x8174bb82 allocates 436 bytes and queues modem request 8194 (0x2002).",
+        "User caller tests zero versus nonzero; Hex-Rays emits void because return epilogue is shared."
+      ],
+      "user_veneer": "0x880d9c20",
+      "user_file_offset": "0xd9c20",
+      "user_veneer_bytes": "04f01fe535c67481",
+      "kernel_function_pointer": "0x8174c635",
+      "kernel_code_address": "0x8174c634",
+      "kernel_file_offset": "0x8e6834",
+      "kernel_first32_bytes": "2de9f04fadf2045d064600208a461f461546ddf834454ff0010b40f2c0420146",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "call_answer",
+      "prototype": "u32 (u32 sim, u32 call_id)",
+      "abi_status": "register arguments and immediate return verified in exact disassembly; runtime not tested",
+      "callsites": [
+        "0x880e16c2"
+      ],
+      "facts": [
+        "Rejects call_id>=7 with return1.",
+        "Allocates152-byte request, stores call_id byte at +8 and queues request8196 (0x2004).",
+        "Returns0 after queueing; returns1 on validation/allocation failure."
+      ],
+      "user_veneer": "0x880da008",
+      "user_file_offset": "0xda008",
+      "user_veneer_bytes": "04f01fe543ce7481",
+      "kernel_function_pointer": "0x8174ce43",
+      "kernel_code_address": "0x8174ce42",
+      "kernel_file_offset": "0x8e7042",
+      "kernel_first32_bytes": "38b507290c46054617d2fff750ff012812d040f25b5040f28123012200900021",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "call_release",
+      "prototype": "u32 (u32 sim, u32 call_id, u32 cause)",
+      "abi_status": "three register arguments and immediate return verified; stock caller also supplies an unused fourth zero",
+      "callsites": [
+        "0x880e1966",
+        "0x880e18aa"
+      ],
+      "facts": [
+        "Rejects call_id>=7 with return1.",
+        "Allocates340-byte request; stores call_id byte at +8 and cause word at +12.",
+        "Queues request8197 (0x2005), returns0.",
+        "Stock normal release uses cause16; other call states use other causes."
+      ],
+      "user_veneer": "0x880da0a8",
+      "user_file_offset": "0xda0a8",
+      "user_veneer_bytes": "04f01fe589ce7481",
+      "kernel_function_pointer": "0x8174ce89",
+      "kernel_code_address": "0x8174ce88",
+      "kernel_file_offset": "0x8e7088",
+      "kernel_first32_bytes": "f8b5072916460d46074601d30120f8bd40f2905040f2812301220090002140f2",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "sms_get_smsc",
+      "prototype": "u32 (u32 sim, address180 *out_smsc)",
+      "abi_status": "two arguments and output field writes verified; runtime not tested",
+      "callsites": [
+        "0x8808ae52",
+        "0x88452d3e"
+      ],
+      "facts": [
+        "Null output asserts in mnsms_api.c line2703.",
+        "Calls0x810277a8; output fields at0,4,8,16 agree with address180.",
+        "Returns0 when cached SMSC is present; returns1048584 (0x100008) when absent.",
+        "Helper clamps cached SMSC BCD length to10 bytes."
+      ],
+      "user_veneer": "0x880d9aa4",
+      "user_file_offset": "0xd9aa4",
+      "user_veneer_bytes": "04f01fe5895f1981",
+      "kernel_function_pointer": "0x81195f89",
+      "kernel_code_address": "0x81195f88",
+      "kernel_file_offset": "0x330188",
+      "kernel_first32_bytes": "2de9f041c24d04460f004ff0000655f82400466006d140f68f22aff28c11bea0",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "sms_send_tpdu",
+      "prototype": "u32 (u32 sim, encoded_smsc *smsc, tpdu254 *tpdu, u32 opaque_flag)",
+      "abi_status": "four arguments and buffer layout verified; opaque_flag semantics not yet named",
+      "callsites": [
+        "0x88452314"
+      ],
+      "facts": [
+        "Null SMSC or TPDU asserts in mnsms_api.c line854.",
+        "SMSC has u16 length at0, TON/NPI byte at2, BCD bytes at3.",
+        "SMSC length includes TON/NPI; callee rejects length-1>=12.",
+        "TPDU has u16 length at0, raw TPDU at2; normal path asserts length<=251 and copies254 bytes.",
+        "Allocates720-byte internal request; low byte of fourth argument stored at internal request+450.",
+        "Normal path queues request8291 (0x2063); alternate path builds576-byte native SMS.",
+        "Returns0 or an MN error code;0 does not mean delivered.",
+        "Observed error returns1048579,1048591,1048592."
+      ],
+      "user_veneer": "0x8838a9f4",
+      "user_file_offset": "0x38a9f4",
+      "user_veneer_bytes": "04f01fe52d661981",
+      "kernel_function_pointer": "0x8119662d",
+      "kernel_code_address": "0x8119662c",
+      "kernel_file_offset": "0x33082c",
+      "kernel_first32_bytes": "2de9ff4fadf25c5d4ff0000a17460e46b4210446f4a85546cdf850a58df854a5",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "sms_send_native",
+      "prototype": "u32 (u32 sim, mutable_native_sms576 *sms, u32 storage, u32 arg4, u32 arg5)",
+      "abi_status": "five argument shape, size and some offsets verified; complete576-byte structure unresolved",
+      "callsites": [
+        "0x88b5ab60",
+        "0x8845287e"
+      ],
+      "facts": [
+        "Asserts sms!=NULL and storage<=2 in mnsms_api.c line675.",
+        "Native SMS size576 bytes.",
+        "If flag at sms+200 is zero, initializes180-byte SMSC at sms+204 through sms_get_smsc.",
+        "Destination address begins sms+20.",
+        "Returns0 or MN error code; completion is asynchronous."
+      ],
+      "user_veneer": "0x8838b98c",
+      "user_file_offset": "0x38b98c",
+      "user_veneer_bytes": "04f01fe5cd5f1981",
+      "kernel_function_pointer": "0x81195fcd",
+      "kernel_code_address": "0x81195fcc",
+      "kernel_file_offset": "0x3301cc",
+      "kernel_first32_bytes": "2de9ff4ff1b0af4f0026044691460d46ddf8f8a16f9697f90000032803dbb349",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "pdp_set_internal_context",
+      "prototype": null,
+      "abi_status": "lead only; Hex-Rays shows many stack arguments; possible by-value aggregate ABI not resolved",
+      "callsites": [
+        "0x88ab92ea",
+        "0x88ab933e",
+        "0x88ab935a"
+      ],
+      "facts": [
+        "Trace names this MNGPRS_SetInteralPdpContextEx (stock spelling).",
+        "Stock User function0x88ab9244 supplies IP,IPV6,IPV4V6 and APN at link_info+215.",
+        "Exact kernel validates context id1..11; APN length limited100; queues request8309 (0x2075).",
+        "This configures a PDP context; activation, registration/RAT and working data are not established."
+      ],
+      "user_veneer": "0x8838bd64",
+      "user_file_offset": "0x38bd64",
+      "user_veneer_bytes": "04f01fe539f85d81",
+      "kernel_function_pointer": "0x815df839",
+      "kernel_code_address": "0x815df838",
+      "kernel_file_offset": "0x779a38",
+      "kernel_first32_bytes": "2de9ff4f85b09b460d001646dde919870cd0bbf1000f09d0287848b10eb10b2e",
+      "isa": "thumb",
+      "hardware_exercised": false
+    },
+    {
+      "id": "pdp_set_pco_cipher",
+      "prototype": null,
+      "abi_status": "lead only; full credentials/authentication ABI and activation sequence unresolved",
+      "callsites": [
+        "0x88ab9308"
+      ],
+      "facts": [
+        "Trace names this MNGPRS_SetPdpContextPcoCipherEx.",
+        "Exact kernel requires non-null argument3/4 and strings length<=64.",
+        "Stock caller also supplies a fifth argument; decompiler currently only displays four."
+      ],
+      "user_veneer": "0x8838bd74",
+      "user_file_offset": "0x38bd74",
+      "user_veneer_bytes": "04f01fe58d135e81",
+      "kernel_function_pointer": "0x815e138d",
+      "kernel_code_address": "0x815e138c",
+      "kernel_file_offset": "0x77b58c",
+      "kernel_first32_bytes": "2de9f84315001c460f468046089e0ed06cb1104642f7acfb402804d8204642f7",
+      "isa": "thumb",
+      "hardware_exercised": false
+    }
+  ],
+  "layouts": {
+    "address180": {
+      "size": 180,
+      "byte_order": "little",
+      "fields": [
+        {
+          "offset": 0,
+          "width": 4,
+          "meaning": "number type; stock conversion gives1 for leading+,0 otherwise"
+        },
+        {
+          "offset": 4,
+          "width": 4,
+          "meaning": "numbering plan; ordinary stock dial sets1"
+        },
+        {
+          "offset": 8,
+          "width": 2,
+          "meaning": "BCD byte count; ordinary call limit20"
+        },
+        {
+          "offset": 10,
+          "width": 6,
+          "meaning": "unresolved/reserved in observed call buffer"
+        },
+        {
+          "offset": 16,
+          "width": 164,
+          "meaning": "address payload; first20 bytes used for ordinary BCD call number; remaining extension meaning unresolved"
+        }
+      ],
+      "evidence": [
+        "User0x880e00b8 copies conversion result into this shape before call_originate.",
+        "User0x88b2d280 converts leading+ to type1 and packs digits via0x8831f10a.",
+        "Exact kernel0x810277a8 writes SMSC type,plan,length,payload at0,4,8,16."
+      ],
+      "complete_semantic_abi": false
+    },
+    "encoded_smsc": {
+      "fields": [
+        {
+          "offset": 0,
+          "width": 2,
+          "meaning": "length including TON/NPI"
+        },
+        {
+          "offset": 2,
+          "width": 1,
+          "meaning": "0x80 | (type <<4) | plan"
+        },
+        {
+          "offset": 3,
+          "width": "length-1",
+          "meaning": "BCD SMSC bytes"
+        }
+      ],
+      "evidence": "User0x884520e0 constructs this from cached address180; exact kernel0x8119662c consumes it.",
+      "note": "Do not substitute address180 directly for this representation."
+    },
+    "tpdu254": {
+      "callee_readable_size": 254,
+      "fields": [
+        {
+          "offset": 0,
+          "width": 2,
+          "meaning": "TPDU byte length; normal path accepts<=251"
+        },
+        {
+          "offset": 2,
+          "width": 252,
+          "meaning": "TPDU bytes plus readable padding; copied as part of254-byte input"
+        }
+      ],
+      "evidence": "Exact kernel0x8119662c normal path fixed254-byte copy and length assertion; User0x884520e0 zeroes256-byte local."
+    }
+  },
+  "events": [
+    {
+      "id": 41413,
+      "hex": "0xa1c5",
+      "name": "APP_MN_SEND_SMS_CNF",
+      "dispatcher": "0x88b58d96",
+      "handler": "0x88b5c3ec",
+      "trace_string": "0x88b58fbc",
+      "fields": [
+        {
+          "offset": 16,
+          "width": 4,
+          "meaning": "result;0 treated as successful send confirmation"
+        },
+        {
+          "offset": 24,
+          "width": 4,
+          "meaning": "SIM/system index passed to stock result handler"
+        }
+      ],
+      "note": "Confirmation is not a delivery report; indication memory lifetime/ownership unresolved."
+    },
+    {
+      "id": 41414,
+      "hex": "0xa1c6",
+      "name": "APP_MN_WRITE_SMS_CNF",
+      "dispatcher": "0x88b58d96",
+      "trace_string": "0x88b59054",
+      "note": "Storage write confirmation, not incoming SMS."
+    },
+    {
+      "id": 41416,
+      "hex": "0xa1c8",
+      "name": "APP_MN_SMS_IND",
+      "dispatcher": "0x88b58d96",
+      "handler": "0x88ae99ac",
+      "trace_string": "0x88b58fe0",
+      "fields": [],
+      "note": "Incoming SMS event identified; payload layout, decoding, storage acknowledgement and ownership unresolved."
+    },
+    {
+      "id": 41417,
+      "hex": "0xa1c9",
+      "name": "APP_MN_SMS_STATUS_REPORT_IND",
+      "dispatcher": "0x88b58d96",
+      "handler": "0x88ae9d00",
+      "trace_string": "0x88b59000",
+      "fields": [],
+      "note": "Payload and delivery semantics require decoding."
+    }
+  ],
+  "unresolved": [
+    "Initialized stock-runtime RAM-loading path and reversible UI hook have not been proven.",
+    "Complete call_originate argument semantics/return paths, CLIR and emergency handling.",
+    "Incoming call, call-connected and release-event payloads; audio routing and call-state synchronization.",
+    "Incoming SMS body/encoding/storage/acknowledgement and indication ownership.",
+    "Signal/operator/registration and current RAT enums; LTE selection and LTE versus packet-data service distinction.",
+    "PDP activation/deactivation callbacks, APN credentials and socket/network-interface binding.",
+    "Firmware hashes and byte signatures identify an exact build but do not prove runtime initialization."
+  ]
+}
