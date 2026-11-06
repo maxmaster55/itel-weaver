@@ -311,7 +311,7 @@ static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
 /* Takeover staging; each value is the big on-screen digit = milestone survived.
  * WeaverOS now renders straight into the stock LCD buffer (no 150 KB stock-heap
  * allocations, which is what faulted), so wos_init is light. */
-enum { ST_STATE = 1, ST_INIT = 2, ST_FRAME = 3, ST_LIVE = 4 };
+enum { ST_STATE = 1, ST_INIT = 2, ST_LCDTEST = 3, ST_FRAME = 4, ST_LIVE = 5 };
 
 static void band(uint16_t* px, int stage) {
     /* One big readable digit = the milestone survived so far:
@@ -375,8 +375,9 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
  * exact thing that faulted. */
 #define T_STATE 45u
 #define T_INIT 48u
-#define T_FRAME 51u
-#define T_LIVE 54u
+#define T_LCD 51u
+#define T_FRAME 54u
+#define T_LIVE 57u
 
 int wos_entry_mmi_update(int arg) {
     int result = STOCK_MMI_UPDATE(arg);
@@ -415,14 +416,21 @@ int wos_entry_mmi_update(int arg) {
         }
         if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
-    case ST_INIT: /* 3 (>=51 s): warm up the first frame */
+    case ST_INIT: /* 3 (>=51 s): C test -- write EVERY pixel of the LCD buffer */
+        if (sec >= T_LCD && px) {
+            for (int i = 0; i < 240 * 320; i++) px[i] = 0x001fu; /* full-screen write */
+            s->first_frame_done = ST_LCDTEST;
+        }
+        if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
+        return result;
+    case ST_LCDTEST: /* 4 (>=54 s): warm up the first Rust frame */
         if (sec >= T_FRAME) {
             (void)wos_frame(s->os_ptr, now);
             s->first_frame_done = ST_FRAME;
         }
         if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
-    case ST_FRAME: /* 4 (>=54 s): take over the whole screen */
+    case ST_FRAME: /* 5 (>=57 s): take over the whole screen */
         if (sec < T_LIVE) {
             if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
             return result;

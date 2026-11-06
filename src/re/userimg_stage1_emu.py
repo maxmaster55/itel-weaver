@@ -144,19 +144,18 @@ def main():
     mmi_update()  # t = 10 s: still booting
     assert mu.mem_read(tx_thread_addr + 100, 4) == before, "slot touched while stock boots"
     assert not lcd_invalidations, "drew while stock boots"
-    # Paced takeover: state@45 s, wos_init@48 s, first frame@51 s, live@54 s.
-    # first_frame_done is the big on-screen digit: ST_STATE1 ST_INIT2 ST_FRAME3 ST_LIVE4.
-    # WeaverOS renders straight into the LCD buffer (no 150 KB stock-heap alloc).
+    # Paced takeover: state@45, wos_init@48, full-screen C write@51, first frame@54, live@57.
+    # first_frame_done = big digit: ST_STATE1 ST_INIT2 ST_LCDTEST3 ST_FRAME4 ST_LIVE5.
     stages = []
-    for t in (45000, 48000, 51000, 54000):
+    for t in (45000, 48000, 51000, 54000, 57000):
         sim_tick[0] = t
         mmi_update()
         st = struct.unpack("<I", mu.mem_read(tx_thread_addr + 100, 4))[0]
         stage = struct.unpack("<I", mu.mem_read(st + 32, 4))[0] if st != struct.unpack("<I", before)[0] else -1
         stages.append(stage)
         print(f"  update at {t} ms: stage {stage}")
-    assert stages == [1, 2, 3, 4], f"paced stages wrong: {stages}"
-    print("Test 0 PASS: state, wos_init, first frame, live (renders into the LCD buffer).")
+    assert stages == [1, 2, 3, 4, 5], f"paced stages wrong: {stages}"
+    print("Test 0 PASS: state, wos_init, LCD write, first frame, live.")
     sim_tick[0] = 60000
 
     print("--- Test 1: First ext_signal hook call (key event 0x201 DOWN, Down arrow 0x05) ---")
