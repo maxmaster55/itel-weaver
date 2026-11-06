@@ -106,12 +106,32 @@ void scan_firmware(intptr_t fw_addr) {
 	size_t size;
 	(void)fw_addr;
 
+#if STANDALONE
+#include "standalone_data.h"   /* standalone_pinmap[], standalone_keymap[] */
+	{
+		static uint32_t pm[sizeof(standalone_pinmap) / 4];
+		memcpy(pm, standalone_pinmap, sizeof(pm));
+		size = sizeof(pm);
+		pinmap_addr = pm;
+		(void)pinmap_fn; (void)loadfile;
+	}
+#else
 	pinmap_addr = (uint32_t*)loadfile(pinmap_fn, &size);
+#endif
 	if (!pinmap_addr) ERR_EXIT("pinmap not found\n");
 	if (pinmap_check(pinmap_addr, size)) ERR_EXIT("pinmap check failed\n");
 	if (sys_data.gpio_init && !gpiomap_addr)
 		ERR_EXIT("gpiomap not found\n");
 
+#if STANDALONE
+	if (!sys_data.keymap_addr) {
+		uint8_t *p = (uint8_t*)sys_data.keytrn;
+		sys_data.keymap_addr = (short*)p;
+		memset(p, -1, 64 * 2);
+		memcpy(p, standalone_keymap, sizeof(standalone_keymap) < 128 ? sizeof(standalone_keymap) : 128);
+		(void)keymap_fn;
+	}
+#endif
 	if (!sys_data.keymap_addr) {
 		FILE *f = fopen(keymap_fn, "rb");
 		if (f) {

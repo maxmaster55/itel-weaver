@@ -111,8 +111,11 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 #endif
 
 	memset(image_addr + image_size, 0, bss_size);
+#if STANDALONE
+	{ extern void sys_wdg_stop(void); sys_wdg_stop(); }
+#endif
 
-#if LIBC_SDIO < 3
+#if LIBC_SDIO < 3 && !STANDALONE
 	{
 		static const uint8_t fdl_ack[8] = {
 			0x7e, 0, 0x80, 0, 0, 0xff, 0x7f, 0x7e };
@@ -136,7 +139,16 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 	_debug_msg("entry");
 #endif
 
+#if STANDALONE
+	/* no probing: it writes 0x81000000/0x82000000/0x83000000, which belong
+	 * to the stock kernel. Override with -DSTANDALONE_RAM_SIZE=0x4000000. */
+#ifndef STANDALONE_RAM_SIZE
+#define STANDALONE_RAM_SIZE 0x1c00000 /* 28 MB: only memory the stock AP kernel itself used (its data reaches 0x81c9xxxx); the modem shared area may sit above */
+#endif
+	ram_size = STANDALONE_RAM_SIZE;
+#else
 	ram_size = get_ram_size(ram_addr);
+#endif
 #if TWO_STAGE
 	MEM4(entry2) = ram_size;
 #else
@@ -228,7 +240,15 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 	PRINT_ARGS(argc1)
 #endif
 #else
+#if STANDALONE
+	{	/* what libc_server passed: --bright 50 --spi_mode 1 weaveros */
+		static char sa_args[] = "--bright\0" "50\0" "--spi_mode\0" "1\0" "weaveros";
+		(void)sa_args;
+		argc1 = _argv_copy(&argv, 5, sa_args);
+	}
+#else
 	argc1 = _argv_init(&argv, 0);
+#endif
 #endif
 	argc = argc1;
 

@@ -20,3 +20,7 @@ os/target/
 os/ramtest/obj/
 os/ramtest/living.bin
 os/ramtest/work/
+
+# Standalone WeaverOS embeds device maps (pinmap/keymap)
+os/phone/gen/
+os/userimg/ram/

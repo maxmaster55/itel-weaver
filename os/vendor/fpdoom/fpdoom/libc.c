@@ -111,7 +111,7 @@ struct _IO_FILE {
 #include "usbio.h"
 
 void _debug_msg(const char *msg) {
-#if LIBC_SDIO >= 3
+#if LIBC_SDIO >= 3 || STANDALONE
 	(void)msg;
 #else
 	union { uint8_t u8[4]; uint16_t u16[2]; } buf;
@@ -241,7 +241,19 @@ int _argv_init(char ***argvp, int skip) {
 	return argc;
 }
 
-#if LIBC_SDIO >= 2
+#if STANDALONE
+/* STANDALONE: no host. stdio is a sink; fopen always fails; no USB. */
+int fflush(FILE *f) { (void)f; return 0; }
+int fgetc(FILE *f) { (void)f; return EOF; }
+int fputc(int ch, FILE *f) { (void)f; return ch; }
+size_t fread(void *d, size_t s, size_t c, FILE *f) { (void)d; (void)s; (void)c; (void)f; return 0; }
+size_t fwrite(const void *d, size_t s, size_t c, FILE *f) { (void)d; (void)f; return c; (void)s; }
+int fseek(FILE *f, long o, int w) { (void)f; (void)o; (void)w; return EOF; }
+long ftell(FILE *f) { (void)f; return -1; }
+FILE *fopen(const char *n, const char *m) { (void)n; (void)m; return NULL; }
+int fclose(FILE *f) { (void)f; return EOF; }
+void setbuf(FILE *f, char *buf) { (void)f; (void)buf; }
+#elif LIBC_SDIO >= 2
 #if LIBC_FAT_ALIAS
 #define X(name) __attribute__((alias(#name)));
 int fflush(FILE *f) X(fat_fflush)
@@ -596,8 +608,10 @@ int fclose(FILE *f) {
 }
 #endif // LIBC_SDIO < 2
 
+#if !STANDALONE
 void setbuf(FILE *f, char *buf) {
 	(void)f; (void)buf;
 	// nothing
 }
+#endif
 

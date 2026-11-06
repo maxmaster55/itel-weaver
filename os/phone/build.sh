@@ -17,8 +17,15 @@ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$PWD/tools/host-cc" \
 LCD_HZ=${LCD_HZ:-48000000}
 mkdir -p obj
 [ "$(cat obj/.lcd_hz 2>/dev/null)" = "$LCD_HZ" ] || { rm -f obj/sys/syscode.o; echo "$LCD_HZ" > obj/.lcd_hz; }
+[ "$(cat obj/.standalone 2>/dev/null)" = "${STANDALONE:-0}" ] || { rm -rf obj/sys obj/app obj/*.elf; echo "${STANDALONE:-0}" > obj/.standalone; }
+if [ "${STANDALONE:-0}" = 1 ]; then   # embed the maps libc_server would serve
+  mkdir -p gen
+  { echo 'static const unsigned char standalone_pinmap[] = {'; xxd -i < ../ramtest/work/pinmap.bin; echo '};'
+    echo 'static const unsigned char standalone_keymap[] = {'; xxd -i < ../ramtest/work/keymap.bin; echo '};'; } > gen/standalone_data.h
+fi
 rm -f obj/weaveros.elf   # always relink: the Rust library changes underneath make
 make FPDOOM="$F" TOOLCHAIN=arm-none-eabi CC=arm-none-eabi-gcc \
-    EXTRA_CFLAGS="-DITEL_LCD_HZ=$LCD_HZ -Wno-format -Wno-unterminated-string-initialization" \
+    STANDALONE="${STANDALONE:-0}" \
+    EXTRA_CFLAGS="-DITEL_LCD_HZ=$LCD_HZ -Wno-format -Wno-unterminated-string-initialization $([ "${STANDALONE:-0}" = 1 ] && echo "-DSTANDALONE=1 -I$PWD/gen")" \
     SYSDIR="$F/fpdoom" SYSDIR_T117="$F/ums9117" PACK_RELOC="$BIN/pack_reloc" "$@"
 ls -la weaveros.bin

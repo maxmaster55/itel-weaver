@@ -778,6 +778,21 @@ void sys_exit(void) {
 	sys_wdg_reset(SYS_RESET_DELAY); // 0.5 sec
 }
 
+#if STANDALONE
+/* Launched from the running stock kernel, whose hardware watchdog (PMIC,
+ * same registers as sys_wdg_reset below) is armed and was fed by the kernel.
+ * Stop it before anything slow runs, or the phone resets a few seconds in.
+ * CTRL bits as used below: 0 irq, 1 run, 3 reset enable. */
+void sys_wdg_stop(void) {
+	uint32_t wdg = 0x40608040;
+	adi_write(wdg + 0x20, 0xe551); // unlock
+	adi_write(wdg + 0, 0xffff); // LOAD_LOW: longest timeout, in case
+	adi_write(wdg + 4, 0xffff); // LOAD_HIGH  stopping is not honoured
+	adi_write(wdg + 8, adi_read(wdg + 8) & ~0xb); // CTRL: stop, no reset
+	adi_write(wdg + 0x20, ~0xe551); // lock
+}
+#endif
+
 void sys_wdg_reset(unsigned val) {
 	uint32_t wdg;
 	// watchdog enable
