@@ -60,8 +60,6 @@ static uint32_t *app_thread(void) {
     return thread;
 }
 
-static int taken(uint32_t *t) { return t && t[25] == TAKEN_FLAG; }
-
 /* glue.c -DWOS_DIAG expects this symbol; the probe keeps it trivial. */
 size_t *wos_text_size_slot(void) {
     static const size_t fallback = 0; /* rodata; never written */
@@ -79,27 +77,25 @@ static void paint_green(void) {
 void *wos_entry_ext_signal(void **signal) { return STOCK_DISPATCH(signal); }
 
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
-    if (taken(app_thread())) return 0; /* once green is up, don't let stock repaint over it */
-    return STOCK_LCD(a, b, c, d, e, f);
+    return STOCK_LCD(a, b, c, d, e, f); /* pure pass-through (bisect); flicker is fine for the test */
 }
 
 int wos_entry_mmi_update(int argument) {
-    uint32_t *t = app_thread();
-    if (!t) return STOCK_UPDATE(argument); /* not the UI task: stock as normal */
+    /* The ONE change from the black-screen probe: run the stock screen update
+     * first, every pass, so the display pipeline is set up, then paint green
+     * OVER it. This is exactly how the surviving bisect got pixels on screen. */
+    int result = STOCK_UPDATE(argument);
 
-    if (t[25] == TAKEN_FLAG) {
-        /* Already took over. Do NOT call the stock update (no DMA race) and do
-         * NOT re-flush; the green frame should simply persist in the buffer. */
-        return 0;
+    uint32_t *t = app_thread();
+    if (!t) return result; /* not the UI task */
+
+    if (t[25] != TAKEN_FLAG) {
+        /* Let stock boot and own the screen until it has settled and allocated
+         * a real LCD buffer. */
+        if (GET_TICK() < T_READY_MS || LCD_RAW_SLOT == 0u) return result;
+        t[25] = TAKEN_FLAG;
     }
 
-    /* Still stock's phase: let it boot and own the screen until it has settled
-     * and allocated a real LCD buffer. */
-    if (GET_TICK() < T_READY_MS || LCD_RAW_SLOT == 0u) return STOCK_UPDATE(argument);
-
-    /* Take over on THIS pass without first calling the stock update, so our one
-     * flush is the only LCD operation in flight. */
-    t[25] = TAKEN_FLAG;
-    paint_green();
-    return 0;
+    paint_green(); /* draw over stock's freshly-composited frame, then flush */
+    return result;
 }
