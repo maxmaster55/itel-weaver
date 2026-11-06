@@ -58,6 +58,7 @@ def main():
     ap.add_argument("--image", required=True)
     ap.add_argument("--syms")
     ap.add_argument("--passes", type=int, default=6, help="live frames after takeover")
+    ap.add_argument("--frame-ms", type=int, default=40, help="tick advance per live frame")
     ap.add_argument("--limit", type=int, default=40, help="hits to print")
     args = ap.parse_args()
 
@@ -169,9 +170,11 @@ def main():
             break
     else:
         for i in range(args.passes):
-            tick[0] += 40
+            tick[0] += args.frame_ms
             if not mmi_update():
                 break
+            if (i + 1) % 25 == 0:
+                print(f"  live frame {i + 1}: unaligned so far={len(hits)}", flush=True)
         print(f"after {args.passes} live frames: unaligned so far={len(hits)}")
         for k in (0x05, 0x02, 0x03, 0x0d):            # down, up, right, ok
             key(0x201, k); key(0x202, k); tick[0] += 100; mmi_update()

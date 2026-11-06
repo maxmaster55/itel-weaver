@@ -111,46 +111,53 @@ static void bars(uint32_t n) {
     INVALIDATE(0, 0, 0, 239, 319);
 }
 
-/* Copy WeaverOS's own frame into the stock buffer and flush (bisect path). */
+/* Stock backlight controls (both proven on the device by the blink builds). */
+#define ADI_RD  ((uint32_t (*)(uint32_t))0x8102f9b9u)
+#define ADI_WR  ((void (*)(uint32_t, uint32_t))0x8102f9e3u)
+#define BL_SET  ((void (*)(uint32_t))0x8105ae79u)
+static void backlight_on(void) {
+    ADI_WR(0x40608480u, ADI_RD(0x40608480u) | 0x1000u);
+    BL_SET(100u);
+}
+
+/* Copy WeaverOS's own frame into the stock buffer and flush (bisect path).
+ * The backlight is forced on first, so a dark frame is never mistaken for
+ * "screen off", and stock's idle timeout cannot black it out. */
 static void present(Host *h) {
+    backlight_on();
     uint16_t *px = GET_BUFFER();
     const uint16_t *src = wos_fb_pixels(h->os);
     if (!px || !src) return;
     for (int i = 0; i < 240 * 320; i++) px[i] = src[i];
+    /* Live marker: a small green square top-right on every WeaverOS frame, so a
+     * dark boot-animation frame is distinguishable from "nothing drawn". */
+    for (int y = 4; y < 20; y++)
+        for (int x = 220; x < 236; x++) px[y * 240 + x] = GREEN;
     INVALIDATE(0, 0, 0, 239, 319);
 }
 
+/* Diagnostic: keys are forwarded to STOCK (not swallowed), exactly as in the
+ * green probe that stayed up while the owner pressed keys. That keeps stock's
+ * idle/backlight timer reset. WeaverOS also sees the key, so it reacts too. */
 void *wos_entry_ext_signal(void **signal) {
     Host *h = host();
-    if (!h || h->to_stock || h->step < ST_LIVE || !h->os || !signal || !*signal)
-        return STOCK_DISPATCH(signal);
-    uint8_t *sig = (uint8_t *)*signal;
-    uint16_t code = *(uint16_t *)(sig + 0);
-    uint32_t sender = *(uint32_t *)(sig + 12);
-    if (sender == 2 && (code == 0x201 || code == 0x202)) {
-        uint32_t key = *(uint32_t *)(sig + 16);
-        uint32_t now = GET_TICK();
-        if (code == 0x201) {
-            if (key == 0x2a) h->star_down = now ? now : 1;
-            if (key == 0x23) h->hash_down = now ? now : 1;
-        } else {
-            if (key == 0x2a) h->star_down = 0;
-            if (key == 0x23) h->hash_down = 0;
+    if (h && !h->to_stock && h->step >= ST_LIVE && h->os && signal && *signal) {
+        uint8_t *sig = (uint8_t *)*signal;
+        uint16_t code = *(uint16_t *)(sig + 0);
+        uint32_t sender = *(uint32_t *)(sig + 12);
+        if (sender == 2 && (code == 0x201 || code == 0x202)) {
+            uint32_t key = *(uint32_t *)(sig + 16);
+            if (code == 0x201) wos_key(h->os, key, GET_TICK());
+            else wos_key_up(h->os, key);
         }
-        if (h->star_down && h->hash_down) {
-            uint32_t e = h->star_down < h->hash_down ? h->star_down : h->hash_down;
-            if (now - e >= 3000u) { h->to_stock = 1; return STOCK_DISPATCH(signal); }
-        }
-        if (code == 0x201) wos_key(h->os, key, now);
-        else wos_key_up(h->os, key);
-        return NULL;
     }
-    return STOCK_DISPATCH(signal);
+    return STOCK_DISPATCH(signal); /* always forwarded */
 }
 
+/* Pure pass-through, always (the only gate behaviour proven on the device).
+ * Stock's flush then shows for a moment each pass, but our present() runs
+ * right after the stock update on every pass, so WeaverOS is what stays. */
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
-    Host *h = host();
-    if (h && !h->to_stock && h->step >= ST_LIVE) return 0; /* live: only WeaverOS reaches the panel */
     return STOCK_LCD(a, b, c, d, e, f);
 }
 
