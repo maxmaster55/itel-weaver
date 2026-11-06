@@ -72,6 +72,47 @@ impl SimPhone {
             second: (s % 60) as u8,
         }
     }
+    pub fn dial(&mut self, number: &str) -> bool {
+        if number.is_empty() {
+            eprintln!("sim: dial rejected: empty number");
+            return false;
+        }
+        eprintln!("sim: dial {number}");
+        self.active_call = Some(number.into());
+        true
+    }
+    pub fn answer_call(&mut self) -> bool {
+        eprintln!("sim: answer call");
+        if self.active_call.is_none() {
+            self.active_call = Some("Incoming".into());
+        }
+        true
+    }
+    pub fn hangup_call(&mut self) -> bool {
+        let was = self.active_call.take();
+        eprintln!("sim: hangup call (was: {was:?})");
+        true
+    }
+    pub fn send_dtmf(&mut self, digit: char) -> bool {
+        if self.active_call.is_none() {
+            eprintln!("sim: dtmf '{digit}' rejected: no active call");
+            return false;
+        }
+        if !matches!(digit, '0'..='9' | '*' | '#' | 'A'..='D' | 'a'..='d') {
+            eprintln!("sim: dtmf '{digit}' rejected: invalid DTMF character");
+            return false;
+        }
+        eprintln!("sim: dtmf {digit} (call: {:?})", self.active_call);
+        true
+    }
+    pub fn fm_freq(&self) -> Option<u32> {
+        self.fm_khz
+    }
+    pub fn set_fm_freq(&mut self, khz: u32) -> bool {
+        eprintln!("sim: fm tune to {khz} kHz");
+        self.fm_khz = Some(khz);
+        true
+    }
 }
 
 impl Platform for SimPhone {
@@ -105,33 +146,22 @@ impl Platform for SimPhone {
         self.audio.stop();
     }
     fn dial(&mut self, number: &str) -> bool {
-        eprintln!("sim: dial {number}");
-        self.active_call = Some(number.into());
-        true
+        SimPhone::dial(self, number)
     }
     fn answer_call(&mut self) -> bool {
-        eprintln!("sim: answer call");
-        if self.active_call.is_none() {
-            self.active_call = Some("Incoming".into());
-        }
-        true
+        SimPhone::answer_call(self)
     }
     fn hangup_call(&mut self) -> bool {
-        eprintln!("sim: hangup call (was: {:?})", self.active_call);
-        self.active_call = None;
-        true
+        SimPhone::hangup_call(self)
     }
     fn send_dtmf(&mut self, digit: char) -> bool {
-        eprintln!("sim: dtmf {digit} (call: {:?})", self.active_call);
-        true
+        SimPhone::send_dtmf(self, digit)
     }
     fn fm_freq(&self) -> Option<u32> {
-        self.fm_khz
+        SimPhone::fm_freq(self)
     }
     fn set_fm_freq(&mut self, khz: u32) -> bool {
-        eprintln!("sim: fm tune to {khz} kHz");
-        self.fm_khz = Some(khz);
-        true
+        SimPhone::set_fm_freq(self, khz)
     }
     fn send_sms(&mut self, number: &str, text: &str) -> bool {
         eprintln!("sim: sms {number}: {text}");
@@ -382,7 +412,7 @@ fn main() {
         contacts: vec![
             Contact { name: "Youssef".into(), number: "+201029914996".into(), is_sim: true },
             Contact { name: "Agent relay".into(), number: "+201000000009".into(), is_sim: false },
-            Contact { name: "Mona".into(), number: "+201000000001".into(), is_sim: true },
+            Contact { name: "Mona".into(), number: "+201000000001".into(), is_sim: false },
             Contact { name: "Karim".into(), number: "+201000000002".into(), is_sim: false },
         ],
         root,
@@ -462,10 +492,13 @@ fn main() {
 mod sim_phone_tests {
     use super::*;
 
+    static TEST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     fn make_test_phone() -> SimPhone {
         let scratch = Path::new("/mnt/data/agent-scratch/itel-sim-tests");
         let _ = std::fs::create_dir_all(scratch);
-        let audio_path = scratch.join(format!("test-{}.wav", std::process::id()));
+        let id = TEST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let audio_path = scratch.join(format!("test-{}-{}.wav", std::process::id(), id));
         SimPhone {
             t_ms: 0,
             battery: Battery { pct: Some(82), charging: false },
@@ -523,6 +556,38 @@ mod sim_phone_tests {
     }
 
     #[test]
+    fn test_telephony_dial_empty_rejected() {
+        let mut phone = make_test_phone();
+        assert!(!phone.dial(""));
+        assert_eq!(phone.active_call, None);
+    }
+
+    #[test]
+    fn test_telephony_dtmf_requires_active_call_and_valid_char() {
+        let mut phone = make_test_phone();
+        // DTMF fails when there is no call
+        assert!(!phone.send_dtmf('1'));
+        assert!(!phone.send_dtmf('*'));
+
+        // Establish call
+        assert!(phone.dial("+201029914996"));
+        assert!(phone.send_dtmf('0'));
+        assert!(phone.send_dtmf('9'));
+        assert!(phone.send_dtmf('*'));
+        assert!(phone.send_dtmf('#'));
+        assert!(phone.send_dtmf('A'));
+
+        // Invalid characters fail even in call
+        assert!(!phone.send_dtmf('x'));
+        assert!(!phone.send_dtmf(' '));
+        assert!(!phone.send_dtmf('?'));
+
+        // After hangup, DTMF fails again
+        assert!(phone.hangup_call());
+        assert!(!phone.send_dtmf('1'));
+    }
+
+    #[test]
     fn test_telephony_answer_incoming_call() {
         let mut phone = make_test_phone();
         assert_eq!(phone.active_call, None);
@@ -551,6 +616,20 @@ mod sim_phone_tests {
         assert!(phone.set_fm_freq(100_000));
         assert_eq!(phone.fm_freq(), Some(100_000));
         assert_eq!(phone.fm_khz, Some(100_000));
+    }
+
+    #[test]
+    fn test_inherent_methods_callable_directly() {
+        let mut phone = make_test_phone();
+        assert_eq!(SimPhone::fm_freq(&phone), None);
+        assert!(SimPhone::set_fm_freq(&mut phone, 94_900));
+        assert_eq!(SimPhone::fm_freq(&phone), Some(94_900));
+
+        assert!(SimPhone::answer_call(&mut phone));
+        assert_eq!(phone.active_call, Some("Incoming".into()));
+        assert!(SimPhone::send_dtmf(&mut phone, '5'));
+        assert!(SimPhone::hangup_call(&mut phone));
+        assert_eq!(phone.active_call, None);
     }
 }
 
