@@ -12,6 +12,18 @@
 
 set -euo pipefail
 
+# DISABLED. The owner's rule (AGENTS.md) is: never write BOOT0, BOOT1 or
+# KernelImg to the phone. This script builds a .pac that replaces KernelImg,
+# and the image could not boot from flash anyway: fpdoom's entry_main waits
+# for libc_server on USB (HOST_CONNECT) before main runs, and replacing the
+# stock kernel also removes the hold-* listener (run_mode.c) that we use to
+# reach download mode. Kept only as a record; it refuses to run unless the
+# owner sets this variable after a separate review.
+if [ "${WEAVEROS_OWNER_APPROVED_KERNEL_REPLACEMENT:-}" != "yes-i-reviewed-the-risks" ]; then
+    echo "refusing: replacing KernelImg is against the project rules (see the comment in $0)" >&2
+    exit 1
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
