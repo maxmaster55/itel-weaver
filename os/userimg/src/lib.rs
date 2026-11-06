@@ -455,6 +455,34 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
     Box::into_raw(o)
 }
 
+/// The init the bisect image used on the device (and stayed up with): WeaverOS
+/// owns its framebuffer and a back-buffer, both from the stock heap. Used by the
+/// stable image (stable.c), which copies the frame into the LCD buffer itself.
+#[no_mangle]
+pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
+    let base_s = to_secs(&default_build_time()).saturating_sub(now as u64 / 1000);
+    let o = Box::new(Os {
+        shell: Shell::new(),
+        fb: Framebuffer::new(),
+        phone: MocorPhone {
+            now,
+            base_s,
+            contacts: alloc::vec![Contact {
+                name: String::from("Owner"),
+                number: String::from("+201029914996"),
+                is_sim: true,
+            }],
+            prefs: None,
+            call_phase: CallPhase::Idle,
+            active_call_number: None,
+            fm_power: false,
+            fm_khz: Some(94900),
+            fm_muted: false,
+        },
+    });
+    Box::into_raw(o)
+}
+
 #[no_mangle]
 pub extern "C" fn wos_incoming_call(os_ptr: *mut Os, sig_ptr: *const u8) -> i32 {
     if os_ptr.is_null() || sig_ptr.is_null() {
