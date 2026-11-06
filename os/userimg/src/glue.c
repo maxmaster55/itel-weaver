@@ -311,13 +311,14 @@ static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
 enum { ST_SLOT = 0, ST_INIT = 1, ST_FRAME = 2, ST_LIVEWAIT = 3, ST_LIVE = 4 };
 
 static void band(uint16_t* px, int stage) {
-    /* 4 blocks: grey = not yet, green = done, at the top rows 0..19 */
-    for (int i = 0; i < 240 * 20; i++) px[i] = 0;
-    for (int b = 0; b < 4; b++) {
-        uint16_t c = b < stage ? 0x07e0u : 0x8410u;
-        for (int y = 2; y < 18; y++)
-            for (int x = b * 20 + 2; x < b * 20 + 18; x++) px[y * 240 + x] = c;
-    }
+    /* One big readable digit = the milestone survived so far, so a crash during
+     * takeover tells us the exact step:
+     *   0 state alloc failed   1 state block ok, about to run wos_init
+     *   2 wos_init ok          3 first frame ok, about to take over the screen
+     * The last number seen before a reset is where it died. Rows 0..45. */
+    for (int i = 0; i < 240 * 46; i++) px[i] = 0;
+    if (stage >= 0 && stage <= 9)
+        put_cell(px, 10, 3, FONT_DIGIT[stage], 8, 0x07e0u);
 }
 
 static int live(WeaverState* s) {
@@ -410,7 +411,7 @@ int wos_entry_mmi_update(int arg) {
                 t[25] = (uint32_t)n;
             }
         }
-        if (px) { band(px, get_state() ? 1 : 0); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+        if (px) { band(px, get_state() ? 1 : 0); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
     }
     if (!s->active || s->panic_tripped) return result;
@@ -423,18 +424,18 @@ int wos_entry_mmi_update(int arg) {
             if (!s->os_ptr) { s->active = 0; return result; }
             s->first_frame_done = ST_FRAME;
         }
-        if (px) { band(px, 2); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+        if (px) { band(px, 2); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
     case ST_FRAME: /* step 3 (>=53 s): render the first frame into our buffer */
         if (sec >= T_FRAME) {
             (void)wos_frame(s->os_ptr, now);
             s->first_frame_done = ST_LIVEWAIT;
         }
-        if (px) { band(px, 3); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+        if (px) { band(px, 3); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
     case ST_LIVEWAIT: /* step 4 (>=57 s): go live once stock has fully settled */
         if (sec < T_LIVE) {
-            if (px) { band(px, 4); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+            if (px) { band(px, 4); LCD_InvalidateRect(0, 0, 0, 239, 45); }
             return result;
         }
         s->first_frame_done = ST_LIVE;
