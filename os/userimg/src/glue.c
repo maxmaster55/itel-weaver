@@ -247,7 +247,7 @@ static WeaverState* init_state(void) {
  * stock system has finished booting, while images that started WeaverOS at
  * the first hook call (during the power-on logo) reset in a loop. So stock
  * boots untouched and WeaverOS takes over after TAKEOVER_MS. */
-#define TAKEOVER_MS 15000u
+#define TAKEOVER_MS 30000u
 static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
 
 void* wos_entry_ext_signal(void** sig_ptr_ptr) {
@@ -363,10 +363,19 @@ int wos_entry_mmi_update(int arg) {
 
 int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
     if (booting()) return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
+    /* Never drop a stock flush: stock may hold a lock or wait for the flush
+     * (dropping them reset the phone at takeover, 6666bf89). Instead put
+     * the WeaverOS frame in the shared buffer first, so the stock flush
+     * shows our picture. */
     WeaverState* s = get_state();
-    if (s && s->active && !s->panic_tripped) {
-        // Drop stock redraws
-        return 0;
+    if (s && s->active && !s->panic_tripped && s->os_ptr) {
+        const uint16_t* src = wos_fb_pixels(s->os_ptr);
+        uint16_t* dst = LCD_GetMainBuffer();
+        if (src && dst) {
+            uint32_t* d32 = (uint32_t*)dst;
+            const uint32_t* s32 = (const uint32_t*)src;
+            for (int i = 0; i < (240 * 320 * 2) / 4; i++) d32[i] = s32[i];
+        }
     }
     return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
 }

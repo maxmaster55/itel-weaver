@@ -112,3 +112,10 @@ Fix (glue.c): every hook is pure pass-through for the first 15 s
 copies the WeaverOS frame over the shared buffer on every update. Image
 `firmware/userimg-weaveros-6666bf89.bin` (sha `6666bf89…562a`). All 5
 emulator checks pass (run 20 s after boot). Not yet run on the device.
+
+Device result for `6666bf89`: stock booted, then the phone reset (owner:
+"after it booted into the original one it crashed"), i.e. at the 15 s
+takeover. New image `firmware/userimg-weaveros-5e6a0f66.bin`: lcd_gate never
+drops a stock flush (it copies the WeaverOS frame into the shared buffer and
+forwards), and the takeover waits 30 s, closer to the bisect timing that
+worked. Not yet run on the device.

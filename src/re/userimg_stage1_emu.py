@@ -79,7 +79,7 @@ def main():
     # Kernel import stubs
     mu.mem_write(0x8151EBE2, BX_LR) # SCI_FREE
 
-    sim_tick = [21000] # ms (after the 15 s stock-boot window)
+    sim_tick = [36000] # ms (after the 15 s stock-boot window)
     lcd_invalidations = []
 
     def hook_code(uc, address, size, user_data):
@@ -162,7 +162,7 @@ def main():
     print("Test 1 PASS: WeaverOS initialized, key swallowed.")
 
     print("\n--- Test 2: mmi_update frame presentation ---")
-    sim_tick[0] = 20000 + 1033 # +33ms (initial frame)
+    sim_tick[0] = 35000 + 1033 # +33ms (initial frame)
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -171,7 +171,7 @@ def main():
     assert len(lcd_invalidations) > 0, "Expected LCD invalidation to be called on first frame!"
 
     # Second frame at 1800ms (+800ms) where boot animation renders visible cells
-    sim_tick[0] = 20000 + 1800
+    sim_tick[0] = 35000 + 1800
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -185,17 +185,19 @@ def main():
     assert non_zero > 0, "Expected rendered pixels in LCD buffer!"
     print("Test 2 PASS: Frame rendered and presented to LCD buffer.")
 
-    print("\n--- Test 3: lcd_gate drops stock redraws while active ---")
+    print("\n--- Test 3: lcd_gate puts the WeaverOS frame in the buffer, then forwards ---")
+    mu.mem_write(lcd_buffer_addr, b"\x00" * (240 * 320 * 2))  # stock "drew" black
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_R1, 0)
     mu.reg_write(UC_ARM_REG_R2, 0)
     mu.reg_write(UC_ARM_REG_R3, 239)
     mu.reg_write(UC_ARM_REG_LR, 0x882BAE21)
-    mu.emu_start(0x882BAE1C | 1, 0x882BAE20, count=1000)
-    r0 = mu.reg_read(UC_ARM_REG_R0)
-    print(f"lcd_gate return: {r0} (expected 0, dropped)")
-    assert r0 == 0, "Stock LCD flush was not dropped!"
-    print("Test 3 PASS: Stock LCD flush gated.")
+    mu.emu_start(0x882BAE1C | 1, 0x882BAE20, count=2000000)
+    after = mu.mem_read(lcd_buffer_addr, 240 * 320 * 2)
+    restored = sum(1 for b in after if b != 0)
+    print(f"buffer non-zero bytes after gate: {restored}")
+    assert restored > 0, "lcd_gate did not restore the WeaverOS frame before the stock flush"
+    print("Test 3 PASS: stock flush forwarded with the WeaverOS frame in the buffer.")
 
     print("\n--- Test 4: Incoming call (signal 41317) fallback to stock ---")
     sig_call = struct.pack("<HHIIII", 41317, 20, 0, 0, 11, 0)
@@ -215,7 +217,7 @@ def main():
     mu.mem_write(saved_state + 4, struct.pack("<I", 1))
 
     # Press * (0x2a) at tick 2000
-    sim_tick[0] = 20000 + 2000
+    sim_tick[0] = 35000 + 2000
     sig_star = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x2a)
     mu.mem_write(sig_addr, sig_star)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
@@ -223,7 +225,7 @@ def main():
     mu.emu_start(0x88A6004E | 1, 0x88A60052, count=5000000)
 
     # Press # (0x23) at tick 2100
-    sim_tick[0] = 20000 + 2100
+    sim_tick[0] = 35000 + 2100
     sig_hash = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x23)
     mu.mem_write(sig_addr, sig_hash)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
@@ -231,7 +233,7 @@ def main():
     mu.emu_start(0x88A6004E | 1, 0x88A60052, count=5000000)
 
     # Send key at tick 5500 (held > 3000ms)
-    sim_tick[0] = 20000 + 5500
+    sim_tick[0] = 35000 + 5500
     sig_check = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x23)
     mu.mem_write(sig_addr, sig_check)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
