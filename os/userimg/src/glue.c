@@ -243,7 +243,15 @@ static WeaverState* init_state(void) {
 #ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
 
+/* Device result (bisect image e53b911): every WeaverOS step works once the
+ * stock system has finished booting, while images that started WeaverOS at
+ * the first hook call (during the power-on logo) reset in a loop. So stock
+ * boots untouched and WeaverOS takes over after TAKEOVER_MS. */
+#define TAKEOVER_MS 15000u
+static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
+
 void* wos_entry_ext_signal(void** sig_ptr_ptr) {
+    if (booting()) return STOCK_EXT_DISPATCH(sig_ptr_ptr);
     WeaverState* s = get_state();
     if (!s) {
         s = init_state();
@@ -319,19 +327,24 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
 }
 
 int wos_entry_mmi_update(int arg) {
+    /* Stock keeps its own update (its windows, timers and state stay
+     * consistent); it draws into the shared buffer, which our frame then
+     * overwrites. Its flushes are dropped by lcd_gate while we are active. */
+    int result = STOCK_MMI_UPDATE(arg);
+    if (booting()) return result;
     WeaverState* s = get_state();
     if (!s) {
         s = init_state();
     }
     if (!s || !s->active || s->panic_tripped) {
-        return STOCK_MMI_UPDATE(arg);
+        return result;
     }
 
     uint32_t now = SCI_GetTickCount();
-    uint32_t flags = wos_frame(s->os_ptr, now);
-    bool changed = (flags & 1) != 0;
+    (void)wos_frame(s->os_ptr, now);
 
-    if (!s->first_frame_done || changed) {
+    /* Copy every time: stock may have drawn into the buffer since. */
+    {
         s->first_frame_done = 1;
         const uint16_t* src = wos_fb_pixels(s->os_ptr);
         uint16_t* dst = LCD_GetMainBuffer();
@@ -345,10 +358,11 @@ int wos_entry_mmi_update(int arg) {
         }
     }
 
-    return 0;
+    return result;
 }
 
 int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
+    if (booting()) return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
     WeaverState* s = get_state();
     if (s && s->active && !s->panic_tripped) {
         // Drop stock redraws

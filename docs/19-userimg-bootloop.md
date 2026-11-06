@@ -95,3 +95,20 @@ reset. Do not flash this candidate again. Continue with the isolated C-only
 animation, then allocation/Rust-init/render stages, preserving stock service
 dispatch. Record each read-back and physical result. Do not guess new
 peripheral addresses or replace KernelImg.
+
+## Device bisect result and fix (evening, 2026-11-06)
+
+The bisect image (`scripts/build-userimg-diag.sh`, sha `93a50348…`, commit
+e53b911) ran on the phone without resetting, and its last step showed the
+WeaverOS frame over the running stock UI. So the deep code pages, the P_APP
+slot read/write, ~1 MB of SCI allocations, `wos_init` and `wos_frame` all
+work **once stock has finished booting**. The difference from the
+boot-looping images: those started WeaverOS on the first hook call during
+the power-on logo, never called the stock MMI update, and dropped every
+stock flush from boot.
+
+Fix (glue.c): every hook is pure pass-through for the first 15 s
+(`TAKEOVER_MS`), and `mmi_update` always calls the stock update first, then
+copies the WeaverOS frame over the shared buffer on every update. Image
+`firmware/userimg-weaveros-6666bf89.bin` (sha `6666bf89…562a`). All 5
+emulator checks pass (run 20 s after boot). Not yet run on the device.

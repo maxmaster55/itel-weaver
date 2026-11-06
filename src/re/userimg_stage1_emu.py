@@ -79,7 +79,7 @@ def main():
     # Kernel import stubs
     mu.mem_write(0x8151EBE2, BX_LR) # SCI_FREE
 
-    sim_tick = [1000] # ms
+    sim_tick = [21000] # ms (after the 15 s stock-boot window)
     lcd_invalidations = []
 
     def hook_code(uc, address, size, user_data):
@@ -162,7 +162,7 @@ def main():
     print("Test 1 PASS: WeaverOS initialized, key swallowed.")
 
     print("\n--- Test 2: mmi_update frame presentation ---")
-    sim_tick[0] = 1033 # +33ms (initial frame)
+    sim_tick[0] = 20000 + 1033 # +33ms (initial frame)
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -171,7 +171,7 @@ def main():
     assert len(lcd_invalidations) > 0, "Expected LCD invalidation to be called on first frame!"
 
     # Second frame at 1800ms (+800ms) where boot animation renders visible cells
-    sim_tick[0] = 1800
+    sim_tick[0] = 20000 + 1800
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -215,7 +215,7 @@ def main():
     mu.mem_write(saved_state + 4, struct.pack("<I", 1))
 
     # Press * (0x2a) at tick 2000
-    sim_tick[0] = 2000
+    sim_tick[0] = 20000 + 2000
     sig_star = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x2a)
     mu.mem_write(sig_addr, sig_star)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
@@ -223,7 +223,7 @@ def main():
     mu.emu_start(0x88A6004E | 1, 0x88A60052, count=5000000)
 
     # Press # (0x23) at tick 2100
-    sim_tick[0] = 2100
+    sim_tick[0] = 20000 + 2100
     sig_hash = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x23)
     mu.mem_write(sig_addr, sig_hash)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
@@ -231,7 +231,7 @@ def main():
     mu.emu_start(0x88A6004E | 1, 0x88A60052, count=5000000)
 
     # Send key at tick 5500 (held > 3000ms)
-    sim_tick[0] = 5500
+    sim_tick[0] = 20000 + 5500
     sig_check = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x23)
     mu.mem_write(sig_addr, sig_check)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
