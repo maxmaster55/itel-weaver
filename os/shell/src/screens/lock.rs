@@ -74,6 +74,7 @@ fn padlock(fb: &mut Framebuffer, cx0: i32, y0: i32, cs: i32, lift: f32, c: [u8; 
 }
 
 impl Screen for Lock {
+    fn torch_shortcut(&self) -> bool { true }
     fn fullscreen(&self) -> bool {
         true
     }

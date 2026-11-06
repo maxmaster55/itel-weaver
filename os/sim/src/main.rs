@@ -11,6 +11,10 @@ mod audio;
 mod gif;
 mod media;
 mod png;
+mod storage;
+
+#[cfg(test)]
+mod hold_zero_tests;
 
 use std::path::{Path, PathBuf};
 
@@ -146,6 +150,16 @@ impl Platform for SimPhone {
         file.take(limit as u64).read_to_end(&mut b).ok()?;
         Some(b)
     }
+    fn create_dir(&mut self, path: &str) -> Result<(), &'static str> {
+        std::fs::create_dir(storage::destination(&self.root, path)?).map_err(|_| "Could not create folder; the name may already exist.")
+    }
+    fn write_file(&mut self, path: &str, data: &[u8], overwrite: bool) -> Result<(), &'static str> {
+        storage::write(&self.root, path, data, overwrite)
+    }
+    fn copy_file(&mut self, from: &str, to: &str, move_file: bool) -> Result<(), &'static str> {
+        storage::copy(&self.file_path(from).ok_or("Could not read source.")?, &storage::destination(&self.root, to)?, move_file)
+    }
+    fn remove_file(&mut self, path: &str) -> Result<(), &'static str> { storage::remove(&self.root, path) }
     fn load_image(&self, path: &str) -> Result<wp_shell::Picture, &'static str> {
         media::image(&self.file_path(path).ok_or("Could not read image.")?)
     }

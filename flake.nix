@@ -56,6 +56,8 @@
               pkgs.ffmpeg-headless
               pkgs.poppler-utils
               pkgs.libarchive
+              pkgs.dosfstools
+              pkgs.exfatprogs
             ];
 
             shellHook = ''

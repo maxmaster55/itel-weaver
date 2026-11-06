@@ -42,6 +42,7 @@ pub struct Sys {
     pub prefs_dirty: bool,
     /// Set by screens to ask the shell for a short message.
     pub toast: Option<String>,
+    pub files: screens::files::FileState,
     /// Battery saver was switched on automatically (off again on charge).
     auto_saver: bool,
 }
@@ -107,6 +108,8 @@ pub trait Screen {
     fn is_lock(&self) -> bool {
         false
     }
+    /// Only Home and the lock screen reserve hold-0 for the flashlight.
+    fn torch_shortcut(&self) -> bool { false }
     /// Keep the screen on while this is showing (ringing, calls).
     fn keeps_awake(&self) -> bool {
         false
@@ -147,6 +150,8 @@ pub struct Shell {
     asleep: bool,
     /// The key being held: (key, down at, next repeat/long at, long done).
     held: Option<(Key, u32, u32, bool)>,
+    pending_zero: bool,
+    zero_released: bool,
 }
 
 /// Hold this long for a long press; arrows then repeat at `REPEAT_MS`.
@@ -174,7 +179,7 @@ impl Shell {
     pub fn new() -> Self {
         Shell {
             stack: vec![Box::new(screens::home::Home::new()) as Box<dyn Screen>],
-            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false },
+            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false, files: screens::files::FileState::default() },
             boot: Some(screens::boot::Boot::new()),
             trans: None,
             toast: None,
@@ -185,6 +190,8 @@ impl Shell {
             last_input_ms: 0,
             asleep: false,
             held: None,
+            pending_zero: false,
+            zero_released: false,
         }
     }
 
@@ -237,6 +244,9 @@ impl Shell {
             self.wake(p, now);
             return;
         }
+        // Reserve hold-0 on Home/Lock. Deliver a short zero on release, so
+        // using the flashlight never also opens the dialer or types zero.
+        self.flush_zero(p, now);
         self.held = Some((k, now, now + LONG_MS, false));
         // One click per physical press, never on autorepeat or wake.
         // Lock/PIN and alarm screens stay quiet.
@@ -249,13 +259,25 @@ impl Shell {
                 p.play_sound(s);
             }
         }
-        self.dispatch(k, p, now);
+        if k == Key::Digit(0) && self.stack.last().is_some_and(|s| s.torch_shortcut()) {
+            self.pending_zero = true;
+            self.last_input_ms = now;
+        } else { self.dispatch(k, p, now); }
     }
 
     /// The key went up (hosts that can tell; others never get long press).
     pub fn key_up(&mut self, k: Key) {
         if self.held.is_some_and(|h| h.0 == k) {
+            if k == Key::Digit(0) && self.pending_zero { self.zero_released = true; }
             self.held = None;
+        }
+    }
+
+    fn flush_zero(&mut self, p: &mut dyn Platform, now: u32) {
+        if self.pending_zero {
+            self.pending_zero = false;
+            self.zero_released = false;
+            self.dispatch(Key::Digit(0), p, now);
         }
     }
 
@@ -270,6 +292,17 @@ impl Shell {
         } else if !done {
             self.held = Some((k, _down, at, true));
             self.last_input_ms = now;
+            if k == Key::Digit(0) && self.pending_zero {
+                self.pending_zero = false;
+                self.zero_released = false;
+                let message = match p.flashlight() {
+                    Some(on) if p.set_flashlight(!on) => if on { "Flashlight off" } else { "Flashlight on" },
+                    Some(_) => "Flashlight control failed.",
+                    None => "Flashlight is not available in this build.",
+                };
+                self.sys.say(message);
+                return;
+            }
             if let Some(top) = self.stack.last_mut() {
                 let nav = top.long(k, &mut self.sys, p, now);
                 self.apply(nav, p);
@@ -370,6 +403,7 @@ impl Shell {
     }
 
     pub fn frame(&mut self, now: u32, fb: &mut Framebuffer, p: &mut dyn Platform) -> Frame {
+        if self.zero_released { self.flush_zero(p, now); }
         if !self.started {
             self.started = true;
             if let Some(b) = p.load_prefs() {

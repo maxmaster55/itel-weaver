@@ -162,6 +162,7 @@ impl Home {
 }
 
 impl Screen for Home {
+    fn torch_shortcut(&self) -> bool { true }
     fn key(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
         match k {
             Key::Ok | Key::SoftL => Nav::Push(Box::new(screens::launcher::Launcher::new())),

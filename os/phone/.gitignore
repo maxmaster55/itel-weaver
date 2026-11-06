@@ -1,3 +1,4 @@
 target/
 obj/
 weaveros.bin
+*.log

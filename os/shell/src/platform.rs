@@ -156,6 +156,10 @@ pub trait Platform {
     /// Returns false if the mode is not available in this build.
     fn set_usb_mode(&mut self, m: UsbMode) -> bool;
     fn set_brightness(&mut self, pct: u8);
+    /// Physical flashlight state. None means unavailable; never infer
+    /// successful hardware control from UI state alone.
+    fn flashlight(&self) -> Option<bool> { None }
+    fn set_flashlight(&mut self, _on: bool) -> bool { false }
 
     /// Start a synthesized sound asynchronously; false without audio.
     /// Keypad sounds may mix with the current preview/alert. Other sounds
@@ -190,9 +194,14 @@ pub trait Platform {
     fn stk_respond(&mut self, slot: u8, r: StkResponse) -> StkPage;
 
     fn list_dir(&self, path: &str) -> Vec<DirEntry>;
+    fn storage_error(&self, _path: &str) -> Option<String> { None }
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
     /// Read at most `limit` bytes, without first loading the whole file.
     fn read_file_prefix(&self, path: &str, limit: usize) -> Option<Vec<u8>>;
+    fn create_dir(&mut self, path: &str) -> Result<(), &'static str>;
+    fn write_file(&mut self, path: &str, data: &[u8], overwrite: bool) -> Result<(), &'static str>;
+    fn copy_file(&mut self, from: &str, to: &str, move_file: bool) -> Result<(), &'static str>;
+    fn remove_file(&mut self, path: &str) -> Result<(), &'static str>;
     /// Decode a bounded image. GIF uses its first frame in this viewer.
     fn load_image(&self, path: &str) -> Result<Picture, &'static str>;
     fn pdf_text(&self, path: &str) -> Result<String, &'static str>;

@@ -299,6 +299,33 @@ fn le32(b: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(i..i.checked_add(4)?)?.try_into().ok()?))
 }
 
+/// Small native image decoder for the real phone. Supports ordinary
+/// uncompressed 24/32-bit BMP, including top-down rows and row padding.
+pub fn decode_bmp(b: &[u8]) -> Result<crate::platform::Picture, &'static str> {
+    let bad = "Unsupported or damaged image. This build supports uncompressed 24/32-bit BMP.";
+    if !b.starts_with(b"BM") || le32(b, 14).ok_or(bad)? < 40 { return Err(bad); }
+    let start = le32(b, 10).ok_or(bad)? as usize;
+    let width = le32(b, 18).ok_or(bad)? as i32;
+    let height = le32(b, 22).ok_or(bad)? as i32;
+    let bits = le16(b, 28).ok_or(bad)? as usize;
+    if le16(b, 26) != Some(1) || le32(b, 30) != Some(0) || !matches!(bits, 24 | 32) ||
+        width <= 0 || width > 1024 || height == 0 || height.unsigned_abs() > 1024 || start < 54 { return Err(bad); }
+    let (w, h) = (width as usize, height.unsigned_abs() as usize);
+    let stride = (w * (bits / 8) + 3) & !3;
+    let end = start.checked_add(stride * h).ok_or(bad)?;
+    if end > b.len() { return Err("Image is truncated or exceeds the 4 MiB read limit."); }
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let row = if height > 0 { h - y - 1 } else { y };
+        let offset = start + row * stride;
+        for x in 0..w {
+            let i = offset + x * (bits / 8);
+            pixels.push(wp_living::fb::rgb565([b[i+2], b[i+1], b[i]]));
+        }
+    }
+    Ok(crate::platform::Picture { width: w as u32, height: h as u32, pixels })
+}
+
 pub fn archive_listing(b: &[u8], zip: bool) -> Result<String, &'static str> {
     let mut out = String::from("Archive contents (read only)\n\n");
     if zip {
@@ -397,6 +424,25 @@ pub fn info(name: &str, size: u32, kind: FileKind, why: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_bmp_decodes_stride_orientation_and_rejects_truncation() {
+        let mut b = alloc::vec![0; 62];
+        b[..2].copy_from_slice(b"BM");
+        for (at, value) in [(10, 54u32), (14, 40), (18, 1), (22, 2)] {
+            b[at..at+4].copy_from_slice(&value.to_le_bytes());
+        }
+        b[26] = 1; b[28] = 24;
+        b[54..58].copy_from_slice(&[255, 0, 0, 0]);
+        b[58..62].copy_from_slice(&[0, 0, 255, 0]);
+        let p = decode_bmp(&b).unwrap();
+        assert_eq!((p.width, p.height), (1, 2));
+        assert_eq!(p.pixels, alloc::vec![0xf800, 0x001f]);
+        b[22..26].copy_from_slice(&(-2i32).to_le_bytes());
+        assert_eq!(decode_bmp(&b).unwrap().pixels, alloc::vec![0x001f, 0xf800]);
+        assert!(decode_bmp(&b[..61]).is_err());
+        b[18..22].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_bmp(&b).is_err());
+    }
     #[test]
     fn recognises_signatures_and_text_encodings() {
         assert_eq!(identify("wrong.txt", b"\x89PNG\r\n\x1a\n"), FileKind::Image);

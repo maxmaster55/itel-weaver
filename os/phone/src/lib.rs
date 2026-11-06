@@ -2,8 +2,8 @@
 //!
 //! The C side (`glue.c`) owns the hardware through fpdoom's system layer
 //! and calls in here: `wos_init` once, then `wos_key` for every key and
-//! `wos_frame` every tick. This build has no modem, no fuel gauge and no
-//! storage: those report `None`/`false` and the UI says so. The clock starts
+//! `wos_frame` every tick. Removable storage uses the native SDIO/FatFs
+//! adapter. Modem and fuel gauge remain unavailable. The clock starts
 //! at the build time and runs on the hardware timer.
 
 #![no_std]
@@ -13,7 +13,10 @@ extern crate alloc;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::ffi::CString;
 use core::alloc::{GlobalAlloc, Layout};
+use core::cell::Cell;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use wp_living::Framebuffer;
 use wp_shell::prefs::Prefs;
@@ -26,7 +29,18 @@ extern "C" {
     fn malloc(n: usize) -> *mut u8;
     fn free(p: *mut u8);
     fn sys_brightness(v: u32);
+    fn weaver_torch_set(on: i32) -> i32;
+    fn weaver_torch_get() -> i32;
     fn wos_c_log(p: *const u8, n: usize);
+    fn wos_storage_list(path: *const core::ffi::c_char, callback: extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_char, u32, u32), data: *mut core::ffi::c_void) -> i32;
+    fn wos_storage_read(path: *const core::ffi::c_char, offset: u32, data: *mut u8, len: u32) -> i32;
+    fn wos_storage_size(path: *const core::ffi::c_char) -> i32;
+    fn wos_storage_status() -> i32;
+    fn wos_storage_capacity_kb() -> u32;
+    fn wos_storage_mkdir(path: *const core::ffi::c_char) -> i32;
+    fn wos_storage_write(path: *const core::ffi::c_char, data: *const u8, len: u32, overwrite: i32) -> i32;
+    fn wos_storage_copy(from: *const core::ffi::c_char, to: *const core::ffi::c_char, move_file: i32) -> i32;
+    fn wos_storage_remove(path: *const core::ffi::c_char) -> i32;
 }
 
 // ------------------------------------------------------------ allocator
@@ -141,6 +155,33 @@ const BOOK: &[u8] = include_bytes!("../../sim/sdcard/books/the-cell-keeper.txt")
 const TODO: &[u8] = include_bytes!("../../sim/sdcard/notes/todo.md");
 const FILES: [(&str, &[u8]); 2] = [("/books/the-cell-keeper.txt", BOOK), ("/notes/todo.md", TODO)];
 
+fn sd_path(path: &str) -> Option<CString> {
+    let path = path.strip_prefix("/sdcard")?;
+    if !path.is_empty() && !path.starts_with('/') { return None; }
+    if path.split('/').any(|s| s == ".." || s == ".") { return None; }
+    CString::new(if path.is_empty() { "/" } else { path }).ok()
+}
+
+fn fs_result(result: i32) -> Result<(), &'static str> {
+    match result {
+        0 => Ok(()), 1 | 2 => Err("SD card I/O failed. A partial operation may remain."),
+        3 => Err("No SD card is mounted."), 4 | 5 => Err("File or folder not found."),
+        6 => Err("That file name is not valid."), 7 => Err("Operation denied: storage may be full or the folder too deep."),
+        8 => Err("That name already exists. Choose another name."),
+        10 => Err("The SD card is write protected."), 13 => Err("The card does not contain a supported filesystem."),
+        _ => Err("The storage operation could not be completed."),
+    }
+}
+
+extern "C" fn sd_entry(ctx: *mut core::ffi::c_void, name: *const core::ffi::c_char, dir: u32, size: u32) {
+    unsafe {
+        let entries = &mut *(ctx as *mut Vec<DirEntry>);
+        if entries.len() >= 4096 { return; }
+        let name = core::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
+        entries.push(DirEntry { name, dir: dir != 0, size });
+    }
+}
+
 struct RamPhone {
     now: u32,
     /// Wall seconds at timer ms 0.
@@ -148,6 +189,7 @@ struct RamPhone {
     usb: UsbMode,
     contacts: Vec<Contact>,
     prefs: Option<Vec<u8>>,
+    last_list_result: Cell<i32>,
 }
 
 impl Platform for RamPhone {
@@ -173,6 +215,14 @@ impl Platform for RamPhone {
     fn set_brightness(&mut self, pct: u8) {
         unsafe { sys_brightness(pct as u32) }
     }
+    fn flashlight(&self) -> Option<bool> {
+        Some(unsafe { weaver_torch_get() != 0 })
+    }
+    fn set_flashlight(&mut self, on: bool) -> bool {
+        let ok = unsafe { weaver_torch_set(on as i32) != 0 };
+        log(if ok { if on { "WeaverOS: flashlight ON" } else { "WeaverOS: flashlight OFF" } } else { "WeaverOS: flashlight readback failed" });
+        ok
+    }
     fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
         // The RAM system layer does not initialise the audio hardware.
         false
@@ -195,12 +245,13 @@ impl Platform for RamPhone {
         true
     }
     fn load_prefs(&self) -> Option<Vec<u8>> {
-        self.prefs.clone()
+        self.read_file_prefix("/sdcard/.weaveros/prefs.txt", 16384).or_else(|| self.prefs.clone())
     }
     fn save_prefs(&mut self, data: &[u8]) -> bool {
-        // Kept until the phone resets; there is no storage in RAM mode.
+        // Keep a RAM fallback if no writable card is present.
         self.prefs = Some(data.to_vec());
-        true
+        let _ = self.create_dir("/sdcard/.weaveros");
+        self.write_file("/sdcard/.weaveros/prefs.txt", data, true).is_ok()
     }
     fn apply_prefs(&mut self, _p: &Prefs) {}
     fn set_wall(&mut self, w: WallTime) -> bool {
@@ -212,7 +263,7 @@ impl Platform for RamPhone {
             model: String::from("itel IT9220"),
             imei: Vec::new(),
             sims: alloc::vec![SimInfo { slot: 0, present: false, operator: None, number: None }],
-            storage_total_kb: None,
+            storage_total_kb: match unsafe { wos_storage_capacity_kb() } { 0 => None, n => Some(n) },
             storage_free_kb: None,
             ram_kb: Some(65536),
             base: String::from("RAM mode (no modem)"),
@@ -225,8 +276,15 @@ impl Platform for RamPhone {
         StkPage::End
     }
     fn list_dir(&self, path: &str) -> Vec<DirEntry> {
+        if let Some(path) = sd_path(path) {
+            let mut entries: Vec<DirEntry> = Vec::new();
+            let result = unsafe { wos_storage_list(path.as_ptr(), sd_entry, &mut entries as *mut _ as *mut core::ffi::c_void) };
+            self.last_list_result.set(result);
+            return entries;
+        }
         let dir = path.trim_end_matches('/');
         let mut out: Vec<DirEntry> = Vec::new();
+        if dir.is_empty() { out.push(DirEntry { name: String::from("sdcard"), dir: true, size: 0 }); }
         for (p, data) in FILES {
             let Some(rest) = p.strip_prefix(dir).and_then(|r| r.strip_prefix('/')) else { continue };
             match rest.split_once('/') {
@@ -241,13 +299,49 @@ impl Platform for RamPhone {
         out
     }
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        if sd_path(path).is_some() { return self.read_file_prefix(path, wp_shell::file::TEXT_LIMIT); }
         FILES.iter().find(|(p, _)| *p == path).map(|(_, d)| d.to_vec())
     }
+    fn storage_error(&self, path: &str) -> Option<String> {
+        if sd_path(path).is_some() {
+            let mounted = unsafe { wos_storage_status() };
+            let listed = self.last_list_result.get();
+            fs_result(if mounted != 0 { mounted } else if listed < 0 { -listed } else { 0 }).err().map(String::from)
+        }
+        else { None }
+    }
     fn read_file_prefix(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        if let Some(path) = sd_path(path) {
+            let size = unsafe { wos_storage_size(path.as_ptr()) };
+            if size < 0 { return None; }
+            let mut data = alloc::vec![0; (size as usize).min(limit)];
+            let n = unsafe { wos_storage_read(path.as_ptr(), 0, data.as_mut_ptr(), data.len() as u32) };
+            if n < 0 { return None; }
+            data.truncate(n as usize);
+            return Some(data);
+        }
         FILES.iter().find(|(p, _)| *p == path).map(|(_, d)| d[..d.len().min(limit)].to_vec())
     }
-    fn load_image(&self, _path: &str) -> Result<wp_shell::Picture, &'static str> {
-        Err("Image decoding is not available in this RAM build.")
+    fn create_dir(&mut self, path: &str) -> Result<(), &'static str> {
+        let path = sd_path(path).ok_or("Built-in files are read only. Use /sdcard.")?;
+        fs_result(unsafe { wos_storage_mkdir(path.as_ptr()) })
+    }
+    fn write_file(&mut self, path: &str, data: &[u8], overwrite: bool) -> Result<(), &'static str> {
+        let path = sd_path(path).ok_or("Built-in files are read only. Use /sdcard.")?;
+        fs_result(unsafe { wos_storage_write(path.as_ptr(), data.as_ptr(), data.len() as u32, overwrite as i32) })
+    }
+    fn copy_file(&mut self, from: &str, to: &str, move_file: bool) -> Result<(), &'static str> {
+        let from = sd_path(from).ok_or("Choose a source on /sdcard.")?;
+        let to = sd_path(to).ok_or("Choose a destination on /sdcard.")?;
+        fs_result(unsafe { wos_storage_copy(from.as_ptr(), to.as_ptr(), move_file as i32) })
+    }
+    fn remove_file(&mut self, path: &str) -> Result<(), &'static str> {
+        let path = sd_path(path).ok_or("Built-in files are read only.")?;
+        fs_result(unsafe { wos_storage_remove(path.as_ptr()) })
+    }
+    fn load_image(&self, path: &str) -> Result<wp_shell::Picture, &'static str> {
+        let b = self.read_file_prefix(path, 4 * 1024 * 1024).ok_or("Could not read image from storage.")?;
+        wp_shell::file::decode_bmp(&b)
     }
     fn pdf_text(&self, _path: &str) -> Result<String, &'static str> {
         Err("PDF decoding is not available in this RAM build.")
@@ -290,9 +384,26 @@ fn os() -> &'static mut Os {
     unsafe { OS.as_mut().expect("wos_init first") }
 }
 
+/// FAT timestamps use the same clock as the phone UI (build time plus
+/// elapsed hardware ticks until the RTC integration is available).
+#[no_mangle]
+pub extern "C" fn wos_fat_time() -> u32 {
+    FAT_TIME.load(Ordering::Relaxed)
+}
+
+static FAT_TIME: AtomicU32 = AtomicU32::new((1 << 21) | (1 << 16));
+fn update_fat_time(w: WallTime) {
+    FAT_TIME.store(fat_time(w), Ordering::Relaxed);
+}
+fn fat_time(w: WallTime) -> u32 {
+    ((w.year.clamp(1980, 2107) as u32 - 1980) << 25) | ((w.month as u32) << 21)
+        | ((w.day as u32) << 16) | ((w.hour as u32) << 11) | ((w.minute as u32) << 5) | (w.second as u32 / 2)
+}
+
 /// Set everything up; returns the 240x320 RGB565 framebuffer to show.
 #[no_mangle]
 pub extern "C" fn wos_init(now: u32) -> *mut u16 {
+    update_fat_time(build_time());
     let base_s = to_secs(&build_time()).saturating_sub(now as u64 / 1000);
     let mut o = Box::new(Os {
         shell: Shell::new(),
@@ -303,6 +414,7 @@ pub extern "C" fn wos_init(now: u32) -> *mut u16 {
             usb: UsbMode::Charge,
             contacts: alloc::vec![Contact { name: String::from("Youssef"), number: String::from("+201029914996") }],
             prefs: None,
+            last_list_result: Cell::new(0),
         },
     });
     let p = o.fb.px.as_mut_ptr();
@@ -335,6 +447,7 @@ fn key_of(code: u32) -> Option<Key> {
 pub extern "C" fn wos_key(code: u32, now: u32) {
     let o = os();
     o.phone.now = now;
+    update_fat_time(o.phone.wall());
     match key_of(code) {
         Some(k) => o.shell.key(k, &mut o.phone, now),
         None => {
@@ -360,6 +473,7 @@ pub extern "C" fn wos_key_up(code: u32) {
 pub extern "C" fn wos_frame(now: u32) -> u32 {
     let o = os();
     o.phone.now = now;
+    update_fat_time(o.phone.wall());
     let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
     (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2
 }

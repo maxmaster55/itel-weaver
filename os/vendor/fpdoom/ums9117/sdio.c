@@ -30,6 +30,13 @@ int sdio_verbose = 1;
 #define SDIO0_BASE ((sdio_base_t*)0x20300000)
 
 #define SDIO_BASE_FREQ 26000000
+static int sdio_fault;
+static int sdio_deadline(uint32_t start) {
+	if (sys_timer_ms() - start < 1000) return 0;
+	sdio_fault = 1;
+	DBG_LOG("sdio: host wait timed out\n");
+	return 1;
+}
 
 typedef volatile struct {
 	uint32_t blk_cnt, blk_size, arg, tr_mode;
@@ -82,13 +89,17 @@ enum {
 };
 
 static void sdio_sw_reset(sdio_base_t *sdio) {
+	uint32_t start = sys_timer_ms();
 	sdio->clk_ctrl |= 1 << 24;
-	while (sdio->clk_ctrl & 1 << 24);
+	while (sdio->clk_ctrl & 1 << 24)
+		if (sdio_deadline(start)) return;
 }
 
 static void sdio_sdclk_on(sdio_base_t *sdio) {
+	uint32_t start = sys_timer_ms();
 	sdio->clk_ctrl |= 1; // INT_CLK_EN
-	while (!(sdio->clk_ctrl & 2)); // INT_CLK_STABLE
+	while (!(sdio->clk_ctrl & 2)) // INT_CLK_STABLE
+		if (sdio_deadline(start)) return;
 	sdio->clk_ctrl |= 4; // SDCLK_EN
 }
 
@@ -142,6 +153,7 @@ static inline void sdio_cmd23_en(sdio_base_t *sdio, int val) {
 
 void sdio_init(void) {
 	sdio_base_t *sdio = SDIO0_BASE;
+	sdio_fault = 0;
 
 	// enable
 	MEM4(0x20e01000) = 0x80;
@@ -184,6 +196,7 @@ void sdio_init(void) {
 	}
 
 	sdio_sw_reset(sdio);
+	if (sdio_fault) return;
 
 	sdio_sdfreq(sdio, 400000);
 
@@ -239,7 +252,9 @@ static uint32_t sdio_cmd_impl(uint32_t cmd_tr, uint32_t arg,
 		uint32_t cmd_int, void *data, int size, uint32_t *resp) {
 	sdio_base_t *sdio = SDIO0_BASE;
 	uint32_t tmp;
+	uint32_t start;
 	int cnt = 1; // TODO
+	if (sdio_fault) return SDIO_INT_ERR | SDIO_INT_CMD_TIMEOUT;
 
 	SDIO_LOG("sdio CMD%u: arg = 0x%08x, tr = 0x%06x, int = 0x%08x\n",
 			cmd_tr >> 24, arg, cmd_tr & 0xffffff, cmd_int);
@@ -267,8 +282,17 @@ static uint32_t sdio_cmd_impl(uint32_t cmd_tr, uint32_t arg,
 
 	tmp = data ? SDIO_INT_TR_COMPLETE | SDIO_INT_ERR :
 			SDIO_INT_CMD_COMPLETE | SDIO_INT_ERR;
-	do cmd_int = sdio->int_st;
-	while (!(cmd_int & tmp));
+	start = sys_timer_ms();
+	do {
+		cmd_int = sdio->int_st;
+		if (!(cmd_int & tmp) && sys_timer_ms() - start >= 1000) {
+			/* Do not launch another DMA request while this one might
+			 * still own its buffer. A fresh init is required. */
+			sdio_fault = 1;
+			return SDIO_INT_ERR | SDIO_INT_CMD_TIMEOUT;
+		}
+	} while (!(cmd_int & tmp));
+	if (data && (cmd_int & SDIO_INT_ERR)) sdio_fault = 1;
 	SDIO_LOG("sdio INT: 0x%08x\n", cmd_int);
 
 #if 0 // unnecessary
@@ -304,6 +328,7 @@ int sdcard_init(void) {
 	uint32_t resp[4], sd_int;
 	uint32_t time0, sd_ver = 0, rca;
 	sdio_base_t *sdio = SDIO0_BASE;
+	if (sdio_fault) return 1;
 
 #if 0 // doesn't work
 	if (!(sdio->int_st & SDIO_INT_CARD)) {
@@ -351,7 +376,8 @@ int sdcard_init(void) {
 	return 1;
 
 acmd51_done:
-	sdio_shl = sd_ver == 1 ? resp[0] >> 30 & 0 : 9;
+	sdio_shl = sd_ver == 1 && (resp[0] & (1u << 30)) ? 0 : 9;
+	DBG_LOG("sdio: OCR=0x%08x, address shift=%u\n", resp[0], sdio_shl);
 
 	// read CID
 	sd_int = sdio_cmd(SDIO_CMD2_TR, 0, SDIO_CMD2_INT, NULL, 0, resp);
@@ -437,10 +463,13 @@ acmd51_done:
 }
 
 int sdio_read_block(uint32_t idx, uint8_t *buf) {
-	uint32_t sd_int;
+	uint32_t sd_int, resp[4] = {0};
 	idx <<= sdio_shl;
-	sd_int = sdio_cmd(SDIO_CMD17_TR, idx, SDIO_CMD17_INT, buf, 512, NULL);
-	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
+	sd_int = sdio_cmd(SDIO_CMD17_TR, idx, SDIO_CMD17_INT, buf, 512, resp);
+	/* Native R1: range/address/length/locked/CRC/ECC/general errors,
+	 * overwrite/write-protect and authentication failure. */
+	if ((sd_int & (SDIO_INT_ERR | SDIO_INT_TR_COMPLETE)) != SDIO_INT_TR_COMPLETE ||
+			(resp[0] & 0xffff8008u)) {
 		DBG_LOG("sdio: CMD%u failed\n", 17);
 		return -1;
 	}
@@ -448,10 +477,11 @@ int sdio_read_block(uint32_t idx, uint8_t *buf) {
 }
 
 int sdio_write_block(uint32_t idx, uint8_t *buf) {
-	uint32_t sd_int;
+	uint32_t sd_int, resp[4] = {0};
 	idx <<= sdio_shl;
-	sd_int = sdio_cmd(SDIO_CMD24_TR, idx, SDIO_CMD24_INT, buf, 512, NULL);
-	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
+	sd_int = sdio_cmd(SDIO_CMD24_TR, idx, SDIO_CMD24_INT, buf, 512, resp);
+	if ((sd_int & (SDIO_INT_ERR | SDIO_INT_TR_COMPLETE)) != SDIO_INT_TR_COMPLETE ||
+			(resp[0] & 0xffff8008u)) {
 		DBG_LOG("sdio: CMD%u failed\n", 24);
 		return -1;
 	}

@@ -8,12 +8,14 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "syscode.h"
+#include "torch.h"
 
 uint16_t *wos_init(uint32_t now);
 void wos_key(uint32_t code, uint32_t now);
 void wos_key_up(uint32_t code);
 uint32_t wos_frame(uint32_t now);
 uint32_t wos_fps(void);
+int wos_storage_init(void);
 
 void lcd_appinit(void) {
 	struct sys_display *disp = &sys_data.display;
@@ -58,6 +60,8 @@ int main(int argc, char **argv) {
 	(void)argc; (void)argv;
 
 	fpu_on();
+	weaver_torch_set(0);
+	wos_storage_init();
 	printf("WeaverOS: display %ux%u\n", disp->w2, disp->h2);
 	if (disp->w2 != 240 || disp->h2 != 320) {
 		printf("WeaverOS: expected a 240x320 panel\n");
@@ -123,5 +127,6 @@ int main(int argc, char **argv) {
 		}
 	}
 out:
+	weaver_torch_set(0);
 	return 0;
 }
