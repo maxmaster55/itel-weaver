@@ -88,6 +88,8 @@ size_t *wos_text_size_slot(void) {
 }
 
 static void wait_ms(uint32_t ms) { uint32_t t = GET_TICK(); while (GET_TICK() - t < ms) {} }
+static void blink(void);
+void wos_progress(void) { blink(); } /* called from Rust init (lib.rs) */
 static void blink(void) {
     uint32_t v = ADI_RD(0x40608480u);
     ADI_WR(0x40608480u, v & ~0x1000u);
@@ -190,7 +192,7 @@ int wos_entry_mmi_update(int argument) {
 #endif
         h->os = wos_init_own(GET_TICK());
         if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-        blink(); /* WeaverOS initialised */
+        blink(); /* Os boxed: WeaverOS initialised */
         (void)wos_frame(h->os, GET_TICK());
         present(h);
         h->presented = 1;

@@ -503,6 +503,9 @@ size_t* wos_text_size_slot(void) {
 }
 #endif
 
+/* Progress marker for Rust init; host.c overrides it with a backlight blink. */
+__attribute__((weak)) void wos_progress(void) {}
+
 void wos_c_log(const uint8_t* p, size_t n) {
     (void)p;
     (void)n;

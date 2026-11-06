@@ -28,6 +28,8 @@ extern "C" {
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_text_size_slot() -> *mut usize;
     fn wos_c_fault(p: *const u8, n: usize);
+    /// Progress marker (host.c: one backlight blink; glue.c: weak no-op).
+    fn wos_progress();
 }
 
 // ------------------------------------------------------------ allocator
@@ -461,9 +463,14 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
 #[no_mangle]
 pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
     let base_s = to_secs(&default_build_time()).saturating_sub(now as u64 / 1000);
+    unsafe { wos_progress() }; // clock maths done
+    let fb = Framebuffer::new();
+    unsafe { wos_progress() }; // framebuffer allocated and zeroed
+    let shell = Shell::new();
+    unsafe { wos_progress() }; // shell (home, boot, prefs, files, back-buffer)
     let o = Box::new(Os {
-        shell: Shell::new(),
-        fb: Framebuffer::new(),
+        shell,
+        fb,
         phone: MocorPhone {
             now,
             base_s,
