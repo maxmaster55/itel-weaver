@@ -1,26 +1,37 @@
-/* WeaverOS hosted on the stock kernel, with the stock UI never running.
+/* WeaverOS hosted on the stock kernel, with the stock UI never shown once live.
  *
  * Owner's direction (2026-11-06): build WeaverOS around their kernel. The
  * kernel (scheduler, memory, power, watchdog, modem) runs untouched; the stock
- * UI task's loop (APP_Task) keeps turning, but:
- *   - the stock screen update (0x882ce7fa) is NEVER called, so no stock window
- *     ever paints, and any stock LCD flush that still happens is dropped;
- *   - WeaverOS is the UI: its frame is copied into the kernel's LCD buffer and
- *     flushed with the kernel's LCD_InvalidateRect, with nobody else drawing;
- *   - a kernel period timer posts a small tick signal to the task, so WeaverOS
- *     animates (the loop otherwise sleeps until a signal arrives);
- *   - keys go to WeaverOS; every other signal (modem, SIM, battery, timers) is
- *     still dispatched to stock, so the stock services stay consistent.
- * Holding * and # for 3 s hands the phone back to the stock UI.
+ * UI task's loop (APP_Task) keeps turning, and we let its screen update run
+ * every cycle so stock stays healthy -- but once WeaverOS is live, the stock
+ * paint is dropped at the LCD gate, so only WeaverOS reaches the panel.
  *
- * Progress: the backlight goes dark when the takeover starts and comes back
- * with WeaverOS's first frame (see backlight()).
+ * WHY THE EARLIER HOSTED IMAGES REBOOTED (and RAM mode never does).
+ * In RAM mode WeaverOS owns the whole phone: it stops the watchdog, builds its
+ * own MMU, has the whole image in RAM, and is the only code on the CPU. Here it
+ * is a GUEST: the watchdog runs, the code is demand-paged from read-only flash,
+ * and it shares one stock thread with the scheduler and radio. The one hosted
+ * image that stayed up on the device (the bisect, diag.c) did four things this
+ * file now copies exactly; the images that reset did none of them:
+ *   1. It never touched the screen until STOCK had set up the LCD buffer.
+ *      LCD_GetMainBuffer (0x81010608) ALLOCATES 153856 bytes the first time
+ *      *(0x81C20038) is still 0 -- calling it early boot-loops. We wait until
+ *      stock has allocated it (that word is non-zero), then only READ it back.
+ *   2. It let stock finish booting first (a wall-clock floor), never taking
+ *      over during the power-on logo.
+ *   3. It did ONE heavy step per screen update, spaced seconds apart, so no
+ *      single pass of the high-priority APP task ran long.
+ *   4. It called the stock screen update first on every pass, so stock's own
+ *      state (and whatever it services) kept ticking.
  *
- * Decoy blocks: every image that WROTE the first large (150 KB-class) blocks
- * the stock heap handed out reset the phone (heap self-test, LCD buffer tests,
- * host image b714139f: blink 1 then reboot during wos_init's two buffers). The
- * one image that survived (the bisect, diag.c) first took three 153600-byte
- * blocks and never touched them, then ran wos_init. Do the same.
+ * So: for the first T_READY_MS stock runs and is visible. Then, a few seconds
+ * apart, WeaverOS (a) claims a heap state block, (b) initialises its shell,
+ * (c) draws its first frame, takes the screen and starts a 40 ms animation
+ * tick. From then on WeaverOS owns the panel; stock still runs but its paint is
+ * dropped. Holding * and # for 3 s hands the phone back to the stock UI.
+ *
+ * If WeaverOS can't initialise (out of memory), it stays out of the way and the
+ * stock UI keeps running -- no reboot, no black screen.
  *
  * Built with glue.c -DWOS_DIAG (allocator, services, fault screen).
  */
@@ -34,17 +45,23 @@
 #define GET_TICK       ((uint32_t (*)(void))0x8151e24fu)
 #define INVALIDATE     ((int (*)(int, int, int, int, int))0x80eaa149u)
 #define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))0x8151e879u)
-#define FREE           ((void (*)(void *, const char *, uint32_t))0x8151ebe3u)
 #define PERIOD_TIMER   ((void *(*)(const char *, void (*)(uint32_t), uint32_t, uint32_t, uint32_t))0x8151cfafu)
 #define SEND_SIGNAL    ((uint32_t (*)(void *, uint32_t))0x8151ad71u)
-#define ADI_RD         ((uint32_t (*)(uint32_t))0x8102f9b9u)
-#define ADI_WR         ((void (*)(uint32_t, uint32_t))0x8102f9e3u)
-#define BL_SET         ((void (*)(uint32_t))0x8105ae79u)
+
+/* Stock caches the RAW LCD block here; the scan-out buffer is (raw+255)&~255,
+ * which GET_BUFFER() returns. Non-zero means stock has allocated it already. */
+#define LCD_RAW_SLOT   (*(uint32_t volatile *)0x81c20038u)
 
 #define HOST_MAGIC 0x484f5354u /* 'HOST' */
 #define TICK_CODE  0x7e57u     /* WeaverOS tick; not a stock code (stock MMI uses 0xe1xx) */
 #define P_APP      21u
 #define TICK_MS    40u
+
+/* Let stock boot and settle before WeaverOS takes over (mirrors the bisect that
+ * stayed up). During this time stock is fully visible and running. */
+#define T_READY_MS 12000u
+/* One heavy step per these many ms, so no single APP pass runs long. */
+#define STEP_MS    2500u
 
 extern void *wos_init_own(uint32_t now);
 extern uint32_t wos_frame(void *os, uint32_t now);
@@ -52,13 +69,17 @@ extern const uint16_t *wos_fb_pixels(void *os);
 extern void wos_key(void *os, uint32_t code, uint32_t now);
 extern void wos_key_up(void *os, uint32_t code);
 
+enum { ST_ALLOC = 1, ST_INIT = 2, ST_LIVE = 3 };
+
 typedef struct {
     uint32_t magic;
     void *os;
     size_t text_size;
+    uint32_t step;                  /* ST_ALLOC -> ST_INIT -> ST_LIVE */
+    uint32_t t0;                    /* ms when the state block was claimed */
     volatile uint32_t tick_pending; /* a tick signal is queued, not consumed yet */
     uint32_t frame_due;
-    uint32_t presented;             /* first frame is on screen */
+    uint32_t live;                  /* WeaverOS owns the panel (stock paint dropped) */
     uint32_t to_stock;              /* owner escaped back to the stock UI */
     uint32_t star_down, hash_down;
 } Host;
@@ -87,17 +108,6 @@ size_t *wos_text_size_slot(void) {
     return h ? &h->text_size : (size_t *)&fallback;
 }
 
-/* Progress without ever busy-waiting. A busy wait in this high-priority task
- * starves the kernel task that feeds the hardware watchdog: every diagnostic
- * image whose 1.1 s blinks spun here reset a few seconds in, at a different
- * code point each time. So: backlight OFF the moment the takeover starts, ON
- * again with WeaverOS's first frame (stock functions, instant). */
-static void backlight(int on) {
-    uint32_t v = ADI_RD(0x40608480u);
-    ADI_WR(0x40608480u, on ? (v | 0x1000u) : (v & ~0x1000u));
-    BL_SET(on ? 100u : 0u);
-}
-
 /* Kernel timer context: no drawing, just post one small tick signal to the
  * task, and only when the previous one has been taken (the queue is finite and
  * a full queue asserts). The task's loop frees the signal after dispatch. */
@@ -114,6 +124,11 @@ static void tick_cb(uint32_t param) {
     (void)SEND_SIGNAL(sig, P_APP);
 }
 
+/* Copy WeaverOS's frame into the stock scan-out buffer and flush it. Only safe
+ * once stock has allocated that buffer (LCD_RAW_SLOT != 0), which the caller has
+ * already checked; GET_BUFFER() then just returns the cached aligned pointer and
+ * allocates nothing. Runs after the stock update returned, so stock's own LCD
+ * mutex is free. */
 static void present(Host *h) {
     uint16_t *px = GET_BUFFER();
     const uint16_t *src = wos_fb_pixels(h->os);
@@ -131,10 +146,11 @@ void *wos_entry_ext_signal(void **signal) {
 
     if (code == TICK_CODE) { /* ours (the kernel may rewrite the sender field): never reaches stock */
         h->tick_pending = 0;
-        h->frame_due = 1;
+        if (h->live) h->frame_due = 1;
         return NULL;
     }
-    if (sender == 2 && (code == 0x201 || code == 0x202) && h->os) {
+    /* Keys go to WeaverOS only once it owns the screen; before that stock runs. */
+    if (h->live && sender == 2 && (code == 0x201 || code == 0x202) && h->os) {
         uint32_t key = *(uint32_t *)(sig + 16);
         uint32_t now = GET_TICK();
         if (code == 0x201) {
@@ -153,42 +169,70 @@ void *wos_entry_ext_signal(void **signal) {
         h->frame_due = 1;
         return NULL; /* the loop frees the signal */
     }
-    return STOCK_DISPATCH(signal); /* modem, SIM, battery, stock timers */
+    return STOCK_DISPATCH(signal); /* modem, SIM, battery, stock timers, pre-live keys */
 }
 
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
     Host *h = host();
-    if (h && !h->to_stock) return 0; /* the stock UI never reaches the screen */
-    return STOCK_LCD(a, b, c, d, e, f);
+    if (h && h->live) return 0; /* once WeaverOS owns the screen, drop the stock paint */
+    return STOCK_LCD(a, b, c, d, e, f); /* until then stock paints normally */
 }
 
 int wos_entry_mmi_update(int argument) {
+    /* Always run the stock screen update first: it keeps stock's state machine
+     * (and the LCD buffer allocation) alive, and keeps this pass short. Its
+     * visible output is dropped at lcd_gate once WeaverOS is live. */
+    int result = STOCK_UPDATE(argument);
+
+    uint32_t *t = app_thread();
+    if (!t) return result; /* not the UI task */
+
     Host *h = host();
-    if (h && h->to_stock) return STOCK_UPDATE(argument);
+    if (h && h->to_stock) return result; /* owner handed it back to stock */
+
+    /* Gate: do nothing until stock has booted (time floor) AND stock has
+     * allocated the LCD buffer. This is the single biggest fix over the images
+     * that reboot -- never take the screen, or touch LCD_GetMainBuffer, early. */
+    uint32_t now = GET_TICK();
     if (!h) {
-        uint32_t *t = app_thread();
-        if (!t) return 0; /* not the UI task: never run the stock UI either */
-        backlight(0); /* dark: takeover started */
+        if (now < T_READY_MS || LCD_RAW_SLOT == 0u) return result;
+        /* Step 1: claim a heap state block in the P_APP entry-param slot. Tiny. */
         Host *n = (Host *)SCI_ALLOC(sizeof(Host), 0x44444444u, "weaveros-host", 1);
-        if (!n) return STOCK_UPDATE(argument);
+        if (!n) return result; /* try again next pass */
         uint8_t *b = (uint8_t *)n;
         for (size_t i = 0; i < sizeof(Host); i++) b[i] = 0;
         n->magic = HOST_MAGIC;
+        n->step = ST_ALLOC;
+        n->t0 = now ? now : 1;
         t[25] = (uint32_t)n;
-        h = n;
-        h->os = wos_init_own(GET_TICK());
-        if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
-        (void)wos_frame(h->os, GET_TICK());
-        present(h);
-        h->presented = 1;
-        backlight(1); /* lit again: WeaverOS is on screen */
-        (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
-        return 0;
+        return result; /* one step per pass */
     }
+
+    if (h->step == ST_ALLOC) {
+        if (now - h->t0 < STEP_MS) return result; /* let the kernel breathe */
+        /* Step 2: the one heavy step -- initialise the WeaverOS shell. */
+        h->os = wos_init_own(now);
+        if (!h->os) { h->to_stock = 1; return result; } /* OOM: stay on stock */
+        h->step = ST_INIT;
+        return result;
+    }
+
+    if (h->step == ST_INIT) {
+        if (now - h->t0 < 2u * STEP_MS) return result;
+        /* Step 3: first frame, take the screen, start the animation tick. */
+        (void)wos_frame(h->os, now);
+        h->live = 1;              /* lcd_gate now drops stock; we own the panel */
+        present(h);
+        h->step = ST_LIVE;
+        (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
+        return result;
+    }
+
+    /* Live: redraw only when a tick or key asked for it. */
     if (h->frame_due) {
         h->frame_due = 0;
-        uint32_t f = wos_frame(h->os, GET_TICK());
-        if (f & 1u) present(h); /* changed */
+        uint32_t f = wos_frame(h->os, now);
+        if (f & 1u) present(h);
     }
-    return 0;
+    return result;
 }
