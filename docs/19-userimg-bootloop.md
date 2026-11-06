@@ -125,3 +125,10 @@ appeared. Next image `firmware/userimg-weaveros-dc815343.bin` copies the
 bisect image's shape exactly: untouched until 45 s, then one step per MMI
 update (slot, wos_init, first frame, live) with a 4-block status band, and
 no Rust code on modem signals (41317 only hands the screen back to stock).
+
+Device result for `dc815343`: reset as soon as the status band appeared,
+i.e. within the same second as the takeover (all four steps run on
+consecutive updates). The only thing every resetting takeover had and the
+bisect image did not: work inside the stock LCD flush (lcd_gate). Next image
+`firmware/userimg-weaveros-c49babb1.bin`: lcd_gate is a pure pass-through
+(as in the bisect image); WeaverOS redraws after each stock MMI update.

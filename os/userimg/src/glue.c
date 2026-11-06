@@ -346,12 +346,10 @@ int wos_entry_mmi_update(int arg) {
 }
 
 int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
-    /* Never drop or delay a stock flush. While live, make sure the buffer
-     * holds the WeaverOS frame so the stock flush shows it. */
-    if (!booting()) {
-        WeaverState* s = get_state();
-        if (live(s)) copy_frame(s);
-    }
+    /* Pure pass-through, exactly like the bisect image that kept running.
+     * Every image that did anything here after takeover (drop: 6666bf89,
+     * copy into the buffer: 5e6a0f66, dc815343) reset at that moment.
+     * WeaverOS redraws after each stock update instead (mmi_update). */
     return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
 }
 

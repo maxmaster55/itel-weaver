@@ -206,19 +206,17 @@ def main():
     assert non_zero > 0, "Expected rendered pixels in LCD buffer!"
     print("Test 2 PASS: Frame rendered and presented to LCD buffer.")
 
-    print("\n--- Test 3: lcd_gate puts the WeaverOS frame in the buffer, then forwards ---")
-    mu.mem_write(lcd_buffer_addr, b"\x00" * (240 * 320 * 2))  # stock "drew" black
-    mu.reg_write(UC_ARM_REG_R0, 0)
-    mu.reg_write(UC_ARM_REG_R1, 0)
-    mu.reg_write(UC_ARM_REG_R2, 0)
-    mu.reg_write(UC_ARM_REG_R3, 239)
+    print("\n--- Test 3: lcd_gate is a pure pass-through ---")
+    regs_in = (11, 22, 33, 44)
+    for r, v in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), regs_in):
+        mu.reg_write(r, v)
+    sp_in = mu.reg_read(UC_ARM_REG_SP)
     mu.reg_write(UC_ARM_REG_LR, 0x882BAE21)
-    mu.emu_start(0x882BAE1C | 1, 0x882BAE20, count=2000000)
-    after = mu.mem_read(lcd_buffer_addr, 240 * 320 * 2)
-    restored = sum(1 for b in after if b != 0)
-    print(f"buffer non-zero bytes after gate: {restored}")
-    assert restored > 0, "lcd_gate did not restore the WeaverOS frame before the stock flush"
-    print("Test 3 PASS: stock flush forwarded with the WeaverOS frame in the buffer.")
+    mu.emu_start(0x882BAE1C | 1, STOCK_LCD_GATE, count=2000)
+    got = tuple(mu.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3))
+    assert mu.reg_read(UC_ARM_REG_PC) == STOCK_LCD_GATE and got == regs_in, f"gate changed args {got}"
+    assert mu.reg_read(UC_ARM_REG_SP) == sp_in, "gate changed SP"
+    print("Test 3 PASS: stock flush reached unchanged.")
 
     print("\n--- Test 4: Incoming call (signal 41317) fallback to stock ---")
     sig_call = struct.pack("<HHIIII", 41317, 20, 0, 0, 11, 0)
