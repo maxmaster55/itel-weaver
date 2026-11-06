@@ -101,9 +101,28 @@ Results:
   This matches the device exactly: the phone dies in the shell-init step,
   and would have died on the first keypress / clock redraw even if init had
   passed.
-- **Strict-align build (`e407fea0`):** _run in progress; fill in._ Because
-  the crate builds with fat LTO, `core`'s bitcode is re-generated with our
-  target features, so the `Display::fmt` hits are expected to disappear too.
+- **Strict-align build (`e407fea0`): 0 unaligned accesses through take
+  over, claim, `wos_init_own`, first `wos_frame`, present and six live
+  frames. 12 remain, all in `core::fmt::num::Display::fmt`** (2-byte reads of
+  the digit lookup table at odd addresses), hit on the key events. So the
+  rebuild fixed every access in our own crates, but NOT the precompiled
+  standard library: under LTO each function keeps the target features it was
+  originally compiled with, so `core`'s non-generic code (integer formatting)
+  stays non-strict. On the device this code runs when numbers are drawn,
+  i.e. when the boot animation hands over to Home and the clock is drawn,
+  which is exactly the owner's "black, then reboot a few seconds later" with
+  image `e407fea0`.
+- **Device result for `e407fea0`:** green step bars flickered past (all five
+  steps completed), then black (the boot animation's dark start), then a
+  reboot a few seconds later. Consistent with the above.
+- **Therefore the complete fix is to build the standard library itself with
+  strict alignment:** a nightly toolchain with `rust-src`, and
+  `cargo +nightly build -Zbuild-std=core,alloc --target armv7-linux-androideabi`
+  with the same `RUSTFLAGS` (`-Ctarget-feature=-neon,-d32,+strict-align`).
+  Then re-run the verifier including key events and expect 0.
+  Do NOT work around it by clearing the CPU's alignment-check bit from our
+  hook: that is hand-written system-register code (owner's rule), and the
+  kernel's own sleep/wake paths set the bit again, so it would come back.
 
 Caveat: the pinned toolchain is stable `rustc 1.99.1` without `rust-src`, so
 `core`/`alloc`/`compiler_builtins` are the prebuilt (non-strict) ones. Most
