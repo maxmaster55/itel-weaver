@@ -13,14 +13,19 @@ Read-back: `/mnt/data/agent-scratch/userimg-verify-20261106-165741.bin`.
 Log: `/mnt/data/agent-scratch/weaveros-userimg-animation/flash.log`.
 No flasher remains running. The owner was told to unplug/power on and
 report stock UI + cyan band / stock without band / repeated logo.
-Physical animation result is pending. Do not flash another image merely
-because the owner authorized this one.
+The owner confirmed the animation appears while stock also paints, causing
+flicker. This establishes physical boot and display-hook execution for the
+C-only image. It does not prove the full Rust shell boots. The owner now
+requests the corrected full WeaverOS test and its exact flash command;
+the agent will provide the immutable 40ecc84e image command for the owner.
+No full-image flash has been performed by this agent.
 
 The full WeaverOS alignment and thread-scope fixes now build and pass the
 stronger emulator. New full-shell image SHA:
 `40ecc84ebef7eb99d9651369965a28308e06c0ec21d9d39b169a884b2ae0cdbf`.
 Immutable copy: `/mnt/data/agent-scratch/weaveros-userimg/user-weaveros-40ecc84e.bin`.
-It has **not been authorized for flashing or tested on the phone**.
+The owner has requested its flash command for testing; the physical result
+is still pending. Do not record success until the owner reports it.
 Tests: final ELF 48818 instructions, 582 functions, zero forbidden FP
 instructions/decode gaps; five bounded hook checks, 309602 mock allocated
 bytes, 1180-byte stack peak. With SCI returning four-byte-aligned pointers,
