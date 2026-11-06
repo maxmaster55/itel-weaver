@@ -69,7 +69,7 @@ static WeaverState* init_state(void) {
     uint32_t* cur_thread = *(uint32_t**)0x81C21F78;
     if (!cur_thread) return NULL;
 
-    WeaverState* s = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), 0x44444444, "weaveros", 1);
+    WeaverState* s = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), 0x33333333, "weaveros", 1);
     if (!s) return NULL;
 
     uint8_t* p = (uint8_t*)s;
@@ -83,6 +83,10 @@ static WeaverState* init_state(void) {
 
     uint32_t now = SCI_GetTickCount();
     s->os_ptr = wos_init(now);
+    if (!s->os_ptr) {
+        s->active = 0;
+        return s;
+    }
     s->last_frame_time = now;
 
     return s;
@@ -197,7 +201,7 @@ int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
 // ------------------------------------------------------------ C runtime stubs
 
 void* malloc(size_t size) {
-    return SCI_ALLOC_APP(size, 0x44444444, "rust_alloc", 1);
+    return SCI_ALLOC_APP(size, 0x33333333, "rust_alloc", 1);
 }
 
 void free(void* ptr) {

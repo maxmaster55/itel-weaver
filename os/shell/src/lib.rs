@@ -241,6 +241,12 @@ impl Shell {
         }
     }
 
+    /// Present an incoming call screen on top of the current UI.
+    pub fn show_incoming_call(&mut self, number: String, name: Option<String>, p: &mut dyn Platform) {
+        self.asleep = false;
+        self.apply(Nav::Push(Box::new(screens::incall::IncomingCall::new(number, name))), p);
+    }
+
     pub fn key(&mut self, k: Key, p: &mut dyn Platform, now: u32) {
         if let Some(b) = &mut self.boot {
             if b.skip(now) {
