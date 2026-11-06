@@ -2,6 +2,7 @@
 //! (`runtime/assets/ter-112n.psf`). 240 px / 6 = 40 columns of text, which
 //! matches the 40-cell grid exactly: one character per cell column.
 
+#[cfg(not(feature = "ext-state"))]
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::fb::Framebuffer;
@@ -16,16 +17,45 @@ static FONTS: [&[u8]; 3] = [
 ];
 
 /// The user's text size (Settings > Display). Bars stay small; see `small`.
+///
+/// This is the only mutable static in `wp-living`/`wp-shell`. The MOCOR
+/// UserImg blob is demand-paged read-only memory (docs/15), so it may hold
+/// no writable section at all. With the `ext-state` feature the size lives
+/// in the host's state block instead: the host defines
+/// `wp_text_size_slot`, returning a pointer to one `usize` inside that
+/// block. The block is zeroed when it is allocated, so the default is 0
+/// (Small), exactly like the static. The simulator and the RAM build keep
+/// the static (feature off).
+#[cfg(not(feature = "ext-state"))]
 static SIZE: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "ext-state")]
+extern "C" {
+    fn wp_text_size_slot() -> *mut usize;
+}
 
 pub const SIZES: [&str; 3] = ["Small", "Medium", "Large"];
 
 pub fn set_size(i: usize) {
+    #[cfg(not(feature = "ext-state"))]
     SIZE.store(i.min(2), Ordering::Relaxed);
+    #[cfg(feature = "ext-state")]
+    // SAFETY: the host returns a valid, aligned slot for the whole run;
+    // only the P_APP thread draws, so there is no concurrent access.
+    unsafe {
+        *wp_text_size_slot() = i.min(2)
+    };
 }
 
 pub fn size() -> usize {
-    SIZE.load(Ordering::Relaxed)
+    #[cfg(not(feature = "ext-state"))]
+    let s = SIZE.load(Ordering::Relaxed);
+    #[cfg(feature = "ext-state")]
+    // SAFETY: see `set_size`.
+    let s = unsafe { *wp_text_size_slot() };
+    // Clamp: FONTS is indexed with this, so a bad slot can never index out
+    // of bounds (that would panic and drop WeaverOS to pass-through).
+    s.min(2)
 }
 
 /// Run `f` with the small font (status bar, softkeys, fixed-size chrome).

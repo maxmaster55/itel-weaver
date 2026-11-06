@@ -8,3 +8,8 @@ license.workspace = true
 [dependencies]
 weave-core.workspace = true
 libm.workspace = true
+
+[features]
+# Keep mutable state in the host's state block instead of a static
+# (the MOCOR UserImg blob has no writable sections). See text::size.
+ext-state = []
