@@ -7,6 +7,7 @@
 //! right l r call end star hash 0-9`), `wait:MS`, `snap:NAME` (PNG), or
 //! `charge:on|off`, `battery:N`, `hold:KEY:MS` (long press / repeat). The GIF records every frame at 30 fps.
 
+mod audio;
 mod gif;
 mod png;
 
@@ -30,6 +31,7 @@ struct SimPhone {
     set: Option<(WallTime, u32)>,
     /// Where the fake SIM Toolkit session is.
     stk: u8,
+    audio: audio::Audio,
 }
 
 fn menu(title: &str, items: &[&str]) -> StkPage {
@@ -77,6 +79,15 @@ impl Platform for SimPhone {
         true
     }
     fn set_brightness(&mut self, _pct: u8) {}
+    fn play_sound(&mut self, sound: wp_shell::sound::Sound) -> bool {
+        self.audio.advance_to(self.t_ms).unwrap();
+        self.audio.play(sound);
+        true
+    }
+    fn stop_sound(&mut self) {
+        self.audio.advance_to(self.t_ms).unwrap();
+        self.audio.stop();
+    }
     fn dial(&mut self, number: &str) -> bool {
         eprintln!("sim: dial {number}");
         true
@@ -141,7 +152,12 @@ impl Platform for SimPhone {
             model: "itel IT9220".into(),
             imei: vec!["350000000000001".into(), "350000000000019".into()],
             sims: vec![
-                SimInfo { slot: 0, present: true, operator: Some("Sim Mobile".into()), number: Some("+201029914996".into()) },
+                SimInfo {
+                    slot: 0,
+                    present: true,
+                    operator: Some("Sim Mobile".into()),
+                    number: Some("+201029914996".into()),
+                },
                 SimInfo { slot: 1, present: false, operator: None, number: None },
             ],
             storage_total_kb: Some(7_600_000),
@@ -161,7 +177,9 @@ impl Platform for SimPhone {
         eprintln!("sim: stk {:?} in state {}", r, self.stk);
         match (self.stk, r) {
             (_, StkResponse::Cancel) => StkPage::End,
-            (0, StkResponse::Select(0)) => StkPage::Text { text: "Your balance is 42.50 EGP, valid until 31/12/2026.".into() },
+            (0, StkResponse::Select(0)) => {
+                StkPage::Text { text: "Your balance is 42.50 EGP, valid until 31/12/2026.".into() }
+            }
             (0, StkResponse::Select(1)) => {
                 self.stk = 1;
                 menu("Internet bundles", &["1 GB - 10 EGP", "5 GB - 40 EGP", "Unlimited week - 60 EGP"])
@@ -226,6 +244,10 @@ const DEFAULT: &str = "wait:3600 snap:home ok wait:700 snap:apps right wait:200 
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|s| s == "--export-sounds") {
+        audio::export_bank(Path::new(args.get(2).map_or("target/sounds", String::as_str))).unwrap();
+        return;
+    }
     let script = args.get(1).cloned().unwrap_or_else(|| DEFAULT.to_string());
     let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "target/sim".into()));
     std::fs::create_dir_all(&out).unwrap();
@@ -245,6 +267,7 @@ fn main() {
         prefs: None,
         set: None,
         stk: 0,
+        audio: audio::Audio::new(&out.join("session.wav")).unwrap(),
     };
     let mut shell = Shell::new();
     let mut fb = Framebuffer::new();
@@ -265,6 +288,7 @@ fn main() {
             }
             g.frame(&fb.px, 3);
             phone.t_ms += frame_ms;
+            phone.audio.advance_to(phone.t_ms).unwrap();
         }
     };
 
@@ -297,6 +321,7 @@ fn main() {
     }
     let gif_path = out.join("session.gif");
     std::fs::write(&gif_path, g.finish()).unwrap();
+    phone.audio.finish().unwrap();
     println!(
         "{} frames, {} LCD updates ({}%), animating {}% -> {}",
         frames,

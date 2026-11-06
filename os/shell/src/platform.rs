@@ -28,8 +28,8 @@ pub enum Key {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct WallTime {
     pub year: u16,
-    pub month: u8, // 1..=12
-    pub day: u8,   // 1..=31
+    pub month: u8,   // 1..=12
+    pub day: u8,     // 1..=31
     pub weekday: u8, // 0 = Monday
     pub hour: u8,
     pub minute: u8,
@@ -136,6 +136,13 @@ pub trait Platform {
     fn set_usb_mode(&mut self, m: UsbMode) -> bool;
     fn set_brightness(&mut self, pct: u8);
 
+    /// Start a synthesized sound asynchronously; false without audio.
+    /// Keypad sounds may mix with the current preview/alert. Other sounds
+    /// replace it. Only alarms repeat (until stopped).
+    fn play_sound(&mut self, sound: crate::sound::Sound) -> bool;
+    /// Stop the current preview/alert. Short keypad clicks may finish.
+    fn stop_sound(&mut self);
+
     /// Start a call; false when calling is not available in this build.
     fn dial(&mut self, number: &str) -> bool;
     fn send_sms(&mut self, number: &str, text: &str) -> bool;
@@ -170,7 +177,8 @@ pub trait Platform {
 /// Minutes since 2000-01-01 00:00 for a wall time (civil-from-days, so it
 /// is right across months and leap years).
 pub fn epoch_min(w: &WallTime) -> u32 {
-    let (y, m) = if w.month <= 2 { (w.year as i32 - 1, w.month as i32 + 9) } else { (w.year as i32, w.month as i32 - 3) };
+    let (y, m) =
+        if w.month <= 2 { (w.year as i32 - 1, w.month as i32 + 9) } else { (w.year as i32, w.month as i32 - 3) };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * m + 2) / 5 + w.day as i32 - 1;

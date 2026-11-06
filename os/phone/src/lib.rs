@@ -155,6 +155,11 @@ impl Platform for RamPhone {
     fn set_brightness(&mut self, pct: u8) {
         unsafe { sys_brightness(pct as u32) }
     }
+    fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
+        // The RAM system layer does not initialise the audio hardware.
+        false
+    }
+    fn stop_sound(&mut self) {}
     fn dial(&mut self, _number: &str) -> bool {
         false
     }

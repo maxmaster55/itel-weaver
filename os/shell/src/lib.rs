@@ -17,6 +17,7 @@ pub mod motion;
 pub mod platform;
 pub mod prefs;
 pub mod screens;
+pub mod sound;
 pub mod ui;
 
 use alloc::boxed::Box;
@@ -24,10 +25,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wp_living::cells::{CS, COLS, ROWS};
+use wp_living::cells::{COLS, CS, ROWS};
 use wp_living::{palette as P, text, unit, Framebuffer, H, W};
 
 use motion::{Anim, Policy};
+use sound::{Sound, SoundKind};
 use ui::Ctx;
 
 pub use platform::*;
@@ -190,6 +192,7 @@ impl Shell {
     }
 
     fn sleep(&mut self, p: &mut dyn Platform) {
+        p.stop_sound();
         self.asleep = true;
         p.set_brightness(0);
     }
@@ -234,6 +237,17 @@ impl Shell {
             return;
         }
         self.held = Some((k, now, now + LONG_MS, false));
+        // One click per physical press, never on autorepeat or wake.
+        // Lock/PIN and alarm screens stay quiet.
+        if !self.stack.last().is_some_and(|s| s.is_lock() || s.keeps_awake()) {
+            let tone = match k {
+                Key::Digit(d) => d,
+                _ => 0,
+            };
+            if let Some(s) = Sound::for_prefs(SoundKind::Keypad, tone, &self.sys.prefs) {
+                p.play_sound(s);
+            }
+        }
         self.dispatch(k, p, now);
     }
 
@@ -257,7 +271,7 @@ impl Shell {
             self.last_input_ms = now;
             if let Some(top) = self.stack.last_mut() {
                 let nav = top.long(k, &mut self.sys, p, now);
-                self.apply(nav);
+                self.apply(nav, p);
                 self.persist(p);
             }
         }
@@ -274,7 +288,7 @@ impl Shell {
         if !special {
             if k == Key::End {
                 if self.stack.len() > 1 {
-                    self.apply(Nav::Home);
+                    self.apply(Nav::Home, p);
                 } else {
                     self.sleep(p);
                 }
@@ -282,7 +296,7 @@ impl Shell {
                 return;
             }
             if k == Key::Call && !uses_call {
-                self.apply(Nav::Push(Box::new(screens::calls::Calls::new())));
+                self.apply(Nav::Push(Box::new(screens::calls::Calls::new())), p);
                 return;
             }
         }
@@ -290,7 +304,7 @@ impl Shell {
             Some(top) => top.key(k, &mut self.sys, p, now),
             None => Nav::Home,
         };
-        self.apply(nav);
+        self.apply(nav, p);
         self.persist(p);
     }
 
@@ -300,7 +314,10 @@ impl Shell {
         self.trans = Some(Transition { from: self.last.clone(), p, forward });
     }
 
-    fn apply(&mut self, nav: Nav) {
+    fn apply(&mut self, nav: Nav, p: &mut dyn Platform) {
+        if !matches!(&nav, Nav::Stay) {
+            p.stop_sound();
+        }
         match nav {
             Nav::Stay => {}
             Nav::Push(s) => {
@@ -334,19 +351,19 @@ impl Shell {
             return;
         }
         self.last_alarm_min = m;
-        let ring = self
-            .sys
-            .prefs
-            .alarms
-            .iter()
-            .any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
+        let ring = self.sys.prefs.alarms.iter().any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
         if ring {
             if self.asleep {
                 self.asleep = false;
                 p.set_brightness(self.sys.brightness());
             }
             self.last_input_ms = w.second as u32; // keep awake while ringing
-            self.apply(Nav::Push(Box::new(screens::clock::Ringing::new(w.hour, w.minute))));
+            self.apply(Nav::Push(Box::new(screens::clock::Ringing::new(w.hour, w.minute))), p);
+            if let Some(s) = Sound::for_prefs(SoundKind::Alarm, self.sys.prefs.ringtone, &self.sys.prefs) {
+                if !p.play_sound(s) {
+                    self.sys.say("Alarm audio is not available in this build.");
+                }
+            }
         }
     }
 
@@ -458,11 +475,7 @@ impl Shell {
         if changed {
             self.last[first * W..(lastr + 1) * W].copy_from_slice(&fb.px[first * W..(lastr + 1) * W]);
         }
-        Frame {
-            changed,
-            rows: if changed { (first as u16, lastr as u16) } else { (0, 0) },
-            animating,
-        }
+        Frame { changed, rows: if changed { (first as u16, lastr as u16) } else { (0, 0) }, animating }
     }
 
     fn draw_transition(&mut self, fb: &mut Framebuffer, cx: &Ctx) -> bool {

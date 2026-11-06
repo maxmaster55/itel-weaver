@@ -12,8 +12,9 @@ use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::{Anim, Policy};
 use crate::platform::{epoch_min, DeviceInfo, Key, Platform, UsbMode, WallTime};
-use crate::prefs::{CallerId, DateFormat, NetworkMode, Prefs, RINGTONES, TIMEOUTS};
+use crate::prefs::{CallerId, DateFormat, NetworkMode, Prefs, TIMEOUTS};
 use crate::screens::{GREEN, RED};
+use crate::sound::{Sound, SoundKind, MESSAGE_DESCRIPTIONS, MESSAGE_TONES, RINGTONES, RING_DESCRIPTIONS};
 use crate::ui::{self, Ctx, List, Row};
 use crate::{Nav, Screen, Sys};
 
@@ -122,7 +123,15 @@ impl Page {
             Kind::Level { get, set, min, max, step, .. } => {
                 let v = get(&sys.prefs);
                 // OK on a level wraps to the start once it is at the top.
-                let nv = if dir == 0 { if v >= *max { *min } else { v + step } } else { (v + dir * step).clamp(*min, *max) };
+                let nv = if dir == 0 {
+                    if v >= *max {
+                        *min
+                    } else {
+                        v + step
+                    }
+                } else {
+                    (v + dir * step).clamp(*min, *max)
+                };
                 if nv != v {
                     set(&mut sys.prefs, nv);
                     sys.changed();
@@ -143,7 +152,11 @@ impl Screen for Page {
         }
         let adjustable = |it: &Item| matches!(it.kind, Kind::Choice(..) | Kind::Level { .. } | Kind::Toggle(..));
         match k {
-            Key::Ok | Key::SoftL => self.adjust(if matches!(self.items.get(self.list.sel).map(|i| &i.kind), Some(Kind::Choice(..))) { 1 } else { 0 }, sys, p),
+            Key::Ok | Key::SoftL => self.adjust(
+                if matches!(self.items.get(self.list.sel).map(|i| &i.kind), Some(Kind::Choice(..))) { 1 } else { 0 },
+                sys,
+                p,
+            ),
             Key::Right => self.adjust(1, sys, p),
             Key::Left => {
                 if self.items.get(self.list.sel).is_some_and(adjustable) {
@@ -245,7 +258,11 @@ impl Settings {
                 item("Security", "phone lock, PIN", Kind::Open(|| Box::new(security()))),
                 item("Battery", "saver, auto saver", Kind::Open(|| Box::new(battery()))),
                 item("USB", "charge, files, keyboard, mouse", Kind::Open(|| Box::new(UsbScreen::new()))),
-                item("SIM services", "your carrier's SIM menu", Kind::Open(|| Box::new(crate::screens::stk::Stk::new(0)))),
+                item(
+                    "SIM services",
+                    "your carrier's SIM menu",
+                    Kind::Open(|| Box::new(crate::screens::stk::Stk::new(0)))
+                ),
                 item("About phone", "version, IMEI, storage", Kind::Open(|| Box::new(About::new()))),
                 item(
                     "Reset settings",
@@ -269,7 +286,14 @@ fn display() -> Page {
             item(
                 "Brightness",
                 "",
-                Kind::Level { get: |p| p.brightness as i32, set: |p, v| p.brightness = v as u8, min: 5, max: 100, step: 5, fmt: pct },
+                Kind::Level {
+                    get: |p| p.brightness as i32,
+                    set: |p, v| p.brightness = v as u8,
+                    min: 5,
+                    max: 100,
+                    step: 5,
+                    fmt: pct
+                },
             ),
             item(
                 "Screen timeout",
@@ -280,10 +304,26 @@ fn display() -> Page {
                     timeout_names(),
                 ),
             ),
-            item("Text size", "", Kind::Choice(|p| p.text_size as usize, |p, i| p.text_size = i as u8, &wp_living::text::SIZES)),
-            item("Auto keylock", "lock keys when it sleeps", Kind::Toggle(|p| p.auto_keylock, |p, v| p.auto_keylock = v)),
-            item("Reduce motion", "calmer, saves battery", Kind::Toggle(|p| p.reduce_motion, |p, v| p.reduce_motion = v)),
-            item("Battery percent", "in the status bar", Kind::Toggle(|p| p.show_battery_pct, |p, v| p.show_battery_pct = v)),
+            item(
+                "Text size",
+                "",
+                Kind::Choice(|p| p.text_size as usize, |p, i| p.text_size = i as u8, &wp_living::text::SIZES)
+            ),
+            item(
+                "Auto keylock",
+                "lock keys when it sleeps",
+                Kind::Toggle(|p| p.auto_keylock, |p, v| p.auto_keylock = v)
+            ),
+            item(
+                "Reduce motion",
+                "calmer, saves battery",
+                Kind::Toggle(|p| p.reduce_motion, |p, v| p.reduce_motion = v)
+            ),
+            item(
+                "Battery percent",
+                "in the status bar",
+                Kind::Toggle(|p| p.show_battery_pct, |p, v| p.show_battery_pct = v)
+            ),
         ],
     )
 }
@@ -296,26 +336,157 @@ fn sound() -> Page {
         alloc::vec![
             item("Silent mode", "no ring or tones", Kind::Toggle(|p| p.silent, |p, v| p.silent = v)),
             when(
-                item("Ring volume", "", Kind::Level { get: |p| p.ring_volume as i32, set: |p, v| p.ring_volume = v as u8, min: 0, max: 7, step: 1, fmt: of7 }),
+                item(
+                    "Ring volume",
+                    "",
+                    Kind::Level {
+                        get: |p| p.ring_volume as i32,
+                        set: |p, v| p.ring_volume = v as u8,
+                        min: 0,
+                        max: 7,
+                        step: 1,
+                        fmt: of7
+                    }
+                ),
                 loud,
                 why,
             ),
             when(
-                item("Media volume", "", Kind::Level { get: |p| p.media_volume as i32, set: |p, v| p.media_volume = v as u8, min: 0, max: 7, step: 1, fmt: of7 }),
+                item(
+                    "Media volume",
+                    "",
+                    Kind::Level {
+                        get: |p| p.media_volume as i32,
+                        set: |p, v| p.media_volume = v as u8,
+                        min: 0,
+                        max: 7,
+                        step: 1,
+                        fmt: of7
+                    }
+                ),
                 loud,
                 why,
             ),
             item(
                 "Alarm volume",
                 "rings even when silent",
-                Kind::Level { get: |p| p.alarm_volume as i32, set: |p, v| p.alarm_volume = v as u8, min: 1, max: 7, step: 1, fmt: of7 },
+                Kind::Level {
+                    get: |p| p.alarm_volume as i32,
+                    set: |p, v| p.alarm_volume = v as u8,
+                    min: 1,
+                    max: 7,
+                    step: 1,
+                    fmt: of7
+                },
             ),
-            item("Ringtone", "", Kind::Choice(|p| p.ringtone as usize, |p, i| p.ringtone = i as u8, &RINGTONES)),
-            item("Message tone", "", Kind::Choice(|p| p.message_tone as usize, |p, i| p.message_tone = i as u8, &RINGTONES)),
+            item(
+                "Ringtone",
+                "listen before choosing",
+                Kind::Act(
+                    |s, _| Nav::Push(Box::new(TonePicker::new(false, s.prefs.ringtone))),
+                    |s, _| String::from(RINGTONES[s.prefs.ringtone as usize % RINGTONES.len()]),
+                )
+            ),
+            item(
+                "Message tone",
+                "listen before choosing",
+                Kind::Act(
+                    |s, _| Nav::Push(Box::new(TonePicker::new(true, s.prefs.message_tone))),
+                    |s, _| String::from(MESSAGE_TONES[s.prefs.message_tone as usize % MESSAGE_TONES.len()]),
+                )
+            ),
             item("Vibrate on ring", "", Kind::Toggle(|p| p.vibrate_on_ring, |p, v| p.vibrate_on_ring = v)),
             when(item("Keypad tones", "", Kind::Toggle(|p| p.keypad_tones, |p, v| p.keypad_tones = v)), loud, why),
         ],
     )
+}
+
+struct TonePicker {
+    message: bool,
+    list: List,
+    playing: Option<(u32, u32)>,
+}
+
+impl TonePicker {
+    fn new(message: bool, selected: u8) -> Self {
+        let mut list = List::new(34);
+        list.sel = selected as usize % RINGTONES.len();
+        Self { message, list, playing: None }
+    }
+}
+
+impl Screen for TonePicker {
+    fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
+        if self.list.key(k, RINGTONES.len()) {
+            p.stop_sound();
+            self.playing = None;
+            return Nav::Stay;
+        }
+        match k {
+            Key::SoftL => {
+                p.stop_sound();
+                self.playing = None;
+                let kind = if self.message { SoundKind::Message } else { SoundKind::Ringtone };
+                match Sound::for_prefs(kind, self.list.sel as u8, &sys.prefs) {
+                    None => sys.say("Turn off silent mode and raise ring volume to listen."),
+                    Some(s) if p.play_sound(s) => self.playing = Some((now, s.duration_ms())),
+                    _ => sys.say("Audio is not available in this build."),
+                }
+            }
+            Key::Ok => {
+                if self.message {
+                    sys.prefs.message_tone = self.list.sel as u8;
+                } else {
+                    sys.prefs.ringtone = self.list.sel as u8;
+                }
+                sys.changed();
+                return Nav::Pop;
+            }
+            Key::SoftR | Key::End => return Nav::Pop,
+            _ => {}
+        }
+        Nav::Stay
+    }
+
+    fn softkeys(&self) -> (&str, &str, &str) {
+        ("Listen", "Save", "Back")
+    }
+
+    fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
+        ui::title(fb, ui::BODY_Y + 6, if self.message { "Message tone" } else { "Ringtone" }, P::DIM);
+        let (names, descriptions, saved) = if self.message {
+            (&MESSAGE_TONES, &MESSAGE_DESCRIPTIONS, sys.prefs.message_tone)
+        } else {
+            (&RINGTONES, &RING_DESCRIPTIONS, sys.prefs.ringtone)
+        };
+        let rows: Vec<Row> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Row {
+                title: name,
+                sub: descriptions[i],
+                accent: P::COLD,
+                right: if i == saved as usize { "set" } else { "" },
+            })
+            .collect();
+        let moving = self.list.draw(fb, cx, ui::BODY_Y + 30, ui::BODY_H - 70, &rows);
+        let mut playing = false;
+        if let Some((start, duration)) = self.playing {
+            let elapsed = cx.now.wrapping_sub(start);
+            if elapsed < duration {
+                playing = true;
+                text::draw(fb, 12, 262, "Playing preview", P::COLD);
+                fb.rect(12, 282, 216, 2, ui::SEAM);
+                fb.rect(12, 282, (216 * elapsed / duration) as i32, 2, P::COLD);
+            } else {
+                self.playing = None;
+            }
+        }
+        if !playing {
+            text::draw(fb, 12, 262, "Listen, then OK to save", P::DIM);
+        }
+        moving || playing
+    }
 }
 
 fn date_time() -> Page {
@@ -338,7 +509,14 @@ fn date_time() -> Page {
                 item(
                     "Time zone",
                     "",
-                    Kind::Level { get: |p| p.tz_offset_min as i32, set: |p, v| p.tz_offset_min = v as i16, min: -720, max: 840, step: 30, fmt: tz },
+                    Kind::Level {
+                        get: |p| p.tz_offset_min as i32,
+                        set: |p, v| p.tz_offset_min = v as i16,
+                        min: -720,
+                        max: 840,
+                        step: 30,
+                        fmt: tz
+                    },
                 ),
                 |p| !p.auto_zone,
                 "Turn off automatic time zone first.",
@@ -366,7 +544,11 @@ fn network() -> Page {
             item("Airplane mode", "all radios off", Kind::Toggle(|p| p.airplane, |p, v| p.airplane = v)),
             when(item("Mobile data", "", Kind::Toggle(|p| p.mobile_data, |p, v| p.mobile_data = v)), radio, why),
             when(
-                item("Data roaming", "data outside your country", Kind::Toggle(|p| p.data_roaming, |p, v| p.data_roaming = v)),
+                item(
+                    "Data roaming",
+                    "data outside your country",
+                    Kind::Toggle(|p| p.data_roaming, |p, v| p.data_roaming = v)
+                ),
                 |p| !p.airplane && p.mobile_data,
                 "Mobile data is off.",
             ),
@@ -383,8 +565,16 @@ fn network() -> Page {
                 radio,
                 why,
             ),
-            item("SIM for calls", "", Kind::Choice(|p| p.call_sim as usize, |p, i| p.call_sim = i as u8, &["SIM 1", "SIM 2"])),
-            item("SIM for data", "", Kind::Choice(|p| p.data_sim as usize, |p, i| p.data_sim = i as u8, &["SIM 1", "SIM 2"])),
+            item(
+                "SIM for calls",
+                "",
+                Kind::Choice(|p| p.call_sim as usize, |p, i| p.call_sim = i as u8, &["SIM 1", "SIM 2"])
+            ),
+            item(
+                "SIM for data",
+                "",
+                Kind::Choice(|p| p.data_sim as usize, |p, i| p.data_sim = i as u8, &["SIM 1", "SIM 2"])
+            ),
             when(item("Wi-Fi", "", Kind::Toggle(|p| p.wifi, |p, v| p.wifi = v)), radio, why),
             when(item("Bluetooth", "", Kind::Toggle(|p| p.bluetooth, |p, v| p.bluetooth = v)), radio, why),
             when(
@@ -439,7 +629,11 @@ fn security() -> Page {
                 |p| p.phone_lock,
                 "Turn on the phone lock first.",
             ),
-            item("Auto keylock", "lock keys when it sleeps", Kind::Toggle(|p| p.auto_keylock, |p, v| p.auto_keylock = v)),
+            item(
+                "Auto keylock",
+                "lock keys when it sleeps",
+                Kind::Toggle(|p| p.auto_keylock, |p, v| p.auto_keylock = v)
+            ),
         ],
     )
 }
@@ -448,10 +642,17 @@ fn battery() -> Page {
     Page::new(
         "Battery",
         alloc::vec![
-            item("Battery status", "", Kind::Act(|_, _| Nav::Push(Box::new(BatteryScreen::new())), |_, cx| match cx.battery.pct {
-                Some(v) => pct(v as i32),
-                None => String::from(">"),
-            })),
+            item(
+                "Battery status",
+                "",
+                Kind::Act(
+                    |_, _| Nav::Push(Box::new(BatteryScreen::new())),
+                    |_, cx| match cx.battery.pct {
+                        Some(v) => pct(v as i32),
+                        None => String::from(">"),
+                    }
+                )
+            ),
             item("Battery saver", "15 fps, calm motion, dim", Kind::Toggle(|p| p.saver, |p, v| p.saver = v)),
             item(
                 "Auto saver at",
@@ -465,7 +666,11 @@ fn battery() -> Page {
                     fmt: |v| if v == 0 { String::from("never") } else { pct(v) },
                 },
             ),
-            item("Battery percent", "in the status bar", Kind::Toggle(|p| p.show_battery_pct, |p, v| p.show_battery_pct = v)),
+            item(
+                "Battery percent",
+                "in the status bar",
+                Kind::Toggle(|p| p.show_battery_pct, |p, v| p.show_battery_pct = v)
+            ),
         ],
     )
 }
@@ -934,7 +1139,11 @@ impl Screen for BatteryScreen {
             Key::SoftL | Key::Ok => {
                 sys.prefs.saver = !sys.prefs.saver;
                 sys.changed();
-                sys.say(if sys.prefs.saver { "Battery saver on: calmer motion, 15 fps, dimmer screen." } else { "Battery saver off." });
+                sys.say(if sys.prefs.saver {
+                    "Battery saver on: calmer motion, 15 fps, dimmer screen."
+                } else {
+                    "Battery saver off."
+                });
                 Nav::Stay
             }
             Key::SoftR | Key::End => Nav::Pop,
@@ -994,7 +1203,13 @@ impl Screen for BatteryScreen {
         };
         text::centred(fb, W as i32 / 2, 222, state, P::DIM);
         let saver = sys.prefs.saver;
-        text::centred(fb, W as i32 / 2, 240, if saver { "saver: on" } else { "saver: off" }, if saver { GREEN } else { P::DIM });
+        text::centred(
+            fb,
+            W as i32 / 2,
+            240,
+            if saver { "saver: on" } else { "saver: off" },
+            if saver { GREEN } else { P::DIM },
+        );
         self.fill.active() || cx.policy == Policy::Full && cx.battery.charging
     }
 }

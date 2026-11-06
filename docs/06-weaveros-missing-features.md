@@ -1,6 +1,7 @@
 # WeaverOS: missing features
 
-As of 2026-11-06 (commit `659fcf7`).
+As of 2026-11-06. Sound design and simulator audio are now implemented;
+see `docs/07-sound-design.md`.
 
 The WeaverOS shell runs on the itel IT9220 from RAM at about 29 fps, but
 only as a UI. It has no modem, sound, storage or battery gauge yet.
@@ -23,6 +24,7 @@ drives the modem, audio, FM, SD card, SIM and charger. See
 | SIM services (STK) | Says there is no SIM link | Fake carrier menu |
 | Reader, files | One built-in book | Sample SD card |
 | Agent | Screen only | Screen only |
+| Ringtone/message preview, keypad tones, alarm sound | Explains audio is unavailable | Shared synthesis; session and individual WAV exports |
 
 ## Phone basics
 
@@ -56,7 +58,7 @@ All of these need the MOCOR integration (the stock `MN*` modem APIs).
 
 | Feature | Missing part | Notes |
 | --- | --- | --- |
-| Sounds | Futuristic, game-like notification sounds; several ringtones to pick | Asked for by the user; the picker exists in Settings |
+| Sounds | Phone audio output and real incoming-call/message triggers | Five ringtones and five notification tones, preview picker, keypad and alarm audio done in simulator |
 | Music player | Library by folder, artist and album; playlists; shuffle and repeat; equaliser; resume; sleep timer; lock-screen controls | Asked for by the user |
 | Video player | Play common feature-phone formats (MJPEG/AVI, 3GP); seek, resume, brightness and volume while playing | Asked for by the user |
 | FM radio | Scan, save stations, favourites, record, speaker or headphones (the headphone cable is the antenna) | Asked for by the user; needs the FM chip via MOCOR |
@@ -89,7 +91,7 @@ All of these need the MOCOR integration (the stock `MN*` modem APIs).
 
 ## Order of work
 
-1. Sounds: notification sounds and ringtones (simulator first).
+1. Sounds: simulator done; phone output waits on MOCOR audio.
 2. Stock settings comparison.
 3. Music player, video player, FM radio and file viewers: UI and decoders in the simulator.
 4. MOCOR integration: name the kernel veneers, find the UI entry point, then build calls, SMS, SIM contacts, STK, battery, clock, storage and audio on top of it.

@@ -8,6 +8,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use crate::sound::MESSAGE_TONES;
+pub use crate::sound::RINGTONES;
 use crate::Alarm;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -138,7 +140,6 @@ impl Default for Prefs {
     }
 }
 
-pub const RINGTONES: [&str; 5] = ["Ember", "Wire", "Strata", "Mote", "Classic"];
 pub const TIMEOUTS: [u16; 6] = [15, 30, 60, 120, 300, 0];
 
 fn b(v: bool) -> u8 {
@@ -241,7 +242,7 @@ impl Prefs {
                 "media_volume" => p.media_volume = u8v.min(7),
                 "alarm_volume" => p.alarm_volume = u8v.min(7),
                 "ringtone" => p.ringtone = u8v % RINGTONES.len() as u8,
-                "message_tone" => p.message_tone = u8v % RINGTONES.len() as u8,
+                "message_tone" => p.message_tone = u8v % MESSAGE_TONES.len() as u8,
                 "vibrate_on_ring" => p.vibrate_on_ring = bv,
                 "keypad_tones" => p.keypad_tones = bv,
                 "airplane" => p.airplane = bv,
