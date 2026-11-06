@@ -1,0 +1,2 @@
+Vendored from https://github.com/ilyakurdyukov/fpdoom @ 296795c (public domain, see LICENSE).
+Local changes: ums9117/lcd_config.h - itel IT9220 ST7789 (0x898966) SPI entry, clock ITEL_LCD_HZ.

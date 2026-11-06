@@ -1,0 +1,33 @@
+# WeaverOS Phone — the itel IT9220 port of the Living Pixels OS.
+#
+# Three build graphs, on purpose:
+#
+#   * this workspace (living, rt, shell, sim) builds for the host, so the
+#     whole OS runs in the desktop simulator with `cargo run -p wp-sim`;
+#   * `kernel/` is the same shell linked bare-metal for the phone's
+#     Cortex-A7 (see kernel/build.sh — it needs a different target);
+#   * `apps/*` are wasm32 guests, built separately (apps/build.sh).
+#
+# living, rt and shell are `no_std` + `alloc`, so the code the simulator
+# runs is the code the phone runs.
+[workspace]
+resolver = "2"
+members = ["living", "rt", "shell", "sim"]
+exclude = ["kernel", "apps"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+# Reused unchanged from the WeaverOS tree: the exact-time spring engine.
+weave-core = { path = "../../kiaos_stuff/runtime/vendor/weave-core", default-features = false, features = ["libm"] }
+wasmi = { version = "0.47", default-features = false }
+libm = "0.2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

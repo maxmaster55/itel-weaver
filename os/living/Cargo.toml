@@ -1,0 +1,10 @@
+[package]
+name = "wp-living"
+description = "Living Pixels for a 240x320 feature-phone panel: framebuffer, cell grid, palette, type and spring-driven cells."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+weave-core.workspace = true
+libm.workspace = true
