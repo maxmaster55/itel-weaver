@@ -14,7 +14,8 @@
  * Holding * and # for 3 s hands the phone back to the stock UI.
  *
  * Progress blinks (backlight, stock functions; proven visible on the device):
- *   1 hook reached; 2-7 inside wos_init_own (lib.rs); 8 first frame on screen
+ *   1 hook reached   2 stock free OK   3 one VFP instruction OK
+ *   4-9 inside wos_init_own (lib.rs)   10 first frame on screen
  *
  * Decoy blocks: every image that WROTE the first large (150 KB-class) blocks
  * the stock heap handed out reset the phone (heap self-test, LCD buffer tests,
@@ -34,6 +35,7 @@
 #define GET_TICK       ((uint32_t (*)(void))0x8151e24fu)
 #define INVALIDATE     ((int (*)(int, int, int, int, int))0x80eaa149u)
 #define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))0x8151e879u)
+#define FREE           ((void (*)(void *, const char *, uint32_t))0x8151ebe3u)
 #define PERIOD_TIMER   ((void *(*)(const char *, void (*)(uint32_t), uint32_t, uint32_t, uint32_t))0x8151cfafu)
 #define SEND_SIGNAL    ((uint32_t (*)(void *, uint32_t))0x8151ad71u)
 #define ADI_RD         ((uint32_t (*)(uint32_t))0x8102f9b9u)
@@ -177,12 +179,24 @@ int wos_entry_mmi_update(int argument) {
         n->magic = HOST_MAGIC;
         t[25] = (uint32_t)n;
         h = n;
+        { /* 2: stock free path (Rust's first free crashed the boot screen init?) */
+            void *a = SCI_ALLOC(64u, 0x44444444u, "wos-ft", 1);
+            void *c = SCI_ALLOC(600u, 0x44444444u, "wos-ft", 2);
+            FREE(a, "wos-ft", 3); FREE(c, "wos-ft", 4);
+            blink();
+        }
+        { /* 3: one floating-point instruction (Rust's first one is in Boot::new) */
+            volatile float x = (float)GET_TICK();
+            volatile float y = x * 1.5f + 0.25f;
+            (void)y;
+            blink();
+        }
         h->os = wos_init_own(GET_TICK());
         if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
         (void)wos_frame(h->os, GET_TICK());
         present(h);
         h->presented = 1;
-        blink(); /* 8: first frame on screen */
+        blink(); /* 10: first frame on screen */
         (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
         return 0;
     }
