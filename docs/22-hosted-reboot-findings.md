@@ -90,9 +90,20 @@ and access): allow 10–20 minutes.
 
 Results:
 
-- **Old build (`32b7341c`, no strict-align):** _pending — see the run log in
-  the session or re-run; fill in here._
-- **Strict-align build (`e407fea0`):** _pending._
+- **Old build (`32b7341c`, no strict-align): 28 unaligned data accesses
+  from 3 functions.** By step: take over 0, claim state 0, **`wos_init_own`
+  +5 (all in `wp_shell::Shell::new_with_last`, 4-byte stores to 2-aligned
+  stack slots: the compiler merged adjacent 16-bit stores)**, first
+  `wos_frame` +1, present 0, six live frames +6 (`wos_frame`, same pattern),
+  four key events +16 (12 in `core::fmt::num::Display::fmt`: 2-byte reads of
+  the digit lookup table at odd addresses, i.e. the clock digits). Stack
+  peak 1956 bytes; no unexpected kernel calls.
+  This matches the device exactly: the phone dies in the shell-init step,
+  and would have died on the first keypress / clock redraw even if init had
+  passed.
+- **Strict-align build (`e407fea0`):** _run in progress; fill in._ Because
+  the crate builds with fat LTO, `core`'s bitcode is re-generated with our
+  target features, so the `Display::fmt` hits are expected to disappear too.
 
 Caveat: the pinned toolchain is stable `rustc 1.99.1` without `rust-src`, so
 `core`/`alloc`/`compiler_builtins` are the prebuilt (non-strict) ones. Most
