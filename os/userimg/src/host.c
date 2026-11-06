@@ -129,7 +129,7 @@ void *wos_entry_ext_signal(void **signal) {
     uint16_t code = *(uint16_t *)(sig + 0);
     uint32_t sender = *(uint32_t *)(sig + 12);
 
-    if (code == TICK_CODE && sender == P_APP) { /* ours: never reaches stock */
+    if (code == TICK_CODE) { /* ours (the kernel may rewrite the sender field): never reaches stock */
         h->tick_pending = 0;
         h->frame_due = 1;
         return NULL;
