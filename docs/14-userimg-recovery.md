@@ -266,16 +266,15 @@ sha256sum /mnt/data/agent-scratch/user-verify.bin  # must equal the backup
 
 ## Open risks and unknowns
 
-1. **Getting the phone off after a crash.** The listener runs on a fresh
-   boot. If a bad UserImg hangs (MOCOR assert screen) instead of rebooting,
-   the phone has to be powered off before the next plug-in. It is
-   **unknown** whether the IT9220 battery is removable, whether a long press
-   of the red key forces power-off from an assert, and what MOCOR's assert
-   mode does on this build (reboot or wait). Check this on the stock phone
-   before flashing.
+1. **Getting the phone off after a crash: answered by the owner
+   (2026-11-06).** The battery is removable, and the red key also shuts the
+   phone down. If a bad UserImg hangs, pull the battery (works even from an
+   assert screen), put it back, and plug in holding `*` (not red).
+   Whether a long red press works from an assert screen is not yet tested;
+   the battery always works.
 2. **The backup was read once.** There is no second read and no checksum
-   inside the image to check it against. Take a second read-only UserImg
-   readback and compare SHA-256 before flashing.
+   inside the image to check it against. Before flashing, the owner runs
+   `scripts/userimg-readback.sh` (read-only). It must print MATCH.
 3. **No write over USB has been tried yet.** The FDL2 write path above is
    static analysis (handler addresses, erase-then-write, the size check),
    not observed behaviour. The erase timing and spd_dump's `write_data`
