@@ -116,10 +116,17 @@ Results:
   steps completed), then black (the boot animation's dark start), then a
   reboot a few seconds later. Consistent with the above.
 - **Therefore the complete fix is to build the standard library itself with
-  strict alignment:** a nightly toolchain with `rust-src`, and
-  `cargo +nightly build -Zbuild-std=core,alloc --target armv7-linux-androideabi`
-  with the same `RUSTFLAGS` (`-Ctarget-feature=-neon,-d32,+strict-align`).
-  Then re-run the verifier including key events and expect 0.
+  strict alignment. Done via the flake (owner's rule: tools come from
+  `flake.nix`, not rustup or hand installs):** `rust-overlay` input,
+  `rustStrict` nightly (pinned by `flake.lock`, with `rust-src` and the ARM
+  target) in the `kernel` shell; `scripts/build-weaveros-host.sh` runs
+  `nix develop .#kernel -c cargo build --release -Zbuild-std=core,alloc
+  --target armv7-linux-androideabi` with
+  `-Ctarget-feature=-neon,-d32,+strict-align`. Image
+  `90c850d6d9363e2e3c97190aef67262ee32084b0dfa64b2318f4c3ce29ae5363`
+  (`/mnt/data/agent-scratch/weaveros-userimg-host/user-host-90c850d6.bin`),
+  FP check clean. Verifier result (40 frames at 100 ms, reaching the Home
+  clock, plus keys): _fill in_.
   Do NOT work around it by clearing the CPU's alignment-check bit from our
   hook: that is hand-written system-register code (owner's rule), and the
   kernel's own sleep/wake paths set the bit again, so it would come back.
