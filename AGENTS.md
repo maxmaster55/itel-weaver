@@ -179,6 +179,9 @@ How the phone build fits together:
 
 ## Where to pick up
 
+**Start with `docs/18-handoff.md`**: the latest state (what is on the phone,
+the flash commands, the open blocker, and which agents were running).
+
 `docs/06-weaveros-missing-features.md` holds the full list and the order
 of work. Next on the owner's list:
 

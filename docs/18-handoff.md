@@ -1,0 +1,147 @@
+# Handoff: state of WeaverOS on 2026-11-06 (afternoon)
+
+Read `AGENTS.md` first (rules, build, layout). This file says where the work
+stopped and what to do next.
+
+## The owner's goal right now
+
+The phone should boot straight into WeaverOS on its own: no cable, no stock
+itel UI visible. Calls, SMS, 4G/internet and the FM radio should work. The
+owner wants to test on the real phone as soon as possible.
+
+## What is on the phone now
+
+- **UserImg = the pass-through image** `firmware/userimg-passthrough-v1.bin`
+  (sha256 `f67bb5d9bcf96159bd9bef196313854561496faea09ea9202fc078f9c6e83f69`).
+  It is the phone's own UserImg with 7 BLs redirected through a blob at
+  `0x88cdb000` that jumps straight back to stock. The write was verified by
+  read-back. It boots and behaves like stock. **WeaverOS is not on the phone
+  yet.** BOOT0, BOOT1 and KernelImg are untouched.
+- Backup / restore source: `dump/backup-20261106-093440/user.bin` (sha256
+  `efb33902…cfe8cf`). A second read-back on 2026-11-06 matched it.
+
+## How to flash (proven)
+
+The owner may ask an agent to run these; they did this time. The owner
+still plugs the phone in holding `*` (not red) when told.
+
+```sh
+SPD_NOSUDO=1 scripts/userimg-readback.sh          # read-only, prints MATCH
+WEAVEROS_WRITE_SHA256=<sha of IMAGE> SPD_NOSUDO=1 scripts/userimg-write.sh IMAGE
+# restore stock:
+WEAVEROS_WRITE_SHA256=efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf \
+  SPD_NOSUDO=1 scripts/userimg-write.sh dump/backup-20261106-093440/user.bin
+```
+
+- Run the script in the background first, then tell the owner to plug in
+  holding `*`. A write plus read-back takes about 1 minute.
+- FDL2 start sometimes drops (`LIBUSB_ERROR_IO`, the phone reboots to the
+  listener). Nothing is written at that point; ask the owner to replug and
+  retry.
+- The battery is removable, and red also powers the phone off. Pull the
+  battery if a bad image hangs.
+- Recovery analysis: `docs/14-userimg-recovery.md`. The hold-`*` listener is
+  in KernelImg and runs before any UserImg code, so a bad UserImg is always
+  recoverable.
+
+## The WeaverOS-in-UserImg design (docs/15)
+
+- Patch sites, blob address and kernel imports are in `docs/15` and
+  `/mnt/data/agent-scratch/weaveros-userimg/patch-plan.json`. Regenerate the
+  plan with `src/re/userimg_patch_plan.py`.
+- Build images only with `src/re/userimg_image.py` (it verifies the original
+  bytes). Check them with `src/re/userimg_emu_check.py` (unicorn).
+- The blob entries are at `+0x00` ext_signal, `+0x10` mmi_update and `+0x20`
+  lcd_gate.
+- The blob is demand-paged and read-only: code and constants only. All
+  writable state must live in a heap block from SCI_ALLOC_APP. Commit
+  6d4274e removed the last mutable static from the shell: text::SIZE goes
+  through `wp_text_size_slot` under the `ext-state` feature.
+- **The open blocker is the state pointer.** The hooks need one writable
+  word to find that heap block.
+  - Rejected:
+    - CPU system registers. Do not scan for or use them; this tripped a
+      safety stop twice.
+    - Stock ZI globals (no provably dead one).
+    - APP_Task frame slots (none free).
+  - Being tried: the P_APP thread's entry-parameter field in its kernel
+    thread block. It should be read once at thread start and rewritten at
+    every boot, so it can't hold a stale value after a watchdog reset. This
+    needs proof (all readers of that field, plus how P_APP gets its own
+    thread block).
+- Stage 1 image, which should be built once the slot is proven:
+  - Boots into WeaverOS: frames presented, stock flushes dropped, keys go
+    to WeaverOS.
+  - Panic or OOM switches to pass-through for the rest of that boot.
+  - Holding `*`+`#` for 3 s shows stock.
+  - An incoming call (41317/41311) switches to stock so the stock call UI
+    handles it.
+  - Radio, SMS, data and FM report "not in this build".
+- Facts already proven:
+  - Keys reach `0x8854bf04`: code 0x201 is down, 0x202 is up, and the raw
+    key is at sig+16 (`*`=0x2a, `#`=0x23).
+  - 41311 = CALL_START_IND.
+  - Inferred-strong (enum order): 41312 ALERTING, 41313/41314
+    SETUP_COMPLETE, 41315 DISCONNECTED, 41316 CALL_ERR, 41317 SETUP_IND
+    (incoming), 41318 START_DTMF_CNF.
+
+## Background agents that were running at handoff
+
+Their results never came back to this session. Check `git log`, `docs/`,
+`src/re/` and `/mnt/data/agent-scratch/` for their output:
+
+1. **State slot + stage 1 image.** Expected output:
+   - `docs/16-weaveros-standalone.md`
+   - `scripts/build-weaveros-userimg.sh`
+   - `/mnt/data/agent-scratch/weaveros-userimg/user-weaveros.bin`
+
+   If they are missing, redo the task as described above.
+2. **Radio services research** (capstone only). It finds the stock
+   functions for calls, SMS, SIM, PDP/data, FM, audio, backlight, battery
+   and RTC. Expected output:
+   - `docs/17-mocor-services.md`
+   - `/mnt/data/agent-scratch/radio-re/services.json`
+   - `src/re/svc_*.py`
+
+   Use these for stage 2: a `MocorPhone` Platform that implements only
+   proven entries, so WeaverOS handles calls, SMS, data and FM itself.
+
+Do not trust any agent's image blindly. Before offering it to the owner:
+- re-run `userimg_image.py check` and `diff` against the backup;
+- disassemble the patch sites;
+- run the unicorn checks yourself;
+- look at the emulated frame PNG.
+
+## Next steps, in order
+
+1. Finish stage 1 (state slot proven, image built and verified). Then flash
+   it with the owner, and have them test boot into WeaverOS, the `*`+`#`
+   escape, and an incoming call switching to stock.
+2. Stage 2: wire the proven services from docs/17 into `MocorPhone`. Start
+   with calls (dial, answer, hang up, events), then SMS, then data, then FM.
+   Do this one flash at a time, and add an observe/log build if codes are
+   uncertain.
+3. Later:
+   - the battery saver tick policy;
+   - the backlight;
+   - SIM contacts;
+   - the agent link over the tailnet;
+   - the glow on the Living Pixels.
+
+   See docs/06.
+
+## Other state
+
+- Tests (2026-11-06): wp-living 4, wp-shell 18, wp-sim 17 (1 ignored), all
+  pass. The RAM phone build is 217 KB.
+- Recent shell fixes are in 750392b:
+  - lock-screen emergency calls need the green key;
+  - call state comes from `Platform::call_phase`;
+  - the red key goes home;
+  - an alarm keeps the lock;
+  - FM fixes.
+- The owner-facing RAM test checklist is `docs/13-phone-test-checklist.md`.
+- `firmware/weaveros.pac` is an old, never-flashed KernelImg-replacing pac.
+  Do not use it.
+- `https://claude.ai/artifact/TdZwWGpF3CnJ7ThAZWK71D` is a half-filled
+  online doc. The owner wanted .md files instead; offer to delete it.
