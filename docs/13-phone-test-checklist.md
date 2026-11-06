@@ -260,10 +260,8 @@ Right soft goes back (*screens/settings.rs*).
 
 ## 6. Lock and PIN
 
-Choose a test PIN that does **not** start with `112`, `911`, `122` or
-`999` (for example `2580`). The lock screen treats those three digits as an
-emergency number (see the findings at the end), so such a PIN cannot be
-typed there.
+Use `2580` as the test PIN below. (Since commit 750392b a PIN may also
+start with `112` or `911`: digits never dial on the lock screen.)
 
 - [ ] Settings > Security > Phone lock (`off`). OK. `New PIN`. Type `2580`,
       OK. `Repeat the PIN`, type `2580`, OK. Toast: `PIN set. The phone
@@ -275,10 +273,14 @@ typed there.
       `*`. The padlock moves up and turns amber. `Enter PIN`, empty dots.
 - [ ] Wrong PIN, OK: the dots shake, toast `Wrong PIN.`
 - [ ] Right PIN `2580`, OK: Home.
-- [ ] Emergency text on lock (safe in RAM mode: `dial()` always returns
+- [ ] Emergency number on lock (safe in RAM mode: `dial()` always returns
       false and nothing is sent). On the lock screen type `1`, `1`, `2`.
+      Nothing happens yet; the centre softkey shows `Call`. Press green.
       Toast: `Calling needs the modem build (MOCOR). This build has no
-      modem.` No call screen.
+      modem.` Log: `WeaverOS: dial unavailable (RAM mode has no modem)`.
+      No call screen.
+- [ ] Type `5`, `9`, `1`, `1`, green: toast `Only emergency numbers can be
+      called while locked.` Right soft clears.
 - [ ] Turn it off: Security > Phone lock, OK, `Current PIN`, `2580`, OK.
       Toast `Phone lock off.`
 
@@ -294,6 +296,8 @@ typed there.
       this build.` No sound.
 - [ ] Any key except Left soft stops it. Left soft snoozes (`Snoozed 5
       minutes.`, adds an alarm 5 minutes later).
+- [ ] With the PIN from section 6 on: after stopping the alarm you see the
+      lock screen, not Home (fixed in 750392b).
 - [ ] Delete the alarms: in Clock select one, press `*`. Toast `Alarm
       deleted.`
 
@@ -343,11 +347,13 @@ reads `WxH  1x  2/8 zoom, arrows pan`.
       in steps. OK (`Fit`) resets.
 - [ ] `picture.bmp`: shows correctly, not upside down.
 - [ ] `picture.png` (optional): the `File information` screen with `Unsupported
-      or damaged image. This build supports uncompressed 24/32-bit BMP.`
+      or damaged image. This decoder reads uncompressed 24/32-bit BMP (the
+      phone also reads baseline JPEG).`
 - [ ] `progressive.jpg` (optional): `Progressive or unusual JPEG is not
       supported in this build.`
 - [ ] `big.jpg` **last**: note how long it takes to open. Watch the log for
-      `PANIC`. A whole file up to 4 MiB is read into RAM first.
+      `PANIC`. A whole file up to 4 MiB is read into RAM first. (The heap
+      is the rest of the 64 MB RAM, so this should be fine.)
 - [ ] Right soft returns to the folder. The next stats line looks normal.
 
 ## 10. Flashlight (drives hardware; do it last)
@@ -378,13 +384,13 @@ FM, RTC or fuel gauge (*os/phone/src/lib.rs* `RamPhone`). The screens say so.
 
 | Feature | What the phone shows | Log |
 | --- | --- | --- |
-| Calls (dialer, Contacts, Calls list, green) | Toast `Calling needs the modem build (MOCOR). This build has no modem.` Calls list: `no calls yet` | none (`dial` returns false silently) |
-| Emergency numbers on the lock screen | Same toast | none |
+| Calls (dialer, Contacts, Calls list, green) | Toast `Calling needs the modem build (MOCOR). This build has no modem.` Calls list: `no calls yet` | `WeaverOS: dial unavailable (RAM mode has no modem)` |
+| Emergency numbers on the lock screen | Same toast, only after the green key | same |
 | Answer, hang up, DTMF | Not reachable: no call can start | `WeaverOS: answer_call unavailable (MOCOR modem drivers are required in this build)` (and `hangup_call`, `send_dtmf`) |
 | SMS | Messages > Send: `SMS needs the modem build (MOCOR). This build has no modem.` | none |
 | Sound (key clicks, ringtones, alarm) | Silent. Ringtone `Listen`: `Audio is not available in this build.` Alarm: `Alarm audio is not available in this build.` | none |
 | Music and video files | Player shows `Media playback needs the MOCOR audio/storage build.` | none |
-| FM radio | `FM radio requires MOCOR driver and headphone antenna.` Signal bars empty. The screen never sleeps and red only closes it. | `WeaverOS: fm_freq unavailable (MOCOR FM drivers are required in this build)` and `WeaverOS: set_fm_freq unavailable ...`, repeated several times a second while it is open |
+| FM radio | `FM radio needs the MOCOR build and headphones (the antenna).` No signal bars. Red goes Home. | `WeaverOS: FM unavailable (RAM mode has no FM driver)` once on open and once per tuning key, not per frame |
 | Battery percent | `?` in the status bar; Battery app: `?` and `no fuel gauge in this build`. Auto saver never triggers. | none |
 | Signal and operator | `--` in the status bar; Home: `no network in this build` | none |
 | SIM Toolkit (SIM app, Settings > SIM services) | `This SIM has no services menu,` / `or there is no modem in this build.` | none |
@@ -394,6 +400,6 @@ FM, RTC or fuel gauge (*os/phone/src/lib.rs* `RamPhone`). The screens say so.
 | Real clock | Starts at build time; `Set time` works until you unplug | none |
 | Storage free space | About phone shows no Storage line | none |
 | PDF and documents | File information: `PDF decoding is not available in this RAM build.` / `Document decoding is not available in this RAM build.` | none |
-| PNG, GIF, WebP | `Unsupported or damaged image. This build supports uncompressed 24/32-bit BMP.` | none |
+| PNG, GIF, WebP | `Unsupported or damaged image. This decoder reads uncompressed 24/32-bit BMP (the phone also reads baseline JPEG).` | none |
 | Agent | `No agent link in this build yet. It will go through the WeaverOS relay on your tailnet.` | none |
 | Settings without a card | Kept in RAM only, lost on unplug | none |
