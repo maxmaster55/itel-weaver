@@ -3,7 +3,36 @@
 Read `AGENTS.md` first (rules, build, layout). This file says where the work
 stopped and what to do next.
 
+## Most recent result: second image also reset; C-only diagnostic next
+
+The owner flashed `d5df39cd…98d29`, with matching read-back
+`/mnt/data/agent-scratch/userimg-verify-20261106-164736.bin`, and reported
+the itel logo repeating again. That image is **also withdrawn**. The phone
+currently holds it unless the owner has restored stock again. The previous
+stock restore was confirmed working; agents have performed no phone writes.
+
+The owner requested a separate simple animation image to prove basic boot.
+`scripts/build-userimg-animation.sh` builds one from stock with no Rust,
+no private heap and no thread-state slot. It preserves the stock UI and
+draws a moving cyan block in a 20-pixel band at the top of the screen.
+Its rate follows stock MMI updates. See `docs/20-boot-animation.md` for the
+exact image hash and test. The full WeaverOS image is kept separate.
+Animation SHA-256: `09a5bb9deb15efb114c753f44b836837e7b3a60e8cbad3a0751956985df830e9`.
+The owner has explicitly requested that this agent flash this animation
+test now; this is a specific override for this one UserImg test, not
+standing authorization for other images or partitions. Read-back and
+screen results must be recorded after the operation.
+
+Pending full-image fixes in the working tree: native SCI allocations are
+only four-byte aligned, but Rust assumed eight; CAlloc now aligns layouts
+above four with a matching free shim. State access now checks the MOCOR
+thread header/task ID 21 and RAM bounds before using the TCB parameter.
+The emulator now supplies 4-mod-8 SCI pointers. These changes still need
+their own build/check/commit; do not claim them device verified.
+
 ## Latest update: boot-loop recovery and corrected offline candidate
+
+Historical snapshot below: its candidate later failed as recorded above.
 
 This section supersedes the older afternoon snapshot below.
 

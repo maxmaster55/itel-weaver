@@ -1,7 +1,7 @@
 # WeaverOS Stage 1 Standalone: Architecture & Verification
 
 Date: 2026-11-06  
-Status: Previous image boot-looped; owner restored stock. Corrected candidate passed offline checks, not yet device verified. See `19-userimg-bootloop.md`.
+Status: Both full WeaverOS candidates boot-looped despite offline checks. A separate C-only animation is the next diagnostic; see `19-userimg-bootloop.md` and `20-boot-animation.md`.
 Partition: `UserImg` only (`user-weaveros.bin`)  
 Base: `dump/backup-20261106-093440/user.bin` (sha256 `efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf`)  
 Failed output SHA-256: `26361d10d8866152c2afc41406d4d82c95ef3939a12292684a1fcd657751e727` (do not flash again).

@@ -11,6 +11,12 @@ read-back matches the original stock backup hash
 `efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf`.
 Agents did not run the writer. BOOT0, BOOT1 and KernelImg must remain stock.
 
+**Follow-up:** the owner also flashed corrected candidate `d5df39cd…98d29`
+with matching read-back at `userimg-verify-20261106-164736.bin` and reported
+the same repeating itel logo. It is withdrawn too. The first two fixes are
+real but do not establish the remaining reset trigger. A separate C-only
+stock-UI animation is the next isolation step; see `20-boot-animation.md`.
+
 ## Confirmed defects
 
 1. Commit `ebceba9` changed the allocator to pool `0x33333333`. Exact stock
@@ -69,9 +75,8 @@ and keeping the linker assertions for zero data/BSS. Build log:
 `/mnt/data/agent-scratch/weaveros-userimg/boot-fix-build.log`.
 The failed image/blob/plan are archived under `failed-26361d10/`.
 
-The linked FP check and bounded hook checks pass. Let the owner review
-the exact image and run the UserImg-only writer. No agent may run
-it. Record read-back verification and whether WeaverOS appears before
-calling this fixed on the phone. If it still resets, restore stock and
-isolate startup stages with pass-through/observation hooks; do not guess
-new peripheral addresses or replace KernelImg.
+The linked FP check and bounded hook checks passed, but the device still
+reset. Do not flash this candidate again. Continue with the isolated C-only
+animation, then allocation/Rust-init/render stages, preserving stock service
+dispatch. Record each read-back and physical result. Do not guess new
+peripheral addresses or replace KernelImg.
