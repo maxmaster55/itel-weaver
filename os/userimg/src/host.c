@@ -13,9 +13,8 @@
  *     still dispatched to stock, so the stock services stay consistent.
  * Holding * and # for 3 s hands the phone back to the stock UI.
  *
- * Progress blinks (backlight, stock functions; proven visible on the device):
- *   1 hook reached   2 stock free OK   3 one VFP instruction OK
- *   4-9 inside wos_init_own (lib.rs)   10 first frame on screen
+ * Progress: the backlight goes dark when the takeover starts and comes back
+ * with WeaverOS's first frame (see backlight()).
  *
  * Decoy blocks: every image that WROTE the first large (150 KB-class) blocks
  * the stock heap handed out reset the phone (heap self-test, LCD buffer tests,
@@ -88,17 +87,15 @@ size_t *wos_text_size_slot(void) {
     return h ? &h->text_size : (size_t *)&fallback;
 }
 
-static void wait_ms(uint32_t ms) { uint32_t t = GET_TICK(); while (GET_TICK() - t < ms) {} }
-static void blink(void);
-void wos_progress(void) { blink(); } /* called from Rust init (lib.rs) */
-static void blink(void) {
+/* Progress without ever busy-waiting. A busy wait in this high-priority task
+ * starves the kernel task that feeds the hardware watchdog: every diagnostic
+ * image whose 1.1 s blinks spun here reset a few seconds in, at a different
+ * code point each time. So: backlight OFF the moment the takeover starts, ON
+ * again with WeaverOS's first frame (stock functions, instant). */
+static void backlight(int on) {
     uint32_t v = ADI_RD(0x40608480u);
-    ADI_WR(0x40608480u, v & ~0x1000u);
-    BL_SET(0);
-    wait_ms(400);
-    ADI_WR(0x40608480u, v | 0x1000u);
-    BL_SET(100);
-    wait_ms(700);
+    ADI_WR(0x40608480u, on ? (v | 0x1000u) : (v & ~0x1000u));
+    BL_SET(on ? 100u : 0u);
 }
 
 /* Kernel timer context: no drawing, just post one small tick signal to the
@@ -171,7 +168,7 @@ int wos_entry_mmi_update(int argument) {
     if (!h) {
         uint32_t *t = app_thread();
         if (!t) return 0; /* not the UI task: never run the stock UI either */
-        blink(); /* 1 */
+        backlight(0); /* dark: takeover started */
         Host *n = (Host *)SCI_ALLOC(sizeof(Host), 0x44444444u, "weaveros-host", 1);
         if (!n) return STOCK_UPDATE(argument);
         uint8_t *b = (uint8_t *)n;
@@ -179,24 +176,12 @@ int wos_entry_mmi_update(int argument) {
         n->magic = HOST_MAGIC;
         t[25] = (uint32_t)n;
         h = n;
-        { /* 2: stock free path (Rust's first free crashed the boot screen init?) */
-            void *a = SCI_ALLOC(64u, 0x44444444u, "wos-ft", 1);
-            void *c = SCI_ALLOC(600u, 0x44444444u, "wos-ft", 2);
-            FREE(a, "wos-ft", 3); FREE(c, "wos-ft", 4);
-            blink();
-        }
-        { /* 3: one floating-point instruction (Rust's first one is in Boot::new) */
-            volatile float x = (float)GET_TICK();
-            volatile float y = x * 1.5f + 0.25f;
-            (void)y;
-            blink();
-        }
         h->os = wos_init_own(GET_TICK());
         if (!h->os) { h->to_stock = 1; return STOCK_UPDATE(argument); }
         (void)wos_frame(h->os, GET_TICK());
         present(h);
         h->presented = 1;
-        blink(); /* 10: first frame on screen */
+        backlight(1); /* lit again: WeaverOS is on screen */
         (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
         return 0;
     }

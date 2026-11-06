@@ -28,8 +28,6 @@ extern "C" {
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_text_size_slot() -> *mut usize;
     fn wos_c_fault(p: *const u8, n: usize);
-    /// Progress marker (host.c: one backlight blink; glue.c: weak no-op).
-    fn wos_progress();
 }
 
 // ------------------------------------------------------------ allocator
@@ -464,25 +462,7 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
 pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
     let base_s = to_secs(&default_build_time()).saturating_sub(now as u64 / 1000);
     let fb = Framebuffer::new();
-    // Device: reset inside Shell::new at early boot. Build each of its parts on
-    // its own first, one progress blink each (leaked, so no frees muddle it).
-    core::mem::forget(Box::new(wp_shell::screens::home::Home::new()));
-    unsafe { wos_progress() }; // 2: home screen (embers)
-    core::mem::forget(wp_shell::screens::boot::Boot::new());
-    unsafe { wos_progress() }; // 3: boot screen (glyph cells, Vec growth)
-    core::mem::forget(Prefs::default());
-    core::mem::forget(wp_shell::screens::files::FileState::default());
-    unsafe { wos_progress() }; // 4: prefs + file state
-    core::mem::forget(wp_shell::motion::Anim::snappy(0.0));
-    unsafe { wos_progress() }; // 5: spring animation (floating point)
-    {
-        let mut v: Vec<u32> = Vec::new(); // grow -> realloc -> first stock frees
-        for i in 0..300u32 { v.push(i); }
-        drop(v);
-    }
-    unsafe { wos_progress() }; // 6: heap free path
     let shell = Shell::new();
-    unsafe { wos_progress() }; // 7: the whole shell
     let o = Box::new(Os {
         shell,
         fb,
