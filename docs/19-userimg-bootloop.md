@@ -132,3 +132,44 @@ consecutive updates). The only thing every resetting takeover had and the
 bisect image did not: work inside the stock LCD flush (lcd_gate). Next image
 `firmware/userimg-weaveros-c49babb1.bin`: lcd_gate is a pure pass-through
 (as in the bisect image); WeaverOS redraws after each stock MMI update.
+
+## Four-way investigation (2026-11-06) and the paced fix
+
+`c49babb1` was never device-tested; instead four read-only agents audited the
+whole takeover (notes in `/mnt/data/agent-scratch/investigation/`). Conclusions:
+
+- **Ruled out:** the thread-slot write at offset 0x64 (it is genuinely the entry
+  parameter, read once at thread start, never by timer/thread-dump code); the VFP
+  context (saved/restored unconditionally per thread, globally enabled, no ISR
+  uses it); the per-task watchdog (APP timeout is 180 s, impossible to trip); the
+  NULL return from `ext_signal` (APP_Task ignores it and frees the signal itself);
+  and heap exhaustion at init (the bisect already allocated ~768 KB on-device, and
+  the reset happens with no keypress, so there is no navigation/transition clone).
+- **Mechanism:** a silent reset to the logo is a release-mode SCI assert (or a CPU
+  fault, which ends in the same assert); it reboots showing nothing. Debug assert
+  mode is gated by NV item 500, which we will not write.
+- **Prime suspect:** `LCD_InvalidateRect` (0x80eaa149) is synchronous and blocks on
+  a shared LCD-done event flag with an infinite wait, and stock serialises every
+  flush under MMI_UPDATE_MUTEX. Our full-screen invalidate ran outside that mutex
+  on every update. This reconciles the device history: the bisect mostly
+  invalidated 20 rows and only went full-screen at 60 s (settled) and stayed up;
+  every full image crammed init + first frame + full-screen present into
+  consecutive updates at takeover and reset within ~1 s.
+
+Fix (`firmware/userimg-weaveros-e0de2a29.bin`, sha `e0de2a29…308d`):
+
+1. **Paced takeover by wall-clock time**, mirroring the bisect that stayed up:
+   state block @45 s, `wos_init` @49 s, first frame @53 s, go live @57 s. One
+   heavy step per ~4 s, never crammed together. `lcd_gate` stays a pure
+   pass-through; the live present is a full copy + full invalidate, exactly the
+   bisect's stable step.
+2. **On-screen fault reporting** instead of silent reboots: a Rust panic now paints
+   `WEAVEROS PANIC <file:line>` on the LCD (tiny 3x5 font) and holds it; an
+   allocation failure paints `WEAVEROS OUT OF MEMORY`. So if this image still
+   resets, the screen tells us panic (our code) vs a silent reset (stock assert /
+   LCD path), and the next step is informed rather than another guess.
+3. `Framebuffer::dim`/`add` now clamp and guard their rectangles (a latent
+   out-of-range slice panic the Rust audit found; no current caller hit it).
+
+All 5 emulator checks pass (Test 0 now ticks the paced schedule). Not yet run on
+the device.

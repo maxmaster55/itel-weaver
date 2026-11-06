@@ -214,6 +214,83 @@ static inline WeaverState* get_state(void) {
 }
 
 
+// ------------------------------------------------------------ on-screen fault
+/* A 3x5 pixel font (rodata only) so a Rust panic paints "WEAVEROS PANIC
+ * <file:line>" on the LCD and holds it, instead of rebooting silently. Each
+ * glyph row uses the low three bits: bit2 = left column, bit0 = right column. */
+static const uint8_t FONT_DIGIT[10][5] = {
+    {7,5,5,5,7},{2,6,2,2,7},{7,1,7,4,7},{7,1,7,1,7},{5,5,7,1,1},
+    {7,4,7,1,7},{7,4,7,5,7},{7,1,2,2,2},{7,5,7,5,7},{7,5,7,1,7},
+};
+static const uint8_t FONT_ALPHA[26][5] = {
+    {7,5,7,5,5},{6,5,6,5,6},{7,4,4,4,7},{6,5,5,5,6},{7,4,6,4,7},
+    {7,4,6,4,4},{7,4,5,5,7},{5,5,7,5,5},{7,2,2,2,7},{1,1,1,5,7},
+    {5,5,6,5,5},{4,4,4,4,7},{5,7,7,5,5},{5,7,7,7,5},{7,5,5,5,7},
+    {7,5,7,4,4},{7,5,5,7,3},{7,5,6,5,5},{7,4,7,1,7},{7,2,2,2,2},
+    {5,5,5,5,7},{5,5,5,5,2},{5,5,7,7,5},{5,5,2,5,5},{5,5,2,2,2},
+    {7,1,2,4,7},
+};
+static const uint8_t G_COLON[5]  = {0,2,0,2,0};
+static const uint8_t G_SLASH[5]  = {1,1,2,4,4};
+static const uint8_t G_DOT[5]    = {0,0,0,0,2};
+static const uint8_t G_DASH[5]   = {0,0,7,0,0};
+static const uint8_t G_USCORE[5] = {0,0,0,0,7};
+
+static const uint8_t* glyph_for(uint8_t ch) {
+    if (ch >= '0' && ch <= '9') return FONT_DIGIT[ch - '0'];
+    if (ch >= 'a' && ch <= 'z') ch = (uint8_t)(ch - 32);
+    if (ch >= 'A' && ch <= 'Z') return FONT_ALPHA[ch - 'A'];
+    switch (ch) {
+    case ':': return G_COLON;
+    case '/': return G_SLASH;
+    case '.': return G_DOT;
+    case '-': return G_DASH;
+    case '_': return G_USCORE;
+    default:  return 0; /* space / unknown: blank cell */
+    }
+}
+
+static void put_cell(uint16_t* px, int x, int y, const uint8_t* g, int sc, uint16_t color) {
+    for (int r = 0; r < 5; r++)
+        for (int c = 0; c < 3; c++)
+            if (g[r] & (1 << (2 - c)))
+                for (int sy = 0; sy < sc; sy++)
+                    for (int sx = 0; sx < sc; sx++) {
+                        int xx = x + c * sc + sx, yy = y + r * sc + sy;
+                        if (xx >= 0 && xx < 240 && yy >= 0 && yy < 320)
+                            px[yy * 240 + xx] = color;
+                    }
+}
+
+static void draw_text(uint16_t* px, int x0, int y0, const uint8_t* s, int n, int sc, uint16_t color) {
+    int x = x0, y = y0;
+    int cw = 4 * sc, ch = 6 * sc; /* 3x5 glyph + 1px spacing, scaled */
+    for (int i = 0; i < n; i++) {
+        uint8_t c = s[i];
+        if (c == '\n') { x = x0; y += ch; continue; }
+        if (x + cw > 238) { x = x0; y += ch; }
+        if (y + ch > 316) break;
+        const uint8_t* g = glyph_for(c);
+        if (g) put_cell(px, x, y, g, sc, color);
+        x += cw;
+    }
+}
+
+/* Called from the Rust panic handler (lib.rs). Paints the panic text so the
+ * owner can read file:line, then holds it on screen. */
+void wos_c_fault(const uint8_t* p, size_t n) {
+    WeaverState* s = get_state();
+    if (s) s->panic_tripped = 1;
+    uint16_t* px = LCD_GetMainBuffer();
+    if (px) {
+        for (int i = 0; i < 240 * 320; i++) px[i] = 0x0008; /* near-black */
+        draw_text(px, 4, 4, (const uint8_t*)"WEAVEROS PANIC", 14, 2, 0xf800);
+        if (p && n) draw_text(px, 4, 26, p, (int)n, 2, 0xffff);
+        LCD_InvalidateRect(0, 0, 0, 239, 319);
+    }
+    for (;;) __asm__ __volatile__("" ::: "memory");
+}
+
 #ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
 /*
@@ -231,7 +308,7 @@ static inline WeaverState* get_state(void) {
 #define TAKEOVER_MS 45000u
 static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
 
-enum { ST_SLOT = 0, ST_INIT = 1, ST_FRAME = 2, ST_LIVE = 3 };
+enum { ST_SLOT = 0, ST_INIT = 1, ST_FRAME = 2, ST_LIVEWAIT = 3, ST_LIVE = 4 };
 
 static void band(uint16_t* px, int stage) {
     /* 4 blocks: grey = not yet, green = done, at the top rows 0..19 */
@@ -299,14 +376,28 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
     return STOCK_EXT_DISPATCH(sig_ptr_ptr);
 }
 
+/* Paced takeover, mirroring the one image that stayed up on the device (the
+ * bisect, diag.c): stock runs untouched until 45 s, then ONE heavy step every
+ * ~4 s of wall-clock time -- allocate state, Rust init, first frame, go live --
+ * never crammed into consecutive updates. Every full image that crammed those
+ * steps together at takeover reset within ~1 s; the bisect that spaced them and
+ * presented full-screen only once settled did not. A small status band shows
+ * progress until WeaverOS is live. */
+#define T_SLOT 45u
+#define T_INIT 49u
+#define T_FRAME 53u
+#define T_LIVE 57u
+
 int wos_entry_mmi_update(int arg) {
     int result = STOCK_MMI_UPDATE(arg);
-    if (booting()) return result;
+    uint32_t sec = SCI_GetTickCount() / 1000u;
+    if (sec < T_SLOT) return result; /* booting: leave stock completely alone */
+
     uint16_t* px = LCD_GetMainBuffer();
     WeaverState* s = get_state();
 
     if (!s) {
-        /* step 1: state block in the P_APP slot (no Rust yet) */
+        /* step 1 (>=45 s): state block in the P_APP slot (no Rust yet) */
         uint32_t* t = app_thread();
         if (t) {
             WeaverState* n = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), WEAVER_ALLOC_POOL, "weaveros", 1);
@@ -326,18 +417,29 @@ int wos_entry_mmi_update(int arg) {
 
     uint32_t now = SCI_GetTickCount();
     switch (s->first_frame_done) {
-    case ST_INIT:
-        s->os_ptr = wos_init(now);
-        if (!s->os_ptr) { s->active = 0; return result; }
-        s->first_frame_done = ST_FRAME;
+    case ST_INIT: /* step 2 (>=49 s): Rust init allocates Shell + framebuffer */
+        if (sec >= T_INIT) {
+            s->os_ptr = wos_init(now);
+            if (!s->os_ptr) { s->active = 0; return result; }
+            s->first_frame_done = ST_FRAME;
+        }
         if (px) { band(px, 2); LCD_InvalidateRect(0, 0, 0, 239, 19); }
         return result;
-    case ST_FRAME:
-        (void)wos_frame(s->os_ptr, now);
-        s->first_frame_done = ST_LIVE;
+    case ST_FRAME: /* step 3 (>=53 s): render the first frame into our buffer */
+        if (sec >= T_FRAME) {
+            (void)wos_frame(s->os_ptr, now);
+            s->first_frame_done = ST_LIVEWAIT;
+        }
         if (px) { band(px, 3); LCD_InvalidateRect(0, 0, 0, 239, 19); }
         return result;
-    default:
+    case ST_LIVEWAIT: /* step 4 (>=57 s): go live once stock has fully settled */
+        if (sec < T_LIVE) {
+            if (px) { band(px, 4); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+            return result;
+        }
+        s->first_frame_done = ST_LIVE;
+        /* fall through to the first live present */
+    default: /* live: render and present the whole screen, like the stable bisect */
         (void)wos_frame(s->os_ptr, now);
         copy_frame(s);
         LCD_InvalidateRect(0, 0, 0, 239, 319);

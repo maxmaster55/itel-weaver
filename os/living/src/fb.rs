@@ -103,10 +103,13 @@ impl Framebuffer {
     /// Darken a rectangle to `k`/256 of its brightness, in RGB565 directly
     /// (scrims behind dialogs, fading screens).
     pub fn dim(&mut self, x: i32, y: i32, w: i32, h: i32, k: u32) {
-        let x0 = x.max(0) as usize;
-        let y0 = y.max(0) as usize;
-        let x1 = (x + w).min(W as i32).max(0) as usize;
-        let y1 = (y + h).min(H as i32).max(0) as usize;
+        let x0 = x.clamp(0, W as i32) as usize;
+        let y0 = y.clamp(0, H as i32) as usize;
+        let x1 = (x + w).clamp(0, W as i32) as usize;
+        let y1 = (y + h).clamp(0, H as i32) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         for yy in y0..y1 {
             for p in &mut self.px[yy * W + x0..yy * W + x1] {
                 let v = *p as u32;
@@ -120,10 +123,13 @@ impl Framebuffer {
 
     /// Add `c` scaled by `a`/255 to a rectangle (cheap additive glow).
     pub fn add(&mut self, x: i32, y: i32, w: i32, h: i32, c: [u8; 3], a: u32) {
-        let x0 = x.max(0) as usize;
-        let y0 = y.max(0) as usize;
-        let x1 = (x + w).min(W as i32).max(0) as usize;
-        let y1 = (y + h).min(H as i32).max(0) as usize;
+        let x0 = x.clamp(0, W as i32) as usize;
+        let y0 = y.clamp(0, H as i32) as usize;
+        let x1 = (x + w).clamp(0, W as i32) as usize;
+        let y1 = (y + h).clamp(0, H as i32) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
         let ar = (c[0] as u32 * a / 255) >> 3;
         let ag = (c[1] as u32 * a / 255) >> 2;
         let ab = (c[2] as u32 * a / 255) >> 3;

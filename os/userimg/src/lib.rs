@@ -27,6 +27,7 @@ extern "C" {
     fn free(p: *mut u8);
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_text_size_slot() -> *mut usize;
+    fn wos_c_fault(p: *const u8, n: usize);
 }
 
 // ------------------------------------------------------------ allocator
@@ -37,15 +38,27 @@ unsafe impl GlobalAlloc for CAlloc {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         // SCI_MallocEx returns only four-byte alignment (stock metadata
         // adds 36 bytes). Rust's u64/f64 layouts require eight bytes.
-        if l.align() <= 4 {
-            return malloc(l.size().max(1));
+        let p = if l.align() <= 4 {
+            malloc(l.size().max(1))
+        } else {
+            let raw = malloc(l.size() + l.align() + 4);
+            if raw.is_null() {
+                core::ptr::null_mut()
+            } else {
+                let p = ((raw as usize + 4 + l.align() - 1) & !(l.align() - 1)) as *mut u8;
+                *(p as *mut *mut u8).sub(1) = raw;
+                p
+            }
+        };
+        // A null here would otherwise reach Rust's default alloc-error handler,
+        // which aborts silently (a bare reboot). Report it on the LCD instead.
+        if p.is_null() {
+            let msg = b"WEAVEROS OUT OF MEMORY";
+            wos_c_fault(msg.as_ptr(), msg.len());
+            loop {
+                core::hint::spin_loop();
+            }
         }
-        let raw = malloc(l.size() + l.align() + 4);
-        if raw.is_null() {
-            return raw;
-        }
-        let p = ((raw as usize + 4 + l.align() - 1) & !(l.align() - 1)) as *mut u8;
-        *(p as *mut *mut u8).sub(1) = raw;
         p
     }
 
@@ -65,12 +78,32 @@ fn log(s: &str) {
     unsafe { wos_c_log(s.as_ptr(), s.len()) }
 }
 
+/// Fixed sink so the panic handler never allocates: a panic may itself be an
+/// allocation failure, and re-entering the allocator would double-fault.
+struct FaultBuf {
+    buf: [u8; 200],
+    len: usize,
+}
+impl core::fmt::Write for FaultBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for &b in s.as_bytes() {
+            if self.len < self.buf.len() {
+                self.buf[self.len] = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write;
-    let mut s = String::new();
-    let _ = write!(s, "WOS_PANIC: {}", info);
-    log(&s);
+    let mut fb = FaultBuf { buf: [0u8; 200], len: 0 };
+    let _ = write!(fb, "{}", info);
+    // Hand the message to C, which paints "WEAVEROS PANIC <file:line>" on the
+    // LCD and holds it, instead of a silent reboot.
+    unsafe { wos_c_fault(fb.buf.as_ptr(), fb.len) };
     loop {
         core::hint::spin_loop();
     }

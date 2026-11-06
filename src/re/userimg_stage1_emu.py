@@ -139,19 +139,23 @@ def main():
         mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
         mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
 
-    print("--- Test 0: stock untouched while booting, then one step per update ---")
+    print("--- Test 0: stock untouched while booting, then one paced step per ~4 s ---")
     before = mu.mem_read(tx_thread_addr + 100, 4)
     mmi_update()  # t = 10 s: still booting
     assert mu.mem_read(tx_thread_addr + 100, 4) == before, "slot touched while stock boots"
     assert not lcd_invalidations, "drew while stock boots"
-    for step, t in enumerate((50000, 50500, 51000, 51500)):
+    # Paced takeover: state@45 s, Rust init@49 s, first frame@53 s, live@57 s.
+    # first_frame_done runs ST_INIT(1) -> ST_FRAME(2) -> ST_LIVEWAIT(3) -> ST_LIVE(4).
+    stages = []
+    for t in (45000, 49000, 53000, 57000, 57500):
         sim_tick[0] = t
         mmi_update()
         st = struct.unpack("<I", mu.mem_read(tx_thread_addr + 100, 4))[0]
         stage = struct.unpack("<I", mu.mem_read(st + 32, 4))[0] if st != struct.unpack("<I", before)[0] else -1
-        print(f"  update {step + 1} at {t} ms: stage {stage}")
-    assert stage == 3, "did not reach the live stage after 4 updates"
-    print("Test 0 PASS: no change before 45 s; slot, init, frame, live on 4 updates.")
+        stages.append(stage)
+        print(f"  update at {t} ms: stage {stage}")
+    assert stages == [1, 2, 3, 4, 4], f"paced stages wrong: {stages}"
+    print("Test 0 PASS: nothing before 45 s; state, init, frame, live paced ~4 s apart.")
     sim_tick[0] = 60000
 
     print("--- Test 1: First ext_signal hook call (key event 0x201 DOWN, Down arrow 0x05) ---")
