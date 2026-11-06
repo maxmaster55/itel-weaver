@@ -1,10 +1,10 @@
 # WeaverOS Stage 1 Standalone: Architecture & Verification
 
 Date: 2026-11-06  
-Status: Stage 1 Built, Verified in Unicorn Emulation, Ready for Device Flashing  
+Status: Stage 1 Heap Fix & Stage 2 Telephony Complete, Verified in Unicorn Emulation, Ready for Device Flashing  
 Partition: `UserImg` only (`user-weaveros.bin`)  
 Base: `dump/backup-20261106-093440/user.bin` (sha256 `efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf`)  
-Output SHA-256: `8261424c9336658ec85038d918a74106fc0fa71ddef6964816fe19e661a8786b`
+Output SHA-256: `26361d10d8866152c2afc41406d4d82c95ef3939a12292684a1fcd657751e727`
 
 ---
 
