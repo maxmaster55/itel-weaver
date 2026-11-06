@@ -13,7 +13,7 @@
 [workspace]
 resolver = "2"
 members = ["living", "shell", "sim"]
-exclude = ["kernel", "apps", "vendor", "phone"]
+exclude = ["kernel", "apps", "vendor", "phone", "userimg"]
 
 [workspace.package]
 version = "0.1.0"

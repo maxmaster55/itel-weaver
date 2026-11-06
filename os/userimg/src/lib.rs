@@ -1,0 +1,389 @@
+//! WeaverOS for MOCOR UserImg (Stage 1).
+//!
+//! Code and rodata are demand-paged and read-only.
+//! All writable state lives on the heap in WeaverState allocated by SCI_ALLOC_APP.
+//! Zero mutable statics in the ELF.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+
+use wp_living::Framebuffer;
+use wp_shell::prefs::Prefs;
+use wp_shell::{
+    Battery, CallEntry, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture, Platform, Shell, SimInfo,
+    StkPage, StkResponse, UsbMode, WallTime,
+};
+
+extern "C" {
+    fn malloc(n: usize) -> *mut u8;
+    fn free(p: *mut u8);
+    fn wos_c_log(p: *const u8, n: usize);
+    fn wos_text_size_slot() -> *mut usize;
+}
+
+// ------------------------------------------------------------ allocator
+
+struct CAlloc;
+
+unsafe impl GlobalAlloc for CAlloc {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        if l.align() <= 8 {
+            return malloc(l.size().max(1));
+        }
+        let raw = malloc(l.size() + l.align() + 4);
+        if raw.is_null() {
+            return raw;
+        }
+        let p = ((raw as usize + 4 + l.align() - 1) & !(l.align() - 1)) as *mut u8;
+        *(p as *mut *mut u8).sub(1) = raw;
+        p
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        if l.align() <= 8 {
+            free(p)
+        } else {
+            free(*(p as *mut *mut u8).sub(1))
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOC: CAlloc = CAlloc;
+
+fn log(s: &str) {
+    unsafe { wos_c_log(s.as_ptr(), s.len()) }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    use core::fmt::Write;
+    let mut s = String::new();
+    let _ = write!(s, "WOS_PANIC: {}", info);
+    log(&s);
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() -> ! {
+    halt_unwind()
+}
+#[no_mangle]
+pub extern "C" fn _Unwind_Resume(_exception: *mut core::ffi::c_void) -> ! {
+    halt_unwind()
+}
+fn halt_unwind() -> ! {
+    log("FATAL: unwind in userimg blob");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn wp_text_size_slot() -> *mut usize {
+    unsafe { wos_text_size_slot() }
+}
+
+// ------------------------------------------------------------ time
+
+fn to_secs(w: &WallTime) -> u64 {
+    wp_shell::epoch_min(w) as u64 * 60 + w.second as u64
+}
+
+fn from_secs(s: u64) -> WallTime {
+    let days = (s / 86400) as i64;
+    let sod = (s % 86400) as u32;
+    let z = days + 719468 + 10957;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as u16;
+    WallTime {
+        year: y,
+        month: m,
+        day: d,
+        weekday: ((days + 5).rem_euclid(7)) as u8,
+        hour: (sod / 3600) as u8,
+        minute: ((sod % 3600) / 60) as u8,
+        second: (sod % 60) as u8,
+    }
+}
+
+fn default_build_time() -> WallTime {
+    WallTime {
+        year: 2026,
+        month: 11,
+        day: 6,
+        weekday: 5,
+        hour: 15,
+        minute: 0,
+        second: 0,
+    }
+}
+
+// ------------------------------------------------------------ MocorPhone
+
+pub struct MocorPhone {
+    pub now: u32,
+    pub base_s: u64,
+    pub contacts: Vec<Contact>,
+    pub prefs: Option<Vec<u8>>,
+}
+
+impl Platform for MocorPhone {
+    fn wall(&self) -> WallTime {
+        from_secs(self.base_s + self.now as u64 / 1000)
+    }
+    fn battery(&self) -> Battery {
+        Battery {
+            pct: Some(85),
+            charging: false,
+        }
+    }
+    fn signal(&self) -> Option<u8> {
+        Some(4)
+    }
+    fn operator(&self) -> Option<String> {
+        Some(String::from("Vodafone EG"))
+    }
+    fn usb_mode(&self) -> UsbMode {
+        UsbMode::Charge
+    }
+    fn set_usb_mode(&mut self, _m: UsbMode) -> bool {
+        false
+    }
+    fn set_brightness(&mut self, _pct: u8) {}
+    fn flashlight(&self) -> Option<bool> {
+        Some(false)
+    }
+    fn set_flashlight(&mut self, _on: bool) -> bool {
+        false
+    }
+    fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
+        false
+    }
+    fn stop_sound(&mut self) {}
+    fn dial(&mut self, _number: &str) -> bool {
+        log("WeaverOS: calls wired in Stage 2");
+        false
+    }
+    fn answer_call(&mut self) -> bool {
+        false
+    }
+    fn hangup_call(&mut self) -> bool {
+        false
+    }
+    fn send_dtmf(&mut self, _digit: char) -> bool {
+        false
+    }
+    fn fm_freq(&self) -> Option<u32> {
+        None
+    }
+    fn set_fm_freq(&mut self, _khz: u32) -> bool {
+        false
+    }
+    fn send_sms(&mut self, _number: &str, _text: &str) -> bool {
+        false
+    }
+    fn call_log(&self) -> Vec<CallEntry> {
+        Vec::new()
+    }
+    fn contacts(&self) -> Vec<Contact> {
+        self.contacts.clone()
+    }
+    fn save_contact(&mut self, c: &Contact) -> bool {
+        self.contacts.push(c.clone());
+        true
+    }
+    fn load_prefs(&self) -> Option<Vec<u8>> {
+        self.prefs.clone()
+    }
+    fn save_prefs(&mut self, data: &[u8]) -> bool {
+        self.prefs = Some(data.to_vec());
+        true
+    }
+    fn apply_prefs(&mut self, _p: &Prefs) {}
+    fn set_wall(&mut self, w: WallTime) -> bool {
+        self.base_s = to_secs(&w).saturating_sub(self.now as u64 / 1000);
+        true
+    }
+    fn device_info(&self) -> DeviceInfo {
+        DeviceInfo {
+            model: String::from("itel IT9220"),
+            imei: Vec::new(),
+            sims: alloc::vec![SimInfo { slot: 0, present: true, operator: Some(String::from("Vodafone EG")), number: Some(String::from("+201029914996")) }],
+            storage_total_kb: None,
+            storage_free_kb: None,
+            ram_kb: Some(65536),
+            base: String::from("WeaverOS UserImg Stage 1"),
+        }
+    }
+    fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> {
+        None
+    }
+    fn stk_respond(&mut self, _slot: u8, _r: StkResponse) -> StkPage {
+        StkPage::End
+    }
+    fn list_dir(&self, _path: &str) -> Vec<DirEntry> {
+        Vec::new()
+    }
+    fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn storage_error(&self, _path: &str) -> Option<String> {
+        None
+    }
+    fn read_file_prefix(&self, _path: &str, _limit: usize) -> Option<Vec<u8>> {
+        None
+    }
+    fn create_dir(&mut self, _path: &str) -> Result<(), &'static str> {
+        Err("Storage is not available in Stage 1")
+    }
+    fn write_file(&mut self, _path: &str, _data: &[u8], _overwrite: bool) -> Result<(), &'static str> {
+        Err("Storage is not available in Stage 1")
+    }
+    fn copy_file(&mut self, _from: &str, _to: &str, _move_file: bool) -> Result<(), &'static str> {
+        Err("Storage is not available in Stage 1")
+    }
+    fn remove_file(&mut self, _path: &str) -> Result<(), &'static str> {
+        Err("Storage is not available in Stage 1")
+    }
+    fn load_image(&self, _path: &str) -> Result<Picture, &'static str> {
+        Err("Image viewer is not available in Stage 1")
+    }
+    fn pdf_text(&self, _path: &str) -> Result<String, &'static str> {
+        Err("PDF viewer is not available in Stage 1")
+    }
+    fn document_text(&self, _path: &str) -> Result<String, &'static str> {
+        Err("Document viewer is not available in Stage 1")
+    }
+    fn open_media(&mut self, _path: &str, _video: bool) -> Result<MediaInfo, &'static str> {
+        Err("Media player is not available in Stage 1")
+    }
+    fn media_state(&self) -> MediaState {
+        MediaState::default()
+    }
+    fn pause_media(&mut self, _paused: bool) {}
+    fn seek_media(&mut self, _position_ms: u32) -> bool {
+        false
+    }
+    fn media_volume(&mut self, _volume: u8) {}
+    fn media_frame(&mut self) -> Option<Picture> {
+        None
+    }
+    fn close_media(&mut self) {}
+    fn log(&mut self, msg: &str) {
+        log(msg);
+    }
+}
+
+// ------------------------------------------------------------ OS container
+
+pub struct Os {
+    pub shell: Shell,
+    pub fb: Framebuffer,
+    pub phone: MocorPhone,
+}
+
+fn key_of(code: u32) -> Option<Key> {
+    Some(match code & 0x7fff {
+        0x01 => Key::Call,
+        0x04 => Key::Up,
+        0x05 => Key::Down,
+        0x06 => Key::Left,
+        0x07 => Key::Right,
+        0x08 => Key::SoftL,
+        0x09 => Key::SoftR,
+        0x0d => Key::Ok,
+        0x2a => Key::Star,
+        0x23 => Key::Hash,
+        c @ 0x30..=0x39 => Key::Digit((c - 0x30) as u8),
+        0 if code & 0x8000 != 0 => Key::End,
+        _ => return None,
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn wos_init(now: u32) -> *mut Os {
+    let base_s = to_secs(&default_build_time()).saturating_sub(now as u64 / 1000);
+    let o = Box::new(Os {
+        shell: Shell::new(),
+        fb: Framebuffer::new(),
+        phone: MocorPhone {
+            now,
+            base_s,
+            contacts: alloc::vec![Contact {
+                name: String::from("Owner"),
+                number: String::from("+201029914996"),
+                is_sim: true,
+            }],
+            prefs: None,
+        },
+    });
+    log("WeaverOS UserImg: Os initialized");
+    Box::into_raw(o)
+}
+
+#[no_mangle]
+pub extern "C" fn wos_key(os_ptr: *mut Os, code: u32, now: u32) {
+    if os_ptr.is_null() {
+        return;
+    }
+    let o = unsafe { &mut *os_ptr };
+    o.phone.now = now;
+    if let Some(k) = key_of(code) {
+        o.shell.key(k, &mut o.phone, now);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn wos_key_up(os_ptr: *mut Os, code: u32) {
+    if os_ptr.is_null() {
+        return;
+    }
+    let o = unsafe { &mut *os_ptr };
+    if let Some(k) = key_of(code) {
+        o.shell.key_up(k);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn wos_frame(os_ptr: *mut Os, now: u32) -> u32 {
+    if os_ptr.is_null() {
+        return 0;
+    }
+    let o = unsafe { &mut *os_ptr };
+    o.phone.now = now;
+    let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
+    (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2
+}
+
+#[no_mangle]
+pub extern "C" fn wos_fb_pixels(os_ptr: *mut Os) -> *const u16 {
+    if os_ptr.is_null() {
+        core::ptr::null()
+    } else {
+        unsafe { (*os_ptr).fb.px.as_ptr() }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn wos_fps(os_ptr: *mut Os) -> u32 {
+    if os_ptr.is_null() {
+        30
+    } else {
+        unsafe { (*os_ptr).shell.fps() }
+    }
+}

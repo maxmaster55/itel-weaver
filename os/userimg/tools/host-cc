@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Host linker for build scripts when cross-compiling: this machine's
+# rustup ships a self-contained ld.lld wrapper that points at a missing
+# Nix path, so drop rustc's -fuse-ld=lld / gcc-ld and use the system ld.
+args=()
+for a in "$@"; do
+  case "$a" in
+    -fuse-ld=lld|-B*gcc-ld) ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec cc "${args[@]}"
