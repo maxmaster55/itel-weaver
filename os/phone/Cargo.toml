@@ -1,0 +1,30 @@
+# WeaverOS on the phone, RAM mode: the shell as a static library that the
+# C layer in this directory links on top of fpdoom's UMS9117 system code
+# (LCD, keypad, timer). Built by ./build.sh, not by the host workspace.
+[package]
+name = "wos-phone"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib"]
+path = "src/lib.rs"
+
+[dependencies]
+wp-shell = { path = "../shell" }
+wp-living = { path = "../living" }
+
+[patch.crates-io]
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.dev]
+panic = "abort"
