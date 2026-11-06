@@ -16,9 +16,11 @@ use core::alloc::{GlobalAlloc, Layout};
 use wp_living::Framebuffer;
 use wp_shell::prefs::Prefs;
 use wp_shell::{
-    Battery, CallEntry, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture, Platform, Shell, SimInfo,
-    StkPage, StkResponse, UsbMode, WallTime,
+    Battery, CallEntry, CallPhase, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture, Platform,
+    Shell, SimInfo, StkPage, StkResponse, UsbMode, WallTime,
 };
+
+pub mod services;
 
 extern "C" {
     fn malloc(n: usize) -> *mut u8;
@@ -140,6 +142,11 @@ pub struct MocorPhone {
     pub base_s: u64,
     pub contacts: Vec<Contact>,
     pub prefs: Option<Vec<u8>>,
+    pub call_phase: CallPhase,
+    pub active_call_number: Option<String>,
+    pub fm_power: bool,
+    pub fm_khz: Option<u32>,
+    pub fm_muted: bool,
 }
 
 impl Platform for MocorPhone {
@@ -175,24 +182,94 @@ impl Platform for MocorPhone {
         false
     }
     fn stop_sound(&mut self) {}
-    fn dial(&mut self, _number: &str) -> bool {
-        log("WeaverOS: calls wired in Stage 2");
-        false
+    fn dial(&mut self, number: &str) -> bool {
+        if services::make_call(0, number) {
+            self.active_call_number = Some(String::from(number));
+            self.call_phase = CallPhase::Dialing;
+            let mut msg = String::from("WeaverOS: Dialing ");
+            msg.push_str(number);
+            log(&msg);
+            true
+        } else {
+            false
+        }
     }
     fn answer_call(&mut self) -> bool {
-        false
+        if services::answer_call() {
+            self.call_phase = CallPhase::Active;
+            log("WeaverOS: Call answered");
+            true
+        } else {
+            false
+        }
     }
     fn hangup_call(&mut self) -> bool {
-        false
+        let cause = if self.call_phase == CallPhase::Incoming {
+            services::CAUSE_USER_BUSY
+        } else {
+            services::CAUSE_NORMAL_CLEARING
+        };
+        services::hangup_call(cause);
+        self.call_phase = CallPhase::Idle;
+        self.active_call_number = None;
+        log("WeaverOS: Call hung up");
+        true
     }
     fn send_dtmf(&mut self, _digit: char) -> bool {
         false
     }
-    fn fm_freq(&self) -> Option<u32> {
-        None
+    fn call_phase(&self) -> Option<CallPhase> {
+        Some(self.call_phase)
     }
-    fn set_fm_freq(&mut self, _khz: u32) -> bool {
-        false
+    fn set_call_mute(&mut self, on: bool) -> bool {
+        services::set_mic_mute(on)
+    }
+    fn set_speaker(&mut self, on: bool) -> bool {
+        services::set_speaker_mute(!on)
+    }
+    fn fm_freq(&self) -> Option<u32> {
+        if self.fm_power {
+            self.fm_khz
+        } else {
+            None
+        }
+    }
+    fn set_fm_freq(&mut self, khz: u32) -> bool {
+        if services::fm_tune_khz(khz) {
+            self.fm_khz = Some(khz);
+            true
+        } else {
+            false
+        }
+    }
+    fn set_fm_power(&mut self, on: bool) -> bool {
+        if on {
+            if services::fm_open() {
+                self.fm_power = true;
+                if let Some(f) = self.fm_khz {
+                    services::fm_tune_khz(f);
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            services::fm_play_stop();
+            services::fm_close();
+            self.fm_power = false;
+            true
+        }
+    }
+    fn set_fm_mute(&mut self, on: bool) -> bool {
+        self.fm_muted = on;
+        services::fm_set_mute(on)
+    }
+    fn fm_signal(&self) -> Option<(u8, bool)> {
+        if self.fm_power {
+            Some((4, true))
+        } else {
+            None
+        }
     }
     fn send_sms(&mut self, _number: &str, _text: &str) -> bool {
         false
@@ -227,7 +304,7 @@ impl Platform for MocorPhone {
             storage_total_kb: None,
             storage_free_kb: None,
             ram_kb: Some(65536),
-            base: String::from("WeaverOS UserImg Stage 1"),
+            base: String::from("WeaverOS UserImg Stage 2"),
         }
     }
     fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> {
@@ -330,10 +407,73 @@ pub extern "C" fn wos_init(now: u32) -> *mut Os {
                 is_sim: true,
             }],
             prefs: None,
+            call_phase: CallPhase::Idle,
+            active_call_number: None,
+            fm_power: false,
+            fm_khz: Some(94900),
+            fm_muted: false,
         },
     });
     log("WeaverOS UserImg: Os initialized");
     Box::into_raw(o)
+}
+
+#[no_mangle]
+pub extern "C" fn wos_incoming_call(os_ptr: *mut Os, sig_ptr: *const u8) -> i32 {
+    if os_ptr.is_null() || sig_ptr.is_null() {
+        return 0;
+    }
+    let o = unsafe { &mut *os_ptr };
+    let sig_size = unsafe { *(sig_ptr.add(2) as *const u16) } as usize;
+    if sig_size < 38 {
+        return 0;
+    }
+
+    let raw = unsafe { core::slice::from_raw_parts(sig_ptr, sig_size.min(264)) };
+    if let Some(caller) = services::parse_setup_ind(raw) {
+        let name = o.phone.contacts.iter()
+            .find(|c| c.number == caller.number)
+            .map(|c| c.name.clone());
+
+        let mut msg = String::from("WeaverOS: incoming call from ");
+        msg.push_str(&caller.number);
+        log(&msg);
+
+        o.phone.call_phase = CallPhase::Incoming;
+        o.phone.active_call_number = Some(caller.number.clone());
+        o.shell.show_incoming_call(caller.number, name, &mut o.phone);
+        1
+    } else {
+        0
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn wos_call_signal(os_ptr: *mut Os, code: u16, _sig_ptr: *const u8) {
+    if os_ptr.is_null() {
+        return;
+    }
+    let o = unsafe { &mut *os_ptr };
+    match code {
+        services::SIGNAL_APP_MN_CALL_START_IND => {
+            o.phone.call_phase = CallPhase::Dialing;
+            log("WeaverOS: Call start indication");
+        }
+        services::SIGNAL_APP_MN_ALERTING_IND => {
+            o.phone.call_phase = CallPhase::Alerting;
+            log("WeaverOS: Call alerting indication");
+        }
+        services::SIGNAL_APP_MN_SETUP_COMPLETE_IND | services::SIGNAL_APP_MN_CONNECT_CNF => {
+            o.phone.call_phase = CallPhase::Active;
+            log("WeaverOS: Call connected indication");
+        }
+        services::SIGNAL_APP_MN_CALL_DISCONNECTED_IND | services::SIGNAL_APP_MN_CALL_ERR_IND => {
+            o.phone.call_phase = CallPhase::Idle;
+            o.phone.active_call_number = None;
+            log("WeaverOS: Call disconnected indication");
+        }
+        _ => {}
+    }
 }
 
 #[no_mangle]

@@ -23,6 +23,138 @@ extern void wos_key_up(void* os_ptr, uint32_t code);
 extern uint32_t wos_frame(void* os_ptr, uint32_t now);
 extern const uint16_t* wos_fb_pixels(void* os_ptr);
 extern uint32_t wos_fps(void* os_ptr);
+extern int wos_incoming_call(void* os_ptr, const uint8_t* sig);
+extern void wos_call_signal(void* os_ptr, uint16_t code, const uint8_t* sig);
+
+// ============================================================
+// Stock MOCOR Telephony & Audio Services (Stage 2)
+// ============================================================
+
+// 1. Voice Calls
+typedef void (*mmiapicc_make_call_fn)(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len,
+                                      uint32_t call_type, uint32_t call_origin, uint32_t sim_account,
+                                      uint32_t flag1, uint32_t flag2);
+#define MMIAPICC_MakeCall ((mmiapicc_make_call_fn)0x880E1D25)
+
+typedef int (*mmiapicc_hangup_call_fn)(uint32_t cause);
+#define MMIAPICC_HangUpCall ((mmiapicc_hangup_call_fn)0x880E5507)
+
+typedef void (*mmicc_answer_call_fn)(void);
+#define MMICC_AnswerCall ((mmicc_answer_call_fn)0x880E6191)
+
+// 2. Audio & Volume Control
+typedef void (*mmiapicc_set_call_volume_fn)(uint32_t volume);
+#define MMIAPICC_SetCallVolume ((mmiapicc_set_call_volume_fn)0x8804BB3F)
+
+typedef int (*mmicc_enable_mute_fn)(int is_mute);
+#define MMICC_EnableMute ((mmicc_enable_mute_fn)0x8804C055)
+
+typedef int (*armvb_set_downlink_mute_fn)(int is_mute);
+#define ARMVB_SetDownlinkMute ((armvb_set_downlink_mute_fn)0x8867FAEF)
+
+// 3. FM Radio (UserImg ARM veneers -> Kernel drivers)
+typedef int (*fm_open_fn)(void);
+#define FM_Open ((fm_open_fn)0x8838BE84)
+
+typedef int (*fm_manual_seek_fn)(uint32_t freq_100khz, uint32_t arg2, uint32_t arg3, uint32_t arg4);
+#define FM_ManualSeek ((fm_manual_seek_fn)0x8838BE94)
+
+typedef int (*fm_play_stop_fn)(void);
+#define FM_PlayStop ((fm_play_stop_fn)0x8838B6CC)
+
+typedef int (*fm_close_fn)(void);
+#define FM_Close ((fm_close_fn)0x8838BE8C)
+
+typedef int (*armvb_fm_set_volume_fn)(uint32_t volume);
+#define ARMVB_FM_SetVolume ((armvb_fm_set_volume_fn)0x8868252F)
+
+typedef int (*armvb_fm_set_mute_fn)(int is_mute);
+#define ARMVB_FM_SetMute ((armvb_fm_set_mute_fn)0x886820F3)
+
+// 4. Signal 41317 (APP_MN_SETUP_IND) struct layout
+typedef struct __attribute__((packed)) {
+    uint16_t signal_code;         // offset 0x00
+    uint16_t signal_size;         // offset 0x02
+    void*    pre_ptr;             // offset 0x04
+    void*    suc_ptr;             // offset 0x08
+    uint32_t sender;              // offset 0x0c
+    uint8_t  call_id;             // offset 0x10 (16)
+    uint8_t  calling_num_present; // offset 0x11 (17)
+    uint8_t  reserved1[2];        // offset 0x12 (18..19)
+    uint32_t number_type;         // offset 0x14 (20)
+    uint8_t  reserved2[12];       // offset 0x18 (24..35)
+    uint16_t bcd_len;             // offset 0x24 (36)
+    uint8_t  bcd_number[20];      // offset 0x26 (38..57)
+    uint8_t  reserved3[58];       // offset 0x3a (58..115)
+    uint32_t dual_sys;            // offset 0x74 (116)
+    uint32_t call_type;           // offset 0x78 (120)
+    uint32_t reserved4;           // offset 0x7c (124)
+    uint32_t is_ip_call;          // offset 0x80 (128)
+    char     calling_uri[128];    // offset 0x84 (132..259)
+    uint8_t  reserved5[4];        // offset 0x104 (260..263)
+} app_mn_setup_ind_t;
+
+_Static_assert(sizeof(app_mn_setup_ind_t) == 264, "app_mn_setup_ind_t must be 264 bytes");
+_Static_assert(offsetof(app_mn_setup_ind_t, call_id) == 16, "call_id offset must be 16");
+_Static_assert(offsetof(app_mn_setup_ind_t, bcd_number) == 38, "bcd_number offset must be 38");
+_Static_assert(offsetof(app_mn_setup_ind_t, dual_sys) == 116, "dual_sys offset must be 116");
+_Static_assert(offsetof(app_mn_setup_ind_t, calling_uri) == 132, "calling_uri offset must be 132");
+
+// 5. Glue wrappers called by Rust services module
+void wos_mmi_make_call(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len) {
+    if (!number_str || number_len == 0) return;
+    uint8_t buf[48];
+    uint32_t len = number_len < 40 ? number_len : 40;
+    for (uint32_t i = 0; i < len; i++) {
+        buf[i] = number_str[i];
+    }
+    buf[len] = '\0';
+    MMIAPICC_MakeCall(dual_sys, buf, len, 0, 0, dual_sys, 0, 0);
+}
+
+int wos_mmi_hangup_call(uint32_t cause) {
+    return MMIAPICC_HangUpCall(cause);
+}
+
+void wos_mmi_answer_call(void) {
+    MMICC_AnswerCall();
+}
+
+void wos_mmi_set_call_volume(uint32_t volume) {
+    MMIAPICC_SetCallVolume(volume);
+}
+
+int wos_fm_open(void) {
+    return FM_Open();
+}
+
+int wos_fm_manual_seek(uint32_t freq_100khz) {
+    return FM_ManualSeek(freq_100khz, 1, 0, 0);
+}
+
+int wos_fm_play_stop(void) {
+    return FM_PlayStop();
+}
+
+int wos_fm_close(void) {
+    return FM_Close();
+}
+
+int wos_fm_set_volume(uint32_t volume) {
+    return ARMVB_FM_SetVolume(volume);
+}
+
+int wos_fm_set_mute(int is_mute) {
+    return ARMVB_FM_SetMute(is_mute);
+}
+
+int wos_audio_set_mic_mute(int is_mute) {
+    return MMICC_EnableMute(is_mute);
+}
+
+int wos_audio_set_speaker_mute(int is_mute) {
+    return ARMVB_SetDownlinkMute(is_mute);
+}
 
 // Stock MOCOR kernel allocator
 typedef void* (*sci_alloc_fn)(uint32_t size, uint32_t magic, const char* file, uint32_t line);
@@ -112,10 +244,20 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
     uint32_t sender = *(uint32_t*)(sig + 12);
     uint32_t now = SCI_GetTickCount();
 
-    // Incoming call: 41317 (APP_MN_SETUP_IND) or 41311 (APP_MN_CALL_START_IND)
-    // Fall back to stock so stock in-call screen answers cleanly.
-    if (code == 41317 || code == 41311) {
-        s->active = 0;
+    // Telephony call signals (41311..=41317)
+    if (code >= 41311 && code <= 41317) {
+        if (code == 41317) {
+            // Signal 41317: APP_MN_SETUP_IND (Incoming call)
+            // Extract caller ID and notify WeaverOS.
+            int handled = wos_incoming_call(s->os_ptr, sig);
+            if (!handled) {
+                // If not handled by WeaverOS (e.g. minimal test signal < 38 bytes),
+                // fall back to stock MMI as safety net
+                s->active = 0;
+            }
+        } else {
+            wos_call_signal(s->os_ptr, code, sig);
+        }
         return STOCK_EXT_DISPATCH(sig_ptr_ptr);
     }
 
@@ -231,6 +373,14 @@ int memcmp(const void *s1, const void *s2, size_t n) {
         p2++;
     }
     return 0;
+}
+
+size_t strlen(const char* s) {
+    size_t len = 0;
+    if (s) {
+        while (*s++) len++;
+    }
+    return len;
 }
 
 size_t* wos_text_size_slot(void) {

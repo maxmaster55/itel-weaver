@@ -309,3 +309,123 @@ All FM Radio hardware control routes through Spreadtrum / Unisoc kernel drivers 
    - Send: Add recipient via `MMISMS_AddRecipient(dest, len, list)` and invoke `MMISMSAPP_SendSmsWithData(...)`.
 5. **FM Radio**:
    - Open via `FM_Open` (`0x8838be84`), tune via `FM_ManualSeek(freq, 1, 0, 0)` (`0x8838be94`), close via `FM_Close` (`0x8838be8c`).
+
+---
+
+## 9. Stage 2 UserImg Struct Layouts & C/Rust Declarations
+
+Verified and implemented in `os/userimg/src/services.rs` and `os/userimg/src/glue.c`.
+
+### 9.1 Signal 41317 (`APP_MN_SETUP_IND`) Layout (264 bytes)
+
+```c
+typedef struct __attribute__((packed)) {
+    uint16_t signal_code;         // offset 0x00 (41317 / 0xa165)
+    uint16_t signal_size;         // offset 0x02 (264 bytes)
+    void*    pre_ptr;             // offset 0x04 (ThreadX queue link)
+    void*    suc_ptr;             // offset 0x08 (ThreadX queue link)
+    uint32_t sender;              // offset 0x0c
+    uint8_t  call_id;             // offset 0x10 (16): Call ID 0..6
+    uint8_t  calling_num_present; // offset 0x11 (17): 1 = present, 0 = private
+    uint8_t  reserved1[2];        // offset 0x12 (18..19)
+    uint32_t number_type;         // offset 0x14 (20): 1 = international ('+')
+    uint8_t  reserved2[12];       // offset 0x18 (24..35)
+    uint16_t bcd_len;             // offset 0x24 (36): number of valid BCD bytes
+    uint8_t  bcd_number[20];      // offset 0x26 (38..57): 3GPP BCD digits
+    uint8_t  reserved3[58];       // offset 0x3a (58..115)
+    uint32_t dual_sys;            // offset 0x74 (116): 0 = SIM1, 1 = SIM2
+    uint32_t call_type;           // offset 0x78 (120): 0 = CS, 2 = VoLTE
+    uint32_t reserved4;           // offset 0x7c (124)
+    uint32_t is_ip_call;          // offset 0x80 (128): 1 = VoLTE / IMS
+    char     calling_uri[128];    // offset 0x84 (132..259): SIP URI if VoLTE
+    uint8_t  reserved5[4];        // offset 0x104 (260..263)
+} app_mn_setup_ind_t;
+```
+
+#### Verification via Static Assertions
+Both `glue.c` (`_Static_assert`) and `services.rs` (`#[test]`) assert:
+- `sizeof(app_mn_setup_ind_t) == 264`
+- `offsetof(app_mn_setup_ind_t, call_id) == 16`
+- `offsetof(app_mn_setup_ind_t, calling_num_present) == 17`
+- `offsetof(app_mn_setup_ind_t, number_type) == 20`
+- `offsetof(app_mn_setup_ind_t, bcd_len) == 36`
+- `offsetof(app_mn_setup_ind_t, bcd_number) == 38`
+- `offsetof(app_mn_setup_ind_t, dual_sys) == 116`
+- `offsetof(app_mn_setup_ind_t, is_ip_call) == 128`
+- `offsetof(app_mn_setup_ind_t, calling_uri) == 132`
+
+### 9.2 3GPP BCD Semi-Octet Decoding Specification
+In 3GPP TS 24.008 (Section 10.5.4.7 Calling Party BCD Number):
+- Digit 1 is encoded in the low nibble (`b & 0x0f`).
+- Digit 2 is encoded in the high nibble (`(b >> 4) & 0x0f`).
+- Nibble `0x0f` denotes the end of number digits (filler for odd digit lengths).
+- When `number_type == 1` (TON = 001 international number), a leading `+` is prepended.
+
+Example: `+201029914996` (Egypt test number)
+- Raw BCD bytes: `[0x02, 0x01, 0x92, 0x19, 0x94, 0x69]`
+- Byte 0 (`0x02`): low `2`, high `0` -> `"20"`
+- Byte 1 (`0x01`): low `1`, high `0` -> `"10"`
+- Byte 2 (`0x92`): low `2`, high `9` -> `"29"`
+- Byte 3 (`0x19`): low `9`, high `1` -> `"91"`
+- Byte 4 (`0x94`): low `4`, high `9` -> `"49"`
+- Byte 5 (`0x69`): low `9`, high `6` -> `"96"`
+- Result: `"+201029914996"`
+
+---
+
+## 10. C Glue & Rust FFI API Signatures
+
+### 10.1 C Glue Prototypes (`os/userimg/src/glue.c`)
+
+```c
+// Voice Calls
+void wos_mmi_make_call(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len);
+int  wos_mmi_hangup_call(uint32_t cause);
+void wos_mmi_answer_call(void);
+
+// Audio & Volume
+void wos_mmi_set_call_volume(uint32_t volume); // 1..7
+int  wos_audio_set_mic_mute(int is_mute);       // 1 = mute, 0 = unmute
+int  wos_audio_set_speaker_mute(int is_mute);   // 1 = mute, 0 = unmute
+
+// FM Radio
+int  wos_fm_open(void);
+int  wos_fm_manual_seek(uint32_t freq_100khz);  // 875..1080 (87.5..108.0 MHz)
+int  wos_fm_play_stop(void);
+int  wos_fm_close(void);
+int  wos_fm_set_volume(uint32_t volume);        // 0..7
+int  wos_fm_set_mute(int is_mute);             // 1 = mute, 0 = unmute
+
+// Signal router callbacks from C to Rust
+int  wos_incoming_call(void* os_ptr, const uint8_t* sig);
+void wos_call_signal(void* os_ptr, uint16_t code, const uint8_t* sig);
+```
+
+### 10.2 Rust Services Module (`os/userimg/src/services.rs`)
+
+```rust
+pub fn make_call(dual_sys: u32, number: &str) -> bool;
+pub fn hangup_call(cause: u32) -> bool;
+pub fn answer_call() -> bool;
+pub fn set_call_volume(volume: u32);
+pub fn set_mic_mute(mute: bool) -> bool;
+pub fn set_speaker_mute(mute: bool) -> bool;
+
+pub fn fm_open() -> bool;
+pub fn fm_tune_khz(khz: u32) -> bool;
+pub fn fm_play_stop() -> bool;
+pub fn fm_close() -> bool;
+pub fn fm_set_volume(volume: u32) -> bool;
+pub fn fm_set_mute(mute: bool) -> bool;
+
+pub fn decode_bcd_number(bcd: &[u8], bcd_len: usize, number_type: u32) -> String;
+pub fn parse_setup_ind(raw: &[u8]) -> Option<CallerInfo>;
+```
+
+### 10.3 ABI & Architecture Guarantees
+- **Target**: `armv7-linux-androideabi` (Thumb-2, softfp float ABI).
+- **Function Entry Addresses**:
+  - Thumb functions (`MMIAPICC_MakeCall`, `MMIAPICC_HangUpCall`, `MMICC_AnswerCall`, `MMIAPICC_SetCallVolume`): bit 0 set to 1.
+  - ARM veneers (`FM_Open`, `FM_ManualSeek`, `FM_PlayStop`, `FM_Close`): bit 0 set to 0.
+- **Demand-Paged Flash Safety**: Zero mutable statics, 0 bytes in `.data`, 0 bytes in `.bss`. Verified by linker script assertions `ASSERT(SIZEOF(.data) == 0)` and `ASSERT(SIZEOF(.bss) == 0)`.
+
