@@ -233,18 +233,23 @@ impl Platform for RamPhone {
         false
     }
     fn answer_call(&mut self) -> bool {
+        log("WeaverOS: answer_call unavailable (MOCOR modem drivers are required in this build)");
         false
     }
     fn hangup_call(&mut self) -> bool {
+        log("WeaverOS: hangup_call unavailable (MOCOR modem drivers are required in this build)");
         false
     }
     fn send_dtmf(&mut self, _digit: char) -> bool {
+        log("WeaverOS: send_dtmf unavailable (MOCOR modem drivers are required in this build)");
         false
     }
     fn fm_freq(&self) -> Option<u32> {
+        log("WeaverOS: fm_freq unavailable (MOCOR FM drivers are required in this build)");
         None
     }
     fn set_fm_freq(&mut self, _khz: u32) -> bool {
+        log("WeaverOS: set_fm_freq unavailable (MOCOR FM drivers are required in this build)");
         false
     }
     fn send_sms(&mut self, _number: &str, _text: &str) -> bool {
@@ -456,7 +461,7 @@ pub extern "C" fn wos_init(now: u32) -> *mut u16 {
             now,
             base_s,
             usb: UsbMode::Charge,
-            contacts: alloc::vec![Contact { name: String::from("Youssef"), number: String::from("+201029914996"), is_sim: true }],
+            contacts: alloc::vec![Contact { name: String::from("Youssef"), number: String::from("+201029914996"), is_sim: false }],
             prefs: None,
             last_list_result: Cell::new(0),
         },
