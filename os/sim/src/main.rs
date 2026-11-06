@@ -39,6 +39,8 @@ struct SimPhone {
     audio: audio::Audio,
     media: Option<media::Media>,
     media_volume: u8,
+    active_call: Option<String>,
+    fm_khz: Option<u32>,
 }
 
 fn menu(title: &str, items: &[&str]) -> StkPage {
@@ -104,6 +106,31 @@ impl Platform for SimPhone {
     }
     fn dial(&mut self, number: &str) -> bool {
         eprintln!("sim: dial {number}");
+        self.active_call = Some(number.into());
+        true
+    }
+    fn answer_call(&mut self) -> bool {
+        eprintln!("sim: answer call");
+        if self.active_call.is_none() {
+            self.active_call = Some("Incoming".into());
+        }
+        true
+    }
+    fn hangup_call(&mut self) -> bool {
+        eprintln!("sim: hangup call (was: {:?})", self.active_call);
+        self.active_call = None;
+        true
+    }
+    fn send_dtmf(&mut self, digit: char) -> bool {
+        eprintln!("sim: dtmf {digit} (call: {:?})", self.active_call);
+        true
+    }
+    fn fm_freq(&self) -> Option<u32> {
+        self.fm_khz
+    }
+    fn set_fm_freq(&mut self, khz: u32) -> bool {
+        eprintln!("sim: fm tune to {khz} kHz");
+        self.fm_khz = Some(khz);
         true
     }
     fn send_sms(&mut self, number: &str, text: &str) -> bool {
@@ -353,10 +380,10 @@ fn main() {
         battery: Battery { pct: Some(82), charging: false },
         usb: UsbMode::Charge,
         contacts: vec![
-            Contact { name: "Youssef".into(), number: "+201029914996".into() },
-            Contact { name: "Agent relay".into(), number: "+201000000009".into() },
-            Contact { name: "Mona".into(), number: "+201000000001".into() },
-            Contact { name: "Karim".into(), number: "+201000000002".into() },
+            Contact { name: "Youssef".into(), number: "+201029914996".into(), is_sim: true },
+            Contact { name: "Agent relay".into(), number: "+201000000009".into(), is_sim: false },
+            Contact { name: "Mona".into(), number: "+201000000001".into(), is_sim: true },
+            Contact { name: "Karim".into(), number: "+201000000002".into(), is_sim: false },
         ],
         root,
         prefs: None,
@@ -365,6 +392,8 @@ fn main() {
         audio: audio::Audio::new(&out.join("session.wav")).unwrap(),
         media: None,
         media_volume: 5,
+        active_call: None,
+        fm_khz: None,
     };
     let mut shell = Shell::new();
     let mut fb = Framebuffer::new();
@@ -428,3 +457,100 @@ fn main() {
         gif_path.display()
     );
 }
+
+#[cfg(test)]
+mod sim_phone_tests {
+    use super::*;
+
+    fn make_test_phone() -> SimPhone {
+        let scratch = Path::new("/mnt/data/agent-scratch/itel-sim-tests");
+        let _ = std::fs::create_dir_all(scratch);
+        let audio_path = scratch.join(format!("test-{}.wav", std::process::id()));
+        SimPhone {
+            t_ms: 0,
+            battery: Battery { pct: Some(82), charging: false },
+            usb: UsbMode::Charge,
+            contacts: vec![
+                Contact { name: "Youssef".into(), number: "+201029914996".into(), is_sim: true },
+                Contact { name: "Agent relay".into(), number: "+201000000009".into(), is_sim: false },
+                Contact { name: "Mona".into(), number: "+201000000001".into(), is_sim: false },
+                Contact { name: "Karim".into(), number: "+201000000002".into(), is_sim: false },
+            ],
+            root: Path::new(env!("CARGO_MANIFEST_DIR")).join("sdcard"),
+            prefs: None,
+            set: None,
+            stk: 0,
+            audio: audio::Audio::new(&audio_path).unwrap(),
+            media: None,
+            media_volume: 5,
+            active_call: None,
+            fm_khz: None,
+        }
+    }
+
+    #[test]
+    fn test_contacts_is_sim_flag() {
+        let phone = make_test_phone();
+        let contacts = phone.contacts();
+        assert_eq!(contacts.len(), 4);
+        assert_eq!(contacts[0].name, "Youssef");
+        assert!(contacts[0].is_sim);
+        assert_eq!(contacts[1].name, "Agent relay");
+        assert!(!contacts[1].is_sim);
+        assert_eq!(contacts[2].name, "Mona");
+        assert!(!contacts[2].is_sim);
+        assert_eq!(contacts[3].name, "Karim");
+        assert!(!contacts[3].is_sim);
+    }
+
+    #[test]
+    fn test_telephony_dial_and_hangup() {
+        let mut phone = make_test_phone();
+        assert_eq!(phone.active_call, None);
+
+        // Dialing sets active_call to dialled number
+        assert!(phone.dial("+201029914996"));
+        assert_eq!(phone.active_call, Some("+201029914996".into()));
+
+        // DTMF can be sent during call
+        assert!(phone.send_dtmf('1'));
+        assert!(phone.send_dtmf('*'));
+        assert!(phone.send_dtmf('#'));
+
+        // Hangup clears active_call
+        assert!(phone.hangup_call());
+        assert_eq!(phone.active_call, None);
+    }
+
+    #[test]
+    fn test_telephony_answer_incoming_call() {
+        let mut phone = make_test_phone();
+        assert_eq!(phone.active_call, None);
+
+        // Answering when no call exists sets simulated incoming call
+        assert!(phone.answer_call());
+        assert_eq!(phone.active_call, Some("Incoming".into()));
+
+        // Hangup terminates it
+        assert!(phone.hangup_call());
+        assert_eq!(phone.active_call, None);
+    }
+
+    #[test]
+    fn test_fm_radio_tune_and_query() {
+        let mut phone = make_test_phone();
+        // Initially FM is not tuned
+        assert_eq!(phone.fm_freq(), None);
+
+        // Tune to 94.9 MHz (94900 kHz)
+        assert!(phone.set_fm_freq(94_900));
+        assert_eq!(phone.fm_freq(), Some(94_900));
+        assert_eq!(phone.fm_khz, Some(94_900));
+
+        // Retune to 100.0 MHz (100000 kHz)
+        assert!(phone.set_fm_freq(100_000));
+        assert_eq!(phone.fm_freq(), Some(100_000));
+        assert_eq!(phone.fm_khz, Some(100_000));
+    }
+}
+

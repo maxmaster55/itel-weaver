@@ -68,7 +68,10 @@ impl Screen for Calls {
         match k {
             Key::Call | Key::Ok | Key::SoftL => {
                 if let Some(num) = sel {
-                    dialer::place_call(&num, sys, p);
+                    let name = self.names.iter().find(|c| c.number == num).map(|c| c.name.clone());
+                    if dialer::place_call(&num, sys, p) {
+                        return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, name)));
+                    }
                 }
                 Nav::Stay
             }

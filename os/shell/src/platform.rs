@@ -72,6 +72,7 @@ pub struct CallEntry {
 pub struct Contact {
     pub name: String,
     pub number: String,
+    pub is_sim: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -170,7 +171,18 @@ pub trait Platform {
 
     /// Start a call; false when calling is not available in this build.
     fn dial(&mut self, number: &str) -> bool;
+    /// Answer an incoming call; false when telephony is not available.
+    fn answer_call(&mut self) -> bool { false }
+    /// Hang up or reject an active or incoming call.
+    fn hangup_call(&mut self) -> bool { false }
+    /// Send a DTMF tone ('0'..='9', '*', '#') during an active call.
+    fn send_dtmf(&mut self, _digit: char) -> bool { false }
     fn send_sms(&mut self, number: &str, text: &str) -> bool;
+
+    /// Current tuned FM frequency in kHz (e.g. 94900 for 94.9 MHz), or None if FM is off/unsupported.
+    fn fm_freq(&self) -> Option<u32> { None }
+    /// Tune FM radio to the given frequency in kHz (87500..=108000). Returns false if unsupported.
+    fn set_fm_freq(&mut self, _khz: u32) -> bool { false }
 
     fn call_log(&self) -> Vec<CallEntry>;
     fn contacts(&self) -> Vec<Contact>;
@@ -231,4 +243,109 @@ pub fn epoch_min(w: &WallTime) -> u32 {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 730425; // 2000-03-01 based shift to 2000-01-01
     (days.max(0) as u32) * 1440 + w.hour as u32 * 60 + w.minute as u32
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub struct MockPlatform {
+    pub dialed: Vec<String>,
+    pub answered: bool,
+    pub hungup: bool,
+    pub dtmf: Vec<char>,
+    pub fm_freq: Option<u32>,
+    pub sounds_played: Vec<crate::sound::Sound>,
+    pub sounds_stopped: usize,
+    pub fm_supported: bool,
+    pub dial_supported: bool,
+}
+
+#[cfg(test)]
+impl MockPlatform {
+    pub fn new() -> Self {
+        MockPlatform {
+            dialed: Vec::new(),
+            answered: false,
+            hungup: false,
+            dtmf: Vec::new(),
+            fm_freq: None,
+            sounds_played: Vec::new(),
+            sounds_stopped: 0,
+            fm_supported: true,
+            dial_supported: true,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Platform for MockPlatform {
+    fn wall(&self) -> WallTime { WallTime::default() }
+    fn battery(&self) -> Battery { Battery::default() }
+    fn signal(&self) -> Option<u8> { Some(4) }
+    fn operator(&self) -> Option<String> { None }
+    fn usb_mode(&self) -> UsbMode { UsbMode::Charge }
+    fn set_usb_mode(&mut self, _m: UsbMode) -> bool { false }
+    fn set_brightness(&mut self, _pct: u8) {}
+    fn play_sound(&mut self, sound: crate::sound::Sound) -> bool {
+        self.sounds_played.push(sound);
+        true
+    }
+    fn stop_sound(&mut self) {
+        self.sounds_stopped += 1;
+    }
+    fn dial(&mut self, number: &str) -> bool {
+        self.dialed.push(String::from(number));
+        self.dial_supported
+    }
+    fn answer_call(&mut self) -> bool {
+        self.answered = true;
+        true
+    }
+    fn hangup_call(&mut self) -> bool {
+        self.hungup = true;
+        true
+    }
+    fn send_dtmf(&mut self, digit: char) -> bool {
+        self.dtmf.push(digit);
+        true
+    }
+    fn fm_freq(&self) -> Option<u32> {
+        self.fm_freq
+    }
+    fn set_fm_freq(&mut self, khz: u32) -> bool {
+        if self.fm_supported {
+            self.fm_freq = Some(khz);
+            true
+        } else {
+            false
+        }
+    }
+    fn send_sms(&mut self, _number: &str, _text: &str) -> bool { false }
+    fn call_log(&self) -> Vec<CallEntry> { Vec::new() }
+    fn contacts(&self) -> Vec<Contact> { Vec::new() }
+    fn save_contact(&mut self, _c: &Contact) -> bool { false }
+    fn load_prefs(&self) -> Option<Vec<u8>> { None }
+    fn save_prefs(&mut self, _data: &[u8]) -> bool { false }
+    fn apply_prefs(&mut self, _p: &crate::prefs::Prefs) {}
+    fn set_wall(&mut self, _w: WallTime) -> bool { false }
+    fn device_info(&self) -> DeviceInfo { DeviceInfo::default() }
+    fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> { None }
+    fn stk_respond(&mut self, _slot: u8, _r: StkResponse) -> StkPage { StkPage::End }
+    fn list_dir(&self, _path: &str) -> Vec<DirEntry> { Vec::new() }
+    fn read_file(&self, _path: &str) -> Option<Vec<u8>> { None }
+    fn read_file_prefix(&self, _path: &str, _limit: usize) -> Option<Vec<u8>> { None }
+    fn create_dir(&mut self, _path: &str) -> Result<(), &'static str> { Err("") }
+    fn write_file(&mut self, _path: &str, _data: &[u8], _overwrite: bool) -> Result<(), &'static str> { Err("") }
+    fn copy_file(&mut self, _from: &str, _to: &str, _move_file: bool) -> Result<(), &'static str> { Err("") }
+    fn remove_file(&mut self, _path: &str) -> Result<(), &'static str> { Err("") }
+    fn load_image(&self, _path: &str) -> Result<Picture, &'static str> { Err("") }
+    fn pdf_text(&self, _path: &str) -> Result<String, &'static str> { Err("") }
+    fn document_text(&self, _path: &str) -> Result<String, &'static str> { Err("") }
+    fn open_media(&mut self, _path: &str, _video: bool) -> Result<MediaInfo, &'static str> { Err("") }
+    fn media_state(&self) -> MediaState { MediaState::default() }
+    fn pause_media(&mut self, _paused: bool) {}
+    fn seek_media(&mut self, _position_ms: u32) -> bool { false }
+    fn media_volume(&mut self, _volume: u8) {}
+    fn media_frame(&mut self) -> Option<Picture> { None }
+    fn close_media(&mut self) {}
+    fn log(&mut self, _msg: &str) {}
 }

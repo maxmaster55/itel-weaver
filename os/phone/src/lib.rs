@@ -232,6 +232,21 @@ impl Platform for RamPhone {
     fn dial(&mut self, _number: &str) -> bool {
         false
     }
+    fn answer_call(&mut self) -> bool {
+        false
+    }
+    fn hangup_call(&mut self) -> bool {
+        false
+    }
+    fn send_dtmf(&mut self, _digit: char) -> bool {
+        false
+    }
+    fn fm_freq(&self) -> Option<u32> {
+        None
+    }
+    fn set_fm_freq(&mut self, _khz: u32) -> bool {
+        false
+    }
     fn send_sms(&mut self, _number: &str, _text: &str) -> bool {
         false
     }
@@ -252,7 +267,7 @@ impl Platform for RamPhone {
         // Keep a RAM fallback if no writable card is present.
         self.prefs = Some(data.to_vec());
         let _ = self.create_dir("/sdcard/.weaveros");
-        self.write_file("/sdcard/.weaveros/prefs.txt", data, true).is_ok()
+        self.write_file("/sdcard/.weaveros/prefs.txt", data, true).is_ok() || self.prefs.is_some()
     }
     fn apply_prefs(&mut self, _p: &Prefs) {}
     fn set_wall(&mut self, w: WallTime) -> bool {
@@ -441,7 +456,7 @@ pub extern "C" fn wos_init(now: u32) -> *mut u16 {
             now,
             base_s,
             usb: UsbMode::Charge,
-            contacts: alloc::vec![Contact { name: String::from("Youssef"), number: String::from("+201029914996") }],
+            contacts: alloc::vec![Contact { name: String::from("Youssef"), number: String::from("+201029914996"), is_sim: true }],
             prefs: None,
             last_list_result: Cell::new(0),
         },

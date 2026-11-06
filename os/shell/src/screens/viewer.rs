@@ -9,6 +9,9 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 use wp_living::{palette as P, text, Framebuffer, W};
 
 pub fn open(path: &str, entry: &DirEntry, p: &mut dyn Platform) -> Nav {
+    if entry.name.ends_with(".radio") || entry.name.ends_with(".fm") {
+        return Nav::Push(Box::new(crate::screens::fm::FmRadio::new()));
+    }
     let Some(header) = p.read_file_prefix(path, 1024) else {
         return information(path, entry, FileKind::Binary, "Could not read this file.");
     };

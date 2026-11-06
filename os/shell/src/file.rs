@@ -252,6 +252,7 @@ pub fn contacts(t: &str) -> Vec<Contact> {
                     out.push(Contact {
                         name: if display.is_empty() { String::from(number) } else { display.clone() },
                         number: number.clone(),
+                        is_sim: false,
                     });
                     if out.len() >= 256 {
                         return out;

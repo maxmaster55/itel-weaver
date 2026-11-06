@@ -113,6 +113,8 @@ impl Harness {
                     audio: audio::Audio::new(&audio_path).unwrap(),
                     media: None,
                     media_volume: 5,
+                    active_call: None,
+                    fm_khz: None,
                 },
                 light,
                 light_works: works,

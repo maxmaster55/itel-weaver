@@ -14,7 +14,9 @@ pub mod clock;
 pub mod contacts;
 pub mod dialer;
 pub mod files;
+pub mod fm;
 pub mod home;
+pub mod incall;
 pub mod launcher;
 pub mod lock;
 pub mod messages;
@@ -37,6 +39,7 @@ pub enum App {
     Settings,
     Usb,
     Sim,
+    Radio,
 }
 
 pub struct AppInfo {
@@ -61,7 +64,7 @@ pub const APPS: [AppInfo; 12] = [
     AppInfo { app: App::Clock, name: "Clock", icon: &icon::CLOCK, accent: P::INK },
     AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: GREEN },
     AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: P::DIM },
-    AppInfo { app: App::Usb, name: "USB", icon: &icon::USB, accent: P::COLD },
+    AppInfo { app: App::Radio, name: "Radio", icon: &icon::RADIO, accent: P::AMBER },
     AppInfo { app: App::Sim, name: "SIM", icon: &icon::SIM, accent: [214, 186, 92] },
 ];
 
@@ -79,5 +82,6 @@ pub fn open(app: App) -> Box<dyn Screen> {
         App::Settings => Box::new(settings::Settings::new()),
         App::Usb => Box::new(settings::UsbScreen::new()),
         App::Sim => Box::new(stk::Stk::new(0)),
+        App::Radio => Box::new(fm::FmRadio::new()),
     }
 }

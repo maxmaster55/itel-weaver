@@ -2,6 +2,7 @@
 //! keypad phones always did; with a phone lock a PIN follows. The padlock
 //! breathes, its shackle lifts as you unlock, and a wrong PIN shakes.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 
 use wp_living::cells::CS;
@@ -16,6 +17,10 @@ use crate::{Nav, Screen, Sys};
 /// How long `*` is accepted after Left soft.
 const ARM_MS: u32 = 1800;
 
+pub fn is_emergency(s: &str) -> bool {
+    matches!(s, "112" | "911" | "122" | "999")
+}
+
 enum Stage {
     Keys,
     Armed(u32),
@@ -25,6 +30,7 @@ enum Stage {
 pub struct Lock {
     stage: Stage,
     pin: String,
+    emergency: String,
     shackle: Anim,
     shake: Anim,
     hint: Anim,
@@ -41,6 +47,7 @@ impl Lock {
         Lock {
             stage: Stage::Keys,
             pin: String::new(),
+            emergency: String::new(),
             shackle: Anim::new(0.0, 0.35, 0.45),
             shake: Anim::new(0.0, 0.35, 0.7),
             hint: Anim::snappy(0.0),
@@ -83,7 +90,7 @@ impl Screen for Lock {
         true
     }
 
-    fn key(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, now: u32) -> Nav {
+    fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
         match self.stage {
             Stage::Keys | Stage::Armed(_) => {
                 let armed = matches!(self.stage, Stage::Armed(t) if now.wrapping_sub(t) < ARM_MS);
@@ -98,6 +105,39 @@ impl Screen for Lock {
                         self.shackle.to(2.0);
                         return Nav::Pop;
                     }
+                } else if let Key::Digit(d) = k {
+                    self.stage = Stage::Keys;
+                    self.shackle.to(0.0);
+                    self.emergency.push((b'0' + d) as char);
+                    if self.emergency.len() > 3 {
+                        let excess = self.emergency.len() - 3;
+                        self.emergency.drain(..excess);
+                    }
+                    if is_emergency(&self.emergency) {
+                        let num = self.emergency.clone();
+                        self.emergency.clear();
+                        if p.dial(&num) {
+                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
+                        } else {
+                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+                        }
+                    }
+                } else if k == Key::Call {
+                    if is_emergency(&self.emergency) {
+                        let num = self.emergency.clone();
+                        self.emergency.clear();
+                        if p.dial(&num) {
+                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
+                        } else {
+                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+                        }
+                    } else {
+                        self.stage = Stage::Keys;
+                        self.shackle.to(0.0);
+                        self.hint.kick(-60.0);
+                    }
+                } else if k == Key::SoftR && !self.emergency.is_empty() {
+                    self.emergency.clear();
                 } else {
                     self.stage = Stage::Keys;
                     self.shackle.to(0.0);
@@ -105,7 +145,31 @@ impl Screen for Lock {
                 }
             }
             Stage::Pin => match k {
-                Key::Digit(d) if self.pin.len() < 8 => self.pin.push((b'0' + d) as char),
+                Key::Digit(d) => {
+                    if self.pin.len() < 8 {
+                        self.pin.push((b'0' + d) as char);
+                    }
+                    if is_emergency(&self.pin) {
+                        let num = self.pin.clone();
+                        self.pin.clear();
+                        if p.dial(&num) {
+                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
+                        } else {
+                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+                        }
+                    }
+                }
+                Key::Call => {
+                    if is_emergency(&self.pin) {
+                        let num = self.pin.clone();
+                        self.pin.clear();
+                        if p.dial(&num) {
+                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
+                        } else {
+                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+                        }
+                    }
+                }
                 Key::SoftR => {
                     if self.pin.pop().is_none() {
                         self.stage = Stage::Keys;
@@ -113,12 +177,21 @@ impl Screen for Lock {
                     }
                 }
                 Key::Ok | Key::SoftL => {
-                    if self.pin == sys.prefs.lock_pin {
+                    if is_emergency(&self.pin) {
+                        let num = self.pin.clone();
+                        self.pin.clear();
+                        if p.dial(&num) {
+                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
+                        } else {
+                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+                        }
+                    } else if self.pin == sys.prefs.lock_pin {
                         return Nav::Pop;
+                    } else {
+                        self.pin.clear();
+                        self.shake.kick(900.0);
+                        sys.say("Wrong PIN.");
                     }
-                    self.pin.clear();
-                    self.shake.kick(900.0);
-                    sys.say("Wrong PIN.");
                 }
                 Key::End => {
                     self.pin.clear();
@@ -169,15 +242,97 @@ impl Screen for Lock {
                 text::centred(fb, W as i32 / 2, hy, "Enter PIN", P::DIM);
             }
         }
+        if !self.emergency.is_empty() {
+            text::centred(fb, W as i32 / 2, 130, &self.emergency, P::EMBER);
+        }
         if cx.battery.charging {
             text::centred(fb, W as i32 / 2, 268, "charging", P::EMBER);
         }
         ui::status_bar(fb, cx, sys.prefs.saver);
         let (l, r) = match self.stage {
             Stage::Pin => ("OK", if self.pin.is_empty() { "Back" } else { "Del" }),
-            _ => ("Unlock", ""),
+            _ => {
+                if !self.emergency.is_empty() {
+                    ("Call", "Clear")
+                } else {
+                    ("Unlock", "")
+                }
+            }
         };
         ui::softkeys(fb, l, "", r);
         full || self.shackle.active() || self.shake.active() || self.hint.active() || matches!(self.stage, Stage::Armed(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::MockPlatform;
+    use crate::prefs::Prefs;
+
+    #[test]
+    fn lock_emergency_bypass_112_911_122_999() {
+        for emergency_num in ["112", "911", "122", "999"] {
+            let mut p = MockPlatform::new();
+            let mut sys = Sys {
+                prefs: Prefs::default(),
+                prefs_dirty: false,
+                toast: None,
+                files: Default::default(),
+                auto_saver: false,
+            };
+            let mut lock = Lock::new();
+
+            // Typing the digits on lock screen
+            let mut nav = Nav::Stay;
+            for b in emergency_num.bytes() {
+                nav = lock.key(Key::Digit(b - b'0'), &mut sys, &mut p, 1000);
+            }
+            // Immediately dials emergency and pushes InCall screen!
+            assert!(matches!(nav, Nav::Push(_)));
+            assert_eq!(p.dialed, alloc::vec![String::from(emergency_num)]);
+        }
+    }
+
+    #[test]
+    fn pin_stage_emergency_bypass() {
+        let mut p = MockPlatform::new();
+        let mut sys = Sys {
+            prefs: Prefs { phone_lock: true, lock_pin: "4321".into(), ..Prefs::default() },
+            prefs_dirty: false,
+            toast: None,
+            files: Default::default(),
+            auto_saver: false,
+        };
+        let mut lock = Lock::new();
+        // Go to Pin stage: SoftL then Star
+        lock.key(Key::SoftL, &mut sys, &mut p, 1000);
+        lock.key(Key::Star, &mut sys, &mut p, 1100);
+        assert!(matches!(lock.stage, Stage::Pin));
+
+        // Enter 112 instead of PIN 4321
+        let _ = lock.key(Key::Digit(1), &mut sys, &mut p, 1200);
+        let _ = lock.key(Key::Digit(1), &mut sys, &mut p, 1300);
+        let nav = lock.key(Key::Digit(2), &mut sys, &mut p, 1400);
+        assert!(matches!(nav, Nav::Push(_)));
+        assert_eq!(p.dialed, alloc::vec![String::from("112")]);
+    }
+
+    #[test]
+    fn normal_digits_do_not_dial_or_unlock() {
+        let mut p = MockPlatform::new();
+        let mut sys = Sys {
+            prefs: Prefs::default(),
+            prefs_dirty: false,
+            toast: None,
+            files: Default::default(),
+            auto_saver: false,
+        };
+        let mut lock = Lock::new();
+        let _ = lock.key(Key::Digit(1), &mut sys, &mut p, 1000);
+        let _ = lock.key(Key::Digit(2), &mut sys, &mut p, 1100);
+        let nav = lock.key(Key::Digit(3), &mut sys, &mut p, 1200);
+        assert!(matches!(nav, Nav::Stay));
+        assert!(p.dialed.is_empty());
     }
 }

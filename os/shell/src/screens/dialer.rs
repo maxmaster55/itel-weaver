@@ -1,6 +1,7 @@
 //! The dialer: digits appear as cells that settle into place, a matching
 //! contact shows under the number, Call dials.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -93,7 +94,12 @@ impl Screen for Dialer {
             Key::Star => self.number.push(if self.number.is_empty() { '+' } else { '*' }),
             Key::Hash => self.number.push('#'),
             Key::Call | Key::Ok | Key::SoftL => {
-                if !place_call(&self.number, sys, p) {
+                if !self.number.is_empty() && place_call(&self.number, sys, p) {
+                    let name = self.contacts.as_ref().and_then(|cs| {
+                        cs.iter().find(|c| c.number.ends_with(&self.number) || self.number.ends_with(&c.number)).map(|c| c.name.clone())
+                    });
+                    return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(self.number.clone(), name)));
+                } else {
                     self.shake.kick(40.0);
                 }
             }

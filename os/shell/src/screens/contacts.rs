@@ -66,7 +66,9 @@ impl Screen for Contacts {
             },
             Key::Call => {
                 if let Some(c) = sel {
-                    dialer::place_call(&c.number, sys, p);
+                    if dialer::place_call(&c.number, sys, p) {
+                        return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(c.number.clone(), Some(c.name.clone()))));
+                    }
                 }
                 Nav::Stay
             }
@@ -93,7 +95,7 @@ impl Screen for Contacts {
         }
         let rows: Vec<Row> = all
             .iter()
-            .map(|c| Row { title: &c.name, sub: &c.number, accent: GREEN, right: "" })
+            .map(|c| Row { title: &c.name, sub: &c.number, accent: GREEN, right: if c.is_sim { "SIM" } else { "" } })
             .collect();
         self.list.draw(fb, cx, ui::BODY_Y + 24, ui::BODY_H - 26, &rows)
     }
@@ -121,7 +123,9 @@ impl Screen for Detail {
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
         match k {
             Key::Call | Key::Ok | Key::SoftL => {
-                dialer::place_call(&self.c.number, sys, p);
+                if dialer::place_call(&self.c.number, sys, p) {
+                    return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(self.c.number.clone(), Some(self.c.name.clone()))));
+                }
                 Nav::Stay
             }
             Key::Right | Key::Down => Nav::Push(Box::new(messages::Compose::new(&self.c.number))),
@@ -156,6 +160,9 @@ impl Screen for Detail {
         glyph::text(fb, bx + (12 - iw) / 2, by + 2, 1, &initials, P::INK);
         text::centred(fb, W as i32 / 2, 130 + dy, &self.c.name, P::INK);
         text::centred(fb, W as i32 / 2, 148 + dy, &self.c.number, P::DIM);
+        if self.c.is_sim {
+            text::centred(fb, W as i32 / 2, 166 + dy, "SIM contact", P::AMBER);
+        }
         text::centred(fb, W as i32 / 2, 200 + dy, "Call key: call", P::DIM);
         text::centred(fb, W as i32 / 2, 216 + dy, "Right: message", P::DIM);
         self.rise.active()
@@ -208,7 +215,7 @@ impl Screen for NewContact {
                 if self.name.text.trim().is_empty() || self.number.text.is_empty() {
                     sys.say("Name and number, please.");
                 } else {
-                    let c = Contact { name: String::from(self.name.text.trim()), number: self.number.text.clone() };
+                    let c = Contact { name: String::from(self.name.text.trim()), number: self.number.text.clone(), is_sim: false };
                     if p.save_contact(&c) {
                         sys.say("Saved.");
                     } else {
@@ -236,5 +243,20 @@ impl Screen for NewContact {
         text::draw(fb, 12, 170, "Up/Down: switch field", P::DIM);
         text::draw(fb, 12, 184, "#: abc / ABC / 123", P::DIM);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contacts_sim_badge() {
+        let sim_c = Contact { name: "SIM Person".into(), number: "123".into(), is_sim: true };
+        let phone_c = Contact { name: "Phone Person".into(), number: "456".into(), is_sim: false };
+        let row_sim = Row { title: &sim_c.name, sub: &sim_c.number, accent: GREEN, right: if sim_c.is_sim { "SIM" } else { "" } };
+        let row_phone = Row { title: &phone_c.name, sub: &phone_c.number, accent: GREEN, right: if phone_c.is_sim { "SIM" } else { "" } };
+        assert_eq!(row_sim.right, "SIM");
+        assert_eq!(row_phone.right, "");
     }
 }
