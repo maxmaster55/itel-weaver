@@ -3,6 +3,11 @@
 As of 2026-11-06. Sound design and simulator audio are now implemented;
 see `docs/07-sound-design.md`.
 
+Latest device status supersedes older tables below: a standalone UserImg
+boot-looped and the owner restored working stock. A corrected build is in
+offline review; see `docs/18-handoff.md` and `docs/19-userimg-bootloop.md`.
+Do not infer working calls, SMS, data or audio from implemented bindings.
+
 The WeaverOS shell runs on the itel IT9220 from RAM at about 29 fps, but
 only as a UI. It has no modem, sound, storage or battery gauge yet.
 Nothing is flashed: unplugging brings back the stock phone.

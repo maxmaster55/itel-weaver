@@ -155,15 +155,15 @@ impl Platform for MocorPhone {
     }
     fn battery(&self) -> Battery {
         Battery {
-            pct: Some(85),
+            pct: None,
             charging: false,
         }
     }
     fn signal(&self) -> Option<u8> {
-        Some(4)
+        None
     }
     fn operator(&self) -> Option<String> {
-        Some(String::from("Vodafone EG"))
+        None
     }
     fn usb_mode(&self) -> UsbMode {
         UsbMode::Charge

@@ -159,6 +159,9 @@ int wos_audio_set_speaker_mute(int is_mute) {
 // Stock MOCOR kernel allocator
 typedef void* (*sci_alloc_fn)(uint32_t size, uint32_t magic, const char* file, uint32_t line);
 #define SCI_ALLOC_APP ((sci_alloc_fn)0x8151E879)
+/* 0x33333333 selects a 100 KiB base heap: a single framebuffer is
+ * 153600 bytes. Use the stock application allocator, as the LCD does. */
+#define WEAVER_ALLOC_POOL 0x44444444u
 
 typedef void (*sci_free_fn)(void* ptr, const char* file, uint32_t line);
 #define SCI_FREE ((sci_free_fn)0x8151EBE3)
@@ -201,7 +204,7 @@ static WeaverState* init_state(void) {
     uint32_t* cur_thread = *(uint32_t**)0x81C21F78;
     if (!cur_thread) return NULL;
 
-    WeaverState* s = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), 0x33333333, "weaveros", 1);
+    WeaverState* s = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), WEAVER_ALLOC_POOL, "weaveros", 1);
     if (!s) return NULL;
 
     uint8_t* p = (uint8_t*)s;
@@ -343,7 +346,7 @@ int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
 // ------------------------------------------------------------ C runtime stubs
 
 void* malloc(size_t size) {
-    return SCI_ALLOC_APP(size, 0x33333333, "rust_alloc", 1);
+    return SCI_ALLOC_APP(size, WEAVER_ALLOC_POOL, "rust_alloc", 1);
 }
 
 void free(void* ptr) {

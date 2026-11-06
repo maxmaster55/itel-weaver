@@ -1,0 +1,77 @@
+# UserImg boot-loop review and correction — 2026-11-06
+
+The owner reported a repeated itel logo after flashing the Stage 2 image
+SHA-256 `26361d10d8866152c2afc41406d4d82c95ef3939a12292684a1fcd657751e727`.
+The read-back at `/mnt/data/agent-scratch/userimg-verify-20261106-163208.bin`
+matches that image exactly. This establishes a correctly transferred image,
+not a functioning runtime. **Do not flash that image again.**
+
+The owner restored stock and confirmed normal boot. The 16:36 restore
+read-back matches the original stock backup hash
+`efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf`.
+Agents did not run the writer. BOOT0, BOOT1 and KernelImg must remain stock.
+
+## Confirmed defects
+
+1. Commit `ebceba9` changed the allocator to pool `0x33333333`. Exact stock
+   configuration gives that base heap **102400 bytes**, smaller than even
+   one **153600-byte framebuffer**. WeaverOS needs two such buffers.
+   The fixed-block fallback pools do not handle blocks that large. This is
+   a deterministic allocation failure. Pool `0x44444444` is the stock
+   application heap, used by the stock LCD framebuffer allocator itself;
+   its configured capacity is `0xb7b590` bytes. See `19-heap-evidence.md`
+   for initializer order and exact addresses.
+2. The failed blob contains instructions using D16-D31, including in
+   `wos_init`. Exact stock ThreadX context switches save only S0-S31
+   (D0-D15). Live high-register values can be corrupted on task switches.
+   Rust now disables `neon` and `d32`; C uses `vfpv3-d16`. The final linked
+   code must be checked, including precompiled Rust runtime functions.
+   The new final ELF passes the checker: 48513 instructions in 582
+   functions, zero FP violations and zero decode gaps. The archived failed
+   ELF is rejected with 917 violations. The build now enforces this check.
+3. The claimed panic/OOM fallback does not exist. The Rust panic handler
+   allocates a String and spins; `panic_tripped` is never set. A null check
+   after `wos_init` cannot catch Rust's infallible Vec/Box allocation failure.
+   Do not claim recovery to stock on panic. A real recoverable allocation
+   design remains necessary for later hardening.
+
+No new call/audio/FM binding is normally invoked during unattended boot;
+their existence alone does not identify this reset's cause. Their ABIs and
+device behavior still need testing. Fake battery/network values were also
+removed from MocorPhone.
+
+## Stronger offline checks
+
+`src/re/userimg_stage1_emu.py` now models 64 MiB RAM, a 51200-byte P_APP
+stack, read-only executable UserImg pages, a nonzero stock thread-entry
+parameter, and per-tag heap limits from the exact stock configuration.
+Stock imports and scheduling remain mocked. Fresh heap capacity is not
+the same as free memory after the real stock services have initialized.
+
+```sh
+nix develop .#kernel -c python3 src/re/userimg_stage1_emu.py
+nix develop .#kernel -c python3 src/re/userimg_stage1_emu.py --image \
+  /mnt/data/agent-scratch/weaveros-userimg/failed-26361d10/user-weaveros.bin
+```
+
+The corrected candidate passes all five bounded hook checks: 309590 bytes
+of mock allocations and a measured WeaverOS stack peak of 1180 bytes in
+those paths. The failed image is rejected with
+`Pool 0x33333333 exhausted by 153600 byte allocation`. These results
+reproduce the previous oversight; they do not execute a complete boot.
+
+## Candidate and next device test
+
+Candidate path: `/mnt/data/agent-scratch/weaveros-userimg/user-weaveros.bin`.
+SHA-256: `d5df39cda174db637df3515a536f2f9ed69a48db76b706eb60982d5575198d29`.
+Built using the phone's own backup, preserving the seven stock hook sites
+and keeping the linker assertions for zero data/BSS. Build log:
+`/mnt/data/agent-scratch/weaveros-userimg/boot-fix-build.log`.
+The failed image/blob/plan are archived under `failed-26361d10/`.
+
+The linked FP check and bounded hook checks pass. Let the owner review
+the exact image and run the UserImg-only writer. No agent may run
+it. Record read-back verification and whether WeaverOS appears before
+calling this fixed on the phone. If it still resets, restore stock and
+isolate startup stages with pass-through/observation hooks; do not guess
+new peripheral addresses or replace KernelImg.

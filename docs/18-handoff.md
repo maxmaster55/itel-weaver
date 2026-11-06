@@ -3,6 +3,40 @@
 Read `AGENTS.md` first (rules, build, layout). This file says where the work
 stopped and what to do next.
 
+## Latest update: boot-loop recovery and corrected offline candidate
+
+This section supersedes the older afternoon snapshot below.
+
+- The owner flashed image `26361d10d8866152c2afc41406d4d82c95ef3939a12292684a1fcd657751e727`
+  and reported a repeating itel logo. Its flash read-back matched exactly.
+- The owner then restored `dump/backup-20261106-093440/user.bin` and confirmed
+  stock boots normally. Read-back `userimg-verify-20261106-163627.bin` has
+  the stock SHA-256 `efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf`.
+- **Agents never execute `scripts/userimg-write.sh`. Only the owner does.**
+  Earlier permission wording below is obsolete. Do not write BOOT0, BOOT1,
+  KernelImg or NV, and do not use the old KernelImg-replacing PAC.
+- Current review/fix: `docs/19-userimg-bootloop.md`; exact heap evidence:
+  `docs/19-heap-evidence.md`. The previous `0x33333333` pool is only 100 KiB;
+  a framebuffer needs 153600 bytes. Allocations now use the stock application
+  pool `0x44444444`. The build also disables NEON/D16-D31 because ThreadX
+  only saves D0-D15.
+- Rebuilt candidate, **not yet tested on the phone**:
+  `/mnt/data/agent-scratch/weaveros-userimg/user-weaveros.bin`, SHA-256
+  `d5df39cda174db637df3515a536f2f9ed69a48db76b706eb60982d5575198d29`.
+  The five bounded hook checks pass; old image fails at its first
+  153600-byte allocation. Emulation is not a physical boot test.
+  Final ELF register scan: 48513 instructions / 582 functions, zero
+  violations or decode gaps; failed ELF is rejected with 917 violations.
+  An immutable copy is `user-weaveros-d5df39cd.bin` in the same directory.
+- Failed artifacts are preserved in
+  `/mnt/data/agent-scratch/weaveros-userimg/failed-26361d10/`.
+  Build and bounded-emulation logs are beside that directory.
+- Fake battery percentage, signal strength and operator were removed from
+  MocorPhone. Calls/FM bindings exist but are not device-verified; SMS/data
+  are still unavailable. Do not claim those features work.
+- Hold-0 is reserved for Home and Lock only, per the owner's latest request.
+- Update this handoff with each new commit and each device result.
+
 ## The owner's goal right now
 
 The phone should boot straight into WeaverOS on its own: no cable, no stock
@@ -22,8 +56,8 @@ owner wants to test on the real phone as soon as possible.
 
 ## How to flash (proven)
 
-The owner may ask an agent to run these; they did this time. The owner
-still plugs the phone in holding `*` (not red) when told.
+Only the owner runs the write command. Agents may inspect and build images
+or perform authorized read-only checks. Plug in holding `*`, not red.
 
 ```sh
 SPD_NOSUDO=1 scripts/userimg-readback.sh          # read-only, prints MATCH

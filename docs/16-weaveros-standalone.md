@@ -1,10 +1,14 @@
 # WeaverOS Stage 1 Standalone: Architecture & Verification
 
 Date: 2026-11-06  
-Status: Stage 1 Heap Fix & Stage 2 Telephony Complete, Verified in Unicorn Emulation, Ready for Device Flashing  
+Status: Previous image boot-looped; owner restored stock. Corrected candidate passed offline checks, not yet device verified. See `19-userimg-bootloop.md`.
 Partition: `UserImg` only (`user-weaveros.bin`)  
 Base: `dump/backup-20261106-093440/user.bin` (sha256 `efb339020c6b5ef16aa0bb823cf370b8924ad4949a1aeca0b4e6986940cfe8cf`)  
-Output SHA-256: `26361d10d8866152c2afc41406d4d82c95ef3939a12292684a1fcd657751e727`
+Failed output SHA-256: `26361d10d8866152c2afc41406d4d82c95ef3939a12292684a1fcd657751e727` (do not flash again).
+
+The architecture and emulator transcript below describe the earlier build;
+they do not establish successful device boot or working telephony. In
+particular, panic/OOM fallback is not implemented: the panic handler spins.
 
 ---
 
@@ -99,11 +103,10 @@ ALL 5 UNICORN EMULATION CHECKS PASSED WITH 100% SUCCESS!
 ./scripts/build-weaveros-userimg.sh
 ```
 
-### Flash Command (Owner run only)
-```sh
-WEAVEROS_WRITE_SHA256=8261424c9336658ec85038d918a74106fc0fa71ddef6964816fe19e661a8786b \
-  SPD_NOSUDO=1 scripts/userimg-write.sh /mnt/data/agent-scratch/weaveros-userimg/user-weaveros.bin
-```
+### Old Flash Command (withdrawn)
+Do not use the prior image or a stale hash from these notes. Use only the
+exact reviewed candidate hash and the owner's approval for a device test;
+see the current handoff and boot-loop review. Agents never run the writer.
 
 ### Safety Restoral (To restore stock at any time)
 ```sh

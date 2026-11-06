@@ -11,41 +11,58 @@ Tests:
 
 import struct
 import sys
+import argparse
 import unicorn as U
 from unicorn.arm_const import *
 
 IMAGE_PATH = "/mnt/data/agent-scratch/weaveros-userimg/user-weaveros.bin"
 
 def main():
-    data = open(IMAGE_PATH, "rb").read()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", default=IMAGE_PATH)
+    args = parser.parse_args()
+    data = open(args.image, "rb").read()
     mu = U.Uc(U.UC_ARCH_ARM, U.UC_MODE_THUMB)
 
-    # 1. Map 128 MB for Kernel Code, BSS, RAM and Heap (0x80000000..0x88000000)
-    mu.mem_map(0x80000000, 0x8000000)
+    # Actual phone RAM is 64 MiB. Imports remain mocked: this is not a
+    # boot or scheduler emulator.
+    mu.mem_map(0x80000000, 0x4000000)
 
     # 2. Map UserImg (0x88000000..0x89180000)
     mu.mem_map(0x88000000, 0x1180000)
     mu.mem_write(0x88000000, data)
 
-    # 3. Map Stack (0x70000000, 256KB)
-    mu.mem_map(0x70000000, 0x40000)
-    mu.reg_write(UC_ARM_REG_SP, 0x7003F000)
+    # Match P_APP's 51200-byte stack, with unmapped neighboring pages.
+    stack_base, stack_top = 0x70000000, 0x7000C800
+    mu.mem_map(stack_base, 0xD000)
+    mu.reg_write(UC_ARM_REG_SP, stack_top)
+    minimum_sp = [stack_top]
 
     # Enable VFP in Unicorn (stock kernel enables cp10/cp11 in CPACR and FPEXC)
     mu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)
     mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
 
-    # Heap area
-    heap_ptr = [0x82000000]
+    # Exact stock configured pool capacities (mem_prod.c / scatter).
+    # This bounds fresh mock pools, not available bytes after stock boot.
+    pools = {
+        0x22222222: [0x82000000, 0x82000000 + 0x1E5800],
+        0x33333333: [0x82200000, 0x82200000 + 0x19000],
+        0x44444444: [0x82400000, 0x82400000 + 0xB7B590],
+    }
+    allocated = [0]
 
     # Setup _tx_thread_current_ptr at 0x81C21F78
     tx_thread_addr = 0x81C50000
     mu.mem_write(0x81C21F78, struct.pack("<I", tx_thread_addr))
     # Clear TX_THREAD fields
     mu.mem_write(tx_thread_addr, b"\x00" * 200)
+    # The stock entry parameter initially points to its startup record,
+    # not zero as in the old harness.
+    mu.mem_write(tx_thread_addr + 100, struct.pack("<I", 0x81C58000))
+    mu.mem_write(0x81C58000, struct.pack("<III", 0x88A5FDEF, 0, 0))
 
     # Setup LCD buffer at 0x82100000
-    lcd_buffer_addr = 0x82100000
+    lcd_buffer_addr = 0x82300000
 
     # Stock function targets (return bx lr = 0x4770)
     BX_LR = b"\x70\x47"
@@ -56,6 +73,7 @@ def main():
     mu.mem_write(STOCK_EXT_DISPATCH, BX_LR)
     mu.mem_write(STOCK_MMI_UPDATE,   BX_LR)
     mu.mem_write(STOCK_LCD_GATE,     BX_LR)
+    mu.mem_protect(0x88000000, 0x1180000, U.UC_PROT_READ | U.UC_PROT_EXEC)
 
     # Kernel import stubs
     mu.mem_write(0x8151EBE2, BX_LR) # SCI_FREE
@@ -64,12 +82,22 @@ def main():
     lcd_invalidations = []
 
     def hook_code(uc, address, size, user_data):
+        sp = uc.reg_read(UC_ARM_REG_SP)
+        assert stack_base <= sp <= stack_top, f"P_APP stack overflow: SP={sp:#x}"
+        minimum_sp[0] = min(minimum_sp[0], sp)
         # SCI_ALLOC_APP
         if address == 0x8151E878:
             req_size = uc.reg_read(UC_ARM_REG_R0)
+            tag = uc.reg_read(UC_ARM_REG_R1)
+            assert tag in pools, f"Unknown allocation pool {tag:#x}"
+            pool = pools[tag]
             align = 8
-            alloc_addr = (heap_ptr[0] + align - 1) & ~(align - 1)
-            heap_ptr[0] = alloc_addr + req_size
+            alloc_addr = (pool[0] + align - 1) & ~(align - 1)
+            # Include the stock debug allocation's header overhead.
+            end = alloc_addr + req_size + 38
+            assert end <= pool[1], f"Pool {tag:#x} exhausted by {req_size} byte allocation"
+            pool[0] = end
+            allocated[0] += req_size
             uc.reg_write(UC_ARM_REG_R0, alloc_addr)
             lr = uc.reg_read(UC_ARM_REG_LR)
             uc.reg_write(UC_ARM_REG_PC, lr)
@@ -214,7 +242,8 @@ def main():
     print("Test 5 PASS: 3-second *+# hold escaped to stock MMI.")
 
     print("\n========================================================")
-    print("ALL 5 UNICORN EMULATION CHECKS PASSED WITH 100% SUCCESS!")
+    print("All five bounded hook checks passed; physical boot is NOT tested.")
+    print(f"Mock allocation bytes: {allocated[0]}; WeaverOS stack peak: {stack_top - minimum_sp[0]} bytes")
     print("========================================================")
 
 if __name__ == "__main__":
