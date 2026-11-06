@@ -106,6 +106,7 @@ Start the script, then ask the owner to plug the phone in **holding `*`**
 and release it once loading starts. Loading takes about a minute.
 `libc_server` stays attached and prints the phone's log: key codes, fps,
 panics. Unplugging returns the stock phone.
+The owner's hand-test list for a RAM run is `docs/13-phone-test-checklist.md`.
 
 - Without `--verbose 1`, loading the image failed twice with
   `LIBUSB_ERROR_IO`; with it, it worked. The cause is not known yet.
