@@ -199,6 +199,11 @@ impl Screen for Ringing {
         true
     }
 
+    /// Red stops the alarm (then the lock screen, if any, is under it).
+    fn owns_end(&self) -> bool {
+        true
+    }
+
     fn key(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
         match k {
             Key::SoftL => {

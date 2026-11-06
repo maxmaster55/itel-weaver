@@ -50,9 +50,7 @@ pub fn place_call(number: &str, sys: &mut Sys, p: &mut dyn Platform) -> bool {
         return false;
     }
     if p.dial(number) {
-        let mut s = String::from("Calling ");
-        s.push_str(number);
-        sys.say(&s);
+        // The in-call screen shows the number; no toast to outlive it.
         true
     } else {
         sys.say("Calling needs the modem build (MOCOR). This build has no modem.");

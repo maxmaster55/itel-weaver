@@ -126,6 +126,14 @@ pub trait Screen {
     }
     /// Called every frame with the platform, e.g. to poll data.
     fn tick(&mut self, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) {}
+    /// The screen handles the red key itself (calls, a ringing alarm).
+    /// Everywhere else red goes home.
+    fn owns_end(&self) -> bool {
+        false
+    }
+    /// Called once when the screen is removed (back, home or replace),
+    /// e.g. to switch hardware such as the FM radio off.
+    fn leave(&mut self, _p: &mut dyn Platform) {}
 }
 
 /// The living-cell dissolve between two screens.
@@ -315,10 +323,10 @@ impl Shell {
         self.last_input_ms = now;
         // The red and green keys mean the same thing everywhere, like on
         // every keypad phone: red goes home (and off, from home), green
-        // opens the calls. Lock and ringing screens keep both for
-        // themselves.
+        // opens the calls. The lock screen, calls and a ringing alarm
+        // keep both for themselves.
         let (special, uses_call) =
-            self.stack.last().map_or((false, false), |s| (s.is_lock() || s.keeps_awake(), s.uses_call()));
+            self.stack.last().map_or((false, false), |s| (s.is_lock() || s.owns_end(), s.uses_call()));
         if !special {
             if k == Key::End {
                 if self.stack.len() > 1 {
@@ -360,26 +368,34 @@ impl Shell {
                 self.begin_transition(true);
             }
             Nav::Replace(s) => {
-                self.stack.pop();
+                if let Some(mut old) = self.stack.pop() {
+                    old.leave(p);
+                }
                 self.stack.push(s);
                 self.begin_transition(true);
             }
             Nav::Pop => {
                 if self.stack.len() > 1 {
-                    self.stack.pop();
+                    if let Some(mut old) = self.stack.pop() {
+                        old.leave(p);
+                    }
                     self.begin_transition(false);
                 }
             }
             Nav::Home => {
                 if self.stack.len() > 1 {
-                    self.stack.truncate(1);
+                    while self.stack.len() > 1 {
+                        if let Some(mut old) = self.stack.pop() {
+                            old.leave(p);
+                        }
+                    }
                     self.begin_transition(false);
                 }
             }
         }
     }
 
-    fn check_alarms(&mut self, p: &mut dyn Platform) {
+    fn check_alarms(&mut self, p: &mut dyn Platform, now: u32) {
         let w = p.wall();
         let m = w.hour as u16 * 60 + w.minute as u16;
         if m == self.last_alarm_min {
@@ -389,10 +405,11 @@ impl Shell {
         let ring = self.sys.prefs.alarms.iter().any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
         if ring {
             if self.asleep {
-                self.asleep = false;
-                p.set_brightness(self.sys.brightness());
+                // Wake the normal way so the keylock / PIN screen sits
+                // under the alarm: stopping the alarm must not unlock.
+                self.wake(p, now);
             }
-            self.last_input_ms = w.second as u32; // keep awake while ringing
+            self.last_input_ms = now;
             self.apply(Nav::Push(Box::new(screens::clock::Ringing::new(w.hour, w.minute))), p);
             if let Some(s) = Sound::for_prefs(SoundKind::Alarm, self.sys.prefs.ringtone, &self.sys.prefs) {
                 if !p.play_sound(s) {
@@ -443,7 +460,7 @@ impl Shell {
             self.sleep(p);
         }
         if self.asleep {
-            self.check_alarms(p);
+            self.check_alarms(p, now);
             if !self.asleep {
                 // An alarm woke us; draw normally below.
             } else {
@@ -476,7 +493,7 @@ impl Shell {
 
         if self.boot.is_none() {
             self.check_hold(p, now);
-            self.check_alarms(p);
+            self.check_alarms(p, now);
             if let Some(top) = self.stack.last_mut() {
                 top.tick(&mut self.sys, p, now);
                 let full = top.fullscreen();

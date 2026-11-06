@@ -303,7 +303,7 @@ fn le32(b: &[u8], i: usize) -> Option<u32> {
 /// Small native image decoder for the real phone. Supports ordinary
 /// uncompressed 24/32-bit BMP, including top-down rows and row padding.
 pub fn decode_bmp(b: &[u8]) -> Result<crate::platform::Picture, &'static str> {
-    let bad = "Unsupported or damaged image. This build supports uncompressed 24/32-bit BMP.";
+    let bad = "Unsupported or damaged image. This decoder reads uncompressed 24/32-bit BMP (the phone also reads baseline JPEG).";
     if !b.starts_with(b"BM") || le32(b, 14).ok_or(bad)? < 40 { return Err(bad); }
     let start = le32(b, 10).ok_or(bad)? as usize;
     let width = le32(b, 18).ok_or(bad)? as i32;

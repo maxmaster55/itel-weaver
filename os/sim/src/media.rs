@@ -229,7 +229,7 @@ pub fn document(path: &Path) -> Result<String, &'static str> {
     }
     entries.sort_unstable();
     let mut text = String::from(
-        "Document text preview\nFormatting, images and layout are omitted. E-book sections are listed by filename.\n\n",
+        "Document text preview\nFormatting, images and layout are omitted.\n\n",
     );
     for name in entries.iter().take(32) {
         let mut c = Command::new("bsdtar");

@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use wp_living::Framebuffer;
 use wp_shell::prefs::Prefs;
 use wp_shell::{
-    epoch_min, Battery, CallEntry, CallKind, Contact, DeviceInfo, DirEntry, Key, Platform, Shell, SimInfo, StkPage,
+    epoch_min, Battery, CallEntry, CallKind, CallPhase, Contact, DeviceInfo, DirEntry, Key, Platform, Shell, SimInfo, StkPage,
     StkResponse, UsbMode, WallTime,
 };
 
@@ -40,7 +40,10 @@ struct SimPhone {
     media: Option<media::Media>,
     media_volume: u8,
     active_call: Option<String>,
+    /// Sim time the call was placed; the fake network answers 2.5 s later.
+    call_at: u32,
     fm_khz: Option<u32>,
+    fm_on: bool,
 }
 
 fn menu(title: &str, items: &[&str]) -> StkPage {
@@ -79,6 +82,7 @@ impl SimPhone {
         }
         eprintln!("sim: dial {number}");
         self.active_call = Some(number.into());
+        self.call_at = self.t_ms;
         true
     }
     pub fn answer_call(&mut self) -> bool {
@@ -156,6 +160,38 @@ impl Platform for SimPhone {
     }
     fn send_dtmf(&mut self, digit: char) -> bool {
         SimPhone::send_dtmf(self, digit)
+    }
+    fn call_phase(&self) -> Option<CallPhase> {
+        // The simulated network rings for 2.5 s, then the other side answers.
+        Some(match &self.active_call {
+            None => CallPhase::Idle,
+            Some(_) if self.t_ms.wrapping_sub(self.call_at) < 2500 => CallPhase::Alerting,
+            Some(_) => CallPhase::Active,
+        })
+    }
+    fn set_call_mute(&mut self, on: bool) -> bool {
+        eprintln!("sim: call mute {on}");
+        self.active_call.is_some()
+    }
+    fn set_speaker(&mut self, on: bool) -> bool {
+        eprintln!("sim: speaker {on}");
+        self.active_call.is_some()
+    }
+    fn set_fm_power(&mut self, on: bool) -> bool {
+        eprintln!("sim: fm power {on}");
+        self.fm_on = on;
+        true
+    }
+    fn set_fm_mute(&mut self, on: bool) -> bool {
+        eprintln!("sim: fm mute {on}");
+        self.fm_on
+    }
+    fn fm_signal(&self) -> Option<(u8, bool)> {
+        // A fixed fake band: strong stations on the default presets.
+        let f = self.fm_khz?;
+        let d = wp_shell::screens::fm::DEFAULT_PRESETS.iter().map(|&p| p.abs_diff(f)).min()?;
+        let bars = match d { 0 => 5, 1..=100 => 3, 101..=300 => 1, _ => 0 };
+        self.fm_on.then_some((bars, bars >= 3))
     }
     fn fm_freq(&self) -> Option<u32> {
         SimPhone::fm_freq(self)
@@ -423,7 +459,9 @@ fn main() {
         media: None,
         media_volume: 5,
         active_call: None,
+        call_at: 0,
         fm_khz: None,
+        fm_on: false,
     };
     let mut shell = Shell::new();
     let mut fb = Framebuffer::new();
@@ -517,7 +555,9 @@ mod sim_phone_tests {
             media: None,
             media_volume: 5,
             active_call: None,
+            call_at: 0,
             fm_khz: None,
+            fm_on: false,
         }
     }
 

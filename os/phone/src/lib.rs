@@ -230,6 +230,7 @@ impl Platform for RamPhone {
     }
     fn stop_sound(&mut self) {}
     fn dial(&mut self, _number: &str) -> bool {
+        log("WeaverOS: dial unavailable (RAM mode has no modem)");
         false
     }
     fn answer_call(&mut self) -> bool {
@@ -245,11 +246,11 @@ impl Platform for RamPhone {
         false
     }
     fn fm_freq(&self) -> Option<u32> {
-        log("WeaverOS: fm_freq unavailable (MOCOR FM drivers are required in this build)");
         None
     }
     fn set_fm_freq(&mut self, _khz: u32) -> bool {
-        log("WeaverOS: set_fm_freq unavailable (MOCOR FM drivers are required in this build)");
+        // Called on each tuning key press, not per frame; one line each.
+        log("WeaverOS: FM unavailable (RAM mode has no FM driver)");
         false
     }
     fn send_sms(&mut self, _number: &str, _text: &str) -> bool {

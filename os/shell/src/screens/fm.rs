@@ -15,6 +15,9 @@ pub const MIN_FREQ_KHZ: u32 = 87_500;
 pub const MAX_FREQ_KHZ: u32 = 108_000;
 pub const STEP_KHZ: u32 = 100; // 0.1 MHz
 
+/// Radio accent: cold cyan (amber is reserved for decisions).
+const ACCENT: [u8; 3] = P::COLD;
+
 pub const DEFAULT_PRESETS: [u32; 9] = [
     88_700, 91_200, 94_900, 98_200, 100_000, 101_500, 103_000, 104_200, 107_000,
 ];
@@ -25,6 +28,13 @@ pub struct FmRadio {
     pub muted: bool,
     pub dial_anim: Anim,
     pub hardware_supported: bool,
+    /// The receiver was switched on (first tick).
+    started: bool,
+    /// Measured reception from the platform; None when not measured.
+    signal: Option<(u8, bool)>,
+    /// Frequency before the last digit press, so holding a digit saves
+    /// the station you were on, not the preset the press tuned to.
+    before_press: Option<u32>,
 }
 
 impl Default for FmRadio {
@@ -44,6 +54,9 @@ impl FmRadio {
             muted: false,
             dial_anim,
             hardware_supported: true,
+            started: false,
+            signal: None,
+            before_press: None,
         }
     }
 }
@@ -54,18 +67,29 @@ impl Screen for FmRadio {
     }
 
     fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
-        if let Some(f) = p.fm_freq() {
-            self.hardware_supported = true;
-            if f != self.freq {
+        // Switch on and tune once; after that only read the signal.
+        if !self.started {
+            self.started = true;
+            let on = p.set_fm_power(true);
+            if let Some(f) = p.fm_freq() {
                 self.freq = f;
                 self.dial_anim.to(f as f32);
             }
-        } else {
-            self.hardware_supported = p.set_fm_freq(self.freq);
+            self.hardware_supported = p.set_fm_freq(self.freq) || on;
+        }
+        self.signal = if self.hardware_supported { p.fm_signal() } else { None };
+    }
+
+    fn leave(&mut self, p: &mut dyn Platform) {
+        if self.hardware_supported {
+            p.set_fm_power(false);
         }
     }
 
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
+        if !matches!(k, Key::Digit(_)) {
+            self.before_press = None;
+        }
         match k {
             Key::Up => {
                 self.freq = (self.freq + STEP_KHZ).min(MAX_FREQ_KHZ);
@@ -95,28 +119,36 @@ impl Screen for FmRadio {
             }
             Key::Digit(d) if (1..=9).contains(&d) => {
                 let idx = (d - 1) as usize;
+                self.before_press = Some(self.freq);
                 self.freq = self.presets[idx];
                 self.hardware_supported = p.set_fm_freq(self.freq);
                 self.dial_anim.to(self.freq as f32);
             }
             Key::Ok | Key::SoftL => {
-                self.muted = !self.muted;
-                if self.muted {
-                    sys.say("Muted");
+                if p.set_fm_mute(!self.muted) {
+                    self.muted = !self.muted;
+                    sys.say(if self.muted { "Muted" } else { "Unmuted" });
                 } else {
-                    sys.say("Unmuted");
+                    sys.say("Mute is not available in this build.");
                 }
             }
-            Key::SoftR | Key::End => return Nav::Pop,
+            Key::SoftR => return Nav::Pop,
             _ => {}
         }
         Nav::Stay
     }
 
-    fn long(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+    fn long(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
         if let Key::Digit(d) = k {
             if (1..=9).contains(&d) {
                 let idx = (d - 1) as usize;
+                // The press already tuned to the preset: go back to the
+                // station you were on and store that one.
+                if let Some(f) = self.before_press.take() {
+                    self.freq = f;
+                    self.hardware_supported = p.set_fm_freq(f);
+                    self.dial_anim.to(f as f32);
+                }
                 self.presets[idx] = self.freq;
                 sys.say(&format!("Saved preset {}: {}.{} MHz", d, self.freq / 1000, (self.freq % 1000) / 100));
             }
@@ -129,31 +161,21 @@ impl Screen for FmRadio {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "FM Radio", P::AMBER);
+        ui::title(fb, ui::BODY_Y + 6, "FM Radio", ACCENT);
 
-        // Signal strength and stereo/mono calculation
-        let (signal_bars, is_stereo) = if !self.hardware_supported {
-            (0, false)
-        } else {
-            let dist = self.presets.iter().map(|&f| (f as i32 - self.freq as i32).abs()).min().unwrap_or(9999);
-            let bars = if dist == 0 { 5 } else if dist <= 100 { 4 } else if dist <= 200 { 3 } else if dist <= 400 { 2 } else { 1 };
-            let stereo = bars >= 4 && !self.muted;
-            (bars, stereo)
-        };
-
-        // 5 signal strength bars
-        for bar in 0..5 {
-            let bx = 16 + bar * 5;
-            let bh = 3 + bar * 2;
-            let by = 62 - bh;
-            let c = if bar < signal_bars { crate::screens::GREEN } else { ui::SEAM };
-            fb.rect(bx, by, 3, bh, c);
+        // Signal bars and stereo badge only when the receiver measures
+        // them; nothing is made up.
+        if let Some((bars, stereo)) = self.signal {
+            for bar in 0..5 {
+                let bx = 16 + bar * 5;
+                let bh = 3 + bar * 2;
+                let by = 62 - bh;
+                let c = if bar < bars as i32 { crate::screens::GREEN } else { ui::SEAM };
+                fb.rect(bx, by, 3, bh, c);
+            }
+            let (mode_str, mode_c) = if stereo { ("STEREO", P::COLD) } else { ("MONO", P::DIM) };
+            text::small(|| text::right(fb, W as i32 - 16, 52, mode_str, mode_c));
         }
-
-        // Stereo / mono badge
-        let mode_str = if is_stereo { "STEREO" } else { "MONO" };
-        let mode_c = if is_stereo { P::COLD } else { P::DIM };
-        text::small(|| text::right(fb, W as i32 - 16, 52, mode_str, mode_c));
 
         // Frequency readout in clean characters
         let mhz_main = self.freq / 1000;
@@ -163,7 +185,7 @@ impl Screen for FmRadio {
         let fw = glyph::advance(s, &freq_str);
         let fx = (40 - fw - 4) / 2;
         glyph::text(fb, fx.max(2), 11, s, &freq_str, if self.muted { P::DIM } else { P::INK });
-        text::draw(fb, (fx + fw + 2) * 6, 80, "MHz", P::AMBER);
+        text::draw(fb, (fx + fw + 2) * 6, 80, "MHz", ACCENT);
 
         // Analog dial ruler
         fb.rect(16, 118, W as i32 - 32, 28, ui::SURFACE);
@@ -185,7 +207,7 @@ impl Screen for FmRadio {
         let needle_f = self.dial_anim.at(cx.now, cx.policy);
         let pct = (needle_f - MIN_FREQ_KHZ as f32) / (MAX_FREQ_KHZ - MIN_FREQ_KHZ) as f32;
         let needle_x = 20 + (pct * (W as f32 - 40.0)).clamp(0.0, W as f32 - 40.0) as i32;
-        fb.rect(needle_x - 1, 116, 3, 30, P::AMBER);
+        fb.rect(needle_x - 1, 116, 3, 30, ACCENT);
 
         // Presets row 1..9
         let start_px = 12;
@@ -195,7 +217,7 @@ impl Screen for FmRadio {
             let bx = start_px + i as i32 * (btn_w + btn_gap);
             let by = 162;
             let active = self.freq == self.presets[i];
-            let bg = if active { P::AMBER } else { ui::SURFACE };
+            let bg = if active { ACCENT } else { ui::SURFACE };
             let fg = if active { P::BG } else { P::INK };
             fb.rect(bx, by, btn_w, 20, bg);
             let digit = [(b'1' + i as u8) as char];
@@ -204,14 +226,17 @@ impl Screen for FmRadio {
         }
 
         // Status or guidance at bottom
+        let cols = ((W as i32 - 28) / text::adv()) as usize;
         if !self.hardware_supported {
-            text::wrap(Some(fb), 14, 200, 26, "FM radio requires MOCOR driver and headphone antenna.", 0, 3, P::AMBER);
+            text::wrap(Some(fb), 14, 196, cols, "FM radio needs the MOCOR build and headphones (the antenna).", 0, 3, P::DIM);
         } else if self.muted {
-            text::centred(fb, W as i32 / 2, 200, "[MUTED]", P::AMBER);
-            text::centred(fb, W as i32 / 2, 218, "Press Soft L to unmute", P::DIM);
+            text::centred(fb, W as i32 / 2, 200, "[MUTED]", P::INK);
+            text::centred(fb, W as i32 / 2, 200 + text::line() + 4, "Left soft: unmute", P::DIM);
         } else {
-            text::centred(fb, W as i32 / 2, 198, "Left/Right: Seek  Up/Down: Tune", P::DIM);
-            text::centred(fb, W as i32 / 2, 216, "1-9: Presets (hold to save)", P::DIM);
+            // Two short lines fit every text size.
+            let l = text::line() + 2;
+            text::centred(fb, W as i32 / 2, 194, "< > seek   ^ v tune", P::DIM);
+            text::centred(fb, W as i32 / 2, 194 + l, "1-9 preset, hold: save", P::DIM);
         }
 
         self.dial_anim.active()
@@ -250,10 +275,20 @@ mod tests {
         radio.key(Key::Digit(1), &mut sys, &mut p, 1200);
         assert_eq!(radio.freq, 88_700);
 
-        // Tune Up to 90.0 MHz then long-press 1 to save
+        // On 90.0 MHz, hold 1: the press tunes to preset 1 first, the
+        // hold goes back and stores 90.0 in preset 1.
         radio.freq = 90_000;
+        radio.key(Key::Digit(1), &mut sys, &mut p, 1250);
         radio.long(Key::Digit(1), &mut sys, &mut p, 1300);
         assert_eq!(radio.presets[0], 90_000);
+        assert_eq!(radio.freq, 90_000);
+        assert_eq!(p.fm_freq, Some(90_000));
+
+        // Leaving switches the receiver off.
+        radio.tick(&mut sys, &mut p, 1320);
+        assert!(p.fm_power);
+        radio.leave(&mut p);
+        assert!(!p.fm_power);
 
         // Mute toggle
         assert!(!radio.muted);

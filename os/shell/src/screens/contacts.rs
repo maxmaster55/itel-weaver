@@ -161,7 +161,7 @@ impl Screen for Detail {
         text::centred(fb, W as i32 / 2, 130 + dy, &self.c.name, P::INK);
         text::centred(fb, W as i32 / 2, 148 + dy, &self.c.number, P::DIM);
         if self.c.is_sim {
-            text::centred(fb, W as i32 / 2, 166 + dy, "SIM contact", P::AMBER);
+            text::centred(fb, W as i32 / 2, 166 + dy, "SIM contact", P::COLD);
         }
         text::centred(fb, W as i32 / 2, 200 + dy, "Call key: call", P::DIM);
         text::centred(fb, W as i32 / 2, 216 + dy, "Right: message", P::DIM);

@@ -64,7 +64,7 @@ pub const APPS: [AppInfo; 12] = [
     AppInfo { app: App::Clock, name: "Clock", icon: &icon::CLOCK, accent: P::INK },
     AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: GREEN },
     AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: P::DIM },
-    AppInfo { app: App::Radio, name: "Radio", icon: &icon::RADIO, accent: P::AMBER },
+    AppInfo { app: App::Radio, name: "Radio", icon: &icon::RADIO, accent: P::COLD },
     AppInfo { app: App::Sim, name: "SIM", icon: &icon::SIM, accent: [214, 186, 92] },
 ];
 

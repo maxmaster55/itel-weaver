@@ -321,7 +321,7 @@ impl Screen for Player {
     fn draw(&mut self, fb: &mut Framebuffer, _cx: &Ctx, sys: &Sys) -> bool {
         ui::title(fb, ui::BODY_Y + 6, &self.name, P::DIM);
         if let Some(error) = self.error {
-            text::wrap(Some(fb), 12, 90, ((W as i32 - 24) / text::adv()) as usize, error, 0, 8, P::AMBER);
+            text::wrap(Some(fb), 12, 90, ((W as i32 - 24) / text::adv()) as usize, error, 0, 8, P::INK);
             return false;
         }
         if let Some(picture) = &self.picture {

@@ -21,6 +21,16 @@ pub fn is_emergency(s: &str) -> bool {
     matches!(s, "112" | "911" | "122" | "999")
 }
 
+/// Dial an emergency number from the lock screen (after the green key).
+fn emergency_call(num: String, sys: &mut Sys, p: &mut dyn Platform) -> Nav {
+    if p.dial(&num) {
+        Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))))
+    } else {
+        sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+        Nav::Stay
+    }
+}
+
 enum Stage {
     Keys,
     Armed(u32),
@@ -108,30 +118,19 @@ impl Screen for Lock {
                 } else if let Key::Digit(d) = k {
                     self.stage = Stage::Keys;
                     self.shackle.to(0.0);
-                    self.emergency.push((b'0' + d) as char);
-                    if self.emergency.len() > 3 {
-                        let excess = self.emergency.len() - 3;
-                        self.emergency.drain(..excess);
+                    // Digits never dial by themselves (pocket presses);
+                    // the green key confirms, see below.
+                    if self.emergency.len() < 8 {
+                        self.emergency.push((b'0' + d) as char);
                     }
+                } else if k == Key::Call || k == Key::Ok {
                     if is_emergency(&self.emergency) {
-                        let num = self.emergency.clone();
-                        self.emergency.clear();
-                        if p.dial(&num) {
-                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
-                        } else {
-                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
-                        }
-                    }
-                } else if k == Key::Call {
-                    if is_emergency(&self.emergency) {
-                        let num = self.emergency.clone();
-                        self.emergency.clear();
-                        if p.dial(&num) {
-                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
-                        } else {
-                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
-                        }
+                        let num = core::mem::take(&mut self.emergency);
+                        return emergency_call(num, sys, p);
                     } else {
+                        if !self.emergency.is_empty() {
+                            sys.say("Only emergency numbers can be called while locked.");
+                        }
                         self.stage = Stage::Keys;
                         self.shackle.to(0.0);
                         self.hint.kick(-60.0);
@@ -146,28 +145,15 @@ impl Screen for Lock {
             }
             Stage::Pin => match k {
                 Key::Digit(d) => {
+                    // A PIN may start with 112 or 911: digits never dial.
                     if self.pin.len() < 8 {
                         self.pin.push((b'0' + d) as char);
-                    }
-                    if is_emergency(&self.pin) {
-                        let num = self.pin.clone();
-                        self.pin.clear();
-                        if p.dial(&num) {
-                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
-                        } else {
-                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
-                        }
                     }
                 }
                 Key::Call => {
                     if is_emergency(&self.pin) {
-                        let num = self.pin.clone();
-                        self.pin.clear();
-                        if p.dial(&num) {
-                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
-                        } else {
-                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
-                        }
+                        let num = core::mem::take(&mut self.pin);
+                        return emergency_call(num, sys, p);
                     }
                 }
                 Key::SoftR => {
@@ -178,13 +164,8 @@ impl Screen for Lock {
                 }
                 Key::Ok | Key::SoftL => {
                     if is_emergency(&self.pin) {
-                        let num = self.pin.clone();
-                        self.pin.clear();
-                        if p.dial(&num) {
-                            return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(num, Some(String::from("Emergency")))));
-                        } else {
-                            sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
-                        }
+                        let num = core::mem::take(&mut self.pin);
+                        return emergency_call(num, sys, p);
                     } else if self.pin == sys.prefs.lock_pin {
                         return Nav::Pop;
                     } else {
@@ -249,17 +230,17 @@ impl Screen for Lock {
             text::centred(fb, W as i32 / 2, 268, "charging", P::EMBER);
         }
         ui::status_bar(fb, cx, sys.prefs.saver);
-        let (l, r) = match self.stage {
-            Stage::Pin => ("OK", if self.pin.is_empty() { "Back" } else { "Del" }),
+        let (l, c, r) = match self.stage {
+            Stage::Pin => ("OK", if is_emergency(&self.pin) { "Call" } else { "" }, if self.pin.is_empty() { "Back" } else { "Del" }),
             _ => {
                 if !self.emergency.is_empty() {
-                    ("Call", "Clear")
+                    ("Unlock", if is_emergency(&self.emergency) { "Call" } else { "" }, "Clear")
                 } else {
-                    ("Unlock", "")
+                    ("Unlock", "", "")
                 }
             }
         };
-        ui::softkeys(fb, l, "", r);
+        ui::softkeys(fb, l, c, r);
         full || self.shackle.active() || self.shake.active() || self.hint.active() || matches!(self.stage, Stage::Armed(_))
     }
 }
@@ -288,7 +269,10 @@ mod tests {
             for b in emergency_num.bytes() {
                 nav = lock.key(Key::Digit(b - b'0'), &mut sys, &mut p, 1000);
             }
-            // Immediately dials emergency and pushes InCall screen!
+            // Digits alone never dial; the green key does.
+            assert!(matches!(nav, Nav::Stay));
+            assert!(p.dialed.is_empty());
+            let nav = lock.key(Key::Call, &mut sys, &mut p, 1100);
             assert!(matches!(nav, Nav::Push(_)));
             assert_eq!(p.dialed, alloc::vec![String::from(emergency_num)]);
         }
@@ -314,8 +298,49 @@ mod tests {
         let _ = lock.key(Key::Digit(1), &mut sys, &mut p, 1200);
         let _ = lock.key(Key::Digit(1), &mut sys, &mut p, 1300);
         let nav = lock.key(Key::Digit(2), &mut sys, &mut p, 1400);
+        assert!(matches!(nav, Nav::Stay));
+        assert!(p.dialed.is_empty());
+        let nav = lock.key(Key::Call, &mut sys, &mut p, 1450);
         assert!(matches!(nav, Nav::Push(_)));
         assert_eq!(p.dialed, alloc::vec![String::from("112")]);
+    }
+
+    #[test]
+    fn pin_starting_with_an_emergency_number_unlocks() {
+        let mut p = MockPlatform::new();
+        let mut sys = Sys {
+            prefs: Prefs { phone_lock: true, lock_pin: "1122".into(), ..Prefs::default() },
+            prefs_dirty: false,
+            toast: None,
+            files: Default::default(),
+            auto_saver: false,
+        };
+        let mut lock = Lock::new();
+        lock.key(Key::SoftL, &mut sys, &mut p, 1000);
+        lock.key(Key::Star, &mut sys, &mut p, 1100);
+        for (i, d) in [1u8, 1, 2, 2].iter().enumerate() {
+            assert!(matches!(lock.key(Key::Digit(*d), &mut sys, &mut p, 1200 + i as u32), Nav::Stay));
+        }
+        assert!(matches!(lock.key(Key::Ok, &mut sys, &mut p, 1300), Nav::Pop));
+        assert!(p.dialed.is_empty());
+    }
+
+    #[test]
+    fn longer_entry_containing_911_does_not_dial() {
+        let mut p = MockPlatform::new();
+        let mut sys = Sys {
+            prefs: Prefs::default(),
+            prefs_dirty: false,
+            toast: None,
+            files: Default::default(),
+            auto_saver: false,
+        };
+        let mut lock = Lock::new();
+        for d in [5u8, 9, 1, 1] {
+            lock.key(Key::Digit(d), &mut sys, &mut p, 1000);
+        }
+        assert!(matches!(lock.key(Key::Call, &mut sys, &mut p, 1100), Nav::Stay));
+        assert!(p.dialed.is_empty());
     }
 
     #[test]

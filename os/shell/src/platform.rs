@@ -146,6 +146,21 @@ pub enum StkResponse {
     Cancel,
 }
 
+/// The modem's state for the current call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CallPhase {
+    /// No call (the other side hung up, or the call failed).
+    Idle,
+    /// Dialing, not yet ringing at the other end.
+    Dialing,
+    /// Ringing at the other end.
+    Alerting,
+    /// Connected.
+    Active,
+    /// An incoming call is ringing here.
+    Incoming,
+}
+
 pub trait Platform {
     fn wall(&self) -> WallTime;
     fn battery(&self) -> Battery;
@@ -177,12 +192,25 @@ pub trait Platform {
     fn hangup_call(&mut self) -> bool { false }
     /// Send a DTMF tone ('0'..='9', '*', '#') during an active call.
     fn send_dtmf(&mut self, _digit: char) -> bool { false }
+    /// What the modem says about the current call. None means this build
+    /// cannot tell, and screens must not pretend a call connected.
+    fn call_phase(&self) -> Option<CallPhase> { None }
+    /// Microphone mute during a call; false when not supported.
+    fn set_call_mute(&mut self, _on: bool) -> bool { false }
+    /// Loudspeaker instead of the earpiece; false when not supported.
+    fn set_speaker(&mut self, _on: bool) -> bool { false }
     fn send_sms(&mut self, number: &str, text: &str) -> bool;
 
     /// Current tuned FM frequency in kHz (e.g. 94900 for 94.9 MHz), or None if FM is off/unsupported.
     fn fm_freq(&self) -> Option<u32> { None }
     /// Tune FM radio to the given frequency in kHz (87500..=108000). Returns false if unsupported.
     fn set_fm_freq(&mut self, _khz: u32) -> bool { false }
+    /// Switch the FM receiver on or off; false if unsupported.
+    fn set_fm_power(&mut self, _on: bool) -> bool { false }
+    /// Mute the FM audio; false if unsupported.
+    fn set_fm_mute(&mut self, _on: bool) -> bool { false }
+    /// Measured reception: (bars 0..=5, stereo). None if not measured.
+    fn fm_signal(&self) -> Option<(u8, bool)> { None }
 
     fn call_log(&self) -> Vec<CallEntry>;
     fn contacts(&self) -> Vec<Contact>;
@@ -257,6 +285,9 @@ pub struct MockPlatform {
     pub sounds_stopped: usize,
     pub fm_supported: bool,
     pub dial_supported: bool,
+    pub phase: Option<CallPhase>,
+    pub fm_power: bool,
+    pub fm_muted: bool,
 }
 
 #[cfg(test)]
@@ -272,6 +303,9 @@ impl MockPlatform {
             sounds_stopped: 0,
             fm_supported: true,
             dial_supported: true,
+            phase: None,
+            fm_power: false,
+            fm_muted: false,
         }
     }
 }
@@ -307,6 +341,23 @@ impl Platform for MockPlatform {
     fn send_dtmf(&mut self, digit: char) -> bool {
         self.dtmf.push(digit);
         true
+    }
+    fn call_phase(&self) -> Option<CallPhase> {
+        self.phase
+    }
+    fn set_call_mute(&mut self, _on: bool) -> bool {
+        self.dial_supported
+    }
+    fn set_speaker(&mut self, _on: bool) -> bool {
+        self.dial_supported
+    }
+    fn set_fm_power(&mut self, on: bool) -> bool {
+        self.fm_power = on && self.fm_supported;
+        self.fm_supported
+    }
+    fn set_fm_mute(&mut self, on: bool) -> bool {
+        self.fm_muted = on && self.fm_supported;
+        self.fm_supported
     }
     fn fm_freq(&self) -> Option<u32> {
         self.fm_freq

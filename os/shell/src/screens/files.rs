@@ -148,7 +148,7 @@ impl Screen for Files {
         let Some(v) = &self.entries else { return true };
         if v.is_empty() {
             if let Some(error) = &self.error {
-                text::wrap(Some(fb), 12, 100, ((W as i32 - 24) / text::adv()) as usize, error, 0, 8, P::AMBER);
+                text::wrap(Some(fb), 12, 100, ((W as i32 - 24) / text::adv()) as usize, error, 0, 8, P::INK);
             } else { text::centred(fb, W as i32 / 2, 140, "No matching files", P::DIM); }
             return false;
         }
@@ -296,7 +296,7 @@ impl Screen for NameEntry {
         let title = match self.action { NameAction::Rename => "Rename file / folder", NameAction::Folder => "New folder", NameAction::Text => "New text file", NameAction::Search => "Search this folder" };
         ui::title(fb, ui::BODY_Y + 6, title, P::COLD);
         ui::field(fb, 12, 100, 216, &self.input, cx.now, P::COLD);
-        text::wrap(Some(fb), 12, 160, ((W as i32 - 24) / text::adv()) as usize, "Type with the keypad. Call clears the name. Back deletes; Left cancels.", 0, 6, P::DIM);
+        text::wrap(Some(fb), 12, 160, ((W as i32 - 24) / text::adv()) as usize, "Type with the keypad. Left soft or OK saves. Right soft deletes a letter. Call clears the name. Left arrow cancels.", 0, 6, P::DIM);
         true
     }
 }
@@ -314,7 +314,7 @@ impl Screen for Delete {
                     done += 1;
                 }
                 sys.files.revision = sys.files.revision.wrapping_add(1);
-                sys.say(&format!("{done} items deleted.")); return Nav::Pop;
+                sys.say(&format!("{done} {} deleted.", if done == 1 { "item" } else { "items" })); return Nav::Pop;
             }
             Key::SoftR | Key::Left | Key::End => return Nav::Pop, _ => {}
         }

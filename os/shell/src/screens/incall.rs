@@ -7,7 +7,7 @@ use alloc::string::String;
 use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::Anim;
-use crate::platform::{Key, Platform};
+use crate::platform::{CallPhase, Key, Platform};
 use crate::sound::{Sound, SoundKind};
 use crate::ui::{self, Ctx};
 use crate::{Nav, Screen, Sys};
@@ -16,6 +16,8 @@ use crate::{Nav, Screen, Sys};
 pub enum CallStatus {
     Calling,
     Active,
+    /// The modem reported the call is over (hung up or failed).
+    Ended,
 }
 
 pub struct InCall {
@@ -27,6 +29,8 @@ pub struct InCall {
     pub muted: bool,
     pub speaker: bool,
     pub dtmf_history: String,
+    /// False when the build cannot report call progress (no modem state).
+    pub known: bool,
     pulse: Anim,
 }
 
@@ -43,6 +47,7 @@ impl InCall {
             muted: false,
             speaker: false,
             dtmf_history: String::new(),
+            known: true,
             pulse,
         }
     }
@@ -59,6 +64,7 @@ impl InCall {
             muted: false,
             speaker: false,
             dtmf_history: String::new(),
+            known: true,
             pulse,
         }
     }
@@ -73,41 +79,61 @@ impl Screen for InCall {
         true
     }
 
-    fn tick(&mut self, _sys: &mut Sys, _p: &mut dyn Platform, now: u32) {
+    fn owns_end(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, now: u32) {
         if self.start_ms == 0 {
             self.start_ms = now;
             if self.status == CallStatus::Active {
                 self.active_ms = now;
             }
         }
-        // Simulated or outgoing call connects to Active after 2.5 seconds
-        if self.status == CallStatus::Calling && now.wrapping_sub(self.start_ms) >= 2500 {
-            self.status = CallStatus::Active;
-            self.active_ms = now;
+        // Only the modem decides that a call connected or ended. A build
+        // without call state shows that it cannot tell.
+        match p.call_phase() {
+            None => self.known = false,
+            Some(ph) => {
+                self.known = true;
+                match (self.status, ph) {
+                    (CallStatus::Calling, CallPhase::Active) => {
+                        self.status = CallStatus::Active;
+                        self.active_ms = now;
+                    }
+                    (CallStatus::Calling | CallStatus::Active, CallPhase::Idle) => {
+                        self.status = CallStatus::Ended;
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
+        if self.status == CallStatus::Ended {
+            return Nav::Pop;
+        }
         match k {
             Key::End | Key::SoftR => {
                 p.hangup_call();
                 Nav::Pop
             }
             Key::SoftL => {
-                self.muted = !self.muted;
-                if self.muted {
-                    sys.say("Muted");
+                if p.set_call_mute(!self.muted) {
+                    self.muted = !self.muted;
+                    sys.say(if self.muted { "Muted" } else { "Unmuted" });
                 } else {
-                    sys.say("Unmuted");
+                    sys.say("Mute is not available in this build.");
                 }
                 Nav::Stay
             }
             Key::Ok => {
-                self.speaker = !self.speaker;
-                if self.speaker {
-                    sys.say("Speaker ON");
+                if p.set_speaker(!self.speaker) {
+                    self.speaker = !self.speaker;
+                    sys.say(if self.speaker { "Speaker on" } else { "Speaker off" });
                 } else {
-                    sys.say("Speaker OFF");
+                    sys.say("Speaker switching is not available in this build.");
                 }
                 Nav::Stay
             }
@@ -144,6 +170,9 @@ impl Screen for InCall {
     }
 
     fn softkeys(&self) -> (&str, &str, &str) {
+        if self.status == CallStatus::Ended {
+            return ("", "", "Back");
+        }
         (
             if self.muted { "Unmute" } else { "Mute" },
             if self.speaker { "Handset" } else { "Speaker" },
@@ -158,12 +187,14 @@ impl Screen for InCall {
         }
 
         let accent = match self.status {
-            CallStatus::Calling => P::AMBER,
+            CallStatus::Calling => P::COLD,
             CallStatus::Active => crate::screens::GREEN,
+            CallStatus::Ended => P::DIM,
         };
         let title_text = match self.status {
             CallStatus::Calling => "Calling...",
             CallStatus::Active => "Active Call",
+            CallStatus::Ended => "Call ended",
         };
         ui::title(fb, ui::BODY_Y + 6, title_text, accent);
 
@@ -179,7 +210,7 @@ impl Screen for InCall {
         let icon_c = if self.status == CallStatus::Active {
             crate::screens::GREEN
         } else {
-            P::mix(P::AMBER, P::INK, p * 0.5)
+            P::mix(P::COLD, P::INK, p * 0.5)
         };
         ui::draw_icon(fb, (W as i32 - 7 * 5) / 2, 88, 5, &ui::icon::PHONE, icon_c);
 
@@ -196,13 +227,18 @@ impl Screen for InCall {
             let s = 1;
             let x0 = (40 - glyph::advance(s, &timer_str)).max(0) / 2;
             glyph::text(fb, x0, 23, s, &timer_str, P::INK);
+        } else if self.status == CallStatus::Ended {
+            text::centred(fb, W as i32 / 2, 150, "Press any key", P::DIM);
+        } else if self.known {
+            text::centred(fb, W as i32 / 2, 150, "Connecting...", P::COLD);
         } else {
-            text::centred(fb, W as i32 / 2, 150, "Connecting...", P::AMBER);
+            text::centred(fb, W as i32 / 2, 150, "Call progress unknown", P::DIM);
+            text::centred(fb, W as i32 / 2, 150 + text::line(), "in this build", P::DIM);
         }
 
         // Badges for mute and speaker
         if self.muted {
-            text::centred(fb, W as i32 / 2, 192, "[MUTED]", P::AMBER);
+            text::centred(fb, W as i32 / 2, 192, "[MUTED]", P::INK);
         }
         if self.speaker {
             text::centred(fb, W as i32 / 2, 210, "[SPEAKER ON]", P::COLD);
@@ -213,7 +249,9 @@ impl Screen for InCall {
             text::centred(fb, W as i32 / 2, 228, &format!("DTMF: {}", self.dtmf_history), P::INK);
         }
 
-        true
+        // Each frame is diffed, so the timer still updates; only the
+        // calling pulse needs the animation rate.
+        self.status == CallStatus::Calling
     }
 }
 
@@ -222,6 +260,8 @@ pub struct IncomingCall {
     pub name: Option<String>,
     ring_sound_started: bool,
     ring_start_ms: u32,
+    /// The caller hung up before we answered.
+    gone: bool,
     pulse: Anim,
 }
 
@@ -234,6 +274,7 @@ impl IncomingCall {
             name,
             ring_sound_started: false,
             ring_start_ms: 0,
+            gone: false,
             pulse,
         }
     }
@@ -241,6 +282,10 @@ impl IncomingCall {
 
 impl Screen for IncomingCall {
     fn uses_call(&self) -> bool {
+        true
+    }
+
+    fn owns_end(&self) -> bool {
         true
     }
 
@@ -252,7 +297,11 @@ impl Screen for IncomingCall {
         if self.ring_start_ms == 0 {
             self.ring_start_ms = now;
         }
-        if !self.ring_sound_started {
+        if !self.gone && p.call_phase() == Some(CallPhase::Idle) {
+            self.gone = true;
+            p.stop_sound();
+        }
+        if !self.ring_sound_started && !self.gone {
             self.ring_sound_started = true;
             if let Some(snd) = Sound::for_prefs(SoundKind::Ringtone, sys.prefs.ringtone, &sys.prefs) {
                 p.play_sound(snd);
@@ -260,11 +309,17 @@ impl Screen for IncomingCall {
         }
     }
 
-    fn key(&mut self, k: Key, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
+    fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
+        if self.gone {
+            return Nav::Pop;
+        }
         match k {
             Key::Call | Key::SoftL | Key::Ok => {
                 p.stop_sound();
-                p.answer_call();
+                if !p.answer_call() {
+                    sys.say("Answering is not available in this build.");
+                    return Nav::Stay;
+                }
                 Nav::Replace(Box::new(InCall::incoming_active(self.number.clone(), self.name.clone())))
             }
             Key::End | Key::SoftR => {
@@ -277,6 +332,9 @@ impl Screen for IncomingCall {
     }
 
     fn softkeys(&self) -> (&str, &str, &str) {
+        if self.gone {
+            return ("", "", "Back");
+        }
         ("Answer", "", "Reject")
     }
 
@@ -285,7 +343,8 @@ impl Screen for IncomingCall {
         if !self.pulse.active() {
             if p > 0.5 { self.pulse.to(0.0); } else { self.pulse.to(1.0); }
         }
-        ui::title(fb, ui::BODY_Y + 6, "Incoming Call", crate::screens::GREEN);
+        let title = if self.gone { "Missed call" } else { "Incoming Call" };
+        ui::title(fb, ui::BODY_Y + 6, title, if self.gone { P::DIM } else { crate::screens::GREEN });
 
         let display_name = self.name.as_deref().unwrap_or(&self.number);
         text::centred(fb, W as i32 / 2, 75, display_name, P::INK);
@@ -297,6 +356,9 @@ impl Screen for IncomingCall {
         let glow = P::mix(crate::screens::GREEN, P::INK, p * 0.5);
         ui::draw_icon(fb, (W as i32 - 7 * 6) / 2, 130, 6, &ui::icon::PHONE, glow);
 
+        if self.gone {
+            return false;
+        }
         text::centred(fb, W as i32 / 2, 205, "Call / Soft L: Answer", crate::screens::GREEN);
         text::centred(fb, W as i32 / 2, 225, "End / Soft R: Reject", crate::screens::RED);
 
@@ -323,12 +385,18 @@ mod tests {
         let mut call = InCall::outgoing("+201029914996".into(), Some("Youssef".into()));
         assert_eq!(call.status, CallStatus::Calling);
 
-        // Tick at 1000ms - still calling
+        // No modem state: the call never pretends to connect.
         call.tick(&mut sys, &mut p, 1000);
+        call.tick(&mut sys, &mut p, 9000);
         assert_eq!(call.status, CallStatus::Calling);
+        assert!(!call.known);
 
-        // Tick at 3600ms (more than 2500ms since start) - transitions to Active
-        call.tick(&mut sys, &mut p, 3600);
+        // The modem rings the other side, then connects.
+        p.phase = Some(CallPhase::Alerting);
+        call.tick(&mut sys, &mut p, 9100);
+        assert_eq!(call.status, CallStatus::Calling);
+        p.phase = Some(CallPhase::Active);
+        call.tick(&mut sys, &mut p, 9200);
         assert_eq!(call.status, CallStatus::Active);
 
         // Toggle mute
@@ -356,6 +424,21 @@ mod tests {
         // Hang up with End key
         assert!(matches!(call.key(Key::End, &mut sys, &mut p, 4100), Nav::Pop));
         assert!(p.hungup);
+
+        // The other side hangs up: the screen says so, any key leaves.
+        let mut c2 = InCall::outgoing("+201029914996".into(), None);
+        p.phase = Some(CallPhase::Active);
+        c2.tick(&mut sys, &mut p, 100);
+        p.phase = Some(CallPhase::Idle);
+        c2.tick(&mut sys, &mut p, 200);
+        assert_eq!(c2.status, CallStatus::Ended);
+        assert!(matches!(c2.key(Key::Digit(5), &mut sys, &mut p, 300), Nav::Pop));
+
+        // Without mute support the flag does not flip.
+        let mut c3 = InCall::outgoing("1".into(), None);
+        p.dial_supported = false;
+        c3.key(Key::SoftL, &mut sys, &mut p, 400);
+        assert!(!c3.muted);
     }
 
     #[test]
