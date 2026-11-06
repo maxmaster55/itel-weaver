@@ -1,0 +1,405 @@
+//! Shared drawing: status bar, softkeys, icons, lists, text entry.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+use wp_living::fb::rgb565;
+use wp_living::{palette as P, text, Framebuffer, H, W};
+
+use crate::motion::{Anim, Policy};
+use crate::platform::{Battery, Key, UsbMode, WallTime};
+
+pub const STATUS_H: i32 = 16;
+pub const SOFT_H: i32 = 18;
+pub const BODY_Y: i32 = STATUS_H;
+pub const BODY_H: i32 = H as i32 - STATUS_H - SOFT_H;
+
+/// Per-frame facts every screen may draw.
+pub struct Ctx {
+    pub now: u32,
+    pub policy: Policy,
+    pub wall: WallTime,
+    pub battery: Battery,
+    pub signal: Option<u8>,
+    pub usb: UsbMode,
+}
+
+pub const SURFACE: [u8; 3] = [14, 18, 26];
+pub const RAISED: [u8; 3] = [24, 31, 44];
+pub const SEAM: [u8; 3] = [32, 40, 56];
+
+pub fn hhmm(w: &WallTime) -> String {
+    let mut s = String::new();
+    let _ = write!(s, "{:02}:{:02}", w.hour, w.minute);
+    s
+}
+
+pub const DAYS: [&str; 7] = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
+pub const MONTHS: [&str; 12] = [
+    "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+];
+
+/// The top bar: time, then from the right battery, signal, mode badges.
+pub fn status_bar(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
+    fb.rect(0, 0, W as i32, STATUS_H, P::BG);
+    fb.rect(0, STATUS_H - 1, W as i32, 1, SEAM);
+    text::draw(fb, 4, 2, &hhmm(&cx.wall), P::INK);
+
+    let mut x = W as i32 - 4;
+    // Battery: 18x9 outline with a nub, fill by level.
+    x -= 20;
+    battery_icon(fb, x, 3, cx.battery, cx.now);
+    if let Some(p) = cx.battery.pct {
+        let mut s = String::new();
+        let _ = write!(s, "{}%", p);
+        x -= text::width(&s) + 3;
+        text::draw(fb, x, 2, &s, P::DIM);
+    }
+    // Signal: four bars, or a dim cross when this build has no modem.
+    x -= 16;
+    match cx.signal {
+        Some(n) => {
+            for i in 0..4 {
+                let h = 3 + i * 2;
+                let c = if (i as u8) < n { P::INK } else { SEAM };
+                fb.rect(x + i * 3, 12 - h, 2, h, c);
+            }
+        }
+        None => {
+            text::draw(fb, x, 2, "--", SEAM);
+        }
+    }
+    let badge = match cx.usb {
+        UsbMode::Keyboard => Some("KBD"),
+        UsbMode::Mouse => Some("PTR"),
+        _ => None,
+    };
+    if let Some(b) = badge {
+        x -= text::width(b) + 6;
+        text::draw(fb, x, 2, b, P::AMBER);
+    }
+    if saver {
+        x -= text::width("ECO") + 6;
+        text::draw(fb, x, 2, "ECO", [120, 200, 120]);
+    }
+}
+
+pub fn battery_icon(fb: &mut Framebuffer, x: i32, y: i32, b: Battery, now: u32) {
+    fb.rect(x, y, 17, 9, P::DIM);
+    fb.rect(x + 1, y + 1, 15, 7, P::BG);
+    fb.rect(x + 17, y + 3, 2, 3, P::DIM);
+    let pct = b.pct.unwrap_or(0) as i32;
+    let w = (pct * 13 + 50) / 100;
+    let c = if b.charging {
+        // A warm pulse runs along the fill while charging.
+        let t = (now / 40) as i32 % 26;
+        fb.rect(x + 2, y + 2, w, 5, P::EMBER);
+        if t < w {
+            fb.rect(x + 2 + t, y + 2, 2.min(w - t), 5, P::AMBER);
+        }
+        return;
+    } else if pct <= 15 {
+        P::AMBER
+    } else {
+        P::COLD
+    };
+    if b.pct.is_some() {
+        fb.rect(x + 2, y + 2, w, 5, c);
+    } else {
+        text::draw(fb, x + 6, y - 2, "?", P::DIM);
+    }
+}
+
+/// The bottom bar with the three softkey labels.
+pub fn softkeys(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
+    let y = H as i32 - SOFT_H;
+    fb.rect(0, y, W as i32, SOFT_H, P::BG);
+    fb.rect(0, y, W as i32, 1, SEAM);
+    text::draw(fb, 5, y + 4, l, P::INK);
+    if !c.is_empty() {
+        let w = text::width(c) + 12;
+        let x = (W as i32 - w) / 2;
+        fb.rect(x, y + 3, w, 13, RAISED);
+        text::draw(fb, x + 6, y + 4, c, P::COLD);
+    }
+    text::right(fb, W as i32 - 5, y + 4, r, P::INK);
+}
+
+/// 7x7 cell icons. Bit 6 is the left column.
+pub mod icon {
+    pub const PHONE: [u8; 7] = [0b1100000, 0b1110000, 0b0110000, 0b0011000, 0b0001101, 0b0000111, 0b0000011];
+    pub const CALLS: [u8; 7] = [0b0011100, 0b0100010, 0b1001001, 0b1001101, 0b1000001, 0b0100010, 0b0011100];
+    pub const CONTACTS: [u8; 7] = [0b0011100, 0b0011100, 0b0011100, 0b0001000, 0b0111110, 0b1111111, 0b1111111];
+    pub const MESSAGES: [u8; 7] = [0b1111111, 0b1000001, 0b1011101, 0b1000001, 0b1111111, 0b0110000, 0b0100000];
+    pub const AGENT: [u8; 7] = [0b0001000, 0b0011100, 0b0111110, 0b1111111, 0b0111110, 0b0011100, 0b0001000];
+    pub const FILES: [u8; 7] = [0b1110000, 0b1111111, 0b1000001, 0b1000001, 0b1000001, 0b1000001, 0b1111111];
+    pub const READER: [u8; 7] = [0b0110110, 0b1001001, 0b1001001, 0b1001001, 0b1001001, 0b1001001, 0b0110110];
+    pub const CLOCK: [u8; 7] = [0b0111110, 0b1000001, 0b1001001, 0b1001111, 0b1000001, 0b1000001, 0b0111110];
+    pub const BATTERY: [u8; 7] = [0b0011100, 0b0111110, 0b0100010, 0b0111110, 0b0111110, 0b0111110, 0b0111110];
+    pub const SETTINGS: [u8; 7] = [0b0101010, 0b1111111, 0b0110110, 0b1100011, 0b0110110, 0b1111111, 0b0101010];
+    pub const USB: [u8; 7] = [0b0001000, 0b0011100, 0b0001000, 0b1001001, 0b0101010, 0b0011100, 0b0001000];
+    pub const ABOUT: [u8; 7] = [0b0011100, 0b0011100, 0b0000000, 0b0011100, 0b0011100, 0b0011100, 0b0111110];
+}
+
+/// Draw a 7x7 icon with `cs`-pixel cells (cs-1 drawn, 1 px seam).
+pub fn draw_icon(fb: &mut Framebuffer, x: i32, y: i32, cs: i32, rows: &[u8; 7], c: [u8; 3]) {
+    let v = rgb565(c);
+    for (ry, row) in rows.iter().enumerate() {
+        for cx in 0..7 {
+            if row & (0b1000000 >> cx) != 0 {
+                fb.rect565(x + cx * cs, y + ry as i32 * cs, cs - 1, cs - 1, v);
+            }
+        }
+    }
+}
+
+/// A vertical list with a spring-driven selection bar and scroll.
+pub struct List {
+    pub sel: usize,
+    bar: Anim,
+    scroll: Anim,
+    pub row_h: i32,
+}
+
+pub struct Row<'a> {
+    pub title: &'a str,
+    pub sub: &'a str,
+    pub accent: [u8; 3],
+    pub right: &'a str,
+}
+
+impl List {
+    pub fn new(row_h: i32) -> Self {
+        List { sel: 0, bar: Anim::snappy(0.0), scroll: Anim::soft(0.0), row_h }
+    }
+
+    /// Up/Down move the selection; returns true when the key was used.
+    pub fn key(&mut self, k: Key, n: usize) -> bool {
+        if n == 0 {
+            return false;
+        }
+        match k {
+            Key::Up => self.sel = if self.sel == 0 { n - 1 } else { self.sel - 1 },
+            Key::Down => self.sel = (self.sel + 1) % n,
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn clamp(&mut self, n: usize) {
+        if n == 0 {
+            self.sel = 0;
+        } else if self.sel >= n {
+            self.sel = n - 1;
+        }
+    }
+
+    /// Draw rows inside `[y0, y0+h)`; returns true while animating.
+    pub fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, y0: i32, h: i32, rows: &[Row]) -> bool {
+        let n = rows.len();
+        self.clamp(n);
+        let visible = (h / self.row_h).max(1) as usize;
+        // Keep the selection a row away from the edges when possible.
+        let top = if n <= visible {
+            0
+        } else {
+            (self.sel as i32 - visible as i32 / 2).clamp(0, (n - visible) as i32)
+        };
+        self.scroll.to(top as f32 * self.row_h as f32);
+        self.bar.to(self.sel as f32 * self.row_h as f32);
+        let sc = self.scroll.at(cx.now, cx.policy);
+        let by = self.bar.at(cx.now, cx.policy);
+
+        // Selection bar first, rows on top.
+        let bar_y = y0 + (by - sc) as i32;
+        fb.rect(0, bar_y.max(y0), W as i32, (self.row_h - 1).min(y0 + h - bar_y.max(y0)), RAISED);
+        if let Some(r) = rows.get(self.sel) {
+            fb.rect(0, bar_y.max(y0), 3, (self.row_h - 1).min(y0 + h - bar_y.max(y0)), r.accent);
+        }
+
+        for (i, r) in rows.iter().enumerate() {
+            let y = y0 + i as i32 * self.row_h - sc as i32;
+            if y + self.row_h <= y0 || y >= y0 + h {
+                continue;
+            }
+            let selected = i == self.sel;
+            let tc = if selected { P::INK } else { P::mix(P::INK, P::DIM, 0.35) };
+            if r.sub.is_empty() {
+                text::draw(fb, 10, y + (self.row_h - 12) / 2, r.title, tc);
+            } else {
+                text::draw(fb, 10, y + 2, r.title, tc);
+                text::draw(fb, 10, y + 14, r.sub, P::DIM);
+            }
+            if !r.right.is_empty() {
+                text::right(fb, W as i32 - 8, y + (self.row_h - 12) / 2, r.right, P::DIM);
+            }
+            fb.rect(10, y + self.row_h - 1, W as i32 - 20, 1, SURFACE);
+        }
+        // Clip anything drawn above the list area by the status bar later.
+        if n > visible {
+            // Scroll position: a thin wire on the right edge.
+            let track = h - 4;
+            let len = (track * visible as i32 / n as i32).max(8);
+            let pos = (track - len) * top / (n - visible) as i32;
+            fb.rect(W as i32 - 3, y0 + 2 + pos, 2, len, P::WIRE_REST);
+        }
+        self.bar.active() || self.scroll.active()
+    }
+}
+
+/// Multi-tap keypad text entry, the feature-phone way: press 2 three times
+/// for 'c'. `#` cycles case/number mode, `*` inserts punctuation.
+pub struct TextInput {
+    pub text: String,
+    pending: Option<(u8, usize, u32)>, // key, index into its letters, time
+    pub mode: InputMode,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    /// Capital at the start and after ". ", lower elsewhere.
+    Sentence,
+    Lower,
+    Upper,
+    Digits,
+}
+
+const MULTITAP: [&str; 10] = [" 0", ".,?!1'-@", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"];
+const COMMIT_MS: u32 = 900;
+
+impl TextInput {
+    pub fn new(mode: InputMode) -> Self {
+        TextInput { text: String::new(), pending: None, mode }
+    }
+
+    pub fn with(s: &str, mode: InputMode) -> Self {
+        TextInput { text: String::from(s), pending: None, mode }
+    }
+
+    /// Handle a key; returns true if it changed the text.
+    pub fn key(&mut self, k: Key, now: u32) -> bool {
+        match k {
+            Key::Digit(d) => {
+                if self.mode == InputMode::Digits {
+                    self.pending = None;
+                    self.text.push((b'0' + d) as char);
+                    return true;
+                }
+                let letters = MULTITAP[d as usize];
+                if let Some((pk, idx, t)) = self.pending {
+                    if pk == d && now.wrapping_sub(t) < COMMIT_MS {
+                        self.text.pop();
+                        let ni = (idx + 1) % letters.chars().count();
+                        self.push_letter(letters, ni);
+                        self.pending = Some((d, ni, now));
+                        return true;
+                    }
+                }
+                self.push_letter(letters, 0);
+                self.pending = Some((d, 0, now));
+                true
+            }
+            Key::Star => {
+                self.pending = None;
+                self.text.push(if self.mode == InputMode::Digits { '+' } else { '.' });
+                true
+            }
+            Key::Hash => {
+                self.pending = None;
+                self.mode = match self.mode {
+                    InputMode::Sentence => InputMode::Lower,
+                    InputMode::Lower => InputMode::Upper,
+                    InputMode::Upper => InputMode::Digits,
+                    InputMode::Digits => InputMode::Sentence,
+                };
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn push_letter(&mut self, letters: &str, i: usize) {
+        let mut ch = letters.chars().nth(i).unwrap_or(' ');
+        let start = {
+            let t = self.text.trim_end_matches(' ');
+            t.is_empty() || t.ends_with('.') || t.ends_with('?') || t.ends_with('!')
+        };
+        if self.mode == InputMode::Upper || self.mode == InputMode::Sentence && start {
+            ch = ch.to_ascii_uppercase();
+        }
+        self.text.push(ch);
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        self.pending = None;
+        self.text.pop().is_some()
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        match self.mode {
+            InputMode::Sentence => "Abc",
+            InputMode::Lower => "abc",
+            InputMode::Upper => "ABC",
+            InputMode::Digits => "123",
+        }
+    }
+
+    /// True while a letter is still being cycled (draw it underlined).
+    pub fn composing(&self, now: u32) -> bool {
+        matches!(self.pending, Some((_, _, t)) if now.wrapping_sub(t) < COMMIT_MS)
+    }
+}
+
+/// A text field box with a blinking caret.
+pub fn field(fb: &mut Framebuffer, x: i32, y: i32, w: i32, inp: &TextInput, now: u32, focus: [u8; 3]) {
+    fb.rect(x, y, w, 20, SURFACE);
+    fb.rect(x, y + 19, w, 1, focus);
+    let cols = ((w - 8) / text::ADV) as usize;
+    let n = inp.text.chars().count();
+    let skip = n.saturating_sub(cols.saturating_sub(1));
+    let shown: String = inp.text.chars().skip(skip).collect();
+    let end = text::draw(fb, x + 4, y + 4, &shown, P::INK);
+    if inp.composing(now) {
+        fb.rect(end - text::ADV, y + 16, text::ADV - 1, 1, P::AMBER);
+    } else if (now / 500) % 2 == 0 {
+        fb.rect(end, y + 4, 1, 12, focus);
+    }
+    text::right(fb, x + w - 3, y - 12, inp.mode_label(), P::DIM);
+}
+
+/// A centred title in cell type with a thin wire underline.
+pub fn title(fb: &mut Framebuffer, y: i32, s: &str, c: [u8; 3]) {
+    text::centred(fb, W as i32 / 2, y, s, c);
+    let w = text::width(s);
+    fb.rect(W as i32 / 2 - w / 2, y + 13, w, 1, P::WIRE_REST);
+}
+
+pub fn format_duration(secs: u32) -> String {
+    let mut s = String::new();
+    if secs >= 3600 {
+        let _ = write!(s, "{}h{:02}m", secs / 3600, secs / 60 % 60);
+    } else {
+        let _ = write!(s, "{}:{:02}", secs / 60, secs % 60);
+    }
+    s
+}
+
+/// Split bytes into display text, keeping printable ASCII and newlines.
+pub fn printable(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len());
+    for &c in b {
+        match c {
+            b'\n' => s.push('\n'),
+            b'\r' => {}
+            b'\t' => s.push(' '),
+            0x20..=0x7e => s.push(c as char),
+            _ => s.push('?'),
+        }
+    }
+    s
+}
+
+pub fn vec_of<T: Clone>(v: &[T]) -> Vec<T> {
+    v.to_vec()
+}

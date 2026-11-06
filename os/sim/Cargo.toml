@@ -1,0 +1,10 @@
+[package]
+name = "wp-sim"
+description = "Desktop simulator for the WeaverOS phone shell: scripted sessions to GIF/PNG."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wp-living = { path = "../living" }
+wp-shell = { path = "../shell" }

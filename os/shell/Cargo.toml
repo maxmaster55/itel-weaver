@@ -1,0 +1,11 @@
+[package]
+name = "wp-shell"
+description = "The WeaverOS phone shell: screens, apps and motion, independent of where it runs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+wp-living = { path = "../living" }
+weave-core.workspace = true
+libm.workspace = true

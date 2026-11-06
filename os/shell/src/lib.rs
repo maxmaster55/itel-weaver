@@ -1,0 +1,346 @@
+//! The WeaverOS phone shell.
+//!
+//! `Shell` owns a stack of screens and turns keys and time into frames.
+//! It knows nothing about the hardware: everything it needs comes through
+//! [`Platform`], so the desktop simulator, the RAM build and the MOCOR
+//! build all run this same code.
+//!
+//! Frames are cheap to draw (well under a millisecond on the phone) but
+//! expensive to send to the panel, so `frame` reports whether anything
+//! changed and the host only refreshes the LCD when it did.
+
+#![no_std]
+
+extern crate alloc;
+
+pub mod motion;
+pub mod platform;
+pub mod screens;
+pub mod ui;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use wp_living::cells::{CS, COLS, ROWS};
+use wp_living::{palette as P, text, unit, Framebuffer, H, W};
+
+use motion::{Anim, Policy};
+use ui::Ctx;
+
+pub use platform::*;
+
+/// State that outlives any one screen.
+pub struct Sys {
+    pub saver: bool,
+    pub brightness: u8,
+    pub alarms: Vec<Alarm>,
+    /// Set by screens to ask the shell for a short message.
+    pub toast: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Alarm {
+    pub hour: u8,
+    pub minute: u8,
+    pub on: bool,
+}
+
+impl Sys {
+    pub fn policy(&self) -> Policy {
+        if self.saver {
+            Policy::Saver
+        } else {
+            Policy::Full
+        }
+    }
+
+    pub fn say(&mut self, s: &str) {
+        self.toast = Some(String::from(s));
+    }
+}
+
+/// What a screen wants after a key.
+pub enum Nav {
+    Stay,
+    Push(Box<dyn Screen>),
+    /// Replace the top screen (no back step).
+    Replace(Box<dyn Screen>),
+    Pop,
+    Home,
+}
+
+pub trait Screen {
+    /// Handle a key. `SoftR` is Back unless the screen uses it.
+    fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav;
+    /// Draw the body (between the status bar and the softkeys). Returns
+    /// true while it is animating and wants another frame soon.
+    fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool;
+    fn softkeys(&self) -> (&str, &str, &str) {
+        ("", "", "Back")
+    }
+    /// Full-screen screens draw their own status bar and softkeys.
+    fn fullscreen(&self) -> bool {
+        false
+    }
+    /// Called every frame with the platform, e.g. to poll data.
+    fn tick(&mut self, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) {}
+}
+
+/// The living-cell dissolve between two screens.
+struct Transition {
+    from: Box<[u16]>,
+    p: Anim,
+    /// Push grows from the focus point; pop collapses from the edges.
+    forward: bool,
+}
+
+pub struct Shell {
+    stack: Vec<Box<dyn Screen>>,
+    pub sys: Sys,
+    boot: Option<screens::boot::Boot>,
+    trans: Option<Transition>,
+    toast: Option<(String, u32)>,
+    toast_y: Anim,
+    last: Box<[u16]>,
+    last_alarm_min: u16,
+    started: bool,
+}
+
+/// What the host should do after a frame.
+pub struct Frame {
+    /// The framebuffer differs from the last frame: refresh the LCD.
+    pub changed: bool,
+    /// First and last changed rows (for partial LCD updates).
+    pub rows: (u16, u16),
+    /// Something is moving: call `frame` again at the frame rate. When
+    /// false the host can sleep until a key or the next second.
+    pub animating: bool,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shell {
+    pub fn new() -> Self {
+        Shell {
+            stack: vec![Box::new(screens::home::Home::new()) as Box<dyn Screen>],
+            sys: Sys { saver: false, brightness: 70, alarms: Vec::new(), toast: None },
+            boot: Some(screens::boot::Boot::new()),
+            trans: None,
+            toast: None,
+            toast_y: Anim::snappy(0.0),
+            last: vec![0u16; W * H].into_boxed_slice(),
+            last_alarm_min: u16::MAX,
+            started: false,
+        }
+    }
+
+    /// Frames per second the host should aim for while animating.
+    pub fn fps(&self) -> u32 {
+        if self.sys.saver {
+            15
+        } else {
+            30
+        }
+    }
+
+    pub fn key(&mut self, k: Key, p: &mut dyn Platform, now: u32) {
+        if let Some(b) = &mut self.boot {
+            if b.skip(now) {
+                return;
+            }
+        }
+        let nav = match self.stack.last_mut() {
+            Some(top) => top.key(k, &mut self.sys, p, now),
+            None => Nav::Home,
+        };
+        self.apply(nav);
+    }
+
+    fn begin_transition(&mut self, forward: bool) {
+        let mut p = Anim::new(0.0, 0.42, 0.0);
+        p.to(1.0);
+        self.trans = Some(Transition { from: self.last.clone(), p, forward });
+    }
+
+    fn apply(&mut self, nav: Nav) {
+        match nav {
+            Nav::Stay => {}
+            Nav::Push(s) => {
+                self.stack.push(s);
+                self.begin_transition(true);
+            }
+            Nav::Replace(s) => {
+                self.stack.pop();
+                self.stack.push(s);
+                self.begin_transition(true);
+            }
+            Nav::Pop => {
+                if self.stack.len() > 1 {
+                    self.stack.pop();
+                    self.begin_transition(false);
+                }
+            }
+            Nav::Home => {
+                if self.stack.len() > 1 {
+                    self.stack.truncate(1);
+                    self.begin_transition(false);
+                }
+            }
+        }
+    }
+
+    fn check_alarms(&mut self, p: &mut dyn Platform) {
+        let w = p.wall();
+        let m = w.hour as u16 * 60 + w.minute as u16;
+        if m == self.last_alarm_min {
+            return;
+        }
+        self.last_alarm_min = m;
+        let ring = self
+            .sys
+            .alarms
+            .iter()
+            .any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
+        if ring {
+            self.apply(Nav::Push(Box::new(screens::clock::Ringing::new(w.hour, w.minute))));
+        }
+    }
+
+    pub fn frame(&mut self, now: u32, fb: &mut Framebuffer, p: &mut dyn Platform) -> Frame {
+        if !self.started {
+            self.started = true;
+            p.set_brightness(self.sys.brightness);
+        }
+        let cx = Ctx {
+            now,
+            policy: self.sys.policy(),
+            wall: p.wall(),
+            battery: p.battery(),
+            signal: p.signal(),
+            usb: p.usb_mode(),
+        };
+        let mut animating = false;
+
+        if let Some(b) = &mut self.boot {
+            animating = b.draw(fb, &cx);
+            if b.done(now) {
+                self.boot = None;
+                self.begin_transition(true);
+            }
+        }
+
+        if self.boot.is_none() {
+            self.check_alarms(p);
+            if let Some(top) = self.stack.last_mut() {
+                top.tick(&mut self.sys, p, now);
+                let full = top.fullscreen();
+                if !full {
+                    fb.rect(0, ui::BODY_Y, W as i32, ui::BODY_H, P::BG);
+                }
+                animating |= top.draw(fb, &cx, &self.sys);
+                if !full {
+                    ui::status_bar(fb, &cx, self.sys.saver);
+                    let (l, c, r) = top.softkeys();
+                    ui::softkeys(fb, l, c, r);
+                }
+            }
+            animating |= self.draw_transition(fb, &cx);
+            animating |= self.draw_toast(fb, &cx);
+        }
+
+        // Diff against the previous frame so the host can skip the LCD.
+        let mut first = usize::MAX;
+        let mut lastr = 0usize;
+        for y in 0..H {
+            let a = &fb.px[y * W..(y + 1) * W];
+            let b = &self.last[y * W..(y + 1) * W];
+            if a != b {
+                if first == usize::MAX {
+                    first = y;
+                }
+                lastr = y;
+            }
+        }
+        let changed = first != usize::MAX;
+        if changed {
+            self.last[first * W..(lastr + 1) * W].copy_from_slice(&fb.px[first * W..(lastr + 1) * W]);
+        }
+        Frame {
+            changed,
+            rows: if changed { (first as u16, lastr as u16) } else { (0, 0) },
+            animating,
+        }
+    }
+
+    fn draw_transition(&mut self, fb: &mut Framebuffer, cx: &Ctx) -> bool {
+        let Some(t) = &mut self.trans else { return false };
+        let p = t.p.at(cx.now, cx.policy);
+        if p >= 0.999 || cx.policy == Policy::Saver && p > 0.6 {
+            self.trans = None;
+            return true;
+        }
+        // Each cell switches from the old frame to the new one when the
+        // wave reaches it; the wave front glows. The order is distance
+        // from the centre plus per-cell jitter, so it reads as cells
+        // waking up, not as a wipe.
+        let (mx, my) = (COLS as f32 / 2.0, ROWS as f32 / 2.0);
+        let maxd = libm::sqrtf(mx * mx + my * my);
+        for cy in 0..=ROWS {
+            for cxl in 0..COLS {
+                let dx = cxl as f32 + 0.5 - mx;
+                let dy = cy as f32 + 0.5 - my;
+                let d = libm::sqrtf(dx * dx + dy * dy) / maxd;
+                let order = if t.forward { d } else { 1.0 - d };
+                let th = order * 0.8 + unit((cy * COLS + cxl) as u32) * 0.2;
+                let x = cxl * CS;
+                let y = cy * CS;
+                if th > p {
+                    // Not reached yet: still the old screen.
+                    for yy in y..(y + CS).min(H as i32) {
+                        let o = yy as usize * W + x as usize;
+                        let e = (o + CS as usize).min((yy as usize + 1) * W);
+                        fb.px[o..e].copy_from_slice(&t.from[o..e]);
+                    }
+                } else if p - th < 0.07 {
+                    let a = ((0.07 - (p - th)) / 0.07 * 150.0) as u32;
+                    fb.add(x, y, CS - 1, CS - 1, P::COLD, a);
+                }
+            }
+        }
+        true
+    }
+
+    fn draw_toast(&mut self, fb: &mut Framebuffer, cx: &Ctx) -> bool {
+        if let Some(s) = self.sys.toast.take() {
+            self.toast = Some((s, cx.now));
+            self.toast_y.to(1.0);
+        }
+        let Some((msg, t0)) = &self.toast else { return false };
+        if cx.now.wrapping_sub(*t0) > 2200 {
+            self.toast_y.to(0.0);
+        }
+        let v = self.toast_y.at(cx.now, cx.policy);
+        if v < 0.01 && self.toast_y.target() == 0.0 {
+            self.toast = None;
+            return false;
+        }
+        let lines = text::wrap(None, 0, 0, 34, msg, 0, 4, P::INK).min(4) as i32;
+        let h = lines * text::LINE + 12;
+        let y = H as i32 - ui::SOFT_H - (v * (h + 8) as f32) as i32;
+        fb.rect(12, y, W as i32 - 24, h, ui::RAISED);
+        fb.rect(12, y, 2, h, P::COLD);
+        text::wrap(Some(fb), 20, y + 6, 34, msg, 0, 4, P::INK);
+        true
+    }
+
+    /// For hosts: the USB mode the user picked, so they can apply it.
+    pub fn usb_mode(p: &dyn Platform) -> UsbMode {
+        p.usb_mode()
+    }
+}

@@ -1,0 +1,80 @@
+//! Every screen, and the app table the launcher shows.
+
+use alloc::boxed::Box;
+
+use wp_living::palette as P;
+
+use crate::ui::icon;
+use crate::Screen;
+
+pub mod agent;
+pub mod boot;
+pub mod calls;
+pub mod clock;
+pub mod contacts;
+pub mod dialer;
+pub mod files;
+pub mod home;
+pub mod launcher;
+pub mod messages;
+pub mod reader;
+pub mod settings;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum App {
+    Phone,
+    Calls,
+    Contacts,
+    Messages,
+    Agent,
+    Files,
+    Reader,
+    Clock,
+    Battery,
+    Settings,
+    Usb,
+    About,
+}
+
+pub struct AppInfo {
+    pub app: App,
+    pub name: &'static str,
+    pub icon: &'static [u8; 7],
+    pub accent: [u8; 3],
+}
+
+pub const GREEN: [u8; 3] = [120, 210, 140];
+pub const RED: [u8; 3] = [235, 96, 96];
+pub const PAPER: [u8; 3] = [226, 184, 130];
+
+pub const APPS: [AppInfo; 12] = [
+    AppInfo { app: App::Phone, name: "Phone", icon: &icon::PHONE, accent: GREEN },
+    AppInfo { app: App::Calls, name: "Calls", icon: &icon::CALLS, accent: P::COLD },
+    AppInfo { app: App::Contacts, name: "Contacts", icon: &icon::CONTACTS, accent: P::INK },
+    AppInfo { app: App::Messages, name: "Messages", icon: &icon::MESSAGES, accent: P::COLD },
+    AppInfo { app: App::Agent, name: "Agent", icon: &icon::AGENT, accent: P::VIOLET },
+    AppInfo { app: App::Files, name: "Files", icon: &icon::FILES, accent: P::EMBER },
+    AppInfo { app: App::Reader, name: "Reader", icon: &icon::READER, accent: PAPER },
+    AppInfo { app: App::Clock, name: "Clock", icon: &icon::CLOCK, accent: P::INK },
+    AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: GREEN },
+    AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: P::DIM },
+    AppInfo { app: App::Usb, name: "USB", icon: &icon::USB, accent: P::COLD },
+    AppInfo { app: App::About, name: "About", icon: &icon::ABOUT, accent: P::DIM },
+];
+
+pub fn open(app: App) -> Box<dyn Screen> {
+    match app {
+        App::Phone => Box::new(dialer::Dialer::new()),
+        App::Calls => Box::new(calls::Calls::new()),
+        App::Contacts => Box::new(contacts::Contacts::new()),
+        App::Messages => Box::new(messages::Compose::new("")),
+        App::Agent => Box::new(agent::Agent::new()),
+        App::Files => Box::new(files::Files::new("/")),
+        App::Reader => Box::new(files::Files::new("/books")),
+        App::Clock => Box::new(clock::ClockApp::new()),
+        App::Battery => Box::new(settings::BatteryScreen::new()),
+        App::Settings => Box::new(settings::Settings::new()),
+        App::Usb => Box::new(settings::UsbScreen::new()),
+        App::About => Box::new(settings::About::new()),
+    }
+}

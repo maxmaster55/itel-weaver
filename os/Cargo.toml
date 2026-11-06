@@ -12,8 +12,8 @@
 # runs is the code the phone runs.
 [workspace]
 resolver = "2"
-members = ["living", "rt", "shell", "sim"]
-exclude = ["kernel", "apps"]
+members = ["living", "shell", "sim"]
+exclude = ["kernel", "apps", "vendor", "phone"]
 
 [workspace.package]
 version = "0.1.0"
@@ -22,7 +22,7 @@ license = "MIT"
 
 [workspace.dependencies]
 # Reused unchanged from the WeaverOS tree: the exact-time spring engine.
-weave-core = { path = "../../kiaos_stuff/runtime/vendor/weave-core", default-features = false, features = ["libm"] }
+weave-core = { path = "vendor/weave-core", default-features = false, features = ["libm"] }
 wasmi = { version = "0.47", default-features = false }
 libm = "0.2"
 

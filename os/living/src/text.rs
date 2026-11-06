@@ -45,13 +45,18 @@ fn glyph(ch: char) -> &'static [u8] {
 
 /// Draw one character with its top-left at `(x, y)` px.
 pub fn put(fb: &mut Framebuffer, x: i32, y: i32, ch: char, c: [u8; 3]) {
+    put565(fb, x, y, ch, crate::fb::rgb565(c));
+}
+
+/// `put` with the colour already in RGB565.
+pub fn put565(fb: &mut Framebuffer, x: i32, y: i32, ch: char, c: u16) {
     let g = glyph(ch);
     let row_bytes = P.width.div_ceil(8);
     for ry in 0..P.height {
         for rx in 0..P.width {
             let byte = g[ry * row_bytes + rx / 8];
             if byte & (0x80 >> (rx % 8)) != 0 {
-                fb.set(x + rx as i32, y + ry as i32, c);
+                fb.set565(x + rx as i32, y + ry as i32, c);
             }
         }
     }
@@ -59,12 +64,28 @@ pub fn put(fb: &mut Framebuffer, x: i32, y: i32, ch: char, c: [u8; 3]) {
 
 /// Draw a single line; returns the x after the last character.
 pub fn draw(fb: &mut Framebuffer, x: i32, y: i32, s: &str, c: [u8; 3]) -> i32 {
+    let v = crate::fb::rgb565(c);
     let mut cx = x;
     for ch in s.chars() {
-        put(fb, cx, y, ch, c);
+        put565(fb, cx, y, ch, v);
         cx += ADV;
     }
     cx
+}
+
+/// Width in pixels of a single line.
+pub fn width(s: &str) -> i32 {
+    s.chars().count() as i32 * ADV
+}
+
+/// Draw a line centred on `cx`.
+pub fn centred(fb: &mut Framebuffer, cx: i32, y: i32, s: &str, c: [u8; 3]) {
+    draw(fb, cx - width(s) / 2, y, s, c);
+}
+
+/// Draw a line ending at `right`.
+pub fn right(fb: &mut Framebuffer, right: i32, y: i32, s: &str, c: [u8; 3]) {
+    draw(fb, right - width(s), y, s, c);
 }
 
 /// Draw `s` word-wrapped into `cols` columns starting at `(x, y)`,
@@ -83,7 +104,7 @@ pub fn wrap(
     let mut fb = fb;
     let mut line = 0usize;
     let mut col = 0usize;
-    let mut emit = |fb: &mut Option<&mut Framebuffer>, line: usize, col: usize, ch: char| {
+    let emit = |fb: &mut Option<&mut Framebuffer>, line: usize, col: usize, ch: char| {
         if line >= skip && line < skip + max {
             if let Some(fb) = fb.as_deref_mut() {
                 put(fb, x + col as i32 * ADV, y + (line - skip) as i32 * LINE, ch, c);
@@ -126,7 +147,7 @@ mod tests {
 
     #[test]
     fn wrap_counts_lines() {
-        assert_eq!(wrap(None, 0, 0, 10, "hello world again", 0, 99, [0; 3]), 2);
+        assert_eq!(wrap(None, 0, 0, 10, "hello world again", 0, 99, [0; 3]), 3);
         assert_eq!(wrap(None, 0, 0, 40, "a\nb", 0, 99, [0; 3]), 2);
     }
 }

@@ -1,0 +1,2 @@
+Vendored from the WeaverOS tree (upstream https://github.com/maxmaster55/weave-engine).
+Unchanged except: benches removed from Cargo.toml.

@@ -1,0 +1,120 @@
+//! What the shell needs from whatever it runs on.
+//!
+//! Three implementations are planned: the desktop simulator, the bare-metal
+//! RAM build (fpdoom system layer, no modem) and the MOCOR build (stock
+//! kernel: calls, SMS, data). Anything a build cannot do returns `None` /
+//! `false` and the UI says so honestly instead of faking a value.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// Physical keys. `SoftR` doubles as Back and `End` is the power/end key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Ok,
+    SoftL,
+    SoftR,
+    Call,
+    End,
+    Star,
+    Hash,
+    Digit(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct WallTime {
+    pub year: u16,
+    pub month: u8, // 1..=12
+    pub day: u8,   // 1..=31
+    pub weekday: u8, // 0 = Monday
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Battery {
+    /// `None` when this build cannot read the fuel gauge.
+    pub pct: Option<u8>,
+    pub charging: bool,
+}
+
+/// What the USB port is doing. The user picks this; HID is never automatic.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UsbMode {
+    Charge,
+    Files,
+    Keyboard,
+    Mouse,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CallKind {
+    Incoming,
+    Outgoing,
+    Missed,
+}
+
+#[derive(Clone, Debug)]
+pub struct CallEntry {
+    pub number: String,
+    pub kind: CallKind,
+    /// Minutes since 2000-01-01 00:00 local time (see [`epoch_min`]).
+    pub when_min: u32,
+    pub secs: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Contact {
+    pub name: String,
+    pub number: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct DirEntry {
+    pub name: String,
+    pub dir: bool,
+    pub size: u32,
+}
+
+pub trait Platform {
+    fn wall(&self) -> WallTime;
+    fn battery(&self) -> Battery;
+    /// Signal bars 0..=4, `None` when there is no modem in this build.
+    fn signal(&self) -> Option<u8>;
+    fn operator(&self) -> Option<String>;
+
+    fn usb_mode(&self) -> UsbMode;
+    /// Returns false if the mode is not available in this build.
+    fn set_usb_mode(&mut self, m: UsbMode) -> bool;
+    fn set_brightness(&mut self, pct: u8);
+
+    /// Start a call; false when calling is not available in this build.
+    fn dial(&mut self, number: &str) -> bool;
+    fn send_sms(&mut self, number: &str, text: &str) -> bool;
+
+    fn call_log(&self) -> Vec<CallEntry>;
+    fn contacts(&self) -> Vec<Contact>;
+    fn save_contact(&mut self, c: &Contact) -> bool;
+
+    fn list_dir(&self, path: &str) -> Vec<DirEntry>;
+    fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+
+    fn log(&mut self, msg: &str);
+}
+
+/// Minutes since 2000-01-01 00:00 for a wall time (civil-from-days, so it
+/// is right across months and leap years).
+pub fn epoch_min(w: &WallTime) -> u32 {
+    let (y, m) = if w.month <= 2 { (w.year as i32 - 1, w.month as i32 + 9) } else { (w.year as i32, w.month as i32 - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + w.day as i32 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 730425; // 2000-03-01 based shift to 2000-01-01
+    (days.max(0) as u32) * 1440 + w.hour as u32 * 60 + w.minute as u32
+}

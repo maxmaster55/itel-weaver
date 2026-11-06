@@ -1,0 +1,35 @@
+[package]
+name = "weave-core"
+description = "Renderer-independent motion primitives: exact-time damped springs, tweens, motion tokens and a shared scheduler."
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/maxmaster55/weave-engine"
+authors = ["Weave Contributors"]
+keywords = ["animation", "spring", "motion", "morphing", "ui"]
+categories = ["gui", "no-std"]
+readme = "README.md"
+
+[features]
+default = ["std"]
+# `std` is optional so the crate can be used in `no_std` environments
+# (embedded, WASM without std shims, custom engines). `alloc` is always
+# required because the scheduler stores collections.
+std = []
+# Pure-Rust math for `no_std` builds:
+#   cargo build -p weave-core --no-default-features --features libm
+libm = ["dep:libm"]
+
+[dependencies]
+# Pure-Rust math for `no_std` builds. With `std` enabled the standard
+# library's intrinsics are used instead.
+libm = { version = "0.2", optional = true }
+
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
