@@ -19,6 +19,15 @@ left to do.
   recovery path first, and **write nothing until the owner approves the
   exact flash step**. Never package a KernelImg replacement
   (`scripts/build-weaveros-pac.sh` refuses on purpose).
+  - Recovery is analysed in `docs/14-userimg-recovery.md`.
+  - `scripts/userimg-readback.sh` (read-only) re-reads UserImg and compares
+    it with the backup.
+  - `scripts/userimg-write.sh IMAGE` writes **only** UserImg and needs the
+    image's sha256 typed in. It restores the stock UserImg with the backup
+    file. **Only the owner runs it; agents never do.**
+  - Images are built from the phone's own backup with
+    `src/re/userimg_image.py` (the UserImg in `stock.pac` is a different
+    build).
 - **Do not trust older agent work** that has not been re-verified:
   `src/tools/bsl.py` and the other untracked `src/tools/*.py` files, plus
   claims in old notes. Check against the device or the stock firmware.
