@@ -13,6 +13,12 @@ left to do.
 - **Commit after each big change.** Do not push.
 - **Never write BOOT0, BOOT1 or KernelImg to the phone.** Test from RAM
   (below); flashing anything needs the owner's explicit go-ahead.
+- **Calls, SMS, 4G and internet** need the stock system running, so RAM
+  mode can never provide them. The owner chose (2026-11-06): plan a
+  WeaverOS **UserImg** that keeps the stock kernel and radio, prove the
+  recovery path first, and **write nothing until the owner approves the
+  exact flash step**. Never package a KernelImg replacement
+  (`scripts/build-weaveros-pac.sh` refuses on purpose).
 - **Do not trust older agent work** that has not been re-verified:
   `src/tools/bsl.py` and the other untracked `src/tools/*.py` files, plus
   claims in old notes. Check against the device or the stock firmware.
