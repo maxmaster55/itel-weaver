@@ -213,85 +213,69 @@ static inline WeaverState* get_state(void) {
     return NULL;
 }
 
-static WeaverState* init_state(void) {
-    uint32_t* cur_thread = app_thread();
-    if (!cur_thread) return NULL;
-
-    WeaverState* s = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), WEAVER_ALLOC_POOL, "weaveros", 1);
-    if (!s) return NULL;
-
-    uint8_t* p = (uint8_t*)s;
-    for (size_t i = 0; i < sizeof(WeaverState); i++) p[i] = 0;
-
-    s->magic = WEAVER_MAGIC;
-    s->active = 1; // WeaverOS active on boot
-    s->text_size = 0;
-
-    cur_thread[25] = (uint32_t)s;
-
-    uint32_t now = SCI_GetTickCount();
-    s->os_ptr = wos_init(now);
-    if (!s->os_ptr) {
-        s->active = 0;
-        return s;
-    }
-    s->last_frame_time = now;
-
-    return s;
-}
 
 #ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
-
-/* Device result (bisect image e53b911): every WeaverOS step works once the
- * stock system has finished booting, while images that started WeaverOS at
- * the first hook call (during the power-on logo) reset in a loop. So stock
- * boots untouched and WeaverOS takes over after TAKEOVER_MS. */
-#define TAKEOVER_MS 30000u
+/*
+ * Device history (docs/19-userimg-bootloop.md):
+ * - images that started WeaverOS on the first hook (power-on logo) looped;
+ * - the bisect image (diag.c) ran every step without a reset: stock
+ *   untouched, one step per MMI update, starting ~44 s after boot;
+ * - 6666bf89 (15 s, all at once, dropped stock flushes, Rust handled call
+ *   signals) and 5e6a0f66 (30 s, flushes forwarded) both reset at takeover.
+ * So this follows the bisect image exactly: stock untouched until
+ * TAKEOVER_MS, then one step per MMI update (slot, Rust init, first frame,
+ * take over), a status band until WeaverOS is on screen, and no Rust code
+ * on modem signals (an incoming call just hands the screen back to stock).
+ */
+#define TAKEOVER_MS 45000u
 static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
+
+enum { ST_SLOT = 0, ST_INIT = 1, ST_FRAME = 2, ST_LIVE = 3 };
+
+static void band(uint16_t* px, int stage) {
+    /* 4 blocks: grey = not yet, green = done, at the top rows 0..19 */
+    for (int i = 0; i < 240 * 20; i++) px[i] = 0;
+    for (int b = 0; b < 4; b++) {
+        uint16_t c = b < stage ? 0x07e0u : 0x8410u;
+        for (int y = 2; y < 18; y++)
+            for (int x = b * 20 + 2; x < b * 20 + 18; x++) px[y * 240 + x] = c;
+    }
+}
+
+static int live(WeaverState* s) {
+    return s && s->active && !s->panic_tripped && s->os_ptr && s->first_frame_done >= ST_LIVE;
+}
+
+static void copy_frame(WeaverState* s) {
+    const uint16_t* src = wos_fb_pixels(s->os_ptr);
+    uint16_t* dst = LCD_GetMainBuffer();
+    if (src && dst) {
+        uint32_t* d32 = (uint32_t*)dst;
+        const uint32_t* s32 = (const uint32_t*)src;
+        for (int i = 0; i < (240 * 320 * 2) / 4; i++) d32[i] = s32[i];
+    }
+}
 
 void* wos_entry_ext_signal(void** sig_ptr_ptr) {
     if (booting()) return STOCK_EXT_DISPATCH(sig_ptr_ptr);
     WeaverState* s = get_state();
-    if (!s) {
-        s = init_state();
-    }
-    if (!s || !s->active || s->panic_tripped) {
-        return STOCK_EXT_DISPATCH(sig_ptr_ptr);
-    }
-
-    if (!sig_ptr_ptr || !*sig_ptr_ptr) {
-        return STOCK_EXT_DISPATCH(sig_ptr_ptr);
-    }
+    if (!live(s) || !sig_ptr_ptr || !*sig_ptr_ptr) return STOCK_EXT_DISPATCH(sig_ptr_ptr);
 
     uint8_t* sig = (uint8_t*)(*sig_ptr_ptr);
     uint16_t code = *(uint16_t*)(sig + 0);
     uint32_t sender = *(uint32_t*)(sig + 12);
     uint32_t now = SCI_GetTickCount();
 
-    // Telephony call signals (41311..=41317)
-    if (code >= 41311 && code <= 41317) {
-        if (code == 41317) {
-            // Signal 41317: APP_MN_SETUP_IND (Incoming call)
-            // Extract caller ID and notify WeaverOS.
-            int handled = wos_incoming_call(s->os_ptr, sig);
-            if (!handled) {
-                // If not handled by WeaverOS (e.g. minimal test signal < 38 bytes),
-                // fall back to stock MMI as safety net
-                s->active = 0;
-            }
-        } else {
-            wos_call_signal(s->os_ptr, code, sig);
-        }
+    /* Incoming call (APP_MN_SETUP_IND, inferred 41317): give the screen to
+     * the stock call UI. No Rust parsing of modem signals in this build. */
+    if (code == 41317) {
+        s->active = 0;
         return STOCK_EXT_DISPATCH(sig_ptr_ptr);
     }
 
-    // Keypad event from sender 2 (T_KPDSVR)
-    // 0x201 = KPD_DOWN, 0x202 = KPD_UP
     if (sender == 2 && (code == 0x201 || code == 0x202)) {
         uint32_t key_code = *(uint32_t*)(sig + 16);
-
-        // Escape combo: * (0x2a) + # (0x23) held for 3 seconds
         if (code == 0x201) {
             if (key_code == 0x2a) s->star_down_time = now ? now : 1;
             if (key_code == 0x23) s->hash_down_time = now ? now : 1;
@@ -299,86 +283,78 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
             if (key_code == 0x2a) s->star_down_time = 0;
             if (key_code == 0x23) s->hash_down_time = 0;
         }
-
         if (s->star_down_time && s->hash_down_time) {
             uint32_t earlier = s->star_down_time < s->hash_down_time ? s->star_down_time : s->hash_down_time;
             if (now >= earlier && (now - earlier) >= 3000) {
-                // Escape triggered!
                 s->active = 0;
                 s->star_down_time = 0;
                 s->hash_down_time = 0;
                 return STOCK_EXT_DISPATCH(sig_ptr_ptr);
             }
         }
-
-        // Pass key to WeaverOS shell
-        if (code == 0x201) {
-            wos_key(s->os_ptr, key_code, now);
-        } else {
-            wos_key_up(s->os_ptr, key_code);
-        }
-
-        // Swallow key so stock MMI does not process it
-        return NULL;
+        if (code == 0x201) wos_key(s->os_ptr, key_code, now);
+        else wos_key_up(s->os_ptr, key_code);
+        return NULL; /* swallowed: stock never sees the key */
     }
-
-    // Pass all other signals to stock external dispatch
     return STOCK_EXT_DISPATCH(sig_ptr_ptr);
 }
 
 int wos_entry_mmi_update(int arg) {
-    /* Stock keeps its own update (its windows, timers and state stay
-     * consistent); it draws into the shared buffer, which our frame then
-     * overwrites. Its flushes are dropped by lcd_gate while we are active. */
     int result = STOCK_MMI_UPDATE(arg);
     if (booting()) return result;
+    uint16_t* px = LCD_GetMainBuffer();
     WeaverState* s = get_state();
+
     if (!s) {
-        s = init_state();
-    }
-    if (!s || !s->active || s->panic_tripped) {
+        /* step 1: state block in the P_APP slot (no Rust yet) */
+        uint32_t* t = app_thread();
+        if (t) {
+            WeaverState* n = (WeaverState*)SCI_ALLOC_APP(sizeof(WeaverState), WEAVER_ALLOC_POOL, "weaveros", 1);
+            if (n) {
+                uint8_t* p = (uint8_t*)n;
+                for (size_t i = 0; i < sizeof(WeaverState); i++) p[i] = 0;
+                n->magic = WEAVER_MAGIC;
+                n->active = 1;
+                n->first_frame_done = ST_INIT;
+                t[25] = (uint32_t)n;
+            }
+        }
+        if (px) { band(px, get_state() ? 1 : 0); LCD_InvalidateRect(0, 0, 0, 239, 19); }
         return result;
     }
+    if (!s->active || s->panic_tripped) return result;
 
     uint32_t now = SCI_GetTickCount();
-    (void)wos_frame(s->os_ptr, now);
-
-    /* Copy every time: stock may have drawn into the buffer since. */
-    {
-        s->first_frame_done = 1;
-        const uint16_t* src = wos_fb_pixels(s->os_ptr);
-        uint16_t* dst = LCD_GetMainBuffer();
-        if (src && dst) {
-            uint32_t* d32 = (uint32_t*)dst;
-            const uint32_t* s32 = (const uint32_t*)src;
-            for (int i = 0; i < (240 * 320 * 2) / 4; i++) {
-                d32[i] = s32[i];
-            }
-            LCD_InvalidateRect(0, 0, 0, 239, 319);
-        }
+    switch (s->first_frame_done) {
+    case ST_INIT:
+        s->os_ptr = wos_init(now);
+        if (!s->os_ptr) { s->active = 0; return result; }
+        s->first_frame_done = ST_FRAME;
+        if (px) { band(px, 2); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+        return result;
+    case ST_FRAME:
+        (void)wos_frame(s->os_ptr, now);
+        s->first_frame_done = ST_LIVE;
+        if (px) { band(px, 3); LCD_InvalidateRect(0, 0, 0, 239, 19); }
+        return result;
+    default:
+        (void)wos_frame(s->os_ptr, now);
+        copy_frame(s);
+        LCD_InvalidateRect(0, 0, 0, 239, 319);
+        return result;
     }
-
-    return result;
 }
 
 int wos_entry_lcd_gate(int a1, int a2, int a3, int a4, int a5, int a6) {
-    if (booting()) return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
-    /* Never drop a stock flush: stock may hold a lock or wait for the flush
-     * (dropping them reset the phone at takeover, 6666bf89). Instead put
-     * the WeaverOS frame in the shared buffer first, so the stock flush
-     * shows our picture. */
-    WeaverState* s = get_state();
-    if (s && s->active && !s->panic_tripped && s->os_ptr) {
-        const uint16_t* src = wos_fb_pixels(s->os_ptr);
-        uint16_t* dst = LCD_GetMainBuffer();
-        if (src && dst) {
-            uint32_t* d32 = (uint32_t*)dst;
-            const uint32_t* s32 = (const uint32_t*)src;
-            for (int i = 0; i < (240 * 320 * 2) / 4; i++) d32[i] = s32[i];
-        }
+    /* Never drop or delay a stock flush. While live, make sure the buffer
+     * holds the WeaverOS frame so the stock flush shows it. */
+    if (!booting()) {
+        WeaverState* s = get_state();
+        if (live(s)) copy_frame(s);
     }
     return STOCK_LCD_GATE(a1, a2, a3, a4, a5, a6);
 }
+
 
 #endif /* WOS_DIAG */
 
@@ -427,11 +403,12 @@ size_t strlen(const char* s) {
 
 #ifndef WOS_DIAG
 size_t* wos_text_size_slot(void) {
+    /* Rust only runs after the state block exists (hook step 1). The
+     * fallback is a harmless writable word (top-left pixels of the LCD
+     * buffer) so a stray early call can never fault or allocate. */
     WeaverState* s = get_state();
-    if (!s) {
-        s = init_state();
-    }
-    return &s->text_size;
+    if (s) return &s->text_size;
+    return (size_t*)LCD_GetMainBuffer();
 }
 #endif
 

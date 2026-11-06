@@ -119,3 +119,9 @@ takeover. New image `firmware/userimg-weaveros-5e6a0f66.bin`: lcd_gate never
 drops a stock flush (it copies the WeaverOS frame into the shared buffer and
 forwards), and the takeover waits 30 s, closer to the bisect timing that
 worked. Not yet run on the device.
+
+Device result for `5e6a0f66`: stock booted, reset at ~30 s, WeaverOS never
+appeared. Next image `firmware/userimg-weaveros-dc815343.bin` copies the
+bisect image's shape exactly: untouched until 45 s, then one step per MMI
+update (slot, wos_init, first frame, live) with a 4-block status band, and
+no Rust code on modem signals (41317 only hands the screen back to stock).

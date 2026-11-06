@@ -79,7 +79,7 @@ def main():
     # Kernel import stubs
     mu.mem_write(0x8151EBE2, BX_LR) # SCI_FREE
 
-    sim_tick = [36000] # ms (after the 15 s stock-boot window)
+    sim_tick = [10000] # ms (after the 15 s stock-boot window)
     lcd_invalidations = []
 
     def hook_code(uc, address, size, user_data):
@@ -133,6 +133,27 @@ def main():
 
     mu.hook_add(U.UC_HOOK_CODE, hook_code)
 
+    def mmi_update():
+        mu.reg_write(UC_ARM_REG_SP, stack_top)
+        mu.reg_write(UC_ARM_REG_R0, 0)
+        mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
+        mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
+
+    print("--- Test 0: stock untouched while booting, then one step per update ---")
+    before = mu.mem_read(tx_thread_addr + 100, 4)
+    mmi_update()  # t = 10 s: still booting
+    assert mu.mem_read(tx_thread_addr + 100, 4) == before, "slot touched while stock boots"
+    assert not lcd_invalidations, "drew while stock boots"
+    for step, t in enumerate((50000, 50500, 51000, 51500)):
+        sim_tick[0] = t
+        mmi_update()
+        st = struct.unpack("<I", mu.mem_read(tx_thread_addr + 100, 4))[0]
+        stage = struct.unpack("<I", mu.mem_read(st + 32, 4))[0] if st != struct.unpack("<I", before)[0] else -1
+        print(f"  update {step + 1} at {t} ms: stage {stage}")
+    assert stage == 3, "did not reach the live stage after 4 updates"
+    print("Test 0 PASS: no change before 45 s; slot, init, frame, live on 4 updates.")
+    sim_tick[0] = 60000
+
     print("--- Test 1: First ext_signal hook call (key event 0x201 DOWN, Down arrow 0x05) ---")
     sig_addr = 0x70005000
     sig_ptr_addr = 0x70004000
@@ -162,7 +183,7 @@ def main():
     print("Test 1 PASS: WeaverOS initialized, key swallowed.")
 
     print("\n--- Test 2: mmi_update frame presentation ---")
-    sim_tick[0] = 35000 + 1033 # +33ms (initial frame)
+    sim_tick[0] = 60000 + 1033 # +33ms (initial frame)
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -171,7 +192,7 @@ def main():
     assert len(lcd_invalidations) > 0, "Expected LCD invalidation to be called on first frame!"
 
     # Second frame at 1800ms (+800ms) where boot animation renders visible cells
-    sim_tick[0] = 35000 + 1800
+    sim_tick[0] = 60000 + 1800
     mu.reg_write(UC_ARM_REG_R0, 0)
     mu.reg_write(UC_ARM_REG_LR, 0x88A60069)
     mu.emu_start(0x88A60064 | 1, 0x88A60068, count=30000000)
@@ -217,7 +238,7 @@ def main():
     mu.mem_write(saved_state + 4, struct.pack("<I", 1))
 
     # Press * (0x2a) at tick 2000
-    sim_tick[0] = 35000 + 2000
+    sim_tick[0] = 60000 + 2000
     sig_star = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x2a)
     mu.mem_write(sig_addr, sig_star)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
@@ -225,7 +246,7 @@ def main():
     mu.emu_start(0x88A6004E | 1, 0x88A60052, count=5000000)
 
     # Press # (0x23) at tick 2100
-    sim_tick[0] = 35000 + 2100
+    sim_tick[0] = 60000 + 2100
     sig_hash = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x23)
     mu.mem_write(sig_addr, sig_hash)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
@@ -233,7 +254,7 @@ def main():
     mu.emu_start(0x88A6004E | 1, 0x88A60052, count=5000000)
 
     # Send key at tick 5500 (held > 3000ms)
-    sim_tick[0] = 35000 + 5500
+    sim_tick[0] = 60000 + 5500
     sig_check = struct.pack("<HHIIII", 0x201, 20, 0, 0, 2, 0x23)
     mu.mem_write(sig_addr, sig_check)
     mu.reg_write(UC_ARM_REG_R0, sig_ptr_addr)
