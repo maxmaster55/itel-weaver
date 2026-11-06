@@ -1,0 +1,6 @@
+# The phone build cross-compiles core/alloc for this target; rustup installs
+# it on first use. (The Nix kernel shell has no rustc; the host rustup one
+# is used.)
+[toolchain]
+channel = "stable"
+targets = ["armv7-linux-androideabi"]

@@ -1,0 +1,174 @@
+# Notes for agents continuing this project
+
+This repo builds **WeaverOS**, the owner's own OS for an itel IT9220 feature
+phone (Unisoc UMS9117, Cortex-A7, 64 MB RAM, 240x320 LCD, stock MOCOR OS).
+Read this first, then `docs/06-weaveros-missing-features.md` for what is
+left to do.
+
+## Rules the owner set
+
+- **The name is WeaverOS.** Never use "loom" in file names, symbols, the ABI
+  or the UI. Code reused from the owner's kiaos tree is renamed (wasm import
+  module `weaver`, exports `weaver_*`).
+- **Commit after each big change.** Do not push.
+- **Never write BOOT0, BOOT1 or KernelImg to the phone.** Test from RAM
+  (below); flashing anything needs the owner's explicit go-ahead.
+- **Do not trust older agent work** that has not been re-verified:
+  `src/tools/bsl.py` and the other untracked `src/tools/*.py` files, plus
+  claims in old notes. Check against the device or the stock firmware.
+- **Test number** for calls/SMS: +201029914996 (Egypt). Use it only for
+  tests the owner expects.
+- The phone should look great in motion, be well optimised, and have a
+  battery saver. Prefer honest "not in this build" messages over fake data
+  on the phone.
+
+## Machine rules (NixOS)
+
+- Use the pinned `nix develop .#kernel` shell (arm-none-eabi-gcc, python with
+  pyusb, libusb). Do not pull ad-hoc `nix shell nixpkgs#...`; add tools to
+  `flake.nix`, or use `nix build --inputs-from . nixpkgs#<pkg>` (pinned).
+- Large scratch goes in `/mnt/data/agent-scratch`, not `/tmp` (the root disk
+  is small).
+- Rust comes from the **host rustup** (`~/.local/bin/cargo`), not Nix. Its
+  bundled `ld.lld` wrapper is broken, so:
+  - host builds: `RUSTFLAGS="-Clinker-features=-lld" cargo ...`
+  - cross builds: `os/phone/build.sh` sets a host linker wrapper
+    (`os/phone/tools/host-cc`) for build scripts.
+
+## Layout
+
+```
+AGENTS.md          this file
+docs/              device facts (01-05), missing features (06)
+scripts/           setup, phone access, RAM runs (see below)
+src/re/, src/tools reverse-engineering and .pac tooling (Python)
+os/                WeaverOS
+  living/          framebuffer, cells, palette, Terminus text in 3 sizes
+  shell/           the whole UI: screens, settings, motion (no_std + alloc)
+  sim/             desktop simulator: runs the shell, writes PNGs and a GIF
+  phone/           the shell for the real phone (RAM mode): Rust staticlib
+                   + glue.c on fpdoom's UMS9117 system layer
+  ramtest/         the first C animation test; also builds host tools
+  vendor/          fpdoom (public domain), weave-core (owner's spring engine)
+firmware/ dump/ work/ tools/   gitignored: stock firmware, phone dumps,
+                   extracted images and IDA databases, third-party tools
+```
+
+`os/shell` is the product. It only talks to hardware through the
+`Platform` trait (`os/shell/src/platform.rs`). The simulator (`SimPhone`)
+and the phone (`RamPhone` in `os/phone/src/lib.rs`) implement it, and a
+future MOCOR build will too.
+
+## From a fresh clone
+
+1. Stock firmware: put `Itel_IT9220_UMS9117_LS2404_EG_20240919_FSPD.zip`
+   (or the `stock.pac` inside it) in `firmware/`.
+2. `scripts/setup-flasher.sh` builds `spd_dump`, `unpac` and
+   `fphelper_t117` from a pinned upstream commit into `tools/bin/`.
+3. One phone readback for the keypad/LCD maps: `scripts/phone-hello.sh`
+   (plug in holding `*`). It writes `dump/hello-*/`.
+4. `scripts/prepare-device-files.sh` puts the stock loaders in
+   `work/loaders/` and the maps in `os/ramtest/work/`.
+5. `nix develop .#kernel -c os/ramtest/build.sh` builds `pack_reloc` and
+   `libc_server` into `tools/bin/` (and the C test animation).
+6. `rustup` installs the `armv7-linux-androideabi` target on first use
+   (`os/phone/rust-toolchain.toml`).
+
+## Build, test, look
+
+```sh
+cd os
+RUSTFLAGS="-Clinker-features=-lld" cargo test -p wp-living -p wp-shell
+RUSTFLAGS="-Clinker-features=-lld" cargo build -p wp-sim --release
+./target/release/wp-sim                      # default tour -> target/sim/*.png + session.gif
+./target/release/wp-sim "wait:3600 ok wait:600 snap:apps" out/   # your own script
+```
+
+Simulator script steps: key names (`ok up down left right l r call end star
+hash 0-9`), `wait:MS`, `snap:NAME`, `hold:KEY:MS` (long press / repeat),
+`charge:on|off`, `battery:N`. Look at the PNGs before claiming a UI change
+works. Boot takes ~2.9 s, so scripts start with `wait:3600`.
+
+## Run on the phone (RAM only, nothing flashed)
+
+```sh
+nix develop .#kernel -c os/phone/build.sh    # -> os/phone/weaveros.bin
+APP=weaveros SPDARGS="--verbose 1" SPD_NOSUDO=1 scripts/phone-living.sh
+```
+
+Start the script, then ask the owner to plug the phone in **holding `*`**
+and release it once loading starts. Loading takes about a minute.
+`libc_server` stays attached and prints the phone's log: key codes, fps,
+panics. Unplugging returns the stock phone.
+
+- Without `--verbose 1`, loading the image failed twice with
+  `LIBUSB_ERROR_IO`; with it, it worked. The cause is not known yet.
+- `SPD_NOSUDO=1` needs the udev rule printed by `setup-flasher.sh`; it is
+  lost on reboot.
+- Never leave a stray `spd_dump` waiting in the background: it will grab
+  the phone when it is plugged in.
+
+How the phone build fits together:
+
+- The Rust staticlib targets `armv7-linux-androideabi` (Thumb-2, softfp, so
+  ABI-compatible with fpdoom's soft-float C). The link goes in through
+  `LD_EXTRA`, not `OBJS`.
+- `glue.c` turns on the VFP. It hands the shell's framebuffer to the LCD,
+  maps key codes, polls the power button (the red key), and refreshes only
+  changed frames.
+- In RAM mode there is no modem, audio, FM, SD card, RTC or fuel gauge. The
+  clock starts at build time and settings live in RAM.
+
+## Device facts that cost time
+
+- Holding `*` while plugging in gives `1782:4d00` bcd 0x0001. That is the
+  stock OS listener, not the boot ROM. `src/tools/t117_probe.py --autodl`
+  sends the run-mode packet that reboots into BOOT1 download mode (bcd
+  0x0202). The scripts do this for you.
+- Stock FDL1 goes at 0x6200; our image (or FDL2) at 0x80100000, max 3 MB
+  including BSS.
+- LCD: ST7789, id 0x898966 on SPI1. It needs `--spi_mode 1` and our SPI entry
+  in `os/vendor/fpdoom/ums9117/lcd_config.h`, at 48 MHz (~30 fps).
+- Keys (raw keymap): Call/green 0x01, Up 04, Down 05, Left 06, Right 07,
+  soft L 08, soft R 09, OK 0x0d, digits 0x30-0x39, `*` 0x2a, `#` 0x23. Red is
+  the power button, not in the matrix.
+- MOCOR: KernelImg code at 0x80E66000; UserImg file offset 0 at 0x88000000.
+  UserImg calls the kernel through ~2000 ARM veneers. See
+  `docs/05-mocor-interface.md`. IDA databases are in
+  `/mnt/data/agent-scratch/itel-ida`.
+- Full read-only backup: `dump/backup-20261106-093440`
+  (`scripts/phone-backup.sh`). This is what to restore from.
+
+## Working on the shell
+
+- **New screen:** implement `Screen` (`os/shell/src/lib.rs`): `key`, `draw`
+  (return true while animating), `softkeys`. Optionally `long`,
+  `uses_call`, `tick` (gets the platform), `fullscreen`, `keeps_awake`.
+  Return a `Nav`. Register apps in `os/shell/src/screens/mod.rs` (the
+  launcher shows 12).
+- **New setting:** add the field to `Prefs` (`prefs.rs`) with its default
+  and its `to_text`/`from_text` line. Then add one `item(...)` line on a page
+  in `screens/settings.rs`. Call `sys.changed()` after editing prefs and the
+  shell saves and applies them.
+- **New hardware call:** add it to `Platform`. Make it return
+  `None`/`false` where a build cannot do it. Implement it in `os/sim` and
+  `os/phone`.
+- **Motion:** use `motion::Anim` springs. Respect `cx.policy`: `Saver` means
+  calmer motion and no ambient particles. Return `true` from `draw` only
+  while something moves, because idle frames are skipped on the LCD.
+- **Text:** use `text::adv()` and `text::line()`, never hard-coded 6/12; the
+  size is a setting. The status bar and softkeys use `text::small`.
+- **Colours** carry meaning (`living/src/palette.rs`): violet is only the
+  agent, amber means a person must decide.
+
+## Where to pick up
+
+`docs/06-weaveros-missing-features.md` holds the full list and the order
+of work. Next on the owner's list:
+
+1. Notification sounds and ringtones (futuristic, game-like).
+2. Compare against the stock settings menu (strings in the UserImg backup)
+   and add what is missing.
+3. Music player, video player, FM radio and file viewers (simulator first).
+4. The MOCOR integration, which unlocks calls, SMS, SIM contacts, the SIM
+   Toolkit, battery, clock, storage and audio.

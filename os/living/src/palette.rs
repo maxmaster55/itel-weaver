@@ -9,12 +9,17 @@ pub const INK: [u8; 3] = [214, 222, 235];
 pub const DIM: [u8; 3] = [112, 124, 142];
 /// Focus and active controls.
 pub const COLD: [u8; 3] = [95, 211, 232];
+/// Wire at rest: the dim teal of idle lines and scroll bars.
 pub const WIRE_REST: [u8; 3] = [46, 127, 143];
+/// Warm cells: embers, charging, the reader's paper glow.
 pub const EMBER: [u8; 3] = [181, 104, 58];
+/// Cool drifting cells.
 pub const MOTE: [u8; 3] = [76, 126, 148];
 /// The agent's colour, and only the agent's.
 pub const VIOLET: [u8; 3] = [169, 155, 255];
+/// The agent's hot centre.
 pub const VIOLET_CORE: [u8; 3] = [232, 224, 255];
+/// A sleeping cell: the darkest visible colour.
 pub const DORMANT: [u8; 3] = [20, 26, 36];
 /// A person must decide.
 pub const AMBER: [u8; 3] = [255, 176, 80];
