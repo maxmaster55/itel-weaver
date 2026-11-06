@@ -428,11 +428,13 @@ fn key_of(code: u32) -> Option<Key> {
 }
 
 #[no_mangle]
-pub extern "C" fn wos_init(now: u32) -> *mut Os {
+pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
     let base_s = to_secs(&default_build_time()).saturating_sub(now as u64 / 1000);
     let o = Box::new(Os {
-        shell: Shell::new(),
-        fb: Framebuffer::new(),
+        // Render straight into the stock LCD buffer; no 150 KB stock-heap
+        // allocation (that is what faulted), and no second back-buffer.
+        shell: Shell::new_minimal(),
+        fb: unsafe { Framebuffer::from_leaked(fb_ptr) },
         phone: MocorPhone {
             now,
             base_s,

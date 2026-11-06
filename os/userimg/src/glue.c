@@ -14,11 +14,10 @@ typedef struct WeaverState {
     uint32_t last_frame_time;
     uint32_t panic_tripped;
     uint32_t first_frame_done;
-    void*    test_buf;        // diagnostic: 150 KB heap self-test block
 } WeaverState;
 
 // Rust exports
-extern void* wos_init(uint32_t now);
+extern void* wos_init(uint32_t now, uint16_t* fb);
 extern void wos_key(void* os_ptr, uint32_t code, uint32_t now);
 extern void wos_key_up(void* os_ptr, uint32_t code);
 extern uint32_t wos_frame(void* os_ptr, uint32_t now);
@@ -309,15 +308,13 @@ void wos_c_fault(const uint8_t* p, size_t n) {
 #define TAKEOVER_MS 45000u
 static inline int booting(void) { return SCI_GetTickCount() < TAKEOVER_MS; }
 
-/* Diagnostic staging: each value is the big on-screen digit = milestone
- * survived. 1 state block, 2 a fresh 150 KB heap block returned, 3 wrote every
- * page of it (heap really usable), 4 wos_init returned, 5 first wos_frame
- * returned, 6 live. The last digit seen before a reset is the failing step. */
-enum { HS_STATE = 1, HS_ALLOC = 2, HS_WRITE = 3, HS_INIT = 4, HS_FRAME = 5, HS_LIVE = 6 };
+/* Takeover staging; each value is the big on-screen digit = milestone survived.
+ * WeaverOS now renders straight into the stock LCD buffer (no 150 KB stock-heap
+ * allocations, which is what faulted), so wos_init is light. */
+enum { ST_STATE = 1, ST_INIT = 2, ST_FRAME = 3, ST_LIVE = 4 };
 
 static void band(uint16_t* px, int stage) {
-    /* One big readable digit = the milestone survived so far, so a crash during
-     * takeover tells us the exact step:
+    /* One big readable digit = the milestone survived so far:
      *   0 state alloc failed   1 state block ok, about to run wos_init
      *   2 wos_init ok          3 first frame ok, about to take over the screen
      * The last number seen before a reset is where it died. Rows 0..45. */
@@ -327,17 +324,7 @@ static void band(uint16_t* px, int stage) {
 }
 
 static int live(WeaverState* s) {
-    return s && s->active && !s->panic_tripped && s->os_ptr && s->first_frame_done >= HS_LIVE;
-}
-
-static void copy_frame(WeaverState* s) {
-    const uint16_t* src = wos_fb_pixels(s->os_ptr);
-    uint16_t* dst = LCD_GetMainBuffer();
-    if (src && dst) {
-        uint32_t* d32 = (uint32_t*)dst;
-        const uint32_t* s32 = (const uint32_t*)src;
-        for (int i = 0; i < (240 * 320 * 2) / 4; i++) d32[i] = s32[i];
-    }
+    return s && s->active && !s->panic_tripped && s->os_ptr && s->first_frame_done >= ST_LIVE;
 }
 
 void* wos_entry_ext_signal(void** sig_ptr_ptr) {
@@ -382,20 +369,14 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
     return STOCK_EXT_DISPATCH(sig_ptr_ptr);
 }
 
-/* DIAGNOSTIC takeover with a C heap self-test. Stock runs untouched until 45 s,
- * then one step every ~3 s, each shown as a big digit = the milestone survived.
- * The owner saw "2" (wos_init) crash with no panic/OOM text and the cable can't
- * read RAM, so this isolates the one thing suspected: writing a fresh 150 KB
- * block from the stock app heap. If step 3 (the C write) crashes, the heap hands
- * back memory that is not usable yet; if it survives and wos_init (step 4) still
- * crashes, the big buffers are fine and the fault is elsewhere in Rust. */
+/* Paced takeover. Stock runs untouched until 45 s, then one step every ~3 s,
+ * each shown as a big digit. WeaverOS renders STRAIGHT INTO the stock LCD buffer
+ * (passed to wos_init), so there are no 150 KB stock-heap allocations -- the
+ * exact thing that faulted. */
 #define T_STATE 45u
-#define T_ALLOC 48u
-#define T_WRITE 51u
-#define T_INIT 54u
-#define T_FRAME 57u
-#define T_LIVE 60u
-#define WOS_TESTLEN 153600u
+#define T_INIT 48u
+#define T_FRAME 51u
+#define T_LIVE 54u
 
 int wos_entry_mmi_update(int arg) {
     int result = STOCK_MMI_UPDATE(arg);
@@ -415,60 +396,45 @@ int wos_entry_mmi_update(int arg) {
                 for (size_t i = 0; i < sizeof(WeaverState); i++) p[i] = 0;
                 n->magic = WEAVER_MAGIC;
                 n->active = 1;
-                n->first_frame_done = HS_STATE;
+                n->first_frame_done = ST_STATE;
                 t[25] = (uint32_t)n;
             }
         }
-        if (px) { band(px, get_state() ? HS_STATE : 0); LCD_InvalidateRect(0, 0, 0, 239, 45); }
+        if (px) { band(px, get_state() ? ST_STATE : 0); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
     }
     if (!s->active || s->panic_tripped) return result;
 
     uint32_t now = SCI_GetTickCount();
     switch (s->first_frame_done) {
-    case HS_STATE: /* 2 (>=48 s): allocate a fresh 150 KB block from the app heap */
-        if (sec >= T_ALLOC) {
-            s->test_buf = SCI_ALLOC_APP(WOS_TESTLEN, WEAVER_ALLOC_POOL, "heaptest", 1);
-            if (!s->test_buf) { s->active = 0; if (px) { band(px, 0); LCD_InvalidateRect(0, 0, 0, 239, 45); } return result; }
-            s->first_frame_done = HS_ALLOC;
-        }
-        if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
-        return result;
-    case HS_ALLOC: /* 3 (>=51 s): touch every page of that block (the real heap test) */
-        if (sec >= T_WRITE) {
-            volatile uint8_t* b = (volatile uint8_t*)s->test_buf;
-            for (uint32_t i = 0; i < WOS_TESTLEN; i += 64u) b[i] = (uint8_t)i;
-            b[WOS_TESTLEN - 1] = 0xA5u;
-            s->first_frame_done = HS_WRITE;
-        }
-        if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
-        return result;
-    case HS_WRITE: /* 4 (>=54 s): Rust init (shell + a second 150 KB framebuffer) */
-        if (sec >= T_INIT) {
-            s->os_ptr = wos_init(now);
+    case ST_STATE: /* 2 (>=48 s): Rust init, rendering into the LCD buffer (no big alloc) */
+        if (sec >= T_INIT && px) {
+            s->os_ptr = wos_init(now, px);
             if (!s->os_ptr) { s->active = 0; return result; }
-            s->first_frame_done = HS_INIT;
+            s->first_frame_done = ST_INIT;
         }
         if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
-    case HS_INIT: /* 5 (>=57 s): first frame into our own buffer */
+    case ST_INIT: /* 3 (>=51 s): warm up the first frame */
         if (sec >= T_FRAME) {
             (void)wos_frame(s->os_ptr, now);
-            s->first_frame_done = HS_FRAME;
+            s->first_frame_done = ST_FRAME;
         }
         if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
         return result;
-    case HS_FRAME: /* 6 (>=60 s): take over the whole screen */
+    case ST_FRAME: /* 4 (>=54 s): take over the whole screen */
         if (sec < T_LIVE) {
-            if (px) { band(px, HS_FRAME); LCD_InvalidateRect(0, 0, 0, 239, 45); }
+            if (px) { band(px, s->first_frame_done); LCD_InvalidateRect(0, 0, 0, 239, 45); }
             return result;
         }
-        s->first_frame_done = HS_LIVE;
+        s->first_frame_done = ST_LIVE;
         /* fall through to the first live present */
-    default: /* live: render and present the whole screen */
-        (void)wos_frame(s->os_ptr, now);
-        copy_frame(s);
-        LCD_InvalidateRect(0, 0, 0, 239, 319);
+    default: /* live: clear, render WeaverOS straight into the LCD buffer, flush */
+        if (px) {
+            for (int i = 0; i < 240 * 320; i++) px[i] = 0;
+            (void)wos_frame(s->os_ptr, now);
+            LCD_InvalidateRect(0, 0, 0, 239, 319);
+        }
         return result;
     }
 }

@@ -185,6 +185,19 @@ impl Default for Shell {
 
 impl Shell {
     pub fn new() -> Self {
+        Self::new_with_last(vec![0u16; W * H].into_boxed_slice())
+    }
+
+    /// Like [`new`], but with no back-buffer: WeaverOS renders straight into
+    /// the LCD buffer (see `Framebuffer::from_leaked`) on a device too tight
+    /// on memory for a second 150 KB buffer. With an empty `last`, frame
+    /// diffing and screen transitions are skipped and every frame is reported
+    /// fully changed.
+    pub fn new_minimal() -> Self {
+        Self::new_with_last(Vec::new().into_boxed_slice())
+    }
+
+    fn new_with_last(last: Box<[u16]>) -> Self {
         Shell {
             stack: vec![Box::new(screens::home::Home::new()) as Box<dyn Screen>],
             sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false, files: screens::files::FileState::default() },
@@ -192,7 +205,7 @@ impl Shell {
             trans: None,
             toast: None,
             toast_y: Anim::snappy(0.0),
-            last: vec![0u16; W * H].into_boxed_slice(),
+            last,
             last_alarm_min: u16::MAX,
             started: false,
             last_input_ms: 0,
@@ -357,6 +370,10 @@ impl Shell {
     }
 
     fn begin_transition(&mut self, forward: bool) {
+        // No back-buffer (new_minimal): skip the cross-fade, navigate instantly.
+        if self.last.is_empty() {
+            return;
+        }
         let mut p = Anim::new(0.0, 0.42, 0.0);
         p.to(1.0);
         self.trans = Some(Transition { from: self.last.clone(), p, forward });
@@ -515,6 +532,12 @@ impl Shell {
             }
             animating |= self.draw_transition(fb, &cx);
             animating |= self.draw_toast(fb, &cx);
+        }
+
+        // No back-buffer (new_minimal): no diff state, so report the whole
+        // screen changed every frame and let the caller flush all of it.
+        if self.last.is_empty() {
+            return Frame { changed: true, rows: (0, (H - 1) as u16), animating };
         }
 
         // Diff against the previous frame so the host can skip the LCD.

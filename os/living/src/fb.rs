@@ -40,6 +40,21 @@ impl Framebuffer {
         }
     }
 
+    /// Wrap caller-owned memory (e.g. the LCD scan-out buffer) as the
+    /// framebuffer, so WeaverOS renders straight into it with no allocation.
+    /// The memory is NOT freed on drop, so the resulting `Framebuffer` must
+    /// never be dropped — the caller keeps ownership of `ptr`.
+    ///
+    /// # Safety
+    /// `ptr` must point at `W * H` writable `u16` and stay valid for as long
+    /// as the returned `Framebuffer` (and anything it is moved into) lives.
+    pub unsafe fn from_leaked(ptr: *mut u16) -> Self {
+        let slice = core::slice::from_raw_parts_mut(ptr, W * H);
+        Framebuffer {
+            px: Box::from_raw(slice as *mut [u16]),
+        }
+    }
+
     pub fn clear(&mut self, c: [u8; 3]) {
         let v = rgb565(c);
         self.px.fill(v);
