@@ -8,10 +8,10 @@ mkdir -p "$out"
 (
   cd os/userimg
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$root/os/phone/tools/host-cc" \
-  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Crelocation-model=pic -Ctarget-feature=-neon,-d32" \
+  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Crelocation-model=pic -Ctarget-feature=-neon,-d32,+strict-align" \
   "$HOME/.local/bin/cargo" build --release --target armv7-linux-androideabi
 )
-cc() { nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding -fno-builtin "$@"; }
+cc() { nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding -fno-builtin -mno-unaligned-access "$@"; }
 nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 cc -DWOS_DIAG os/userimg/src/glue.c -o "$out/glue.o"
 cc -Wall -Wextra -Werror ${HOST_CFLAGS:-} os/userimg/src/host.c -o "$out/host.o"
