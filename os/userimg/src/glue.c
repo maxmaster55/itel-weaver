@@ -379,8 +379,13 @@ void* wos_entry_ext_signal(void** sig_ptr_ptr) {
 int wos_entry_mmi_update(int arg) {
     int result = STOCK_MMI_UPDATE(arg); /* keep stock's machinery alive */
     uint32_t sec = SCI_GetTickCount() / 1000u;
-    uint16_t* px = LCD_GetMainBuffer();
-    if (sec < T_READY || !px) return result; /* let stock boot and draw normally */
+    /* Take over only once STOCK has set up the LCD: it caches the buffer pointer
+     * at 0x81c20038. Calling LCD_GetMainBuffer ourselves before stock does would
+     * trigger stock's 150 KB allocation early and boot-loop; reading the cached
+     * pointer never triggers it. A small T_READY floor avoids the first instant. */
+    uint16_t* px = *(uint16_t* volatile*)0x81c20038u;
+    uintptr_t pa = (uintptr_t)px;
+    if (sec < T_READY || pa < 0x80000000u || pa >= 0x84000000u) return result;
 
     WeaverState* s = get_state();
     if (!s) {

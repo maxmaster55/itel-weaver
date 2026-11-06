@@ -64,6 +64,9 @@ def main():
 
     # Setup LCD buffer at 0x82100000
     lcd_buffer_addr = 0x82300000
+    # Stock caches the LCD buffer pointer here once allocated; the hook reads it
+    # to know stock's screen is ready (instead of triggering the allocation).
+    mu.mem_write(0x81C20038, struct.pack("<I", lcd_buffer_addr))
 
     # Stock function targets (return bx lr = 0x4770)
     BX_LR = b"\x70\x47"
