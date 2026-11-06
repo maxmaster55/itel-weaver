@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# WeaverOS hosted on the stock kernel with the stock UI never running (os/userimg/src/host.c). Offline build only.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+out=/mnt/data/agent-scratch/weaveros-userimg-host
+mkdir -p "$out"
+(
+  cd os/userimg
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$root/os/phone/tools/host-cc" \
+  CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS="-Crelocation-model=pic -Ctarget-feature=-neon,-d32" \
+  "$HOME/.local/bin/cargo" build --release --target armv7-linux-androideabi
+)
+cc() { nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding -fno-builtin "$@"; }
+nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
+cc -DWOS_DIAG os/userimg/src/glue.c -o "$out/glue.o"
+cc -Wall -Wextra -Werror os/userimg/src/host.c -o "$out/host.o"
+nix develop .#kernel -c arm-none-eabi-ld -T os/userimg/userimg.ld \
+  "$out/entry.o" "$out/host.o" "$out/glue.o" \
+  os/userimg/target/armv7-linux-androideabi/release/libwos_userimg.a -o "$out/host.elf"
+nix develop .#kernel -c arm-none-eabi-objcopy -O binary "$out/host.elf" "$out/host.bin"
+nix develop .#kernel -c python3 src/re/userimg_fp_check.py "$out/host.elf"
+python3 src/re/userimg_patch_plan.py "$out" >/dev/null
+python3 - "$out/patch-plan.json" "$out/host.bin" <<'PY'
+import json, sys
+path, blob = sys.argv[1:]
+plan = json.load(open(path))
+plan['blobs'][0]['file'] = blob
+plan['blobs'][0]['why'] = 'WeaverOS hosted on the stock kernel, stock UI never runs (os/userimg/src/host.c)'
+json.dump(plan, open(path, 'w'), indent=2)
+PY
+python3 src/re/userimg_image.py build "$out/patch-plan.json" "$out/user-host.bin"
+echo "image: $out/user-host.bin"
+sha256sum "$out/user-host.bin"
