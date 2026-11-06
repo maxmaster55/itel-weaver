@@ -113,6 +113,7 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 	memset(image_addr + image_size, 0, bss_size);
 #if STANDALONE
 	{ extern void sys_wdg_stop(void); sys_wdg_stop(); }
+	{ extern void sys_diag_blink(void); sys_diag_blink(); } /* blink 2: WeaverOS code is running */
 #endif
 
 #if LIBC_SDIO < 3 && !STANDALONE
@@ -182,6 +183,9 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 #endif
 		// domains: 0 - manager, 1..3 - client, 4..15 - no access
 		enable_mmu((uint32_t*)((uint32_t)tab | 0x49), 0x57);
+#if STANDALONE
+		{ extern void sys_diag_blink(void); sys_diag_blink(); } /* blink 3: own MMU on */
+#endif
 	}
 #endif
 	{
@@ -416,6 +420,9 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 	}
 
 	scan_firmware(0);
+#if STANDALONE
+	{ extern void sys_diag_blink(void); sys_diag_blink(); } /* blink 4: args + maps ok */
+#endif
 	sys_init();
 #if TWO_STAGE
 	memcpy(data_copy, &sys_data, sizeof(sys_data));

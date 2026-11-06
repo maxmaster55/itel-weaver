@@ -56,6 +56,28 @@ static void handoff(const uint32_t *src, uint32_t words) {
     for (;;) {}
 }
 
+/* Progress blink 1 (see sys_diag_blink in the RAM build): the launcher ran.
+ * Same PMIC backlight bit, through the ADI bus (as fpdoom's adi_read/write). */
+#define MEM4(a) (*(volatile uint32_t *)(a))
+#define GET_TICK ((uint32_t (*)(void))0x8151e24fu)
+static uint32_t adi_rd(uint32_t addr) {
+    int32_t v;
+    MEM4(0x40600028u) = addr;
+    while ((v = (int32_t)MEM4(0x4060002cu)) < 0) {}
+    return (uint16_t)v;
+}
+static void adi_wr(uint32_t addr, uint32_t val) {
+    while (MEM4(0x40600030u) & 0x800u) {}
+    MEM4(addr) = val;
+}
+static void blink(void) {
+    uint32_t v = adi_rd(0x406081d8u), t;
+    adi_wr(0x406081d8u, v | 1u);
+    t = GET_TICK(); while (GET_TICK() - t < 400u) {}
+    adi_wr(0x406081d8u, v & ~1u);
+    t = GET_TICK(); while (GET_TICK() - t < 700u) {}
+}
+
 int wos_entry_mmi_update(int argument) {
     uint32_t size = (uint32_t)(wos_ram_image_end - wos_ram_image);
     uint32_t words = (size + 3u) / 4u;
@@ -71,6 +93,7 @@ int wos_entry_mmi_update(int argument) {
     if (!stage || (a & 3u) || (a < LOAD_ADDR + words * 4u && a + words * 4u > LOAD_ADDR))
         return STOCK_UPDATE(argument);
 
+    blink(); /* 1: launcher reached, about to hand off */
     const uint32_t *img = (const uint32_t *)wos_ram_image;
     for (uint32_t i = 0; i < words; i++) stage[i] = img[i]; /* may demand-page: kernel alive */
     handoff(stage, words);

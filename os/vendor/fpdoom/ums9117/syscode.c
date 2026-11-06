@@ -746,13 +746,25 @@ void sys_set_handlers(void) {
 	// TODO
 }
 
+#if STANDALONE
+void sys_diag_blink(void);
+#endif
 void sys_init(void) {
 	init_chip_id();
 	pin_init();
+#if STANDALONE
+	sys_diag_blink(); /* pin done */
+#endif
 
 	lcd_init(lcm_init());
+#if STANDALONE
+	sys_diag_blink(); /* lcd done */
+#endif
 	lcd_appinit();
 	lcdc_init();
+#if STANDALONE
+	sys_diag_blink(); /* lcdc done */
+#endif
 	backlight_init();
 
 	if (sys_data.keymap_addr) {
@@ -783,6 +795,19 @@ void sys_exit(void) {
  * same registers as sys_wdg_reset below) is armed and was fed by the kernel.
  * Stop it before anything slow runs, or the phone resets a few seconds in.
  * CTRL bits as used below: 0 irq, 1 run, 3 reset enable. */
+/* Progress code for the on-phone hand-off (no screen, no USB to report on):
+ * one backlight blink per start-up step reached. The panel keeps showing the
+ * stock logo, so the owner counts blinks before the freeze. Bit 0 of 0x406081d8
+ * turns the backlight off (see sys_brightness). Uses the 1 ms system timer; if
+ * that timer is stopped, the screen stays dark at the first blink. */
+void sys_diag_blink(void) {
+	uint32_t r = 0x406081d8, v = adi_read(r), t;
+	adi_write(r, v | 1);
+	t = MEM4(0x4023000c); while (MEM4(0x4023000c) - t < 400);
+	adi_write(r, v & ~1);
+	t = MEM4(0x4023000c); while (MEM4(0x4023000c) - t < 700);
+}
+
 void sys_wdg_stop(void) {
 	uint32_t wdg = 0x40608040;
 	adi_write(wdg + 0x20, 0xe551); // unlock
