@@ -48,6 +48,10 @@
               #   libusb1 -> for the pyusb based tools
               pkgs.bun
               pkgs.libusb1
+              # spd_dump (tools/spreadtrum_flash_upstream) links libusb via
+              # pkg-config; it is the Linux flasher that also runs code
+              # straight from RAM (no NAND write) on UMS9117.
+              pkgs.pkg-config
             ];
 
             shellHook = ''

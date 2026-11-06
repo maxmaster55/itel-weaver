@@ -40,8 +40,8 @@ scan() {
         prod=$(cat "$d/product" 2>/dev/null)
         found=1
         case "$p" in
-            4d01) desc="preloader / BSL download mode (what we want)" ;;
-            4d00) desc="U2S Diag mode" ;;
+            4d01) desc="NORMAL OS usb-storage (wrong key - not download mode)" ;;
+            4d00) desc="BOOT ROM download mode (what we want)" ;;
             5d00) desc="FDL2 running" ;;
             1d00) desc="boot ROM (BROM)" ;;
             3d00) desc="download mode (secondary)" ;;

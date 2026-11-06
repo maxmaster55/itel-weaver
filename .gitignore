@@ -4,7 +4,7 @@ dump/
 work/
 
 # Third-party tools vendored into tools/
-tools/
+/tools/
 
 # Build artefacts
 result
@@ -14,3 +14,9 @@ result-*
 *.bin.payload
 __pycache__/
 *.pyc
+
+# os/ build outputs and device-specific inputs
+os/target/
+os/ramtest/obj/
+os/ramtest/living.bin
+os/ramtest/work/

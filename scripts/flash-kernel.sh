@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
+# NOTE (2026-11-06): use scripts/phone-hello.sh (spd_dump) first.  The
+# Python BSL write path below (src/tools/bsl.py) is unproven: read_partition,
+# write_partition and partition_table reference undefined command constants.
+#
 # Flash our custom kernel to the itel IT9220, over raw USB (no fastboot,
 # no serial, no Windows).
 #
 #   ./scripts/flash-kernel.sh
 #
 # The phone must be in download mode: power it off, hold a key (try Call /
-# End / OK / 5 / 9 / #), plug in USB.  It enumerates as 1782:4d01.
+# * first; never End), plug in USB.  It enumerates as 1782:4d00.
 #
 # The flow is:
 #   1. wait for the phone
@@ -73,9 +77,16 @@ for round in $(seq 1 "$ROUNDS"); do
     echo
     echo "==> phone found: $(cat "$DEV/idVendor"):$(cat "$DEV/idProduct")  $(cat "$DEV/product" 2>/dev/null)"
 
-    # Use whatever product ID the phone is actually presenting: 4d01 is the
-    # preloader, 4d00 is U2S Diag.
+    # Only 4d00 is the boot ROM.  4d01 ("Generic Disk1.0", usb-storage) and
+    # 000c ("Unisoc Phone") are the phone's normal OS - it booted instead of
+    # entering download mode, usually because the wrong key was held.
     PID="0x$(cat "$DEV/idProduct")"
+    if [ "$PID" != "0x4d00" ]; then
+        echo "    $PID is the phone's normal OS, not download mode." >&2
+        echo "    Power off fully, hold * (not End), plug in again." >&2
+        sleep 3
+        continue
+    fi
     echo "    using --pid $PID"
 
     echo

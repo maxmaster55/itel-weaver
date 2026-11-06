@@ -1,5 +1,36 @@
 # Flashing runbook — itel IT9220 (Unisoc UMS9117)
 
+## Verified procedure (2026-11-06) — read this first
+
+Tested end to end on this phone from Linux. BOOT0/BOOT1/KernelImg read back,
+BOOT0 identical to the stock .pac.
+
+```sh
+./scripts/setup-flasher.sh        # once: builds tools/bin/spd_dump
+SPD_NOSUDO=1 ./scripts/phone-hello.sh   # then plug in holding *
+```
+
+What really happens (found by decompiling the stock kernel and BOOT1):
+
+1. Holding `*` while plugging in gives `1782:4d00`, **bcdDevice 0x0001**. This
+   is **not the boot ROM**. It is the stock OS's boot-mode listener
+   (`KERNEL_IMG` `run_mode.c`, `sub_20004682`). It ignores the BSL 0x7E
+   check-baud, sends ten `7E` bytes after 2–15 s and boots on. Every earlier
+   "ver expected" failure was this.
+2. Send it the diag "run mode" frame `7E 00 00 00 00 08 00 FE 82 7E`
+   (type 0xFE, mode 0x82). It sets reset mode 0x17 in ADI register
+   `0x40608E24` bits [8:4] and reboots.
+3. BOOT1 reads mode 0x17, prints `boot1 enter auto download` and comes back as
+   `1782:4d00`, **bcdDevice 0x0202**. That one answers `SPRD3` and stays on the
+   bus. spd_dump with the stock FDL1 (0x6200) and FDL2 (0x80100000) works.
+
+`src/tools/t117_probe.py --autodl --enter` does step 2. The phone's installed
+build (kernel dated Aug 15 2024) is older than `firmware/stock.pac`
+(Sep 19 2024). Keep the dump in `dump/hello-*` as the real backup.
+
+---
+
+
 ## How this device is flashed
 
 **There is no fastboot on this device.** No `fastboot flashing unlock`, no
@@ -59,8 +90,13 @@ UMS9117 devices (Nokia 110/106/3210 4G, Inoi 140 4G, IPRO K6, and others).
    together while plugging in / reinserting the battery.
 5. Keep the key held for several seconds after the cable goes in.
 
-A `1782:4d00` window is the documented BSL PID and is fine; `4d01` is also
-seen on this device. The important part is that the correct key keeps the
+**Only `1782:4d00` (no product string) is download mode.** `4d01`
+("Generic Disk1.0", picked up by `usb-storage`) and `000c` ("Unisoc Phone")
+are the phone's *normal OS* USB modes — seeing them means the phone booted
+instead of entering the boot ROM. Verified from this machine's kernel log on
+2026-11-05: `4d01` appeared six times (all usb-storage), `4d00` once, for 5 s.
+
+The important part is that the correct key keeps the
 phone present for longer than the brief charge-mode timeout.
 
 ### If you do not want to guess the boot key
@@ -75,7 +111,7 @@ Unisoc feature-phone platforms.
 > power key. Holding it while plugging in USB boots the phone into its normal
 > operating system and its normal USB mode (charge-only / the Transsion PC
 > suite protocol) instead of the preloader. The phone then never enumerates
-> as `1782:4d01` at all — not even briefly. The boot key has to be a
+> as `1782:4d00` at all — not even briefly. The boot key has to be a
 > **non-power** key.
 
 > **Reset the stored USB mode first.** If the phone has been connected to a PC
@@ -91,7 +127,7 @@ Unisoc feature-phone platforms.
 > USB.
 
 **This is not fatal if you get it wrong.** For SC6531E / UMS9117, plugging the
-cable in with the phone off makes it appear as `1782:4d01` for a second or
+cable in with the phone off makes it appear as `1782:4d00` for a second or
 two before it drops back to charge mode. Holding the right key keeps it in
 download mode much longer. So:
 
@@ -103,15 +139,16 @@ Observed PIDs:
 
 | PID | Product string | Meaning |
 |---|---|---|
-| `1782:4d01` | `Generic Disk1.0` | **preloader / BSL download mode — this is the one we want** |
-| `1782:4d00` | `SPRD U2S Diag` | diagnostic mode |
+| `1782:4d00` | *(none)* | **boot ROM download mode — the one we want** |
+| `1782:4d01` | `Generic Disk1.0` | normal OS, USB mass storage (wrong key / booted) |
+| `1782:000c` | `Unisoc Phone` | normal OS, PC-suite mode |
 | `1782:5d00` | — | FDL2 running |
 | `1782:1d00` | — | boot ROM (BROM) |
 
 Check it from Linux:
 
 ```sh
-lsusb | grep -i 1782              # expect "1782:4d01"
+lsusb | grep -i 1782              # expect "1782:4d00"
 # or
 for d in /sys/bus/usb/devices/*/; do
     [ -f "$d/idVendor" ] && echo "$(cat $d/idVendor):$(cat $d/idProduct) $(cat $d/product 2>/dev/null)"
