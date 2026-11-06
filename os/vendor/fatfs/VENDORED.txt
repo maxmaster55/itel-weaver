@@ -1,0 +1,7 @@
+FatFs R0.16 with upstream and Zephyr fixes
+https://github.com/zephyrproject-rtos/fatfs
+Commit: 4f60a12c58c3de4246857ad87c40239ecd93349b
+License: permissive FatFs license in ff.c/ff.h.
+Local change: ffconf.h selects standalone WeaverOS FAT/exFAT support,
+512-byte sectors, UTF-8 long filenames (765-byte listing buffer), a tiny
+shared sector window aligned to 32 bytes, and 16 file/directory locks.

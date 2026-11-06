@@ -7,7 +7,10 @@ T117 = 1
 TOOLCHAIN ?= arm-none-eabi
 RUSTLIB ?= target/armv7-linux-androideabi/release/libwos_phone.a
 
-APP_SRCS = glue
+APP_SRCS = glue storage
+SYS_SRCS += sdio
+APP_SRCS += fatfs unicode
+APP_CFLAGS += -I../vendor/fatfs
 APP_OBJS1 = $(APP_SRCS:%=$(OBJDIR)/app/%.o)
 APP_OBJS2 =
 # The archive goes in through the link flags (OBJS feeds fpdoom's .d
