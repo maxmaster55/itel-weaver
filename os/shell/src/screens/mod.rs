@@ -21,6 +21,7 @@ pub mod messages;
 pub mod reader;
 pub mod settings;
 pub mod stk;
+pub mod viewer;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum App {

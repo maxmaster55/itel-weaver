@@ -75,6 +75,24 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     }
 }
 
+// This Android-targeted prebuilt alloc library retains a few unwind
+// references even though WeaverOS builds with panic=abort. Bare-metal
+// RAM mode has no unwinder: reaching either entry is a fatal error.
+#[no_mangle]
+pub extern "C" fn rust_eh_personality() -> ! {
+    halt_unwind()
+}
+#[no_mangle]
+pub extern "C" fn _Unwind_Resume(_exception: *mut core::ffi::c_void) -> ! {
+    halt_unwind()
+}
+fn halt_unwind() -> ! {
+    log("FATAL: unexpected unwind in RAM mode");
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
 // ------------------------------------------------------------ the clock
 
 /// Seconds since 2000-01-01 00:00 for a wall time.
@@ -225,6 +243,33 @@ impl Platform for RamPhone {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         FILES.iter().find(|(p, _)| *p == path).map(|(_, d)| d.to_vec())
     }
+    fn read_file_prefix(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        FILES.iter().find(|(p, _)| *p == path).map(|(_, d)| d[..d.len().min(limit)].to_vec())
+    }
+    fn load_image(&self, _path: &str) -> Result<wp_shell::Picture, &'static str> {
+        Err("Image decoding is not available in this RAM build.")
+    }
+    fn pdf_text(&self, _path: &str) -> Result<String, &'static str> {
+        Err("PDF decoding is not available in this RAM build.")
+    }
+    fn document_text(&self, _path: &str) -> Result<String, &'static str> {
+        Err("Document decoding is not available in this RAM build.")
+    }
+    fn open_media(&mut self, _path: &str, _video: bool) -> Result<wp_shell::MediaInfo, &'static str> {
+        Err("Media playback needs the MOCOR audio/storage build.")
+    }
+    fn media_state(&self) -> wp_shell::MediaState {
+        wp_shell::MediaState::default()
+    }
+    fn pause_media(&mut self, _paused: bool) {}
+    fn seek_media(&mut self, _position_ms: u32) -> bool {
+        false
+    }
+    fn media_volume(&mut self, _volume: u8) {}
+    fn media_frame(&mut self) -> Option<wp_shell::Picture> {
+        None
+    }
+    fn close_media(&mut self) {}
     fn log(&mut self, msg: &str) {
         log(msg);
     }

@@ -1,9 +1,42 @@
 //! Stream simulator audio to WAV, independently of LCD frame cadence.
 
+use crate::media::Decoder;
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use wp_shell::sound::{Sound, SoundKind, MESSAGE_TONES, RINGTONES, SAMPLE_RATE};
+
+struct PcmVoice {
+    decoder: Decoder,
+    buffer: Vec<u8>,
+    cursor: usize,
+    paused: bool,
+    volume: u8,
+    ended: bool,
+}
+
+impl PcmVoice {
+    fn next(&mut self) -> i16 {
+        if self.paused || self.ended {
+            return 0;
+        }
+        if self.cursor + 2 > self.buffer.len() {
+            match self.decoder.block() {
+                Some(b) if b.len() >= 2 => {
+                    self.buffer = b;
+                    self.cursor = 0;
+                }
+                _ => {
+                    self.ended = true;
+                    return 0;
+                }
+            }
+        }
+        let sample = i16::from_le_bytes([self.buffer[self.cursor], self.buffer[self.cursor + 1]]);
+        self.cursor += 2;
+        (sample as i32 * self.volume.min(7) as i32 / 7) as i16
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Voice {
@@ -30,6 +63,7 @@ impl Voice {
 struct Mixer {
     alert: Option<Voice>,
     key: Option<Voice>,
+    media: Option<PcmVoice>,
 }
 
 impl Mixer {
@@ -39,7 +73,7 @@ impl Mixer {
     }
 
     fn next(&mut self) -> i16 {
-        let mut sample = 0i32;
+        let mut sample = self.media.as_mut().map_or(0, |m| m.next() as i32);
         for slot in [&mut self.alert, &mut self.key] {
             match slot.as_mut().and_then(Voice::next) {
                 Some(v) => sample += v as i32,
@@ -77,6 +111,23 @@ impl Audio {
     }
     pub fn stop(&mut self) {
         self.mixer.alert = None;
+    }
+
+    pub fn open_media(&mut self, decoder: Decoder, paused: bool, volume: u8) {
+        self.mixer.media = Some(PcmVoice { decoder, buffer: Vec::new(), cursor: 0, paused, volume, ended: false });
+    }
+    pub fn close_media(&mut self) {
+        self.mixer.media = None;
+    }
+    pub fn pause_media(&mut self, paused: bool) {
+        if let Some(m) = &mut self.mixer.media {
+            m.paused = paused;
+        }
+    }
+    pub fn media_volume(&mut self, volume: u8) {
+        if let Some(m) = &mut self.mixer.media {
+            m.volume = volume;
+        }
     }
 
     pub fn finish(mut self) -> io::Result<()> {

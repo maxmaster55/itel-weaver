@@ -52,6 +52,10 @@
               # pkg-config; it is the Linux flasher that also runs code
               # straight from RAM (no NAND write) on UMS9117.
               pkgs.pkg-config
+              # Simulator file viewers and media decoders (pinned here).
+              pkgs.ffmpeg-headless
+              pkgs.poppler-utils
+              pkgs.libarchive
             ];
 
             shellHook = ''

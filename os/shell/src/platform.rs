@@ -81,6 +81,27 @@ pub struct DirEntry {
     pub size: u32,
 }
 
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u16>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MediaInfo {
+    pub duration_ms: u32,
+    pub video: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MediaState {
+    pub active: bool,
+    pub position_ms: u32,
+    pub paused: bool,
+    pub ended: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SimInfo {
     pub slot: u8,
@@ -170,6 +191,22 @@ pub trait Platform {
 
     fn list_dir(&self, path: &str) -> Vec<DirEntry>;
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+    /// Read at most `limit` bytes, without first loading the whole file.
+    fn read_file_prefix(&self, path: &str, limit: usize) -> Option<Vec<u8>>;
+    /// Decode a bounded image. GIF uses its first frame in this viewer.
+    fn load_image(&self, path: &str) -> Result<Picture, &'static str>;
+    fn pdf_text(&self, path: &str) -> Result<String, &'static str>;
+    fn document_text(&self, path: &str) -> Result<String, &'static str>;
+    /// Open media paused. The player explicitly starts it, so navigating
+    /// into a file never starts loud audio without a key press.
+    fn open_media(&mut self, path: &str, video: bool) -> Result<MediaInfo, &'static str>;
+    fn media_state(&self) -> MediaState;
+    fn pause_media(&mut self, paused: bool);
+    fn seek_media(&mut self, position_ms: u32) -> bool;
+    fn media_volume(&mut self, volume: u8);
+    /// Returns only newly decoded frames, in RGB565.
+    fn media_frame(&mut self) -> Option<Picture>;
+    fn close_media(&mut self);
 
     fn log(&mut self, msg: &str);
 }

@@ -9,6 +9,7 @@
 
 mod audio;
 mod gif;
+mod media;
 mod png;
 
 use std::path::{Path, PathBuf};
@@ -32,6 +33,8 @@ struct SimPhone {
     /// Where the fake SIM Toolkit session is.
     stk: u8,
     audio: audio::Audio,
+    media: Option<media::Media>,
+    media_volume: u8,
 }
 
 fn menu(title: &str, items: &[&str]) -> StkPage {
@@ -39,6 +42,13 @@ fn menu(title: &str, items: &[&str]) -> StkPage {
 }
 
 impl SimPhone {
+    /// Canonical paths cannot leave the simulated SD card, including via
+    /// symlinks. Decoder subprocesses receive only this absolute path.
+    fn file_path(&self, path: &str) -> Option<PathBuf> {
+        let root = self.root.canonicalize().ok()?;
+        let full = root.join(path.trim_start_matches('/')).canonicalize().ok()?;
+        full.starts_with(root).then_some(full)
+    }
     fn wall_at(&self) -> WallTime {
         if let Some((w, at)) = self.set {
             let s = w.hour as u32 * 3600 + w.minute as u32 * 60 + w.second as u32 + (self.t_ms - at) / 1000;
@@ -113,7 +123,7 @@ impl Platform for SimPhone {
         true
     }
     fn list_dir(&self, path: &str) -> Vec<DirEntry> {
-        let p = self.root.join(path.trim_start_matches('/'));
+        let Some(p) = self.file_path(path) else { return Vec::new() };
         let Ok(rd) = std::fs::read_dir(p) else { return Vec::new() };
         rd.flatten()
             .map(|e| {
@@ -127,7 +137,77 @@ impl Platform for SimPhone {
             .collect()
     }
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(self.root.join(path.trim_start_matches('/'))).ok()
+        std::fs::read(self.file_path(path)?).ok()
+    }
+    fn read_file_prefix(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let file = std::fs::File::open(self.file_path(path)?).ok()?;
+        let mut b = Vec::new();
+        file.take(limit as u64).read_to_end(&mut b).ok()?;
+        Some(b)
+    }
+    fn load_image(&self, path: &str) -> Result<wp_shell::Picture, &'static str> {
+        media::image(&self.file_path(path).ok_or("Could not read image.")?)
+    }
+    fn pdf_text(&self, path: &str) -> Result<String, &'static str> {
+        media::pdf(&self.file_path(path).ok_or("Could not read PDF.")?)
+    }
+    fn document_text(&self, path: &str) -> Result<String, &'static str> {
+        media::document(&self.file_path(path).ok_or("Could not read document.")?)
+    }
+    fn open_media(&mut self, path: &str, video: bool) -> Result<wp_shell::MediaInfo, &'static str> {
+        self.close_media();
+        let m = media::Media::open(self.file_path(path).ok_or("Could not read media.")?, video, self.t_ms)?;
+        if m.has_audio {
+            self.audio.open_media(media::Decoder::audio(&m.path, 0)?, true, self.media_volume);
+        }
+        let info = m.info;
+        self.media = Some(m);
+        Ok(info)
+    }
+    fn media_state(&self) -> wp_shell::MediaState {
+        self.media.as_ref().map_or_else(wp_shell::MediaState::default, |m| m.state(self.t_ms))
+    }
+    fn pause_media(&mut self, paused: bool) {
+        self.audio.advance_to(self.t_ms).unwrap();
+        if let Some(m) = &mut self.media {
+            m.pause(paused, self.t_ms);
+        }
+        self.audio.pause_media(paused);
+    }
+    fn seek_media(&mut self, position_ms: u32) -> bool {
+        self.audio.advance_to(self.t_ms).unwrap();
+        let Some(m) = &mut self.media else { return false };
+        let paused = m.state(self.t_ms).paused;
+        let position = position_ms.min(m.info.duration_ms.saturating_sub(1));
+        let audio = if m.has_audio {
+            match media::Decoder::audio(&m.path, position) {
+                Ok(d) => Some(d),
+                Err(_) => return false,
+            }
+        } else {
+            None
+        };
+        if m.seek(position, self.t_ms).is_err() {
+            return false;
+        }
+        if let Some(d) = audio {
+            self.audio.open_media(d, paused, self.media_volume);
+        }
+        true
+    }
+    fn media_volume(&mut self, volume: u8) {
+        self.audio.advance_to(self.t_ms).unwrap();
+        self.media_volume = volume.min(7);
+        self.audio.media_volume(self.media_volume);
+    }
+    fn media_frame(&mut self) -> Option<wp_shell::Picture> {
+        self.media.as_mut()?.frame(self.t_ms)
+    }
+    fn close_media(&mut self) {
+        self.audio.advance_to(self.t_ms).unwrap();
+        self.media = None;
+        self.audio.close_media();
     }
     fn load_prefs(&self) -> Option<Vec<u8>> {
         self.prefs.clone()
@@ -137,6 +217,7 @@ impl Platform for SimPhone {
         true
     }
     fn apply_prefs(&mut self, p: &Prefs) {
+        self.media_volume(if p.silent { 0 } else { p.media_volume });
         eprintln!(
             "sim: apply airplane={} data={} wifi={} bt={} net={:?} tz={}",
             p.airplane, p.mobile_data, p.wifi, p.bluetooth, p.network_mode, p.tz_offset_min
@@ -251,7 +332,7 @@ fn main() {
     let script = args.get(1).cloned().unwrap_or_else(|| DEFAULT.to_string());
     let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "target/sim".into()));
     std::fs::create_dir_all(&out).unwrap();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("sdcard");
+    let root = args.get(3).map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("sdcard"));
 
     let mut phone = SimPhone {
         t_ms: 0,
@@ -268,6 +349,8 @@ fn main() {
         set: None,
         stk: 0,
         audio: audio::Audio::new(&out.join("session.wav")).unwrap(),
+        media: None,
+        media_volume: 5,
     };
     let mut shell = Shell::new();
     let mut fb = Framebuffer::new();

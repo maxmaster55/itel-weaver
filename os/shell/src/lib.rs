@@ -13,6 +13,7 @@
 
 extern crate alloc;
 
+pub mod file;
 pub mod motion;
 pub mod platform;
 pub mod prefs;
@@ -317,6 +318,7 @@ impl Shell {
     fn apply(&mut self, nav: Nav, p: &mut dyn Platform) {
         if !matches!(&nav, Nav::Stay) {
             p.stop_sound();
+            p.close_media();
         }
         match nav {
             Nav::Stay => {}

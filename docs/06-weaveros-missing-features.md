@@ -22,7 +22,7 @@ drives the modem, audio, FM, SD card, SIM and charger. See
 | Text size (small, medium, large) | Works | Works |
 | Contacts, dialer, call history, messages | Screens only | Fake data |
 | SIM services (STK) | Says there is no SIM link | Fake carrier menu |
-| Reader, files | One built-in book | Sample SD card |
+| Reader, files | Built-in text files; other decoders unavailable | Text/HTML/calendar, images, PDF/document text, vCards, archive listings and media playback; see `08-files-and-media.md` |
 | Agent | Screen only | Screen only |
 | Ringtone/message preview, keypad tones, alarm sound | Explains audio is unavailable | Shared synthesis; session and individual WAV exports |
 
@@ -63,7 +63,7 @@ All of these need the MOCOR integration (the stock `MN*` modem APIs).
 | Video player | Play common feature-phone formats (MJPEG/AVI, 3GP); seek, resume, brightness and volume while playing | Asked for by the user |
 | FM radio | Scan, save stations, favourites, record, speaker or headphones (the headphone cable is the antenna) | Asked for by the user; needs the FM chip via MOCOR |
 | Camera | Photo and video capture, gallery | Later, by the user's choice |
-| Opening file types | Text, images (BMP, PNG, JPEG, GIF), audio, video, `.vcf`, and an info view for anything else | Asked for by the user |
+| Opening file types | Phone storage/decoders; full document layout, archive extraction, encrypted formats | Common formats and info/hex fallback implemented in simulator; see `08-files-and-media.md` |
 | Voice recorder | Record and play memos | Not asked for; common on stock phones |
 
 ## System

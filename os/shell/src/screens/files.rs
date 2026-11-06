@@ -1,4 +1,4 @@
-//! File manager: browse folders, open text files in the reader.
+//! File manager: browse folders and dispatch files to a suitable viewer.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -8,7 +8,7 @@ use core::fmt::Write;
 use wp_living::{palette as P, text, Framebuffer, W};
 
 use crate::platform::{DirEntry, Key, Platform};
-use crate::screens::reader::Reader;
+use crate::screens::viewer;
 use crate::ui::{self, Ctx, List, Row};
 use crate::{Nav, Screen, Sys};
 
@@ -52,7 +52,7 @@ impl Screen for Files {
         }
     }
 
-    fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
+    fn key(&mut self, k: Key, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) -> Nav {
         let n = self.entries.as_ref().map_or(0, |v| v.len());
         if self.list.key(k, n) {
             return Nav::Stay;
@@ -66,16 +66,18 @@ impl Screen for Files {
                 if e.dir {
                     return Nav::Push(Box::new(Files::new(&full)));
                 }
-                let lower = e.name.to_ascii_lowercase();
-                if lower.ends_with(".txt") || lower.ends_with(".md") {
-                    match p.read_file(&full) {
-                        Some(b) => return Nav::Push(Box::new(Reader::new(&e.name, &b))),
-                        None => sys.say("Could not read that file."),
-                    }
-                } else {
-                    sys.say("Only .txt and .md open here for now.");
-                }
-                Nav::Stay
+                viewer::open(&full, &e, p)
+            }
+            Key::Star => {
+                let Some(e) = self.entries.as_ref().and_then(|v| v.get(self.list.sel)) else { return Nav::Stay };
+                let full = join(&self.path, &e.name);
+                let header = p.read_file_prefix(&full, 1024).unwrap_or_default();
+                viewer::information(
+                    &full,
+                    e,
+                    crate::file::identify(&e.name, &header),
+                    "File details. Back returns to the folder.",
+                )
             }
             Key::SoftR | Key::Left | Key::End => Nav::Pop,
             _ => Nav::Stay,
