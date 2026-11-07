@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "fw.h"
 
 #define WEAVER_MAGIC 0x57454156 // 'WEAV'
 
@@ -34,42 +35,42 @@ extern void wos_call_signal(void* os_ptr, uint16_t code, const uint8_t* sig);
 typedef void (*mmiapicc_make_call_fn)(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len,
                                       uint32_t call_type, uint32_t call_origin, uint32_t sim_account,
                                       uint32_t flag1, uint32_t flag2);
-#define MMIAPICC_MakeCall ((mmiapicc_make_call_fn)0x880E1D25)
+#define MMIAPICC_MakeCall ((mmiapicc_make_call_fn)FW_MMI_MAKE_CALL)
 
 typedef int (*mmiapicc_hangup_call_fn)(uint32_t cause);
-#define MMIAPICC_HangUpCall ((mmiapicc_hangup_call_fn)0x880E5507)
+#define MMIAPICC_HangUpCall ((mmiapicc_hangup_call_fn)FW_MMI_HANG_UP_CALL)
 
 typedef void (*mmicc_answer_call_fn)(void);
-#define MMICC_AnswerCall ((mmicc_answer_call_fn)0x880E6191)
+#define MMICC_AnswerCall ((mmicc_answer_call_fn)FW_MMI_ANSWER_CALL)
 
 // 2. Audio & Volume Control
 typedef void (*mmiapicc_set_call_volume_fn)(uint32_t volume);
-#define MMIAPICC_SetCallVolume ((mmiapicc_set_call_volume_fn)0x8804BB3F)
+#define MMIAPICC_SetCallVolume ((mmiapicc_set_call_volume_fn)FW_MMI_SET_CALL_VOLUME)
 
 typedef int (*mmicc_enable_mute_fn)(int is_mute);
-#define MMICC_EnableMute ((mmicc_enable_mute_fn)0x8804C055)
+#define MMICC_EnableMute ((mmicc_enable_mute_fn)FW_MMI_ENABLE_MUTE)
 
 typedef int (*armvb_set_downlink_mute_fn)(int is_mute);
-#define ARMVB_SetDownlinkMute ((armvb_set_downlink_mute_fn)0x8867FAEF)
+#define ARMVB_SetDownlinkMute ((armvb_set_downlink_mute_fn)FW_ARMVB_DOWNLINK_MUTE)
 
 // 3. FM Radio (UserImg ARM veneers -> Kernel drivers)
 typedef int (*fm_open_fn)(void);
-#define FM_Open ((fm_open_fn)0x8838BE84)
+#define FM_Open ((fm_open_fn)FW_FM_OPEN)
 
 typedef int (*fm_manual_seek_fn)(uint32_t freq_100khz, uint32_t arg2, uint32_t arg3, uint32_t arg4);
-#define FM_ManualSeek ((fm_manual_seek_fn)0x8838BE94)
+#define FM_ManualSeek ((fm_manual_seek_fn)FW_FM_MANUAL_SEEK)
 
 typedef int (*fm_play_stop_fn)(void);
-#define FM_PlayStop ((fm_play_stop_fn)0x8838B6CC)
+#define FM_PlayStop ((fm_play_stop_fn)FW_FM_PLAY_STOP)
 
 typedef int (*fm_close_fn)(void);
-#define FM_Close ((fm_close_fn)0x8838BE8C)
+#define FM_Close ((fm_close_fn)FW_FM_CLOSE)
 
 typedef int (*armvb_fm_set_volume_fn)(uint32_t volume);
-#define ARMVB_FM_SetVolume ((armvb_fm_set_volume_fn)0x8868252F)
+#define ARMVB_FM_SetVolume ((armvb_fm_set_volume_fn)FW_ARMVB_FM_SET_VOLUME)
 
 typedef int (*armvb_fm_set_mute_fn)(int is_mute);
-#define ARMVB_FM_SetMute ((armvb_fm_set_mute_fn)0x886820F3)
+#define ARMVB_FM_SetMute ((armvb_fm_set_mute_fn)FW_ARMVB_FM_SET_MUTE)
 
 // 4. Signal 41317 (APP_MN_SETUP_IND) struct layout
 typedef struct __attribute__((packed)) {
@@ -158,43 +159,43 @@ int wos_audio_set_speaker_mute(int is_mute) {
 
 // Stock MOCOR kernel allocator
 typedef void* (*sci_alloc_fn)(uint32_t size, uint32_t magic, const char* file, uint32_t line);
-#define SCI_ALLOC_APP ((sci_alloc_fn)0x8151E879)
+#define SCI_ALLOC_APP ((sci_alloc_fn)FW_SCI_ALLOC_APP)
 /* 0x33333333 selects a 100 KiB base heap: a single framebuffer is
  * 153600 bytes. Use the stock application allocator, as the LCD does. */
-#define WEAVER_ALLOC_POOL 0x44444444u
+#define WEAVER_ALLOC_POOL FW_APP_POOL
 
 typedef void (*sci_free_fn)(void* ptr, const char* file, uint32_t line);
-#define SCI_FREE ((sci_free_fn)0x8151EBE3)
+#define SCI_FREE ((sci_free_fn)FW_SCI_FREE)
 
 // Stock MOCOR timer / tick
 typedef uint32_t (*get_tick_fn)(void);
-#define SCI_GetTickCount ((get_tick_fn)0x8151E24F)
+#define SCI_GetTickCount ((get_tick_fn)FW_SCI_GET_TICK)
 
 // Stock UserImg functions to call/fall back to
 typedef void* (*stock_ext_dispatch_fn)(void** sig_ptr_ptr);
-#define STOCK_EXT_DISPATCH ((stock_ext_dispatch_fn)0x88B0A779)
+#define STOCK_EXT_DISPATCH ((stock_ext_dispatch_fn)FW_STOCK_EXT_DISPATCH)
 
 typedef int (*stock_mmi_update_fn)(int arg);
-#define STOCK_MMI_UPDATE ((stock_mmi_update_fn)0x882CE7FB)
+#define STOCK_MMI_UPDATE ((stock_mmi_update_fn)FW_STOCK_MMI_UPDATE)
 
 typedef int (*stock_lcd_gate_fn)(int a1, int a2, int a3, int a4, int a5, int a6);
-#define STOCK_LCD_GATE ((stock_lcd_gate_fn)0x882BAA15)
+#define STOCK_LCD_GATE ((stock_lcd_gate_fn)FW_STOCK_GUILCD_FLUSH)
 
 // LCD buffer getter & invalidate
 typedef uint16_t* (*lcd_get_buffer_fn)(void);
-#define LCD_GetMainBuffer ((lcd_get_buffer_fn)0x81010609)
+#define LCD_GetMainBuffer ((lcd_get_buffer_fn)FW_LCD_GET_MAIN_BUFFER)
 
 typedef int (*lcd_invalidate_fn)(int lcd_id, int left, int top, int right, int bottom);
-#define LCD_InvalidateRect ((lcd_invalidate_fn)0x80EAA149)
+#define LCD_InvalidateRect ((lcd_invalidate_fn)FW_LCD_INVALIDATE_RECT)
 
 static inline uint32_t *app_thread(void) {
-    uint32_t *thread = *(uint32_t **)0x81c21f78;
+    uint32_t *thread = *(uint32_t **)FW_TX_CURRENT_THREAD;
     uintptr_t address = (uintptr_t)thread;
-    if (address < 0x80000008u || address > 0x83fff000u || (address & 3u))
+    if (address < FW_RAM_LO + 8u || address > FW_RAM_HI - 0x1000u || (address & 3u))
         return NULL;
     /* MOCOR's header precedes TX_THREAD by eight bytes. LCD wrappers
      * can be reached from other tasks; their entry parameter is not ours. */
-    if (thread[-2] != 0x20021201u || thread[-1] != 21u) return NULL;
+    if (thread[-2] != FW_TX_THREAD_TAG || thread[-1] != FW_P_APP_TASK_ID) return NULL;
     return thread;
 }
 
@@ -204,9 +205,9 @@ static inline WeaverState* get_state(void) {
     uint32_t* cur_thread = app_thread();
     if (!cur_thread) return NULL;
     // tx_thread_entry_parameter is at offset 100 (0x64), i.e. cur_thread[25]
-    WeaverState* s = (WeaverState*)(cur_thread[25]);
+    WeaverState* s = (WeaverState*)(cur_thread[FW_THREAD_PARAM_WORD]);
     uintptr_t address = (uintptr_t)s;
-    if (address >= 0x80000000u && address <= 0x84000000u - sizeof(*s)
+    if (address >= FW_RAM_LO && address <= FW_RAM_HI - sizeof(*s)
         && !(address & 3u) && s->magic == WEAVER_MAGIC) {
         return s;
     }
@@ -257,8 +258,8 @@ static void put_cell(uint16_t* px, int x, int y, const uint8_t* g, int sc, uint1
                 for (int sy = 0; sy < sc; sy++)
                     for (int sx = 0; sx < sc; sx++) {
                         int xx = x + c * sc + sx, yy = y + r * sc + sy;
-                        if (xx >= 0 && xx < 240 && yy >= 0 && yy < 320)
-                            px[yy * 240 + xx] = color;
+                        if (xx >= 0 && xx < FW_LCD_W && yy >= 0 && yy < FW_LCD_H)
+                            px[yy * FW_LCD_W + xx] = color;
                     }
 }
 
@@ -284,10 +285,10 @@ void wos_c_fault(const uint8_t* p, size_t n) {
     if (s) s->panic_tripped = 1;
     uint16_t* px = LCD_GetMainBuffer();
     if (px) {
-        for (int i = 0; i < 240 * 320; i++) px[i] = 0x0008; /* near-black */
+        for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = 0x0008; /* near-black */
         draw_text(px, 4, 4, (const uint8_t*)"WEAVEROS PANIC", 14, 2, 0xf800);
         if (p && n) draw_text(px, 4, 26, p, (int)n, 2, 0xffff);
-        LCD_InvalidateRect(0, 0, 0, 239, 319);
+        LCD_InvalidateRect(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
     }
     for (;;) __asm__ __volatile__("" ::: "memory");
 }
@@ -322,7 +323,7 @@ static void band(uint16_t* px, int stage) {
      *   1 state block ok + full LCD write ok   2 wos_init ok
      * Then the first live frame draws WeaverOS itself. A digit that stays on
      * screen is the last step that survived. */
-    for (int i = 0; i < 240 * 320; i++) px[i] = 0x0008u; /* near-black */
+    for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = 0x0008u; /* near-black */
     if (stage >= 0 && stage <= 9)
         put_cell(px, 96, 120, FONT_DIGIT[stage], 16, 0x07e0u);
 }
@@ -384,9 +385,9 @@ int wos_entry_mmi_update(int arg) {
      * at 0x81c20038. Calling LCD_GetMainBuffer ourselves before stock does would
      * trigger stock's 150 KB allocation early and boot-loop; reading the cached
      * pointer never triggers it. A small T_READY floor avoids the first instant. */
-    uint16_t* px = *(uint16_t* volatile*)0x81c20038u;
+    uint16_t* px = *(uint16_t* volatile*)FW_LCD_RAW_SLOT;
     uintptr_t pa = (uintptr_t)px;
-    if (sec < T_READY || pa < 0x80000000u || pa >= 0x84000000u) return result;
+    if (sec < T_READY || pa < FW_RAM_LO || pa >= FW_RAM_HI) return result;
 
     WeaverState* s = get_state();
     if (!s) {
@@ -401,11 +402,11 @@ int wos_entry_mmi_update(int arg) {
                 n->magic = WEAVER_MAGIC;
                 n->active = 1;
                 n->first_frame_done = ST_STATE;
-                t[25] = (uint32_t)n;
+                t[FW_THREAD_PARAM_WORD] = (uint32_t)n;
             }
         }
         band(px, get_state() ? ST_STATE : 0);
-        LCD_InvalidateRect(0, 0, 0, 239, 319);
+        LCD_InvalidateRect(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
         return result;
     }
     if (!s->active || s->panic_tripped) return result;
@@ -419,20 +420,20 @@ int wos_entry_mmi_update(int arg) {
             s->first_frame_done = ST_INIT;
         }
         band(px, s->first_frame_done);
-        LCD_InvalidateRect(0, 0, 0, 239, 319);
+        LCD_InvalidateRect(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
         return result;
     case ST_INIT: /* hold "2" a moment, then go live */
         if (sec < T_READY + 2u) {
             band(px, ST_INIT);
-            LCD_InvalidateRect(0, 0, 0, 239, 319);
+            LCD_InvalidateRect(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
             return result;
         }
         s->first_frame_done = ST_LIVE;
         /* fall through to the first live frame */
     default: /* live: WeaverOS renders the whole screen itself */
-        for (int i = 0; i < 240 * 320; i++) px[i] = 0;
+        for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = 0;
         (void)wos_frame(s->os_ptr, now);
-        LCD_InvalidateRect(0, 0, 0, 239, 319);
+        LCD_InvalidateRect(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
         return result;
     }
 }

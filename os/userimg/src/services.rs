@@ -9,44 +9,12 @@
 use alloc::string::String;
 
 // ----------------------------------------------------------------------------
-// 1. Verified Entry Point Addresses (Thumb: Bit 0 = 1; ARM Veneer: Bit 0 = 0)
+// 1. Entry point addresses
 // ----------------------------------------------------------------------------
-
-/// MMIAPICC_MakeCall: High-level voice call initiation (UserImg Thumb function)
-pub const ADDR_MMIAPICC_MAKE_CALL: usize = 0x880e1d25;
-
-/// MMIAPICC_HangUpCall: High-level call release with cause code (UserImg Thumb function)
-pub const ADDR_MMIAPICC_HANG_UP_CALL: usize = 0x880e5507;
-
-/// MMICC_AnswerCall: High-level call connect for ringing incoming call (UserImg Thumb function)
-pub const ADDR_MMICC_ANSWER_CALL: usize = 0x880e6191;
-
-/// MMIAPICC_SetCallVolume: Voice call volume level 1..7 (UserImg Thumb function)
-pub const ADDR_MMIAPICC_SET_CALL_VOLUME: usize = 0x8804bb3f;
-
-/// MMICC_EnableMute: Microphone uplink mute (UserImg Thumb function)
-pub const ADDR_MMICC_ENABLE_MUTE: usize = 0x8804c055;
-
-/// ARMVB_SetDownlinkMute: Receiver/speaker downlink mute (UserImg Thumb function)
-pub const ADDR_ARMVB_SET_DOWNLINK_MUTE: usize = 0x8867faef;
-
-/// FM_Open: Power on FM receiver chip (UserImg ARM veneer -> Kernel 0x811c7a3b)
-pub const ADDR_FM_OPEN: usize = 0x8838be84;
-
-/// FM_ManualSeek: Tune frequency in 100 kHz units (UserImg ARM veneer -> Kernel 0x811c7b25)
-pub const ADDR_FM_MANUAL_SEEK: usize = 0x8838be94;
-
-/// FM_PlayStop: Stop audio playback stream (UserImg ARM veneer -> Kernel 0x811c7a7d)
-pub const ADDR_FM_PLAY_STOP: usize = 0x8838b6cc;
-
-/// FM_Close: Power off FM receiver chip (UserImg ARM veneer -> Kernel 0x811c7ac3)
-pub const ADDR_FM_CLOSE: usize = 0x8838be8c;
-
-/// ARMVB_FM_SetVolume: FM radio hardware volume 0..7 (UserImg Thumb function)
-pub const ADDR_ARMVB_FM_SET_VOLUME: usize = 0x8868252f;
-
-/// ARMVB_FM_SetMute: FM radio stream mute (UserImg Thumb function)
-pub const ADDR_ARMVB_FM_SET_MUTE: usize = 0x886820f3;
+//
+// Firmware addresses live only in the C firmware map (`fw.h`, selecting a file
+// in `fw/`); glue.c calls them and Rust reaches them through the `wos_*` FFI
+// wrappers below. Keeping a second copy here let the two drift apart.
 
 // ----------------------------------------------------------------------------
 // 2. MOCOR Signal Codes & Constants

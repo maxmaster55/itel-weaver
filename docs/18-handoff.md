@@ -77,6 +77,15 @@ This section supersedes the historical notes below. Read
 - README now describes the current hosted workflow instead of the obsolete
   KernelImg replacement plan and untracked tooling commands.
 
+### Portability: firmware map (2026-11-07, cloud session)
+
+- All stock addresses used by `host.c`/`glue.c` moved to
+  `os/userimg/src/fw/it9220-ls2404-20240815.h` via `fw.h`; objects are
+  byte-identical before and after (clang Thumb-2 check). New checker
+  `src/re/fw_map_check.py`, run by `build-weaveros-host.sh`. Porting steps:
+  `docs/25-porting.md`. Duplicate unused address constants were removed from
+  `services.rs`.
+
 ## Historical handoff (superseded)
 
 # Handoff: state of WeaverOS on 2026-11-06 (afternoon)

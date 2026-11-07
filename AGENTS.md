@@ -157,6 +157,12 @@ How the phone build fits together:
 - Full read-only backup: `dump/backup-20261106-093440`
   (`scripts/phone-backup.sh`). This is what to restore from.
 
+## Firmware addresses
+
+Never hard-code a stock address in `host.c` or `glue.c`: add it to the
+firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
+`src/re/fw_map_check.py`. See `docs/25-porting.md`.
+
 ## Working on the shell
 
 - **New screen:** implement `Screen` (`os/shell/src/lib.rs`): `key`, `draw`
