@@ -178,19 +178,27 @@ static void tick_cb(uint32_t param) {
 
 void *wos_entry_ext_signal(void **signal) {
     Host *h = host();
-    if (!h || h->to_stock || !signal || !*signal) return STOCK_DISPATCH(signal);
+    if (!h || !signal || !*signal) return STOCK_DISPATCH(signal);
     uint8_t *sig = (uint8_t *)*signal;
+
+    /* Our tick first, even after a hand-back: the loop frees whatever it
+     * dispatched, so it must never free (or leave us pointing at) tick_sig. */
+    if (h->tick_sig && (uint32_t *)sig == h->tick_sig) {
+        void *spare = SCI_ALLOC(16u, 0x44444444u, "wos-tick-spare", 1);
+        h->tick_pending = 0;
+        if (!spare) {
+            /* The loop will free tick_sig itself: forget it so tick_cb can
+             * never write to or re-post freed memory. Animation stops. */
+            h->tick_sig = NULL;
+            return NULL;
+        }
+        *signal = spare; /* the loop frees the spare, we keep ours */
+        h->frame_due = 1;
+        return NULL;
+    }
+    if (h->to_stock) return STOCK_DISPATCH(signal);
     uint16_t code = *(uint16_t *)(sig + 0);
     uint32_t sender = *(uint32_t *)(sig + 12);
-
-    if (code == TICK_CODE && (uint32_t *)sig == h->tick_sig) {
-        /* The loop frees whatever it dispatched: give it a fresh block, keep ours. */
-        void *spare = SCI_ALLOC(16u, 0x44444444u, "wos-tick-spare", 1);
-        if (spare) *signal = spare;
-        h->tick_pending = 0;
-        h->frame_due = 1;
-        return spare ? NULL : STOCK_DISPATCH(signal);
-    }
     if (h->step < ST_LIVE || !h->os) return STOCK_DISPATCH(signal);
 
     if (sender == 2 && (code == 0x201 || code == 0x202)) {
