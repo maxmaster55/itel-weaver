@@ -186,6 +186,9 @@ pub fn decode_bcd_number(bcd: &[u8], bcd_len: usize, number_type: u32) -> String
             break;
         }
     }
+    if s == "+" {
+        s.clear(); // no digits: let the caller fall back to the URI / "Private"
+    }
     s
 }
 
@@ -398,6 +401,12 @@ mod tests {
         let bcd = [0x21, 0xf3];
         let num = decode_bcd_number(&bcd, 2, 0);
         assert_eq!(num, "123");
+    }
+
+    #[test]
+    fn test_bcd_international_without_digits_is_empty() {
+        assert_eq!(decode_bcd_number(&[0xff], 1, 1), "");
+        assert_eq!(decode_bcd_number(&[], 0, 1), "");
     }
 
     #[test]
