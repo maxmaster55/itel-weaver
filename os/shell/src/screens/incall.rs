@@ -223,7 +223,7 @@ impl Screen for InCall {
         // Status or call timer
         if self.status == CallStatus::Active {
             let elapsed = if self.active_ms > 0 {
-                cx.now.saturating_sub(self.active_ms) / 1000
+                cx.now.wrapping_sub(self.active_ms) / 1000
             } else {
                 0
             };
