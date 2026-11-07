@@ -73,6 +73,13 @@ exactly where the first unaligned access falls.
   it right after `STOCK_UPDATE` returned, from P_APP, is proven safe.
 - The per-task software watchdog gives P_APP 180 s; the hardware watchdog is
   fed by its own interrupt. Neither is the reset cause.
+- The APP loop ignores the return value of the external-signal dispatch
+  (after the `bl` at 0x88a6004e the next instructions overwrite r0 without
+  reading it; verified by disassembling the backup image). Swallowing a key
+  by returning NULL from `ext_signal` is therefore safe; the loop frees the
+  signal itself. Keys must NOT be forwarded to stock once WeaverOS is live:
+  stock's key handler would run blind underneath (digits + green = a hidden
+  stock call in addition to WeaverOS's own).
 
 ## The alignment verifier
 
