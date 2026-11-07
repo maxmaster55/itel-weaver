@@ -1,31 +1,33 @@
-/* WeaverOS hosted on the stock kernel -- step-counting build.
+/* WeaverOS hosted on the stock kernel -- the product hook.
  *
- * Device facts so far (all on the phone):
- *   - A full-screen flush from our hook never reboots (green probe).
- *   - Pixels reach the panel only when the stock screen update ran first on
- *     that pass (green shows then; black otherwise). Proven path = call
- *     STOCK_UPDATE, draw into GET_BUFFER(), INVALIDATE.
- *   - The real build (light render path, no timer) rebooted at the takeover
- *     with nothing shown, i.e. before its first frame.
+ * Proven on the device (2026-11-07): WeaverOS boots, draws and navigates when
+ * our code AND the standard library are built strict-aligned (the stock kernel
+ * runs with alignment checking on; see docs/22). The stock UI task keeps
+ * running underneath: its screen update runs first on every pass (that is what
+ * keeps the display path set up) but its flush is dropped once WeaverOS is
+ * live, so only WeaverOS reaches the panel.
  *
- * Earlier step counters were drawn WITHOUT the stock update first, so they
- * never displayed and told us nothing. This build counts steps on the proven
- * path: on each step's pass it first paints green with N black bars (so the
- * count is on the panel before the risky action runs -- INVALIDATE waits for
- * the DMA), then performs that step. The bar count visible at a reboot is the
- * step that killed it:
+ * Screen power (stock-side audit, verified in the image): stock's idle timer
+ * dims, then turns the backlight off AND puts the panel to sleep; while asleep
+ * the kernel flush is a silent no-op (that was the "black screen, backlight on"
+ * result). Stock's key path wakes it with WAKE (0x88b2f3e9: LCD exit-sleep,
+ * a stock redraw that our gate drops, backlight on, timer re-armed) and the
+ * idle timer is re-armed by KEEP_AWAKE (0x88b2f06d). LCD_ON (0x88b2ee91)
+ * returns 1 while on/dim, 0 while asleep. WeaverOS owns the keys now, so it
+ * does this itself: on a key or tick with the panel asleep -> WAKE; every 5 s
+ * -> KEEP_AWAKE; the backlight is forced on at most once a second.
  *
- *   1 bar  taking over (state word only)         2 bars  claiming the heap state block
- *   3 bars wos_init_own (shell + own buffers)    4 bars  first wos_frame
- *   5 bars first copy + flush                    WeaverOS visible = live
+ * Animation: a 40 ms period timer posts ONE pre-allocated tick signal (the
+ * callback never allocates: the allocator asserts from timer context). The
+ * loop frees whatever signal it dispatched, so ext_signal swaps in a fresh
+ * small block for it to free and keeps the tick signal for reuse.
  *
- * It uses the startup path the surviving bisect used (wos_init_own: shell with
- * its own heap framebuffer, then copy into the stock buffer), not the newer
- * render-into-the-stock-buffer path, which has never run on the device.
+ * Faults: a Rust panic calls wos_c_fault, which hands the phone back to stock
+ * (long-jumps out of the Rust call) instead of spinning into the 180 s task
+ * watchdog. Holding * and # for 3 s hands back to stock as well.
  *
- * No timer (a timer callback that allocates from interrupt context asserts).
- * Repaints are driven by keypresses and stock's own signal cadence.
- * Keys go to WeaverOS once live; * and # held 3 s hands back to stock.
+ * Modem/system signals are shown to WeaverOS first (wos_signal: calls, SMS,
+ * network, battery) and then forwarded to stock, which keeps the radio state.
  * Built with glue.c -DWOS_DIAG.
  */
 #include <stdint.h>
@@ -38,6 +40,15 @@
 #define GET_TICK       ((uint32_t (*)(void))0x8151e24fu)
 #define INVALIDATE     ((int (*)(int, int, int, int, int))0x80eaa149u)
 #define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))0x8151e879u)
+#define PERIOD_TIMER   ((void *(*)(const char *, void (*)(uint32_t), uint32_t, uint32_t, uint32_t))0x8151cfafu)
+#define SEND_SIGNAL    ((uint32_t (*)(void *, uint32_t))0x8151ad71u)
+#define ADI_RD         ((uint32_t (*)(uint32_t))0x8102f9b9u)
+#define ADI_WR         ((void (*)(uint32_t, uint32_t))0x8102f9e3u)
+#define BL_SET         ((void (*)(uint32_t))0x8105ae79u)
+/* Stock MMI (UserImg) screen-power functions, verified in the backup image. */
+#define WAKE           ((void (*)(void))0x88b2f3e9u)
+#define KEEP_AWAKE     ((void (*)(void))0x88b2f06du)
+#define LCD_ON         ((int (*)(void))0x88b2ee91u)
 
 #define LCD_RAW_SLOT   (*(uint32_t volatile *)0x81c20038u)
 #define POOL_BASE      0x81c903d4u
@@ -46,28 +57,38 @@
 #define POOL_MAGIC_OK  0x42595445u
 
 #define HOST_MAGIC 0x484f5354u /* 'HOST' */
-#define TAKEN_TAG  0x47524e00u /* 'GRN\0' | step, used before the state block exists */
+#define TICK_CODE  0x7e57u     /* not a stock code (stock MMI uses 0xe1xx) */
 #define P_APP      21u
-#define T_READY_MS 30000u
-#define HEAP_START 1048576u
-#define GREEN      0x07e0u
-#define BLACK      0x0000u
+#define TICK_MS    40u
+#define T_READY_MS 12000u
+#define STEP_MS    1500u
+#define HEAP_START (2u << 20)  /* stock closes applets below ~5 % free (~600 KB); stay well above */
+#define HEAP_INIT  (512u << 10)
+#define KEEP_MS    5000u
+#define BL_MS      1000u
 
 extern void *wos_init_own(uint32_t now);
-extern uint32_t wos_frame(void *os, uint32_t now);
+extern uint32_t wos_frame(void *os, uint32_t now); /* bit0 changed, bit1 animating, bit2 asleep */
 extern const uint16_t *wos_fb_pixels(void *os);
 extern void wos_key(void *os, uint32_t code, uint32_t now);
 extern void wos_key_up(void *os, uint32_t code);
+extern uint32_t wos_signal(void *os, const uint8_t *sig); /* bit0 swallow, bit1 redraw */
 
-enum { ST_CLAIMED = 2, ST_INITED = 3, ST_FRAMED = 4, ST_LIVE = 5 };
+enum { ST_CLAIMED = 1, ST_LIVE = 2 };
 
 typedef struct {
     uint32_t magic;
     void *os;
     size_t text_size;
     uint32_t step;
+    uint32_t t0;
     uint32_t to_stock;
     uint32_t star_down, hash_down;
+    uint32_t *tick_sig;              /* pre-allocated, reused tick signal */
+    volatile uint32_t tick_pending;
+    uint32_t frame_due;
+    uint32_t last_present, last_bl, last_keep;
+    void *jb[5];                     /* __builtin_setjmp buffer for the fault hand-back */
 } Host;
 
 static uint32_t *app_thread(void) {
@@ -89,7 +110,7 @@ static Host *host(void) {
 }
 
 size_t *wos_text_size_slot(void) {
-    static const size_t fallback = 0; /* rodata; never written */
+    static const size_t fallback = 0; /* rodata; never written (every Rust call is behind a valid Host) */
     Host *h = host();
     return h ? &h->text_size : (size_t *)&fallback;
 }
@@ -98,121 +119,167 @@ static uint32_t heap_free(void) {
     return POOL_MAGIC == POOL_MAGIC_OK ? POOL_AVAIL : 0u;
 }
 
-/* Proven display path: green screen with n black bars, flushed synchronously. */
-static void bars(uint32_t n) {
-    uint16_t *px = GET_BUFFER();
-    if (!px) return;
-    for (int i = 0; i < 240 * 320; i++) px[i] = GREEN;
-    for (uint32_t k = 0; k < n && k < 6u; k++) {
-        int x0 = 12 + (int)k * 38;
-        for (int y = 40; y < 120; y++)
-            for (int x = x0; x < x0 + 26; x++) px[y * 240 + x] = BLACK;
-    }
-    INVALIDATE(0, 0, 0, 239, 319);
-}
-
-/* Stock backlight controls (both proven on the device by the blink builds). */
-#define ADI_RD  ((uint32_t (*)(uint32_t))0x8102f9b9u)
-#define ADI_WR  ((void (*)(uint32_t, uint32_t))0x8102f9e3u)
-#define BL_SET  ((void (*)(uint32_t))0x8105ae79u)
-static void backlight_on(void) {
+static void backlight_on(Host *h, uint32_t now) {
+    if (h->last_bl && now - h->last_bl < BL_MS) return;
+    h->last_bl = now ? now : 1;
     ADI_WR(0x40608480u, ADI_RD(0x40608480u) | 0x1000u);
     BL_SET(100u);
 }
 
-/* Copy WeaverOS's own frame into the stock buffer and flush (bisect path).
- * The backlight is forced on first, so a dark frame is never mistaken for
- * "screen off", and stock's idle timeout cannot black it out. */
-static void present(Host *h) {
-    backlight_on();
+/* Copy WeaverOS's frame into the stock scan-out buffer and flush. Runs after
+ * the stock update returned on this pass (display path set up, mutex free). */
+static void present(Host *h, uint32_t now) {
     uint16_t *px = GET_BUFFER();
     const uint16_t *src = wos_fb_pixels(h->os);
     if (!px || !src) return;
     for (int i = 0; i < 240 * 320; i++) px[i] = src[i];
     INVALIDATE(0, 0, 0, 239, 319);
+    h->last_present = now ? now : 1;
+    backlight_on(h, now);
 }
 
-/* Diagnostic: keys are forwarded to STOCK (not swallowed), exactly as in the
- * green probe that stayed up while the owner pressed keys. That keeps stock's
- * idle/backlight timer reset. WeaverOS also sees the key, so it reacts too. */
+/* Panel asleep (stock idle timeout)? Wake it the way a stock keypress does. */
+static int ensure_awake(void) {
+    if (LCD_ON()) return 0;
+    WAKE();
+    return 1;
+}
+
+/* Hand the phone back to stock for the rest of this boot. */
+static void hand_back(Host *h) {
+    h->to_stock = 1;
+    WAKE(); /* stock repaints and the screen is on */
+}
+
+/* Rust panic (glue.c's weak version paints and spins; this one hands back). */
+void wos_c_fault(const uint8_t *p, size_t n) {
+    (void)p; (void)n;
+    Host *h = host();
+    if (h) {
+        hand_back(h);
+        __builtin_longjmp(h->jb, 1); /* back into the hook that armed jb */
+    }
+    for (;;) {}
+}
+
+/* Timer context: post the pre-allocated tick, never allocate. */
+static void tick_cb(uint32_t param) {
+    Host *h = (Host *)param;
+    if (!h || h->magic != HOST_MAGIC || h->tick_pending || h->to_stock || !h->tick_sig) return;
+    uint32_t *s = h->tick_sig;
+    s[0] = TICK_CODE | (16u << 16);
+    s[1] = 0;
+    s[2] = 0;
+    s[3] = P_APP;
+    h->tick_pending = 1;
+    (void)SEND_SIGNAL(s, P_APP);
+}
+
 void *wos_entry_ext_signal(void **signal) {
     Host *h = host();
-    if (h && !h->to_stock && h->step >= ST_LIVE && h->os && signal && *signal) {
-        uint8_t *sig = (uint8_t *)*signal;
-        uint16_t code = *(uint16_t *)(sig + 0);
-        uint32_t sender = *(uint32_t *)(sig + 12);
-        if (sender == 2 && (code == 0x201 || code == 0x202)) {
-            uint32_t key = *(uint32_t *)(sig + 16);
-            if (code == 0x201) wos_key(h->os, key, GET_TICK());
-            else wos_key_up(h->os, key);
-        }
+    if (!h || h->to_stock || !signal || !*signal) return STOCK_DISPATCH(signal);
+    uint8_t *sig = (uint8_t *)*signal;
+    uint16_t code = *(uint16_t *)(sig + 0);
+    uint32_t sender = *(uint32_t *)(sig + 12);
+
+    if (code == TICK_CODE && (uint32_t *)sig == h->tick_sig) {
+        /* The loop frees whatever it dispatched: give it a fresh block, keep ours. */
+        void *spare = SCI_ALLOC(16u, 0x44444444u, "wos-tick-spare", 1);
+        if (spare) *signal = spare;
+        h->tick_pending = 0;
+        h->frame_due = 1;
+        return spare ? NULL : STOCK_DISPATCH(signal);
     }
-    return STOCK_DISPATCH(signal); /* always forwarded */
+    if (h->step < ST_LIVE || !h->os) return STOCK_DISPATCH(signal);
+
+    if (sender == 2 && (code == 0x201 || code == 0x202)) {
+        uint32_t key = *(uint32_t *)(sig + 16);
+        uint32_t now = GET_TICK();
+        if (code == 0x201) {
+            if (key == 0x2a) h->star_down = now ? now : 1;
+            if (key == 0x23) h->hash_down = now ? now : 1;
+        } else {
+            if (key == 0x2a) h->star_down = 0;
+            if (key == 0x23) h->hash_down = 0;
+        }
+        if (h->star_down && h->hash_down) {
+            uint32_t e = h->star_down < h->hash_down ? h->star_down : h->hash_down;
+            if (now - e >= 3000u) { hand_back(h); return STOCK_DISPATCH(signal); }
+        }
+        if (code == 0x201 && ensure_awake()) h->last_present = 0; /* force a present */
+        if (__builtin_setjmp(h->jb) == 0) {
+            if (code == 0x201) wos_key(h->os, key, now);
+            else wos_key_up(h->os, key);
+        } else {
+            return STOCK_DISPATCH(signal); /* panicked: already handed back */
+        }
+        h->frame_due = 1;
+        return NULL; /* swallowed; the loop frees the signal */
+    }
+
+    /* Modem / system signals: WeaverOS sees them first, stock keeps them. */
+    uint32_t r = 0;
+    if (__builtin_setjmp(h->jb) == 0) r = wos_signal(h->os, sig);
+    else return STOCK_DISPATCH(signal);
+    if (r & 2u) h->frame_due = 1;
+    if (r & 1u) return NULL;
+    return STOCK_DISPATCH(signal);
 }
 
-/* Until WeaverOS is live: pure pass-through (stock paints normally). Once
- * live: stock's flush is dropped so it never reaches the panel (its screen
- * update still runs first every pass, which is what keeps the display path
- * set up); stock's callers ignore this return value (verified in the image).
- * This removes the per-pass flash of the stock UI. */
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
     Host *h = host();
-    if (h && !h->to_stock && h->step >= ST_LIVE) return 0;
+    if (h && !h->to_stock && h->step >= ST_LIVE) return 0; /* only WeaverOS reaches the panel */
     return STOCK_LCD(a, b, c, d, e, f);
 }
 
 int wos_entry_mmi_update(int argument) {
-    int result = STOCK_UPDATE(argument); /* always first: sets up the display path */
+    int result = STOCK_UPDATE(argument); /* stock first, every pass */
 
     uint32_t *t = app_thread();
     if (!t) return result;
-
     Host *h = host();
     if (h && h->to_stock) return result;
     uint32_t now = GET_TICK();
 
     if (!h) {
-        if (t[25] != (TAKEN_TAG | 1u)) {
-            /* Step 1: take over with a plain state word, nothing allocated. */
-            if (now < T_READY_MS || LCD_RAW_SLOT == 0u || heap_free() < HEAP_START) return result;
-            t[25] = TAKEN_TAG | 1u;
-            bars(1);
-            return result;
-        }
-        /* Step 2 (next pass): claim the heap state block. */
-        bars(2);
+        if (now < T_READY_MS || LCD_RAW_SLOT == 0u || heap_free() < HEAP_START) return result;
         Host *n = (Host *)SCI_ALLOC(sizeof(Host), 0x44444444u, "weaveros-host", 1);
         if (!n) return result;
         uint8_t *b = (uint8_t *)n;
         for (size_t i = 0; i < sizeof(Host); i++) b[i] = 0;
         n->magic = HOST_MAGIC;
         n->step = ST_CLAIMED;
+        n->t0 = now ? now : 1;
         t[25] = (uint32_t)n;
         return result;
     }
 
     if (h->step == ST_CLAIMED) {
-        bars(3); /* Step 3: shell init, the bisect's proven path */
-        h->os = wos_init_own(now);
-        if (!h->os) { h->to_stock = 1; return result; }
-        h->step = ST_INITED;
-        return result;
-    }
-    if (h->step == ST_INITED) {
-        bars(4); /* Step 4: first frame into WeaverOS's own buffer */
-        (void)wos_frame(h->os, now);
-        h->step = ST_FRAMED;
-        return result;
-    }
-    if (h->step == ST_FRAMED) {
-        bars(5); /* Step 5: first copy + flush */
+        if (now - h->t0 < STEP_MS || heap_free() < HEAP_INIT) return result;
+        if (__builtin_setjmp(h->jb) == 0) h->os = wos_init_own(now);
+        else return result; /* panicked in init: handed back */
+        if (!h->os) { hand_back(h); return result; }
+        h->tick_sig = (uint32_t *)SCI_ALLOC(16u, 0x44444444u, "wos-tick", 1);
         h->step = ST_LIVE;
-        present(h);
+        (void)ensure_awake();
+        if (__builtin_setjmp(h->jb) == 0) (void)wos_frame(h->os, now);
+        else return result;
+        present(h, now);
+        h->last_keep = now ? now : 1;
+        if (h->tick_sig) (void)PERIOD_TIMER("wos-tick", tick_cb, (uint32_t)h, TICK_MS, 1u);
         return result;
     }
 
-    /* Live: redraw and present every pass (keys + stock's cadence). */
-    (void)wos_frame(h->os, now);
-    present(h);
+    /* Live. */
+    if (now - h->last_keep >= KEEP_MS) { KEEP_AWAKE(); h->last_keep = now ? now : 1; }
+    int force = ensure_awake();
+    if (h->frame_due || force || now - h->last_present >= 1000u) {
+        h->frame_due = 0;
+        uint32_t f = 0;
+        if (__builtin_setjmp(h->jb) == 0) f = wos_frame(h->os, now);
+        else return result;
+        if ((f & 1u) || force) present(h, now);
+        else backlight_on(h, now);
+    }
     return result;
 }

@@ -485,6 +485,29 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
     Box::into_raw(o)
 }
 
+/// Every non-key signal the stock UI task receives is shown here first (then
+/// forwarded to stock, which keeps the radio state). Returns bit0 = swallow
+/// (never, for now), bit1 = WeaverOS wants a redraw. Phase 2 (calls, SMS,
+/// network, battery) extends the match.
+#[no_mangle]
+pub extern "C" fn wos_signal(os_ptr: *mut Os, sig_ptr: *const u8) -> u32 {
+    if os_ptr.is_null() || sig_ptr.is_null() {
+        return 0;
+    }
+    let code = unsafe { *(sig_ptr as *const u16) }; // signals are 4-byte aligned
+    match code {
+        41317 => {
+            let _ = wos_incoming_call(os_ptr, sig_ptr);
+            2
+        }
+        41311..=41318 => {
+            wos_call_signal(os_ptr, code, sig_ptr);
+            2
+        }
+        _ => 0,
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn wos_incoming_call(os_ptr: *mut Os, sig_ptr: *const u8) -> i32 {
     if os_ptr.is_null() || sig_ptr.is_null() {
