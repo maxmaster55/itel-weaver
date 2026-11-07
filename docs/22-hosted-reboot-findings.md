@@ -44,6 +44,23 @@ forwarded to stock in these diagnostic builds -- press arrows only), heap
 gate 2 MiB, throttle present(), hand back to stock on a Rust panic instead of
 spinning, then a safe periodic wake-up for smooth animation.
 
+### `073bd2cc` on the device: black, backlight on, WeaverOS alive underneath
+
+Stock's idle timer dims, then turns the backlight off AND sleeps the panel
+(`MMIDEFAULT_CloseAllLight` → kernel `LCD_EnterSleep`); while asleep the
+kernel `LCD_InvalidateRect` returns early, so every flush is a silent no-op.
+Stock's key path wakes it with `0x88b2f3e9` (void: LCD exit-sleep, a stock
+redraw our gate drops, backlight on, timer re-armed); `0x88b2f06d` (void)
+re-arms the idle timer; `0x88b2ee91` returns 1 while on/dim, 0 asleep. All
+three verified by disassembling the backup image. Image `edc9189b`
+(commit 9a486aa): WeaverOS owns the keys (*+# 3 s hands back), wakes the
+panel itself, re-arms the timer every 5 s, 40 ms tick with a pre-allocated
+signal (nothing allocated in the timer callback; ext_signal swaps a spare
+block in for the loop to free), present only on change, panic → hand back
+via setjmp/longjmp, `wos_signal` peek for Phase 2, 12 s gate, heap gates
+2 MiB / 512 KB. Verifier: 0 unaligned accesses; the wake/keep-awake/timer
+paths ran in emulation without faults. Awaiting the device.
+
 ## Device evidence (chronological, this session)
 
 | Image | What it did at takeover | Result |
