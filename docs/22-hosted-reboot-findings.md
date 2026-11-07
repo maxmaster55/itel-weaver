@@ -125,8 +125,13 @@ Results:
   `-Ctarget-feature=-neon,-d32,+strict-align`. Image
   `90c850d6d9363e2e3c97190aef67262ee32084b0dfa64b2318f4c3ce29ae5363`
   (`/mnt/data/agent-scratch/weaveros-userimg-host/user-host-90c850d6.bin`),
-  FP check clean. Verifier result (40 frames at 100 ms, reaching the Home
-  clock, plus keys): _fill in_.
+  FP check clean. **Verifier result: 0 unaligned accesses** through take
+  over, claim, `wos_init_own`, first `wos_frame`, present, six live frames
+  and four key events (the key path had 12 before). Stack peak 1944 bytes;
+  the only other kernel calls are the backlight ADI read/write and
+  LCD_SetBackLightBrightness, one set per present, as designed. A longer run
+  (12 frames at 300 ms, reaching the Home clock) was started for extra
+  coverage; its result goes here when it lands.
   Do NOT work around it by clearing the CPU's alignment-check bit from our
   hook: that is hand-written system-register code (owner's rule), and the
   kernel's own sleep/wake paths set the bit again, so it would come back.
