@@ -1,125 +1,72 @@
-# itel IT9220 — custom OS
+# WeaverOS for itel IT9220
 
-Building our own operating system for an **itel IT9220** (Neo X10+ 4G) feature
-phone — a Unisoc **UMS9117** (ARM Cortex-A7) running Unisoc's closed MOCOR
-feature-phone OS.
+WeaverOS is a keypad-first phone interface for the itel IT9220, built around
+a shared Rust shell and a native host on the phone's stock MOCOR kernel.
+The device has an Unisoc UMS9117 Cortex-A7, 64 MB RAM and a 240×320 LCD.
 
-**The headline finding: the OS can be replaced.** The stock bootloader loads
-the kernel image with no signature verification whatsoever — it checks a
-4-byte container magic and a version number, and nothing else. A kernel we
-write ourselves, wrapped in the right container, is loaded and executed
-exactly like the vendor's. See [docs/03-modification-plan.md](docs/03-modification-plan.md).
+## Current status
 
-## The device
+The owner has confirmed that the hosted shell boots, draws and navigates on
+the real phone, including the screen-wake/key-ownership build `edc9189b`.
+Calls, SMS and other stock services are still being integrated and verified.
+Implemented bindings or passing emulator tests do not establish working
+modem, audio or storage features. See the [latest handoff](docs/18-handoff.md)
+and [Phase 2 continuation](docs/23-phase2-continuation.md).
 
-| | |
-|---|---|
-| Model | itel IT9220, "Neo X10+ 4G" |
-| SoC | Unisoc UMS9117 (T117 / SC6531E class), ARM Cortex-A7, 22 nm |
-| RAM / storage | 64 MB RAM, 64 MB NAND |
-| Screen | 240 × 320 TFT, bar form factor, keypad |
-| Radios | LTE Cat.1, GSM, Bluetooth, Wi-Fi hotspot, FM, GPS |
-| OS | Unisoc MOCOR (closed RTOS). Not Android, not KaiOS. |
-| Flashing | Unisoc BSL over USB (`1782:4d00`). No fastboot, no unlock. |
+The hosted image preserves the stock kernel and radio. Earlier boot loops
+were traced to strict alignment checking: both our code and Rust's standard
+library must be built with strict alignment. The [investigation](docs/22-hosted-reboot-findings.md)
+records device results and repeatable offline checks.
+
+## Development
+
+Read [AGENTS.md](AGENTS.md) for setup, repository rules and RAM testing.
+Use the pinned `nix develop .#kernel` toolchain; large scratch belongs under
+`/mnt/data/agent-scratch`.
+
+Shared UI tests (host rustup):
+
+```sh
+cd os
+RUSTFLAGS="-Clinker-features=-lld" cargo test -p wp-living -p wp-shell
+```
+
+Build the hosted image from the repository root:
+
+```sh
+scripts/build-weaveros-host.sh
+```
+
+This is an offline build. It uses the pinned flake Rust toolchain and
+`-Zbuild-std=core,alloc`; do not substitute prebuilt ARM standard libraries.
+It requires the phone's own backed-up UserImg at the path documented in the
+handoff. Stock firmware, phone dumps and generated UserImg images are local
+inputs/artifacts and are not included in this repository.
 
 ## Layout
 
-```
-docs/          device facts, runbooks, the plan, the hardware map
-firmware/      the stock .pac (gitignored — large, device-identifying)
-dump/          flash readback dumps (gitignored)
-work/          extracted images, IDA databases (gitignored)
-src/tools/     .pac and DHTB tooling (pure Python, no deps)
-src/kernel/    our own kernel (C, bare metal, ARMv7-A)
-tools/         vendored third-party flashing tools (gitignored)
-```
+| Path | Purpose |
+| --- | --- |
+| `os/living`, `os/shell` | Framebuffer, text, motion and shared phone UI |
+| `os/userimg` | Native MOCOR host and service integration |
+| `os/phone`, `os/ramtest` | Separate RAM-mode experiments |
+| `os/sim` | Desktop UI and media test harness |
+| `os/vendor` | Vendored libraries and their provenance |
+| `src/re`, `scripts` | Firmware analysis, checked image building and device tools |
+| `docs` | Device facts, evidence, recovery and handoffs |
 
-## Documents
+## Device writes
 
-| File | What is in it |
-|---|---|
-| [docs/01-device-facts.md](docs/01-device-facts.md) | What the device actually is, the OS stack, the flash partition map |
-| [docs/02-flashing-runbook.md](docs/02-flashing-runbook.md) | How to put the phone in download mode and flash it |
-| [docs/03-modification-plan.md](docs/03-modification-plan.md) | **The key finding** — why we can replace the OS, and how |
-| [docs/04-hardware-map.md](docs/04-hardware-map.md) | Peripheral register map recovered from the stock code |
+Never write BOOT0, BOOT1 or KernelImg. The supported firmware experiment is
+UserImg-only, based on the phone's own backup. The owner runs
+`scripts/userimg-write.sh IMAGE` only after approving the exact image/hash;
+it verifies the write by readback. See [UserImg recovery](docs/14-userimg-recovery.md)
+for the recovery evidence and procedure.
 
-## Tooling
+Holding `*` while reconnecting enters the stock download listener; the
+scripts handle the transition to download mode. RAM-mode experiments are
+separate from hosted UserImg and cannot supply the stock modem services.
 
-Everything runs through one nix flake:
-
-```sh
-nix develop .#kernel   # ARM cross-compiler, python, qemu   (fast)
-nix develop .#re       # full RE stack: Ghidra, RetDec, radare2, binwalk
-```
-
-`nix develop .#re` is a long first build (Ghidra). `.#kernel` is small.
-
-### Unpack / repack the firmware
-
-```sh
-# .pac -> individual partition images
-python3 src/tools/pac_extract.py firmware/Itel_IT9220_*.pac work/unpacked
-
-# DHTB container  <-> raw payload
-python3 src/tools/dhtb_strip.py work/unpacked/BOOT1_boot1.bin -o work/boot1.payload.bin
-python3 src/tools/dhtb_pack.py  work/boot1.payload.bin -o work/boot1.dhtb.bin
-
-# rebuild the .pac with a partition replaced
-python3 src/tools/pac_repack.py firmware/stock.pac firmware/patched.pac \
-    --replace KernelImg=work/kernel.payload.bin
-```
-
-`pac_repack.py` is verified byte-exact: repacking the stock firmware without
-changes reproduces all 19 payloads with identical SHA-256.
-
-### Reverse engineering
-
-```sh
-# wrap a raw payload so IDA picks up ARM vs Thumb and 32-bit correctly
-python3 src/tools/elf_wrap.py work/payload/BOOT1_boot1.payload.bin \
-    -o work/BOOT1.elf --base 0x80000000
-```
-
-Then open it with IDA Pro (or `analyzeHeadless` from Ghidra). Loading raw
-binaries straight into IDA defaults to a 64-bit data segment and you get
-zero functions — the ELF wrapper fixes that.
-
-### Build our kernel
-
-```sh
-nix develop .#kernel -c bash -c 'cd src/kernel && make'
-```
-
-Produces `src/kernel/build/kernel.elf` and a flat `kernel.bin`, plus a
-DHTB-wrapped payload.
-
-### Talk to the phone
-
-```sh
-nix develop .#kernel -c python3 src/tools/spd_device.py --wait
-```
-
-Put the phone in download mode first: **power it off, hold Volume Down, plug
-in USB**. It should enumerate as `1782:4d00`.
-
-## The plan
-
-1. **Boot our own kernel.** Bare-metal ARM linked at `0x80E66000`, print a
-   banner on the UART, prove BOOT1 loaded *our* container.
-2. **Add peripherals.** UART (known), then LCD over SPI (`LCDC` at
-   `0x20800000`), then the keypad (pin map is read from the strap register
-   `0x4025002C`, same as the vendor driver).
-3. **Replace the phone application.** Either patch the stock `USER_IMG` /
-   `MMIRES` (quick, visible, low risk) or write our own UI from scratch.
-4. **Bring up the modem** over the CP interface (AT commands) for calls and
-   SMS.
-
-## Safety
-
-- Keep the original `.pac`. It is the only guaranteed recovery.
-- Back up NV (IMEI + RF calibration) before the first flash — losing the IMEI
-  means losing network service.
-- Never interrupt a write.
-- Expect a factory reset every time.
-
-See [docs/02-flashing-runbook.md](docs/02-flashing-runbook.md) for the details.
+Older reverse-engineering notes and `src/kernel` are historical research,
+not instructions to replace the stock kernel. Current handoff and recovery
+instructions take precedence over those earlier plans.

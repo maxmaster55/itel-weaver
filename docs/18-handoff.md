@@ -23,7 +23,9 @@ This section supersedes the historical notes below. Read
   read back. Owner confirms the stability image worked.
 - Owner explicitly requested a GitHub push, overriding the old no-push
   preference for this task. Created private repository `https://github.com/maxmaster55/itel-weaver`
-  at the owner's request; configured origin. Push follows the checked commit.
+  at the owner's request; configured origin. Initial push completed at `fc68f5f`; `master` tracks `origin/master`.
+  Owner now requests a push after each completed change, with the handoff
+  updated alongside each commit.
 - Untracked tools, local agent configuration and IDA databases remain
   untouched. `docs/19-heap-evidence.md` contains an earlier agent's unsaved
   historical addition; preserve it without treating its old hypotheses as
@@ -38,13 +40,42 @@ This section supersedes the historical notes below. Read
   `b3f66d8c0d607a06ace776fe6271a59f8ed8f7885d34b4b5428c4c4d033bfd15`.
   File `/mnt/data/agent-scratch/weaveros-userimg-host/user-host-b3f66d8c.bin`.
   FP check: 75,173 instructions, 1,471 functions, zero violations/decode gaps.
-  Alignment verifier is running; log `align-b3f66d8c.log` in that directory.
+  Alignment verifier passed: zero unaligned accesses through startup, six live
+  frames and four key events; peak emulated stack 2,056 bytes. Log
+  `align-b3f66d8c.log` in that directory.
   This new shortcut fix has not been device-tested.
 - Read Claude session `c708d997-bc4b-4d2c-bd53-30ad32b05028`: Phase 2
   workers stopped at an API usage limit. SMS worktree
   `agent-a76cf6efc14c95f48` has unfinished changes in `lib.rs` / `services.rs`;
   status worktree `agent-a4e0f4ffd667936e0` has no saved changes. Reviewing
   SMS and existing calls bindings before integration; no modem success claimed.
+- Phase 2 continuation: `docs/23-phase2-continuation.md` records recovered
+  Claude work, native ABI uncertainties and the next verification steps.
+  Integrated honest pending-answer state, failure-aware hangup UI and disabled
+  the incorrect speaker-to-mute mapping. Three call UI tests passed and the
+  Answering screen was inspected. Recovered the independent SMS text codec
+  with nine passing tests; native SMS sending remains unwired.
+
+### Phase 2 reviewed build
+
+- Latest built image SHA-256:
+  `683cec6271e1ff95e20a7b6f0bb95fcf7e40a94182dc022123a581ca7f0bd6aa`.
+  Immutable file:
+  `/mnt/data/agent-scratch/weaveros-userimg-host/user-host-683cec62.bin`.
+- Includes the emergency shortcut fix, call-state/UI corrections and standalone
+  SMS codec. No new native SMS sender or guessed modem API was added.
+- Validation: all 19 shell tests and 9 SMS codec tests pass; C shortcut test
+  passes; hosted build and FP instruction check pass. Alignment emulator:
+  zero unaligned accesses across initialization, six live frames and keys;
+  peak stack 2,056 bytes. Logs `build-phase2.log` and `align-phase2.log` in
+  the same scratch directory. These checks do not exercise physical modem
+  operations or prove all paths in the image are alignment-safe.
+- Not flashed/device-tested. Next feature task is the explicit ABI verification
+  checklist in `23-phase2-continuation.md`, followed by owner device tests.
+- Reviewed helpers have finished; no subagent or device loader remains active
+  from this continuation. Prior unrelated untracked files are preserved.
+- README now describes the current hosted workflow instead of the obsolete
+  KernelImg replacement plan and untracked tooling commands.
 
 ## Historical handoff (superseded)
 

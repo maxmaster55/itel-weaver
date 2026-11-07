@@ -10,7 +10,9 @@ left to do.
 - **The name is WeaverOS.** Never use "loom" in file names, symbols, the ABI
   or the UI. Code reused from the owner's kiaos tree is renamed (wasm import
   module `weaver`, exports `weaver_*`).
-- **Commit after each big change.** Do not push.
+- **Commit and push after each completed change.** Update the handoff alongside
+  each commit. Owner requested pushes on 2026-11-07; `origin` is the private
+  `maxmaster55/itel-weaver` repository.
 - **Never write BOOT0, BOOT1 or KernelImg to the phone.** Test from RAM
   (below); flashing anything needs the owner's explicit go-ahead.
 - **Calls, SMS, 4G and internet** need the stock system running, so RAM

@@ -21,6 +21,7 @@ use wp_shell::{
 };
 
 pub mod services;
+pub mod sms_codec;
 
 extern "C" {
     fn malloc(n: usize) -> *mut u8;
@@ -230,9 +231,8 @@ impl Platform for MocorPhone {
         }
     }
     fn answer_call(&mut self) -> bool {
-        if services::answer_call() {
-            self.call_phase = CallPhase::Active;
-            log("WeaverOS: Call answered");
+        if self.call_phase == CallPhase::Incoming && services::answer_call() {
+            log("WeaverOS: Answer requested");
             true
         } else {
             false
@@ -244,10 +244,11 @@ impl Platform for MocorPhone {
         } else {
             services::CAUSE_NORMAL_CLEARING
         };
-        services::hangup_call(cause);
-        self.call_phase = CallPhase::Idle;
-        self.active_call_number = None;
-        log("WeaverOS: Call hung up");
+        if self.call_phase == CallPhase::Idle || !services::hangup_call(cause) {
+            return false;
+        }
+        // The modem indication confirms release; a queued request is not an ended call.
+        log("WeaverOS: Hangup requested");
         true
     }
     fn send_dtmf(&mut self, _digit: char) -> bool {
@@ -259,8 +260,9 @@ impl Platform for MocorPhone {
     fn set_call_mute(&mut self, on: bool) -> bool {
         services::set_mic_mute(on)
     }
-    fn set_speaker(&mut self, on: bool) -> bool {
-        services::set_speaker_mute(!on)
+    fn set_speaker(&mut self, _on: bool) -> bool {
+        // Downlink mute does not select the loudspeaker audio route.
+        false
     }
     fn fm_freq(&self) -> Option<u32> {
         if self.fm_power {

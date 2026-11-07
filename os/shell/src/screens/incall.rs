@@ -15,6 +15,7 @@ use crate::{Nav, Screen, Sys};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CallStatus {
     Calling,
+    Answering,
     Active,
     /// The modem reported the call is over (hung up or failed).
     Ended,
@@ -52,13 +53,13 @@ impl InCall {
         }
     }
 
-    pub fn incoming_active(number: String, name: Option<String>) -> Self {
+    pub fn incoming_answering(number: String, name: Option<String>) -> Self {
         let mut pulse = Anim::new(0.0, 0.4, 0.3);
         pulse.to(1.0);
         InCall {
             number,
             name,
-            status: CallStatus::Active,
+            status: CallStatus::Answering,
             start_ms: 0,
             active_ms: 0,
             muted: false,
@@ -97,11 +98,11 @@ impl Screen for InCall {
             Some(ph) => {
                 self.known = true;
                 match (self.status, ph) {
-                    (CallStatus::Calling, CallPhase::Active) => {
+                    (CallStatus::Calling | CallStatus::Answering, CallPhase::Active) => {
                         self.status = CallStatus::Active;
                         self.active_ms = now;
                     }
-                    (CallStatus::Calling | CallStatus::Active, CallPhase::Idle) => {
+                    (CallStatus::Calling | CallStatus::Answering | CallStatus::Active, CallPhase::Idle) => {
                         self.status = CallStatus::Ended;
                     }
                     _ => {}
@@ -116,8 +117,12 @@ impl Screen for InCall {
         }
         match k {
             Key::End | Key::SoftR => {
-                p.hangup_call();
-                Nav::Pop
+                if p.hangup_call() {
+                    Nav::Pop
+                } else {
+                    sys.say("Could not end the call.");
+                    Nav::Stay
+                }
             }
             Key::SoftL => {
                 if p.set_call_mute(!self.muted) {
@@ -187,12 +192,13 @@ impl Screen for InCall {
         }
 
         let accent = match self.status {
-            CallStatus::Calling => P::COLD,
+            CallStatus::Calling | CallStatus::Answering => P::COLD,
             CallStatus::Active => crate::screens::GREEN,
             CallStatus::Ended => P::DIM,
         };
         let title_text = match self.status {
             CallStatus::Calling => "Calling...",
+            CallStatus::Answering => "Answering...",
             CallStatus::Active => "Active Call",
             CallStatus::Ended => "Call ended",
         };
@@ -251,7 +257,7 @@ impl Screen for InCall {
 
         // Each frame is diffed, so the timer still updates; only the
         // calling pulse needs the animation rate.
-        self.status == CallStatus::Calling
+        matches!(self.status, CallStatus::Calling | CallStatus::Answering)
     }
 }
 
@@ -320,12 +326,16 @@ impl Screen for IncomingCall {
                     sys.say("Answering is not available in this build.");
                     return Nav::Stay;
                 }
-                Nav::Replace(Box::new(InCall::incoming_active(self.number.clone(), self.name.clone())))
+                Nav::Replace(Box::new(InCall::incoming_answering(self.number.clone(), self.name.clone())))
             }
             Key::End | Key::SoftR => {
                 p.stop_sound();
-                p.hangup_call();
-                Nav::Pop
+                if p.hangup_call() {
+                    Nav::Pop
+                } else {
+                    sys.say("Could not end the call.");
+                    Nav::Stay
+                }
             }
             _ => Nav::Stay,
         }
@@ -439,6 +449,30 @@ mod tests {
         p.dial_supported = false;
         c3.key(Key::SoftL, &mut sys, &mut p, 400);
         assert!(!c3.muted);
+    }
+
+    #[test]
+    fn answer_waits_for_modem_before_starting_timer() {
+        let mut p = MockPlatform::new();
+        let mut sys = Sys {
+            prefs: Prefs::default(), prefs_dirty: false, toast: None,
+            files: Default::default(), auto_saver: false,
+        };
+        let mut call = InCall::incoming_answering("123".into(), None);
+        p.phase = Some(CallPhase::Incoming);
+        call.tick(&mut sys, &mut p, 1000);
+        call.tick(&mut sys, &mut p, 5000);
+        assert_eq!(call.status, CallStatus::Answering);
+        assert_eq!(call.active_ms, 0);
+        p.phase = Some(CallPhase::Active);
+        call.tick(&mut sys, &mut p, 6000);
+        assert_eq!(call.status, CallStatus::Active);
+        assert_eq!(call.active_ms, 6000);
+        let mut failed = InCall::incoming_answering("123".into(), None);
+        p.phase = Some(CallPhase::Idle);
+        failed.tick(&mut sys, &mut p, 7000);
+        assert_eq!(failed.status, CallStatus::Ended);
+        assert_eq!(failed.active_ms, 0);
     }
 
     #[test]
