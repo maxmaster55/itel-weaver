@@ -30,6 +30,20 @@ offline check that can be re-run. Nothing below is a guess unless marked.
    Unicorn and lists every unaligned data access from blob code, by function.
    Results are in the section below (filled in as runs complete).
 
+## RESULT (2026-11-07): image `90c850d6` RUNS ON THE PHONE
+
+WeaverOS boots, draws and navigates on the device, hosted on the stock kernel.
+Root cause of every hosted reboot was the strict-alignment mismatch (above);
+the fix is the strict-aligned build of our code AND the standard library via
+the flake toolchain. Owner's only complaint: stock's UI flashes through each
+pass (the diagnostic build let stock's flush reach the panel). Image
+`073bd2cc` drops stock's flush at `lcd_gate` once live (stock's update still
+runs first every pass) and removes the green corner marker; nothing else
+changed. Next: swallow keys again with the *+# hand-back (keys are still
+forwarded to stock in these diagnostic builds -- press arrows only), heap
+gate 2 MiB, throttle present(), hand back to stock on a Rust panic instead of
+spinning, then a safe periodic wake-up for smooth animation.
+
 ## Device evidence (chronological, this session)
 
 | Image | What it did at takeover | Result |

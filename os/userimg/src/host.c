@@ -129,10 +129,6 @@ static void present(Host *h) {
     const uint16_t *src = wos_fb_pixels(h->os);
     if (!px || !src) return;
     for (int i = 0; i < 240 * 320; i++) px[i] = src[i];
-    /* Live marker: a small green square top-right on every WeaverOS frame, so a
-     * dark boot-animation frame is distinguishable from "nothing drawn". */
-    for (int y = 4; y < 20; y++)
-        for (int x = 220; x < 236; x++) px[y * 240 + x] = GREEN;
     INVALIDATE(0, 0, 0, 239, 319);
 }
 
@@ -154,10 +150,14 @@ void *wos_entry_ext_signal(void **signal) {
     return STOCK_DISPATCH(signal); /* always forwarded */
 }
 
-/* Pure pass-through, always (the only gate behaviour proven on the device).
- * Stock's flush then shows for a moment each pass, but our present() runs
- * right after the stock update on every pass, so WeaverOS is what stays. */
+/* Until WeaverOS is live: pure pass-through (stock paints normally). Once
+ * live: stock's flush is dropped so it never reaches the panel (its screen
+ * update still runs first every pass, which is what keeps the display path
+ * set up); stock's callers ignore this return value (verified in the image).
+ * This removes the per-pass flash of the stock UI. */
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
+    Host *h = host();
+    if (h && !h->to_stock && h->step >= ST_LIVE) return 0;
     return STOCK_LCD(a, b, c, d, e, f);
 }
 
