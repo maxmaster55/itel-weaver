@@ -810,6 +810,8 @@ impl Screen for SetWall {
                         (false, 0) => w.hour = two(w.hour) % 24,
                         (false, _) => w.minute = two(w.minute) % 60,
                     }
+                    // Typing a month or year can make the day impossible (Feb 31).
+                    w.day = w.day.min(Self::days_in(w.year, w.month));
                 }
             }
             Key::Ok | Key::SoftL => {

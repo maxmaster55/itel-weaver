@@ -9,6 +9,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "host_controls.h"
 
 #define STOCK_DISPATCH ((void *(*)(void **))0x88b0a779u)
 #define STOCK_UPDATE ((int (*)(int))0x882ce7fbu)
@@ -86,19 +87,13 @@ void *wos_entry_ext_signal(void **signal) {
     if (sender != 2 || (code != 0x201 && code != 0x202)) return STOCK_DISPATCH(signal);
     uint32_t key = *(uint32_t *)(sig + 16);
     uint32_t now = GET_TICK();
-    if (code == 0x201) {
-        if (key == 0x2a) d->star_down = now ? now : 1;
-        if (key == 0x23) d->hash_down = now ? now : 1;
-    } else {
-        if (key == 0x2a) d->star_down = 0;
-        if (key == 0x23) d->hash_down = 0;
-    }
-    if (d->star_down && d->hash_down) {
-        uint32_t e = d->star_down < d->hash_down ? d->star_down : d->hash_down;
-        if (now >= e && now - e >= 3000u) {
-            d->to_stock = 1;
-            return STOCK_DISPATCH(signal);
-        }
+    /* Same rule as host.c: BOTH keys held 3 s, repeats keep the first stamp,
+     * wrap-safe (the old min-of-stamps fired as soon as # joined a long *). */
+    if (key == 0x2a) wos_escape_key(&d->star_down, code == 0x201, now);
+    if (key == 0x23) wos_escape_key(&d->hash_down, code == 0x201, now);
+    if (wos_escape_due(d->star_down, d->hash_down, now)) {
+        d->to_stock = 1;
+        return STOCK_DISPATCH(signal);
     }
     if (code == 0x201) wos_key(d->os, key, now);
     else wos_key_up(d->os, key);

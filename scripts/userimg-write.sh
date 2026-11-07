@@ -62,20 +62,32 @@ fi
 SUDO=sudo; [ "${SPD_NOSUDO:-0}" = 1 ] && SUDO=
 VERIFY=/mnt/data/agent-scratch/userimg-verify-$(date +%Y%m%d-%H%M%S).bin
 LOG="${VERIFY%.bin}.log"
+SNAP="${VERIFY%.bin}.image"
+mkdir -p "$(dirname "$VERIFY")"
+# Write a private copy, re-hashed here, so the bytes written are the bytes
+# whose sha256 the owner typed even if IMAGE changes while the script runs.
+cp "$IMG" "$SNAP"
+[ "$(sha256sum < "$SNAP" | cut -d' ' -f1)" = "$SHA" ] || { echo "image changed after it was checked; refusing" >&2; exit 1; }
 
 echo "==> step 1: plug in now, holding * (phone fully off first; not the red key)"
 $SUDO python3 -u "$PROBE" --autodl --enter
 echo "==> step 2: writing UserImg (the erase inside the write can take a while)"
 # timeout 30000: FDL2 erases the whole partition inside START_DATA.
-$SUDO "$SPD" --wait 30 --verbose 1 \
+if ! $SUDO "$SPD" --wait 30 --verbose 1 \
     keep_charge 1 fdl "$FDL1" 0x6200 \
     blk_size 0x1000 fdl "$FDL2" 0x80100000 \
     timeout 30000 \
-    write_data "$PART" 0 0 "$IMG" \
+    write_data "$PART" 0 0 "$SNAP" \
     timeout 1000 \
     read_flash "$PART" 0 "$SIZE" "$VERIFY" \
-    2>&1 | tee "$LOG"
+    2>&1 | tee "$LOG"; then
+    echo "WRITE OR READ-BACK FAILED (log $LOG). The partition may be partly" >&2
+    echo "written: run this script again with the stock backup to restore" >&2
+    echo "(see the header). The hold-* listener still works." >&2
+    exit 1
+fi
 [ -n "$SUDO" ] && $SUDO chown "$(id -u):$(id -g)" "$VERIFY" "$LOG" 2>/dev/null || true
+rm -f "$SNAP"
 
 GOT=$(sha256sum < "$VERIFY" | cut -d' ' -f1)
 echo "read back sha256 $GOT"

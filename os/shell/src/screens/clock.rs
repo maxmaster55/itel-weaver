@@ -208,8 +208,8 @@ impl Screen for Ringing {
         match k {
             Key::SoftL => {
                 let t = self.h as u32 * 60 + self.m as u32 + 5;
-                sys.prefs.alarms.push(Alarm { hour: (t / 60 % 24) as u8, minute: (t % 60) as u8, on: true });
-                sys.changed();
+                // One-shot: a saved alarm would ring every day from now on.
+                sys.snooze = Some(((t / 60 % 24) as u8, (t % 60) as u8));
                 sys.say("Snoozed 5 minutes.");
                 Nav::Pop
             }

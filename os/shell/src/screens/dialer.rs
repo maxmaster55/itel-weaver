@@ -94,7 +94,7 @@ impl Screen for Dialer {
             Key::Call | Key::Ok | Key::SoftL => {
                 if !self.number.is_empty() && place_call(&self.number, sys, p) {
                     let name = self.contacts.as_ref().and_then(|cs| {
-                        cs.iter().find(|c| c.number.ends_with(&self.number) || self.number.ends_with(&c.number)).map(|c| c.name.clone())
+                        cs.iter().find(|c| !c.number.is_empty() && (c.number.ends_with(&self.number) || self.number.ends_with(&c.number))).map(|c| c.name.clone())
                     });
                     return Nav::Push(Box::new(crate::screens::incall::InCall::outgoing(self.number.clone(), name)));
                 } else {

@@ -124,8 +124,16 @@ pub fn decode_text(b: &[u8]) -> Option<String> {
         return None;
     }
     let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
-    if let Ok(t) = core::str::from_utf8(b) {
-        return Some(String::from(t));
+    match core::str::from_utf8(b) {
+        Ok(t) => return Some(String::from(t)),
+        // Only the end is cut (files are read up to a size limit, which can
+        // split the last character): keep the valid UTF-8 before it.
+        // The valid part must itself contain UTF-8 multibyte text: an ASCII
+        // file ending in one Latin-1 byte ("caf\xe9") looks the same.
+        Err(e) if e.error_len().is_none() && b[..e.valid_up_to()].iter().any(|&c| c >= 0x80) => {
+            return core::str::from_utf8(&b[..e.valid_up_to()]).ok().map(String::from);
+        }
+        Err(_) => {}
     }
     // Latin-1 fallback preserves old phone text files; the font decides
     // which characters it can display.
@@ -172,7 +180,9 @@ pub fn html_text(t: &str) -> String {
             }
             rest = &rest[end + 1..];
         } else if rest.starts_with('&') && skip.is_none() {
-            if let Some(end) = rest.find(';').filter(|&i| i <= 12) {
+            // Look only as far as the longest entity: a full-text search per '&'
+            // made large pages with many '&' quadratic.
+            if let Some(end) = rest.as_bytes().iter().take(13).position(|&b| b == b';') {
                 let entity = &rest[1..end];
                 let c = match entity {
                     "amp" => Some('&'),
@@ -475,5 +485,19 @@ mod tests {
         let mut empty = alloc::vec![0; 22];
         empty[..4].copy_from_slice(b"PK\x05\x06");
         assert!(archive_listing(&empty, true).is_ok());
+    }
+
+    #[test]
+    fn utf8_cut_at_the_size_limit_stays_utf8() {
+        let b = "\u{e9}t\u{e9}".as_bytes();
+        assert_eq!(decode_text(&b[..b.len() - 1]).unwrap(), "\u{e9}t");
+        assert_eq!(decode_text(b"caf\xe9").unwrap(), "caf\u{e9}"); // Latin-1 kept
+    }
+
+    #[test]
+    fn many_ampersands_stay_fast_and_entities_still_decode() {
+        assert_eq!(html_text("a &amp; b &#65; &x"), "a & b A &x");
+        let s: String = core::iter::repeat('&').take(50_000).collect();
+        assert_eq!(html_text(&s).chars().count(), 50_000);
     }
 }

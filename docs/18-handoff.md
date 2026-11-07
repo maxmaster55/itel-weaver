@@ -77,6 +77,23 @@ This section supersedes the historical notes below. Read
 - README now describes the current hosted workflow instead of the obsolete
   KernelImg replacement plan and untracked tooling commands.
 
+### Review round 2 fixes (2026-11-07, cloud session)
+
+- Shell: battery saver can be switched off while the battery is low (the
+  auto trigger latches until charging/rising above the threshold); snooze is
+  one-shot instead of a new daily alarm; an incoming call while asleep wakes
+  through the keylock/PIN; FM seek picks the nearest preset; typed dates
+  re-clamp the day; dialer ignores contacts with no number; picture view
+  guards width 0; key-hold deadlines use `wrapping_add`.
+- Files: UTF-8 text cut at the read limit stays UTF-8 (Latin-1 fallback kept
+  for ASCII files ending in one high byte); HTML entity search is bounded
+  (large pages with many `&` were quadratic). Two tests added.
+- `scripts/userimg-write.sh`: creates the scratch directory, writes a re-hashed
+  private copy of the image, and prints a restore hint if spd_dump fails.
+  Not run (owner-only script).
+- `stable.c` escape uses `host_controls.h` (both keys 3 s); sim GIF delay
+  saturates.
+
 ## Historical handoff (superseded)
 
 # Handoff: state of WeaverOS on 2026-11-06 (afternoon)
