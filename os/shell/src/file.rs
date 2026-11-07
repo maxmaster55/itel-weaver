@@ -477,3 +477,21 @@ mod tests {
         assert!(archive_listing(&empty, true).is_ok());
     }
 }
+#[cfg(test)]
+mod tmp_probe {
+    use super::*;
+    #[test]
+    fn html_amp_quadratic() {
+        let s: String = core::iter::repeat('&').take(200_000).collect();
+        let t = std::time::Instant::now();
+        let _ = html_text(&s);
+        std::println!("amp 200k: {:?}", t.elapsed());
+    }
+    #[test]
+    fn utf8_cut() {
+        let mut b = alloc::vec![b'a'; 10];
+        b.extend_from_slice("é".as_bytes());
+        let cut = &b[..11];
+        std::println!("{:?}", decode_text(cut));
+    }
+}
