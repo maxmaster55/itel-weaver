@@ -67,3 +67,39 @@ Order, lowest risk first:
 5. Audio, then NV storage (no kernel NV API is recorded yet).
 
 Every stage keeps the `*`+`#` and panic hand-back to stock.
+
+## Findings from the stock PAC (2026-11-07)
+
+Source: `Itel_IT9220_UMS9117_LS2404_EG_20240919_FSPD.zip` (sha256
+`5e8ea99a…0637cb4`), unpacked in the cloud session. **Both images in this PAC
+are different builds from the phone**: the UserImg is shifted (the phone's
+GUILCD core `0x882baa14` is `0x882b1656` here) and several documented kernel
+addresses (`GET_TICK 0x8151e24f`, `SCI_ALLOC 0x8151e879`) are not function
+starts in this kernel. LCD driver addresses do match (`LCD_InvalidateRect
+0x80eaa148`, `LCD_GetMainBuffer 0x81010608`, blend `0x80fb83cc`). Use the PAC
+for structure only; every patch address must come from the phone's backup.
+
+- UserImg has **no** veneer to `LCD_InvalidateRect`. It reaches the panel
+  only through kernel functions that call it. Two veneers lead there:
+  - `0x883820e4` → kernel blend+flush `0x80fb83cc` (33 kernel functions
+    reach `LCD_InvalidateRect`; this is one of them). Six UserImg call
+    sites, in three functions:
+    - `0x882b1656` GUILCD core (`guilcd.c InvalidateLcdRect`), and
+      `0x8833caa2`, which is only called from the GUILCD core. Both are
+      covered by today's `lcd_gate`.
+    - **`0x8833cec4`, a thin `ui_layer.c` wrapper that calls the blend+flush
+      directly and is not gated.** Its callers (`0x8833b3be`, `0x8833bd4c`)
+      are used by stock widgets: list boxes (`ctrllistbox.c`), strings
+      (`guistring.c`, which scrolls long text on a timer), and the main-menu
+      layer blit (`MatrixMenuSetBltIconMenuDispLayer`). This is the best
+      candidate for the stock UI flashing over WeaverOS: any stock widget
+      that animates or redraws itself blits straight to the panel.
+  - `0x88b4d650` → kernel `0x812c1ab2` (ISP display, used by camera/video
+    preview). Not relevant to the idle UI.
+- Kernel-side direct callers of `LCD_InvalidateRect`: `0x80eaa5f6`,
+  `0x80eaac90`, `0x80ead0a8`, `0x80fb83ac`, plus three in `isp_service.c`.
+
+Next, with the phone's `user.bin`: find the phone build's equivalent of the
+`0x8833cec4` wrapper (the other function that calls the blend veneer
+outside the GUILCD core), check it's the only ungated path, and gate it the
+same way as `lcd_gate` (drop while WeaverOS is live, from any thread).
