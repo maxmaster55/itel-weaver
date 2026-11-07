@@ -32,6 +32,7 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "host_controls.h"
 
 #define STOCK_DISPATCH ((void *(*)(void **))0x88b0a779u)
 #define STOCK_UPDATE   ((int (*)(int))0x882ce7fbu)
@@ -195,16 +196,11 @@ void *wos_entry_ext_signal(void **signal) {
     if (sender == 2 && (code == 0x201 || code == 0x202)) {
         uint32_t key = *(uint32_t *)(sig + 16);
         uint32_t now = GET_TICK();
-        if (code == 0x201) {
-            if (key == 0x2a) h->star_down = now ? now : 1;
-            if (key == 0x23) h->hash_down = now ? now : 1;
-        } else {
-            if (key == 0x2a) h->star_down = 0;
-            if (key == 0x23) h->hash_down = 0;
-        }
-        if (h->star_down && h->hash_down) {
-            uint32_t e = h->star_down < h->hash_down ? h->star_down : h->hash_down;
-            if (now - e >= 3000u) { hand_back(h); return STOCK_DISPATCH(signal); }
+        if (key == 0x2a) wos_escape_key(&h->star_down, code == 0x201, now);
+        if (key == 0x23) wos_escape_key(&h->hash_down, code == 0x201, now);
+        if (wos_escape_due(h->star_down, h->hash_down, now)) {
+            hand_back(h);
+            return NULL;
         }
         if (code == 0x201 && ensure_awake()) h->last_present = 0; /* force a present */
         if (__builtin_setjmp(h->jb) == 0) {
@@ -271,6 +267,11 @@ int wos_entry_mmi_update(int argument) {
     }
 
     /* Live. */
+    /* Check on timer-driven updates too: holding keys need not emit repeats. */
+    if (wos_escape_due(h->star_down, h->hash_down, now)) {
+        hand_back(h);
+        return result;
+    }
     if (now - h->last_keep >= KEEP_MS) { KEEP_AWAKE(); h->last_keep = now ? now : 1; }
     int force = ensure_awake();
     if (h->frame_due || force || now - h->last_present >= 1000u) {

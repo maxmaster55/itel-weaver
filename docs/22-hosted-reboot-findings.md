@@ -4,6 +4,14 @@ Written 2026-11-07 for the next session. Everything here is either a device
 result the owner reported, a fact read from the exact stock kernel, or an
 offline check that can be re-run. Nothing below is a guess unless marked.
 
+## Continuation: owner result, 2026-11-07
+
+The owner confirms `edc9189b` works and requests continuation of Claude's
+unfinished stability/calls/SMS work. See the updated top of `18-handoff.md`.
+The old "what to flash next" section below is historical, not current advice.
+The emergency *+# hand-back now checks periodic updates, counts three seconds
+for both keys and ignores key repeats when recording the start time.
+
 ## TL;DR
 
 1. **The display path is solved and proven on the phone.** A flush from our

@@ -1,3 +1,53 @@
+# Latest handoff — 2026-11-07
+
+This section supersedes the historical notes below. Read
+`docs/22-hosted-reboot-findings.md` for the verified boot-loop diagnosis.
+
+- The owner reported hosted image `90c850d6` boots, draws and navigates.
+  Strict alignment must apply to Rust **and rebuilt core/alloc**, as well
+  as C. Use `scripts/build-weaveros-host.sh` and its pinned flake toolchain.
+- Image `073bd2cc` subsequently produced a black screen with WeaverOS alive.
+  The stock idle path sleeps the panel; image `edc9189b` adds wake/keep-awake,
+  key ownership, a preallocated tick signal and panic hand-back. The previous
+  agent recorded a clean alignment verifier. The owner now confirms this
+  image works; this does not establish working calls or SMS.
+- This continuation fixes the emergency *+# hold: poll on periodic MMI
+  updates, require both keys held for three seconds, preserve timestamps on
+  repeats, and handle the millisecond counter wrapping. It does not change
+  the Home/Lock-only hold-0 flashlight shortcut.
+- Host regression test: `cc -Wall -Wextra -Werror
+  os/userimg/tests/host_controls.c -o /mnt/data/agent-scratch/weaveros-host-controls-test`
+  followed by running that executable. Passed.
+- No phone writes performed in this continuation. The latest Claude log also
+  contains a stock-restore request; current installed image is not independently
+  read back. Owner confirms the stability image worked.
+- Owner explicitly requested a GitHub push, overriding the old no-push
+  preference for this task. Created private repository `https://github.com/maxmaster55/itel-weaver`
+  at the owner's request; configured origin. Push follows the checked commit.
+- Untracked tools, local agent configuration and IDA databases remain
+  untouched. `docs/19-heap-evidence.md` contains an earlier agent's unsaved
+  historical addition; preserve it without treating its old hypotheses as
+  the current diagnosis.
+- Design work remains in `.claude/worktrees/agent-a304aa896442e8387`, report
+  `/mnt/data/agent-scratch/design/REPORT.md`; review separately after device
+  takeover is confirmed. Calls/SMS/data/audio integration is not yet proven.
+
+### Current build / next work
+
+- Rebuilt hosted image SHA-256:
+  `b3f66d8c0d607a06ace776fe6271a59f8ed8f7885d34b4b5428c4c4d033bfd15`.
+  File `/mnt/data/agent-scratch/weaveros-userimg-host/user-host-b3f66d8c.bin`.
+  FP check: 75,173 instructions, 1,471 functions, zero violations/decode gaps.
+  Alignment verifier is running; log `align-b3f66d8c.log` in that directory.
+  This new shortcut fix has not been device-tested.
+- Read Claude session `c708d997-bc4b-4d2c-bd53-30ad32b05028`: Phase 2
+  workers stopped at an API usage limit. SMS worktree
+  `agent-a76cf6efc14c95f48` has unfinished changes in `lib.rs` / `services.rs`;
+  status worktree `agent-a4e0f4ffd667936e0` has no saved changes. Reviewing
+  SMS and existing calls bindings before integration; no modem success claimed.
+
+## Historical handoff (superseded)
+
 # Handoff: state of WeaverOS on 2026-11-06 (afternoon)
 
 Read `AGENTS.md` first (rules, build, layout). This file says where the work
