@@ -521,6 +521,13 @@ pub extern "C" fn wos_incoming_call(os_ptr: *mut Os, sig_ptr: *const u8) -> i32 
         return 0;
     }
 
+    // Already ringing, dialing or in a call: a repeated SETUP_IND must not stack
+    // a second ring screen, and a waiting call must not clobber the active
+    // call's state (call waiting is not supported yet; stock still sees it).
+    if o.phone.call_phase != CallPhase::Idle {
+        return 0;
+    }
+
     let raw = unsafe { core::slice::from_raw_parts(sig_ptr, sig_size.min(264)) };
     if let Some(caller) = services::parse_setup_ind(raw) {
         let name = o.phone.contacts.iter()

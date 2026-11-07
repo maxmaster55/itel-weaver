@@ -77,6 +77,26 @@ This section supersedes the historical notes below. Read
 - README now describes the current hosted workflow instead of the obsolete
   KernelImg replacement plan and untracked tooling commands.
 
+### Flicker report and bug fixes (2026-11-07, cloud session)
+
+- Owner flashed the hosted image: WeaverOS runs, but the stock UI shows
+  through and flickers. Analysis and the plan to stop running the stock MMI
+  are in `docs/24-flicker-and-stock-removal.md`. Not fixed yet: needs the
+  firmware backup to find the ungated flush paths.
+- Fixed from code review (no image built, not device-tested):
+  - host.c: if the tick's spare block cannot be allocated, the loop freed
+    `tick_sig` while the host kept it, and `tick_cb` would then write to and
+    re-post freed memory. The host now forgets `tick_sig` (animation stops)
+    and the tick test runs before the `to_stock` test.
+  - lib.rs: a SETUP_IND while not Idle (repeat, or call waiting) no longer
+    stacks a second ring screen or overwrites the active call's state.
+  - incall.rs: the call timer uses `wrapping_sub`, so it no longer freezes
+    at 00:00 across the 49.7-day tick wrap.
+  - services.rs: an international number with no digits decodes to empty,
+    so the URI/"Private" fallback applies instead of showing "+".
+- Known, not changed: the shell's sleep state (bit 2 of `wos_frame`) is not
+  used by the host, so the panel never turns off; `wall()` jumps back after
+  the 32-bit tick wraps.
 ### Portability: firmware map (2026-11-07, cloud session)
 
 - All stock addresses used by `host.c`/`glue.c` moved to
