@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build the one-file itel-dump executable for the current OS.
+"""Build the one-file itel-dump (or itel-flash) executable for the current OS.
 
     pip install -r src/dumper/requirements.txt pyinstaller==6.11.1
-    python3 src/dumper/build.py [--pac stock.pac | --zip stock.zip]
+    python3 src/dumper/build.py [--tool flash] [--pac stock.pac | --zip stock.zip]
 
 The stock loaders (FDL1/FDL2) are embedded when a .pac/.zip is given or can
 be downloaded, so the executable works offline.  Without them it still runs
@@ -26,6 +26,7 @@ def main() -> int:
     ap.add_argument("--pac")
     ap.add_argument("--zip")
     ap.add_argument("--no-loaders", action="store_true")
+    ap.add_argument("--tool", choices=("dump", "flash"), default="dump")
     a = ap.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="itel-dump-build-"))
@@ -52,8 +53,9 @@ def main() -> int:
             print(f"WARNING: building without embedded loaders: {e}")
 
     sep = ";" if platform.system() == "Windows" else ":"
-    name = {"Windows": "itel-dump-windows", "Linux": "itel-dump-linux",
-            "Darwin": "itel-dump-macos"}.get(platform.system(), "itel-dump")
+    tool = f"itel-{a.tool}"
+    name = {"Windows": f"{tool}-windows", "Linux": f"{tool}-linux",
+            "Darwin": f"{tool}-macos"}.get(platform.system(), tool)
     cmd = [sys.executable, "-m", "PyInstaller", "--onefile", "--console", "--clean",
            "--noconfirm", "--name", name,
            "--distpath", str(HERE / "dist"), "--workpath", str(work / "build"),
@@ -63,7 +65,8 @@ def main() -> int:
            "--hidden-import", "serial.tools.list_ports"]
     if have:
         cmd += ["--add-data", f"{loaders}{sep}loaders"]
-    cmd.append(str(HERE / "itel_dump.py"))
+    cmd += ["--paths", str(HERE)]
+    cmd.append(str(HERE / ("itel_flash.py" if a.tool == "flash" else "itel_dump.py")))
     print(" ".join(cmd))
     subprocess.check_call(cmd)
     shutil.rmtree(work, ignore_errors=True)
