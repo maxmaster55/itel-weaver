@@ -211,6 +211,9 @@ pub trait Platform {
     fn send_sms(&mut self, number: &str, text: &str) -> bool;
     /// Received messages, oldest first (empty when the build has no modem).
     fn messages(&self) -> Vec<SmsMessage> { Vec::new() }
+    /// Send the SIM PIN (or, with `new_pin`, the PUK and a new PIN). True
+    /// when it was handed to the SIM; the answer comes back later.
+    fn submit_sim_pin(&mut self, _pin: &str, _new_pin: Option<&str>) -> bool { false }
     /// Switch the phone off. Returns false when this build cannot (the
     /// shell then says so); on success it normally never returns.
     fn power_off(&mut self) -> bool { false }

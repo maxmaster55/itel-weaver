@@ -22,6 +22,7 @@ pub mod lock;
 pub mod messages;
 pub mod reader;
 pub mod settings;
+pub mod simpin;
 pub mod stk;
 pub mod viewer;
 

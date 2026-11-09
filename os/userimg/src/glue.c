@@ -176,6 +176,29 @@ int wos_sms_decode(const uint8_t *sig, char *from, uint32_t from_cap,
     return (int)n;
 }
 
+/* Answer the SIM's PIN request (APP_MN 0xa10d) the way stock's PIN window
+ * does (0x88aafe32 -> 0x88aafe7c): MN_BLOCK = {u16 len; 100 ASCII digits}.
+ * op 0 = verify (assumed: stock uses 1 = change, 4 = unblock with PUK +
+ * new PIN). The answer arrives as 0xa111, then 0xa10e (SIM ready) or a new
+ * 0xa10d when the code was wrong. */
+typedef struct { uint16_t len; uint8_t d[100]; uint16_t pad; } wos_mn_block_t;
+static void mn_block(wos_mn_block_t *b, const uint8_t *s, uint32_t n) {
+    uint8_t *p = (uint8_t *)b;
+    for (uint32_t i = 0; i < sizeof *b; i++) p[i] = 0;
+    if (n > 16u) n = 16u;
+    for (uint32_t i = 0; i < n; i++) b->d[i] = s[i];
+    b->len = (uint16_t)n;
+}
+int wos_sim_pin(uint32_t sim, uint32_t op, uint32_t pin_num,
+                const uint8_t *pin, uint32_t n, const uint8_t *new_pin, uint32_t n2) {
+    wos_mn_block_t a, b;
+    if (!pin || !n || sim > 1u) return -1;
+    mn_block(&a, pin, n);
+    if (new_pin) mn_block(&b, new_pin, n2);
+    return (int)((uint32_t (*)(uint32_t, uint32_t, uint32_t, wos_mn_block_t *, wos_mn_block_t *))
+                 FW_SIM_PIN_RESPONSE)(sim, op, pin_num, &a, new_pin ? &b : NULL);
+}
+
 /* Power off (restart = 0) or restart (1) the way stock's power-off window
  * does it, without the window: radio off for both SIMs, the fixed 2 s stock
  * waits for the network detach, save the power-off time, stock's own
