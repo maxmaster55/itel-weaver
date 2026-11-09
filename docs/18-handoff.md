@@ -118,6 +118,16 @@ This section supersedes the historical notes below. Read
 - `fw_map_check.py --userimg` is now clean on the backup (hand-checked leaf
   entries are listed in the script).
 
+### Stock-free boot, Phase 1 and census image (2026-11-09, cloud session)
+
+- Plan and Phase 1 findings: `docs/27-stock-free-boot.md` (owner wants the
+  stock OS gone; radio start-up lives in stock apps, so the takeover point is
+  the APP_Task main loop plus a signal filter). Tool: `src/re/userimg_map.py`.
+- Census image `68d21f19…43e2` (Settings -> Signal census), copy and flash
+  notes in the project files `weaveros-builds/`. Verifiers clean; the
+  verifier's `fb.rs:152` panic is a Unicorn IT-state bug (docs/27). Not
+  device-tested. Next: owner's census photos -> forward/handle/drop table.
+
 ## Historical handoff (superseded)
 
 # Handoff: state of WeaverOS on 2026-11-06 (afternoon)

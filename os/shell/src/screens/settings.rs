@@ -264,6 +264,7 @@ impl Settings {
                     Kind::Open(|| Box::new(crate::screens::stk::Stk::new(0)))
                 ),
                 item("About phone", "version, IMEI, storage", Kind::Open(|| Box::new(About::new()))),
+                item("Signal census", "stock signals seen (debug)", Kind::Open(|| Box::new(Census::new()))),
                 item(
                     "Reset settings",
                     "alarms and contacts stay",
@@ -1211,6 +1212,66 @@ impl Screen for BatteryScreen {
             if saver { GREEN } else { P::DIM },
         );
         self.fill.active() || cx.policy == Policy::Full && cx.battery.charging
+    }
+}
+
+// ----------------------------------------------------------- census
+
+/// Debug page for docs/27: which stock signals arrive, from which task, and
+/// how often. Loads on open; 5 reloads (so scrolling is not reset).
+pub struct Census {
+    reader: Option<crate::screens::reader::Reader>,
+    reload: bool,
+}
+
+impl Default for Census {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Census {
+    pub fn new() -> Self {
+        Census { reader: None, reload: true }
+    }
+}
+
+impl Screen for Census {
+    fn tick(&mut self, _sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
+        if !self.reload {
+            return;
+        }
+        self.reload = false;
+        let mut body = String::from("5 = reload\n");
+        body.push_str(
+            &p.signal_census().unwrap_or_else(|| String::from("Not in this build: no stock OS underneath.")),
+        );
+        self.reader = Some(crate::screens::reader::Reader::new("Signal census", body.as_bytes()));
+    }
+
+    fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
+        if k == Key::Digit(5) {
+            self.reload = true;
+            return Nav::Stay;
+        }
+        match &mut self.reader {
+            Some(r) => r.key(k, sys, p, now),
+            None => match k {
+                Key::SoftR | Key::End => Nav::Pop,
+                _ => Nav::Stay,
+            },
+        }
+    }
+
+    fn softkeys(&self) -> (&str, &str, &str) {
+        ("", "Page", "Back")
+    }
+
+    fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
+        match &mut self.reader {
+            Some(r) => r.draw(fb, cx, sys),
+            None => false,
+        }
     }
 }
 

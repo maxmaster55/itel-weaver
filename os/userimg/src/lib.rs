@@ -29,6 +29,7 @@ extern "C" {
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_text_size_slot() -> *mut usize;
     fn wos_c_fault(p: *const u8, n: usize);
+    fn wos_census_text(buf: *mut u8, cap: usize) -> usize;
 }
 
 // ------------------------------------------------------------ allocator
@@ -400,6 +401,15 @@ impl Platform for MocorPhone {
     fn close_media(&mut self) {}
     fn log(&mut self, msg: &str) {
         log(msg);
+    }
+    fn signal_census(&self) -> Option<String> {
+        let mut buf: Vec<u8> = alloc::vec![0u8; 4096];
+        let n = unsafe { wos_census_text(buf.as_mut_ptr(), buf.len()) };
+        if n == 0 || n > buf.len() {
+            return None;
+        }
+        buf.truncate(n);
+        String::from_utf8(buf).ok()
     }
 }
 

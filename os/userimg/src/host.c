@@ -77,6 +77,7 @@ extern void wos_key_up(void *os, uint32_t code);
 extern uint32_t wos_signal(void *os, const uint8_t *sig); /* bit0 swallow, bit1 redraw */
 
 enum { ST_CLAIMED = 1, ST_LIVE = 2 };
+#define CENSUS_N 96u
 
 typedef struct {
     uint32_t magic;
@@ -91,6 +92,9 @@ typedef struct {
     uint32_t frame_due;
     uint32_t last_present, last_bl, last_keep;
     void *jb[5];                     /* __builtin_setjmp buffer for the fault hand-back */
+    /* Signal census (docs/27): counts only, never changes routing. */
+    struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
+    uint32_t census_n, census_lost, census_total;
 } Host;
 
 static uint32_t *app_thread(void) {
@@ -177,6 +181,69 @@ static void tick_cb(uint32_t param) {
     (void)SEND_SIGNAL(s, P_APP);
 }
 
+/* Count one signal by (code, sender). Linear search over at most CENSUS_N
+ * entries: no allocation, no stock calls, safe on every pass. */
+static void census_note(Host *h, uint16_t code, uint32_t sender) {
+    h->census_total++;
+    uint8_t snd = sender > 0xffu ? 0xffu : (uint8_t)sender;
+    for (uint32_t i = 0; i < h->census_n; i++) {
+        if (h->census[i].code == code && h->census[i].sender == snd) { h->census[i].count++; return; }
+    }
+    if (h->census_n >= CENSUS_N) { h->census_lost++; return; }
+    h->census[h->census_n].code = code;
+    h->census[h->census_n].sender = snd;
+    h->census[h->census_n].swallowed = 0;
+    h->census[h->census_n].count = 1;
+    h->census_n++;
+}
+
+static void census_swallowed(Host *h, uint16_t code, uint32_t sender) {
+    uint8_t snd = sender > 0xffu ? 0xffu : (uint8_t)sender;
+    for (uint32_t i = 0; i < h->census_n; i++)
+        if (h->census[i].code == code && h->census[i].sender == snd) { h->census[i].swallowed = 1; return; }
+}
+
+static char *put_hex(char *o, const char *end, uint32_t v, int digits) {
+    for (int i = digits - 1; i >= 0 && o < end; i--) *o++ = "0123456789abcdef"[(v >> (i * 4)) & 15u];
+    return o;
+}
+static char *put_dec(char *o, const char *end, uint32_t v) {
+    char t[10]; int n = 0;
+    do { t[n++] = (char)('0' + v % 10u); v /= 10u; } while (v && n < 10);
+    while (n && o < end) *o++ = t[--n];
+    return o;
+}
+static char *put_str(char *o, const char *end, const char *s) {
+    while (*s && o < end) *o++ = *s++;
+    return o;
+}
+
+/* Text for the shell's "Signal census" screen: one line per (code, sender),
+ * "code sender count [W]" (W = WeaverOS swallowed it at least once).
+ * Returns the length written, 0 without a live host. */
+size_t wos_census_text(char *buf, size_t cap) {
+    Host *h = host();
+    if (!h || !buf || cap < 64u) return 0;
+    char *o = buf; const char *end = buf + cap - 1;
+    o = put_str(o, end, "signals ");
+    o = put_dec(o, end, h->census_total);
+    o = put_str(o, end, ", kinds ");
+    o = put_dec(o, end, h->census_n);
+    if (h->census_lost) { o = put_str(o, end, ", lost "); o = put_dec(o, end, h->census_lost); }
+    o = put_str(o, end, "\ncode  from count\n");
+    for (uint32_t i = 0; i < h->census_n && o + 24 < end; i++) {
+        o = put_hex(o, end, h->census[i].code, 4);
+        o = put_str(o, end, "  ");
+        o = put_hex(o, end, h->census[i].sender, 2);
+        o = put_str(o, end, "   ");
+        o = put_dec(o, end, h->census[i].count);
+        if (h->census[i].swallowed) o = put_str(o, end, " W");
+        o = put_str(o, end, "\n");
+    }
+    *o = 0;
+    return (size_t)(o - buf);
+}
+
 void *wos_entry_ext_signal(void **signal) {
     Host *h = host();
     if (!h || !signal || !*signal) return STOCK_DISPATCH(signal);
@@ -197,9 +264,10 @@ void *wos_entry_ext_signal(void **signal) {
         h->frame_due = 1;
         return NULL;
     }
-    if (h->to_stock) return STOCK_DISPATCH(signal);
     uint16_t code = *(uint16_t *)(sig + 0);
     uint32_t sender = *(uint32_t *)(sig + 12);
+    census_note(h, code, sender);
+    if (h->to_stock) return STOCK_DISPATCH(signal);
     if (h->step < ST_LIVE || !h->os) return STOCK_DISPATCH(signal);
 
     if (sender == FW_SIG_SENDER_KEYPAD && (code == FW_SIG_KEY_DOWN || code == FW_SIG_KEY_UP)) {
@@ -219,6 +287,7 @@ void *wos_entry_ext_signal(void **signal) {
             return STOCK_DISPATCH(signal); /* panicked: already handed back */
         }
         h->frame_due = 1;
+        census_swallowed(h, code, sender);
         return NULL; /* swallowed; the loop frees the signal */
     }
 
@@ -227,7 +296,7 @@ void *wos_entry_ext_signal(void **signal) {
     if (__builtin_setjmp(h->jb) == 0) r = wos_signal(h->os, sig);
     else return STOCK_DISPATCH(signal);
     if (r & 2u) h->frame_due = 1;
-    if (r & 1u) return NULL;
+    if (r & 1u) { census_swallowed(h, code, sender); return NULL; }
     return STOCK_DISPATCH(signal);
 }
 
