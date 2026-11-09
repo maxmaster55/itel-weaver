@@ -40,7 +40,7 @@ impl Gif {
     pub fn frame(&mut self, px: &[u16], cs: u16) {
         let idx: Vec<u8> = px.iter().map(|&p| index(p)).collect();
         if self.last.as_ref() == Some(&idx) {
-            self.last_delay += cs;
+            self.last_delay = self.last_delay.saturating_add(cs); // >10 min static screen
             return;
         }
         self.flush();

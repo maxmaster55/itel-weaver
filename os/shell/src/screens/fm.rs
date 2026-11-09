@@ -103,7 +103,7 @@ impl Screen for FmRadio {
             }
             Key::Right => {
                 // Seek up: next preset or station > current
-                let next = self.presets.iter().copied().find(|&f| f > self.freq)
+                let next = self.presets.iter().copied().filter(|&f| f > self.freq).min()
                     .unwrap_or_else(|| (self.freq + 400).min(MAX_FREQ_KHZ));
                 self.freq = next;
                 self.hardware_supported = p.set_fm_freq(self.freq);
@@ -111,7 +111,7 @@ impl Screen for FmRadio {
             }
             Key::Left => {
                 // Seek down: prev preset or station < current
-                let prev = self.presets.iter().copied().rfind(|&f| f < self.freq)
+                let prev = self.presets.iter().copied().filter(|&f| f < self.freq).max()
                     .unwrap_or_else(|| self.freq.saturating_sub(400).max(MIN_FREQ_KHZ));
                 self.freq = prev;
                 self.hardware_supported = p.set_fm_freq(self.freq);
@@ -257,7 +257,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, low_latched: false, snooze: None,
         };
         let mut radio = FmRadio::new();
         assert_eq!(radio.freq, 94_900);

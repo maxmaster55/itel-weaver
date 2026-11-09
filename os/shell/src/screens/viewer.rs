@@ -324,7 +324,7 @@ impl Screen for Player {
             text::wrap(Some(fb), 12, 90, ((W as i32 - 24) / text::adv()) as usize, error, 0, 8, P::INK);
             return false;
         }
-        if let Some(picture) = &self.picture {
+        if let Some(picture) = self.picture.as_ref().filter(|p| p.width > 0) {
             let x0 = (240 - picture.width as i32) / 2;
             let y0 = 46 + (200 - picture.height as i32) / 2;
             for (y, row) in picture.pixels.chunks(picture.width as usize).enumerate() {

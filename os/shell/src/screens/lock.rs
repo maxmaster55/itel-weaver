@@ -260,7 +260,7 @@ mod tests {
                 prefs_dirty: false,
                 toast: None,
                 files: Default::default(),
-                auto_saver: false,
+                auto_saver: false, low_latched: false, snooze: None,
             };
             let mut lock = Lock::new();
 
@@ -286,7 +286,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, low_latched: false, snooze: None,
         };
         let mut lock = Lock::new();
         // Go to Pin stage: SoftL then Star
@@ -313,7 +313,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, low_latched: false, snooze: None,
         };
         let mut lock = Lock::new();
         lock.key(Key::SoftL, &mut sys, &mut p, 1000);
@@ -333,7 +333,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, low_latched: false, snooze: None,
         };
         let mut lock = Lock::new();
         for d in [5u8, 9, 1, 1] {
@@ -351,7 +351,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, low_latched: false, snooze: None,
         };
         let mut lock = Lock::new();
         let _ = lock.key(Key::Digit(1), &mut sys, &mut p, 1000);

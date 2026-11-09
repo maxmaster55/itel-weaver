@@ -45,6 +45,12 @@ pub struct Sys {
     pub files: screens::files::FileState,
     /// Battery saver was switched on automatically (off again on charge).
     auto_saver: bool,
+    /// The low-battery trigger already fired at this level; it fires again
+    /// only after charging or rising above the threshold, so the owner can
+    /// turn the saver off while the battery is low.
+    low_latched: bool,
+    /// A snoozed alarm (hour, minute): rings once, never saved.
+    pub snooze: Option<(u8, u8)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -200,7 +206,7 @@ impl Shell {
     fn new_with_last(last: Box<[u16]>) -> Self {
         Shell {
             stack: vec![Box::new(screens::home::Home::new()) as Box<dyn Screen>],
-            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false, files: screens::files::FileState::default() },
+            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false, low_latched: false, snooze: None, files: screens::files::FileState::default() },
             boot: Some(screens::boot::Boot::new()),
             trans: None,
             toast: None,
@@ -256,7 +262,12 @@ impl Shell {
 
     /// Present an incoming call screen on top of the current UI.
     pub fn show_incoming_call(&mut self, number: String, name: Option<String>, p: &mut dyn Platform) {
-        self.asleep = false;
+        if self.asleep {
+            // Wake the normal way so the keylock / PIN screen sits under the
+            // call: ending the call must not leave the phone unlocked.
+            let now = self.last_input_ms;
+            self.wake(p, now);
+        }
         self.apply(Nav::Push(Box::new(screens::incall::IncomingCall::new(number, name))), p);
     }
 
@@ -274,7 +285,7 @@ impl Shell {
         // Reserve hold-0 on Home/Lock. Deliver a short zero on release, so
         // using the flashlight never also opens the dialer or types zero.
         self.flush_zero(p, now);
-        self.held = Some((k, now, now + LONG_MS, false));
+        self.held = Some((k, now, now.wrapping_add(LONG_MS), false));
         // One click per physical press, never on autorepeat or wake.
         // Lock/PIN and alarm screens stay quiet.
         if !self.stack.last().is_some_and(|s| s.is_lock() || s.keeps_awake()) {
@@ -314,7 +325,7 @@ impl Shell {
             return;
         }
         if matches!(k, Key::Up | Key::Down | Key::Left | Key::Right) {
-            self.held = Some((k, _down, now + REPEAT_MS, false));
+            self.held = Some((k, _down, now.wrapping_add(REPEAT_MS), false));
             self.dispatch(k, p, now);
         } else if !done {
             self.held = Some((k, _down, at, true));
@@ -425,7 +436,11 @@ impl Shell {
             return;
         }
         self.last_alarm_min = m;
-        let ring = self.sys.prefs.alarms.iter().any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
+        let snoozed = self.sys.snooze == Some((w.hour, w.minute));
+        if snoozed {
+            self.sys.snooze = None;
+        }
+        let ring = snoozed || self.sys.prefs.alarms.iter().any(|a| a.on && a.hour == w.hour && a.minute == w.minute);
         if ring {
             if self.asleep {
                 // Wake the normal way so the keylock / PIN screen sits
@@ -462,7 +477,10 @@ impl Shell {
         // Automatic battery saver.
         let pr = &mut self.sys.prefs;
         if let Some(pct) = battery.pct {
-            if !battery.charging && !pr.saver && pr.auto_saver_pct > 0 && pct <= pr.auto_saver_pct {
+            if battery.charging || pct > pr.auto_saver_pct {
+                self.sys.low_latched = false;
+            } else if !self.sys.low_latched && !pr.saver && pr.auto_saver_pct > 0 {
+                self.sys.low_latched = true;
                 pr.saver = true;
                 self.sys.auto_saver = true;
                 self.sys.prefs_dirty = true;
