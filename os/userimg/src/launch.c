@@ -109,6 +109,11 @@ int wos_entry_mmi_update(int argument) {
         wos_ram_image[2] != 'T' || wos_ram_image[3] != 'B' ||
         code < 16u || code > 0x400u)
         return STOCK_UPDATE(argument);
+#if WOS_LAUNCH_AFTER_MS
+    /* diagnostic builds: let the stock OS run this long before taking over */
+    if (((uint32_t (*)(void))FW_SCI_GET_TICK)() < WOS_LAUNCH_AFTER_MS)
+        return STOCK_UPDATE(argument);
+#endif
     /* privileged (not User mode), or the hand-off cannot touch the MMU */
     if (cpu_mode() == 0x10u)
         return STOCK_UPDATE(argument);

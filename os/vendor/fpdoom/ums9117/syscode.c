@@ -870,6 +870,22 @@ void sys_wdg_stop(void) {
 	adi_write(wdg + 4, 0xffff); // LOAD_HIGH  stopping is not honoured
 	adi_write(wdg + 8, adi_read(wdg + 8) & ~0xb); // CTRL: stop, no reset
 	adi_write(wdg + 0x20, ~0xe551); // lock
+
+	/* The stock kernel also arms the AP watchdog (APB 0x40310000, same
+	 * Spreadtrum block: 12 s reset, 3 s early interrupt; fed from its idle
+	 * path, which never runs again once WeaverOS owns the CPU). Stop it the
+	 * way the stock stop routine does, after the longest reload. */
+	{
+		uint32_t ap = 0x40310000, t0;
+		MEM4(ap + 0x20) = 0xe551;		// unlock
+		MEM4(ap + 0x00) = 0xffff;		// LOAD_LO
+		MEM4(ap + 0x04) = 0xffff;		// LOAD_HI
+		t0 = sys_timer_ms();
+		while (MEM4(ap + 0x10) & 0x10)		// load busy
+			if (sys_timer_ms() - t0 > 5) break;
+		MEM4(ap + 0x08) &= ~0xfu;		// no irq, no reset, stopped
+		MEM4(ap + 0x20) = 0x1aae;		// lock
+	}
 }
 #endif
 
