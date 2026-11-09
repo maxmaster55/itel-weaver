@@ -34,6 +34,7 @@
 #include <stddef.h>
 #include "host_controls.h"
 #include "fw.h"
+#include "lcd_own.h"
 
 #define STOCK_DISPATCH ((void *(*)(void **))FW_STOCK_EXT_DISPATCH)
 #define STOCK_UPDATE   ((int (*)(int))FW_STOCK_MMI_UPDATE)
@@ -92,6 +93,12 @@ typedef struct {
     uint32_t frame_due;
     uint32_t last_present, last_bl, last_keep;
     void *jb[5];                     /* __builtin_setjmp buffer for the fault hand-back */
+    /* WeaverOS's own panel path (lcd_own.c). own = 1 while it drives the
+     * panel; 0 = the stock flush path (the fallback when the DMA buffer is
+     * not identity mapped). */
+    uint32_t own;
+    void *dma_raw;
+    WosLcd lcd;
     /* Signal census (docs/27): counts only, never changes routing. */
     struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
     uint32_t census_n, census_lost, census_total;
@@ -135,8 +142,15 @@ static void backlight_on(Host *h, uint32_t now) {
 /* Copy WeaverOS's frame into the stock scan-out buffer and flush. Runs after
  * the stock update returned on this pass (display path set up, mutex free). */
 static void present(Host *h, uint32_t now) {
-    uint16_t *px = GET_BUFFER();
     const uint16_t *src = wos_fb_pixels(h->os);
+    if (h->own) {
+        if (!src) return;
+        wos_lcd_own_present(&h->lcd, src);
+        h->last_present = now ? now : 1;
+        backlight_on(h, now);
+        return;
+    }
+    uint16_t *px = GET_BUFFER();
     if (!px || !src) return;
     for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = src[i];
     INVALIDATE(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
@@ -144,15 +158,36 @@ static void present(Host *h, uint32_t now) {
     backlight_on(h, now);
 }
 
-/* Panel asleep (stock idle timeout)? Wake it the way a stock keypress does. */
-static int ensure_awake(void) {
+/* Panel asleep (stock idle timeout)? Wake it the way a stock keypress does.
+ * Stock's wake runs its own LCD driver, which leaves the panel and the SPI
+ * in its settings: with our own path, set them up again afterwards. */
+static int ensure_awake(Host *h) {
     if (LCD_ON()) return 0;
+    if (h && h->own) wos_lcd_own_idle(&h->lcd);
     WAKE();
+    if (h && h->own) (void)wos_lcd_own_init(&h->lcd);
+    return 1;
+}
+
+/* Take the panel over with lcd_own.c. Called once, with the stock gates
+ * already closed (step == ST_LIVE). Returns 1 if our path is in use. */
+__attribute__((unused)) static int own_lcd_start(Host *h) {
+    uint32_t n = FW_LCD_W * FW_LCD_H * 2u;
+    uint8_t *raw = (uint8_t *)SCI_ALLOC(n + 32u, FW_APP_POOL, "wos-lcd-dma", 1);
+    if (!raw) return 0;
+    uint16_t *buf = (uint16_t *)(((uintptr_t)raw + 31u) & ~(uintptr_t)31u);
+    if (!wos_lcd_dma_ok(buf, n)) return 0; /* leak 150 KB once: rare, harmless */
+    h->dma_raw = raw;
+    h->lcd.dma = buf;
+    if (wos_lcd_own_init(&h->lcd) != 0) return 0;
+    h->own = 1;
     return 1;
 }
 
 /* Hand the phone back to stock for the rest of this boot. */
 static void hand_back(Host *h) {
+    if (h->own) wos_lcd_own_idle(&h->lcd);
+    h->own = 0;
     h->to_stock = 1;
     WAKE(); /* stock repaints and the screen is on */
 }
@@ -230,6 +265,15 @@ size_t wos_census_text(char *buf, size_t cap) {
     o = put_str(o, end, ", kinds ");
     o = put_dec(o, end, h->census_n);
     if (h->census_lost) { o = put_str(o, end, ", lost "); o = put_dec(o, end, h->census_lost); }
+    o = put_str(o, end, h->own ? "\nlcd own: init " : "\nlcd stock: init ");
+    o = put_dec(o, end, h->lcd.inits);
+    o = put_str(o, end, " frames ");
+    o = put_dec(o, end, h->lcd.frames);
+    o = put_str(o, end, " to ");
+    o = put_dec(o, end, h->lcd.timeouts);
+    o = put_str(o, end, "/");
+    o = put_dec(o, end, h->lcd.frame_timeouts);
+    if (h->lcd.irq_en) o = put_str(o, end, " irq");
     o = put_str(o, end, "\ncode  from count\n");
     for (uint32_t i = 0; i < h->census_n && o + 24 < end; i++) {
         o = put_hex(o, end, h->census[i].code, 4);
@@ -279,7 +323,7 @@ void *wos_entry_ext_signal(void **signal) {
             hand_back(h);
             return NULL;
         }
-        if (code == FW_SIG_KEY_DOWN && ensure_awake()) h->last_present = 0; /* force a present */
+        if (code == FW_SIG_KEY_DOWN && ensure_awake(h)) h->last_present = 0; /* force a present */
         if (__builtin_setjmp(h->jb) == 0) {
             if (code == FW_SIG_KEY_DOWN) wos_key(h->os, key, now);
             else wos_key_up(h->os, key);
@@ -320,6 +364,8 @@ int wos_entry_layer_gate(int a, int b, int c, int d, int e) {
      * the main buffer with WeaverOS's frame first: whatever stock drew into
      * it since our last present never reaches the screen. */
     Host *h = host();
+    /* Our own panel path: no stock blit may reach the LCDC or the SPI. */
+    if (h && !h->to_stock && h->step >= ST_LIVE && h->own) return 0;
     if (h && !h->to_stock && h->step >= ST_LIVE && h->os) {
         uint16_t *px = GET_BUFFER();
         const uint16_t *src = wos_fb_pixels(h->os);
@@ -361,7 +407,10 @@ int wos_entry_mmi_update(int argument) {
         if (!h->os) { hand_back(h); return result; }
         h->tick_sig = (uint32_t *)SCI_ALLOC(16u, FW_APP_POOL, "wos-tick", 1);
         h->step = ST_LIVE;
-        (void)ensure_awake();
+        (void)ensure_awake(h);
+#ifndef WOS_STOCK_FLUSH
+        (void)own_lcd_start(h);
+#endif
         if (__builtin_setjmp(h->jb) == 0) (void)wos_frame(h->os, now);
         else return result;
         present(h, now);
@@ -377,7 +426,7 @@ int wos_entry_mmi_update(int argument) {
         return result;
     }
     if (now - h->last_keep >= KEEP_MS) { KEEP_AWAKE(); h->last_keep = now ? now : 1; }
-    int force = ensure_awake();
+    int force = ensure_awake(h);
     if (h->frame_due || force || now - h->last_present >= 1000u) {
         h->frame_due = 0;
         uint32_t f = 0;

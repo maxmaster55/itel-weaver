@@ -45,6 +45,14 @@ pub struct Sys {
     pub files: screens::files::FileState,
     /// Battery saver was switched on automatically (off again on charge).
     auto_saver: bool,
+    /// Set by the Power page; the shell saves settings, then asks the host.
+    pub power_request: Option<PowerRequest>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PowerRequest {
+    Off,
+    Restart,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -200,7 +208,7 @@ impl Shell {
     fn new_with_last(last: Box<[u16]>) -> Self {
         Shell {
             stack: vec![Box::new(screens::home::Home::new()) as Box<dyn Screen>],
-            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false, files: screens::files::FileState::default() },
+            sys: Sys { prefs: prefs::Prefs::default(), prefs_dirty: false, toast: None, auto_saver: false, power_request: None, files: screens::files::FileState::default() },
             boot: Some(screens::boot::Boot::new()),
             trans: None,
             toast: None,
@@ -243,6 +251,16 @@ impl Shell {
             p.apply_prefs(&self.sys.prefs);
             p.set_brightness(self.sys.brightness());
         }
+        if let Some(r) = self.sys.power_request.take() {
+            p.save_prefs(self.sys.prefs.to_text().as_bytes());
+            let ok = match r {
+                PowerRequest::Off => p.power_off(),
+                PowerRequest::Restart => p.restart(),
+            };
+            if !ok {
+                self.sys.say("Not in this build: power off and restart need the stock kernel.");
+            }
+        }
     }
 
     /// Frames per second the host should aim for while animating.
@@ -252,6 +270,16 @@ impl Shell {
         } else {
             30
         }
+    }
+
+    /// A text message arrived: wake the screen and say who it is from.
+    pub fn sms_arrived(&mut self, from: &str, p: &mut dyn Platform, now: u32) {
+        if self.asleep {
+            self.wake(p, now);
+        }
+        let mut s = String::from("New message from ");
+        s.push_str(from);
+        self.sys.say(&s);
     }
 
     /// Present an incoming call screen on top of the current UI.
@@ -328,6 +356,12 @@ impl Shell {
                     None => "Flashlight is not available in this build.",
                 };
                 self.sys.say(message);
+                return;
+            }
+            // Holding the red key opens the power options, like on any
+            // keypad phone (not on the lock screen, calls or a ringing alarm).
+            if k == Key::End && !self.stack.last().is_some_and(|s| s.is_lock() || s.owns_end()) {
+                self.apply(Nav::Push(Box::new(screens::settings::power())), p);
                 return;
             }
             if let Some(top) = self.stack.last_mut() {

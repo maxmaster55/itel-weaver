@@ -257,7 +257,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, power_request: None,
         };
         let mut radio = FmRadio::new();
         assert_eq!(radio.freq, 94_900);

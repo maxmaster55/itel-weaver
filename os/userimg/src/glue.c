@@ -102,6 +102,90 @@ _Static_assert(offsetof(app_mn_setup_ind_t, dual_sys) == 116, "dual_sys offset m
 _Static_assert(offsetof(app_mn_setup_ind_t, calling_uri) == 132, "calling_uri offset must be 132");
 
 // 5. Glue wrappers called by Rust services module
+
+/* Radio status from the stock phone app (fw map, docs/30). out[0] bars 0..5,
+ * out[1] plmn_status, out[2] sim_status, out[3] radio powered. */
+void wos_phone_status(uint32_t sim, uint32_t *out) {
+    if (!out || sim > 1u) return;
+    out[0] = ((uint32_t (*)(uint32_t))FW_PHONE_SIGNAL_BARS)(sim) & 0xffu;
+    out[1] = ((uint32_t (*)(uint32_t))FW_PHONE_PLMN_STATUS)(sim);
+    out[2] = ((uint32_t (*)(uint32_t))FW_PHONE_SIM_STATUS)(sim);
+    out[3] = ((uint32_t (*)(uint32_t))FW_PHONE_PS_READY)(sim) & 0xffu;
+}
+
+/* Operator name as UCS2 into buf (cap chars, cap >= 64). Returns its length
+ * in chars. The stock caller (0x88369640) hands a zeroed 0x7C-byte buffer;
+ * ours is cap chars and the reported length is clamped to it. */
+/* Send one SMS-SUBMIT TPDU (len <= 251 bytes) the way stock ATC +CMGS does
+ * (0x884520e0 -> 0x88452314): the SIM's cached SMSC re-encoded as
+ * {u16 len; toa; bcd...}, the TPDU in a zeroed 256-byte {u16 len; bytes}
+ * (the kernel reads all 254), and 0 for the "more messages" flag.
+ * Returns 0 when queued; the network result comes as APP_MN_SEND_SMS_CNF. */
+int wos_sms_send_pdu(uint32_t sim, const uint8_t *tpdu, uint32_t len) {
+    uint32_t smsc_w[46];               /* 184 bytes, word aligned */
+    uint32_t enc_w[8];
+    uint32_t tp_w[64];
+    uint8_t *smsc = (uint8_t *)smsc_w, *enc = (uint8_t *)enc_w, *tp = (uint8_t *)tp_w;
+    if (!tpdu || len == 0 || len > 251u || sim > 1u) return -1;
+    for (int i = 0; i < 46; i++) smsc_w[i] = 0;
+    for (int i = 0; i < 8; i++) enc_w[i] = 0;
+    for (int i = 0; i < 64; i++) tp_w[i] = 0;
+    if (((uint32_t (*)(uint32_t, uint8_t *))FW_SMS_GET_SMSC)(sim, smsc) != 0) return -2; /* no SMSC */
+    uint32_t type = smsc_w[0], plan = smsc_w[1];
+    uint32_t bcd = (uint32_t)smsc[8] | (uint32_t)smsc[9] << 8;
+    if (bcd == 0) return -2;
+    if (bcd > 10u) bcd = 10u;
+    enc[0] = (uint8_t)(bcd + 1u);
+    enc[1] = 0;
+    enc[2] = (uint8_t)(0x80u | (type & 7u) << 4 | (plan & 15u));
+    for (uint32_t i = 0; i < bcd; i++) enc[3 + i] = smsc[16 + i];
+    tp[0] = (uint8_t)len;
+    tp[1] = 0;
+    for (uint32_t i = 0; i < len; i++) tp[2 + i] = tpdu[i];
+    return (int)((uint32_t (*)(uint32_t, uint8_t *, uint8_t *, uint32_t))FW_SMS_SEND_PDU)(sim, enc, tp, 0);
+}
+
+/* APP_MN_SMS_IND (0xa1c8): sender as ASCII, the user data decoded by the
+ * stock wrapper (unpacked: GSM default bytes, raw 8-bit, or UCS2 BE), the
+ * alphabet (sig+0x1a0: 0 GSM, 1 8-bit, 2 UCS2) and the 7 SCTS bytes (yy mm dd
+ * hh mi ss tz, decimal). Stock has already stored the message and keeps
+ * handling it after us. Returns the user-data length, or -1. */
+int wos_sms_decode(const uint8_t *sig, char *from, uint32_t from_cap,
+                   uint8_t *text, uint32_t text_cap, uint32_t *alphabet, uint8_t *scts) {
+    if (!sig || !from || from_cap < 48u || !text || !alphabet || !scts) return -1;
+    if (*(const uint16_t *)(sig + 2) < 0x344u) return -1;
+    uint32_t sim = *(const uint32_t *)(sig + 0x340);
+    if (sim > 1u) return -1;
+    for (uint32_t i = 0; i < from_cap; i++) from[i] = 0;
+    uint32_t ton = *(const uint32_t *)(sig + 0xd4);
+    uint32_t bcd = *(const uint16_t *)(sig + 0xdc);
+    if (bcd > 20u) bcd = 20u;
+    ((void (*)(uint32_t, uint32_t, const uint8_t *, char *, uint32_t))FW_BCD_TO_ASCII)(ton, bcd, sig + 0xe4, from, 0x2a);
+    from[from_cap - 1] = 0;
+    uint32_t out_w[96];                /* 0x180 bytes; stock zeroes 0x130 */
+    uint8_t *out = (uint8_t *)out_w;
+    for (int i = 0; i < 96; i++) out_w[i] = 0;
+    ((void (*)(uint32_t, uint32_t, const uint8_t *, const uint8_t *, uint8_t *))FW_SMS_DECODE)(
+        sim, sig[0x1c], sig + 0x18c, sig + 0x1b3, out);
+    uint32_t n = out[0x8d];
+    if (n > sizeof out_w - 0x8eu) n = sizeof out_w - 0x8eu;
+    if (n > text_cap) n = text_cap;
+    for (uint32_t i = 0; i < n; i++) text[i] = out[0x8e + i];
+    *alphabet = *(const uint32_t *)(sig + 0x1a0);
+    for (int i = 0; i < 7; i++) scts[i] = sig[0x1ac + i];
+    return (int)n;
+}
+
+typedef struct { uint16_t *ptr; uint16_t len; uint16_t pad; } wos_ucs2_t;
+uint32_t wos_phone_network_name(uint32_t sim, uint16_t *buf, uint32_t cap) {
+    if (!buf || cap < 64u || sim > 1u) return 0;
+    for (uint32_t i = 0; i < cap; i++) buf[i] = 0;
+    wos_ucs2_t s = { buf, 0x3c, 0 };
+    ((void (*)(uint32_t, wos_ucs2_t *, uint32_t))FW_PHONE_NETWORK_NAME)(sim, &s, 0);
+    uint32_t n = s.len;
+    return n > cap ? cap : n;
+}
+
 void wos_mmi_make_call(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len) {
     if (!number_str || number_len == 0) return;
     uint8_t buf[48];

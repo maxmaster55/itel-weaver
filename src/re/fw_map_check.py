@@ -38,6 +38,9 @@ FUNCS = {
     "FW_MMI_SET_CALL_VOLUME": "u", "FW_MMI_ENABLE_MUTE": "u",
     "FW_ARMVB_DOWNLINK_MUTE": "u", "FW_ARMVB_FM_SET_VOLUME": "u",
     "FW_ARMVB_FM_SET_MUTE": "u",
+    "FW_PHONE_SIGNAL_BARS": "u", "FW_PHONE_PLMN_STATUS": "u", "FW_PHONE_SIM_STATUS": "u",
+    "FW_PHONE_PS_READY": "u", "FW_PHONE_NETWORK_NAME": "u",
+    "FW_SMS_DECODE": "u", "FW_BCD_TO_ASCII": "u",
 }
 # Entries checked by hand that legitimately start without PUSH {lr}:
 # leaf functions or wrappers that tail-call. Only add one after reading its
@@ -47,7 +50,8 @@ HAND_CHECKED = {
     "FW_MMI_HANG_UP_CALL",  # mov r2, r0; ... tail-calls 0x880e184a (docs/23)
 }
 # FM_* entries are ARM import veneers (ldr pc, [pc, #-4]), not Thumb functions.
-VENEERS = ["FW_FM_OPEN", "FW_FM_MANUAL_SEEK", "FW_FM_PLAY_STOP", "FW_FM_CLOSE"]
+VENEERS = ["FW_FM_OPEN", "FW_FM_MANUAL_SEEK", "FW_FM_PLAY_STOP", "FW_FM_CLOSE",
+           "FW_SMS_GET_SMSC", "FW_SMS_SEND_PDU"]
 
 
 def parse_header(path):
@@ -74,6 +78,8 @@ def is_thumb_entry(img, base, addr):
         return (h1 & 0xFF00) == 0xB500 or (h1 == 0xE92D and bool(h2 & 0x4000))
     if h1 == 0xE92D and (h2 & 0x4000):     # push.w {..., lr}
         return True
+    if (h1 & 0xF800) == 0x2800 and (h2 & 0xFF00) == 0xB500:  # cmp rN, #imm; push {..., lr}
+        return True                        # (stock's dual_sys range check comes first)
     return False
 
 

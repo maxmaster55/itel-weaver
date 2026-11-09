@@ -73,7 +73,7 @@ pub fn open(app: App) -> Box<dyn Screen> {
         App::Phone => Box::new(dialer::Dialer::new()),
         App::Calls => Box::new(calls::Calls::new()),
         App::Contacts => Box::new(contacts::Contacts::new()),
-        App::Messages => Box::new(messages::Compose::new("")),
+        App::Messages => Box::new(messages::Inbox::new()),
         App::Agent => Box::new(agent::Agent::new()),
         App::Files => Box::new(files::Files::new("/")),
         App::Reader => Box::new(files::Files::new("/books")),
