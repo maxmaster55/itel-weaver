@@ -390,7 +390,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, power_request: None,
         };
         let mut call = InCall::outgoing("+201029914996".into(), Some("Youssef".into()));
         assert_eq!(call.status, CallStatus::Calling);
@@ -456,7 +456,7 @@ mod tests {
         let mut p = MockPlatform::new();
         let mut sys = Sys {
             prefs: Prefs::default(), prefs_dirty: false, toast: None,
-            files: Default::default(), auto_saver: false,
+            files: Default::default(), auto_saver: false, power_request: None,
         };
         let mut call = InCall::incoming_answering("123".into(), None);
         p.phase = Some(CallPhase::Incoming);
@@ -483,7 +483,7 @@ mod tests {
             prefs_dirty: false,
             toast: None,
             files: Default::default(),
-            auto_saver: false,
+            auto_saver: false, power_request: None,
         };
         let mut inc = IncomingCall::new("+201029914996".into(), Some("Youssef".into()));
         inc.tick(&mut sys, &mut p, 1000);

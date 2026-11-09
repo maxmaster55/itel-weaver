@@ -16,7 +16,7 @@ use crate::prefs::{CallerId, DateFormat, NetworkMode, Prefs, TIMEOUTS};
 use crate::screens::{GREEN, RED};
 use crate::sound::{Sound, SoundKind, MESSAGE_DESCRIPTIONS, MESSAGE_TONES, RINGTONES, RING_DESCRIPTIONS};
 use crate::ui::{self, Ctx, List, Row};
-use crate::{Nav, Screen, Sys};
+use crate::{Nav, PowerRequest, Screen, Sys};
 
 pub const VERSION: &str = "WeaverOS 0.1 (it9220)";
 
@@ -263,6 +263,7 @@ impl Settings {
                     "your carrier's SIM menu",
                     Kind::Open(|| Box::new(crate::screens::stk::Stk::new(0)))
                 ),
+                item("Power", "power off, restart", Kind::Open(|| Box::new(power()))),
                 item("About phone", "version, IMEI, storage", Kind::Open(|| Box::new(About::new()))),
                 item("Signal census", "stock signals seen (debug)", Kind::Open(|| Box::new(Census::new()))),
                 item(
@@ -278,6 +279,29 @@ impl Settings {
             ],
         )
     }
+}
+
+/// Power off / restart. Also opened by holding the red key.
+pub fn power() -> Page {
+    Page::new(
+        "Power",
+        alloc::vec![
+            item(
+                "Power off",
+                "switch the phone off",
+                Kind::Open(|| Box::new(Confirm::new("Switch the phone off?", "Power off", |s| {
+                    s.power_request = Some(PowerRequest::Off);
+                }))),
+            ),
+            item(
+                "Restart",
+                "switch off and on again",
+                Kind::Open(|| Box::new(Confirm::new("Restart the phone?", "Restart", |s| {
+                    s.power_request = Some(PowerRequest::Restart);
+                }))),
+            ),
+        ],
+    )
 }
 
 fn display() -> Page {

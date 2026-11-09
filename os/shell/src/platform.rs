@@ -68,6 +68,15 @@ pub struct CallEntry {
     pub secs: u32,
 }
 
+/// One received text message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SmsMessage {
+    pub from: String,
+    pub text: String,
+    /// Minutes since 2000-01-01 00:00 local time (see [`epoch_min`]).
+    pub when_min: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct Contact {
     pub name: String,
@@ -200,6 +209,13 @@ pub trait Platform {
     /// Loudspeaker instead of the earpiece; false when not supported.
     fn set_speaker(&mut self, _on: bool) -> bool { false }
     fn send_sms(&mut self, number: &str, text: &str) -> bool;
+    /// Received messages, oldest first (empty when the build has no modem).
+    fn messages(&self) -> Vec<SmsMessage> { Vec::new() }
+    /// Switch the phone off. Returns false when this build cannot (the
+    /// shell then says so); on success it normally never returns.
+    fn power_off(&mut self) -> bool { false }
+    /// Restart the phone. Same contract as `power_off`.
+    fn restart(&mut self) -> bool { false }
 
     /// Current tuned FM frequency in kHz (e.g. 94900 for 94.9 MHz), or None if FM is off/unsupported.
     fn fm_freq(&self) -> Option<u32> { None }

@@ -267,3 +267,157 @@ mod tests {
         assert_eq!(gsm7_decode(&gsm7_pack(&[0x1b]), 1), "\u{fffd}");
     }
 }
+
+/// Decode unpacked GSM7 septets (one per byte), as the stock decoder hands
+/// them over, with the same extension rules as [`gsm7_decode`].
+pub fn gsm7_decode_septets(septets: &[u8]) -> String {
+    let n = septets.len();
+    gsm7_decode(&gsm7_pack(septets), n)
+}
+
+/// One SMS-SUBMIT TPDU per part (3GPP TS 23.040 §9.2.2.2): no validity
+/// period, MR 0 (the modem assigns it), PID 0. Text that fits one SMS
+/// (160 GSM septets or 70 UTF-16 units) is one part; longer text is split
+/// into concatenated parts with an 8-bit reference (153 septets / 67 units
+/// each, at most 9 parts). Returns `None` for an empty or bad number, or text
+/// too long for 9 parts.
+pub fn sms_submit_pdus(number: &str, text: &str, reference: u8) -> Option<Vec<Vec<u8>>> {
+    let intl = number.starts_with('+');
+    let digits: Vec<u8> = number
+        .chars()
+        .filter(|c| *c != '+' && *c != ' ' && *c != '-')
+        .map(|c| c.to_digit(10).map(|d| d as u8))
+        .collect::<Option<Vec<u8>>>()?;
+    if digits.is_empty() || digits.len() > 20 || text.is_empty() {
+        return None;
+    }
+    let mut da = alloc::vec![digits.len() as u8, if intl { 0x91 } else { 0x81 }];
+    for pair in digits.chunks(2) {
+        da.push(pair[0] | if pair.len() == 2 { pair[1] << 4 } else { 0xf0 });
+    }
+    let head = |udhi: bool, dcs: u8| {
+        let mut p = alloc::vec![if udhi { 0x41 } else { 0x01 }, 0x00];
+        p.extend_from_slice(&da);
+        p.push(0x00);
+        p.push(dcs);
+        p
+    };
+    let udh = |total: usize, seq: usize| [0x05u8, 0x00, 0x03, reference, total as u8, seq as u8];
+    let mut out = Vec::new();
+    if let Some(septets) = gsm7_encode_septets(text) {
+        if septets.len() <= 160 {
+            let mut p = head(false, 0x00);
+            p.push(septets.len() as u8);
+            p.extend_from_slice(&gsm7_pack(&septets));
+            out.push(p);
+            return Some(out);
+        }
+        // Split at 153 septets, never between ESC and its code.
+        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut rest = &septets[..];
+        while !rest.is_empty() {
+            let mut n = rest.len().min(153);
+            if n < rest.len() && rest[n - 1] == 0x1b {
+                n -= 1;
+            }
+            parts.push(&rest[..n]);
+            rest = &rest[n..];
+        }
+        if parts.len() > 9 {
+            return None;
+        }
+        for (i, part) in parts.iter().enumerate() {
+            // 6 header octets + 1 fill bit = 7 septets ahead of the text.
+            let mut s = alloc::vec![0u8; 7];
+            s.extend_from_slice(part);
+            let mut ud = gsm7_pack(&s);
+            ud[..6].copy_from_slice(&udh(parts.len(), i + 1));
+            let mut p = head(true, 0x00);
+            p.push(s.len() as u8);
+            p.extend_from_slice(&ud);
+            out.push(p);
+        }
+        return Some(out);
+    }
+    let bytes = utf16be_encode(text);
+    if bytes.len() <= 140 {
+        let mut p = head(false, 0x08);
+        p.push(bytes.len() as u8);
+        p.extend_from_slice(&bytes);
+        out.push(p);
+        return Some(out);
+    }
+    let mut parts: Vec<&[u8]> = Vec::new();
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        let mut n = rest.len().min(134);
+        // never split a surrogate pair
+        if n < rest.len() && (0xd8..=0xdb).contains(&rest[n - 2]) {
+            n -= 2;
+        }
+        parts.push(&rest[..n]);
+        rest = &rest[n..];
+    }
+    if parts.len() > 9 {
+        return None;
+    }
+    for (i, part) in parts.iter().enumerate() {
+        let mut p = head(true, 0x08);
+        p.push((6 + part.len()) as u8);
+        p.extend_from_slice(&udh(parts.len(), i + 1));
+        p.extend_from_slice(part);
+        out.push(p);
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod submit_tests {
+    use super::*;
+
+    #[test]
+    fn single_gsm7() {
+        let p = sms_submit_pdus("+201029914996", "hi", 1).unwrap();
+        assert_eq!(p.len(), 1);
+        // 01 00 | 0c 91 02 01 92 19 94 69 | 00 00 | 02 e8 34
+        assert_eq!(
+            p[0],
+            alloc::vec![0x01, 0x00, 0x0c, 0x91, 0x02, 0x01, 0x92, 0x19, 0x94, 0x69, 0x00, 0x00, 0x02, 0xe8, 0x34]
+        );
+    }
+
+    #[test]
+    fn odd_digits_padded() {
+        let p = sms_submit_pdus("123", "a", 0).unwrap();
+        assert_eq!(&p[0][2..6], &[0x03, 0x81, 0x21, 0xf3]);
+    }
+
+    #[test]
+    fn long_gsm7_concatenated() {
+        let text: String = core::iter::repeat('x').take(200).collect();
+        let p = sms_submit_pdus("123", &text, 7).unwrap();
+        assert_eq!(p.len(), 2);
+        let ud_at = 2 + 4 + 2 + 1;
+        assert_eq!(p[0][0], 0x41);
+        assert_eq!(p[0][ud_at - 1], 7 + 153);
+        assert_eq!(&p[0][ud_at..ud_at + 6], &[5, 0, 3, 7, 2, 1]);
+        // text after the fill bit decodes back
+        let n = p[0][ud_at - 1] as usize;
+        let sept = gsm7_unpack(&p[0][ud_at..], n);
+        assert!(sept[7..].iter().all(|&s| s == b'x'));
+        assert!(p.iter().all(|x| x.len() - 2 <= 251));
+    }
+
+    #[test]
+    fn ucs2_single() {
+        let p = sms_submit_pdus("123", "مرحبا", 0).unwrap();
+        assert_eq!(p[0][7], 0x08);
+        assert_eq!(p[0][8], 10);
+    }
+
+    #[test]
+    fn rejects_bad_number() {
+        assert!(sms_submit_pdus("12a", "x", 0).is_none());
+        assert!(sms_submit_pdus("", "x", 0).is_none());
+    }
+}

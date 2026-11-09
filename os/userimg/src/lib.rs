@@ -184,6 +184,49 @@ pub struct MocorPhone {
     pub fm_power: bool,
     pub fm_khz: Option<u32>,
     pub fm_muted: bool,
+    /// Radio status from the stock phone app, refreshed every second.
+    pub radio: services::RadioStatus,
+    pub operator: Option<String>,
+    pub radio_at: u32,
+    pub name_at: u32,
+    /// Received messages this boot, oldest first (stock keeps its own copy).
+    pub inbox: Vec<wp_shell::platform::SmsMessage>,
+    pub sms_ref: u8,
+    pub batt: Option<(u8, bool)>,
+}
+
+impl MocorPhone {
+    /// Read the stock phone app's radio state (cheap getters) once a second,
+    /// and the operator name (a heavier stock call) every 5 s.
+    fn refresh_radio(&mut self) {
+        if self.radio_at != 0 && self.now.wrapping_sub(self.radio_at) < 1000 {
+            return;
+        }
+        self.radio_at = self.now | 1;
+        self.radio = services::radio_status(0);
+        self.batt = services::battery();
+        // The kernel clock is the phone's real (RTC-backed) time.
+        if let Some(c) = services::clock() {
+            let w = WallTime {
+                year: c[0] as u16,
+                month: c[1] as u8,
+                day: c[2] as u8,
+                weekday: 0,
+                hour: c[3] as u8,
+                minute: c[4] as u8,
+                second: c[5] as u8,
+            };
+            self.base_s = to_secs(&w).saturating_sub(self.now as u64 / 1000);
+        }
+        if self.radio.registered() {
+            if self.operator.is_none() || self.now.wrapping_sub(self.name_at) >= 5000 {
+                self.name_at = self.now | 1;
+                self.operator = services::network_name(0);
+            }
+        } else {
+            self.operator = None;
+        }
+    }
 }
 
 impl Platform for MocorPhone {
@@ -191,16 +234,35 @@ impl Platform for MocorPhone {
         from_secs(self.base_s + self.now as u64 / 1000)
     }
     fn battery(&self) -> Battery {
-        Battery {
-            pct: None,
-            charging: false,
+        match self.batt {
+            Some((pct, charging)) => Battery { pct: Some(pct), charging },
+            None => Battery { pct: None, charging: false },
         }
     }
+    fn power_off(&mut self) -> bool {
+        services::power_down(false);
+        false
+    }
+    fn restart(&mut self) -> bool {
+        services::power_down(true);
+        false
+    }
     fn signal(&self) -> Option<u8> {
-        None
+        // The shell draws 0..4 bars; stock keeps 0..5.
+        if self.radio.ps_ready { Some(((self.radio.bars as u32 * 4 + 4) / 5) as u8) } else { None }
     }
     fn operator(&self) -> Option<String> {
-        None
+        if self.radio.registered() {
+            self.operator.clone().or_else(|| Some(String::from("Network")))
+        } else if self.radio.sim == 7 {
+            Some(String::from("No SIM"))
+        } else if self.radio.emergency_only() {
+            Some(String::from("Emergency calls only"))
+        } else if self.radio.ps_ready {
+            Some(String::from("Searching..."))
+        } else {
+            None
+        }
     }
     fn usb_mode(&self) -> UsbMode {
         UsbMode::Charge
@@ -309,8 +371,23 @@ impl Platform for MocorPhone {
             None
         }
     }
-    fn send_sms(&mut self, _number: &str, _text: &str) -> bool {
-        false
+    fn send_sms(&mut self, number: &str, text: &str) -> bool {
+        self.sms_ref = self.sms_ref.wrapping_add(1);
+        match services::send_sms(0, number, text, self.sms_ref) {
+            Ok(parts) => {
+                let mut m = String::from("WeaverOS: SMS queued, parts ");
+                let _ = core::fmt::write(&mut m, format_args!("{}", parts));
+                log(&m);
+                true
+            }
+            Err(e) => {
+                log(e);
+                false
+            }
+        }
+    }
+    fn messages(&self) -> Vec<wp_shell::platform::SmsMessage> {
+        self.inbox.clone()
     }
     fn call_log(&self) -> Vec<CallEntry> {
         Vec::new()
@@ -332,7 +409,14 @@ impl Platform for MocorPhone {
     fn apply_prefs(&mut self, _p: &Prefs) {}
     fn set_wall(&mut self, w: WallTime) -> bool {
         self.base_s = to_secs(&w).saturating_sub(self.now as u64 / 1000);
-        true
+        services::set_clock([
+            w.year as u32,
+            w.month as u32,
+            w.day as u32,
+            w.hour as u32,
+            w.minute as u32,
+            w.second as u32,
+        ])
     }
     fn device_info(&self) -> DeviceInfo {
         DeviceInfo {
@@ -461,6 +545,13 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             fm_power: false,
             fm_khz: Some(94900),
             fm_muted: false,
+            radio: services::RadioStatus::default(),
+            operator: None,
+            radio_at: 0,
+            name_at: 0,
+            inbox: Vec::new(),
+            sms_ref: 0,
+            batt: None,
         },
     });
     log("WeaverOS UserImg: Os initialized");
@@ -492,6 +583,13 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             fm_power: false,
             fm_khz: Some(94900),
             fm_muted: false,
+            radio: services::RadioStatus::default(),
+            operator: None,
+            radio_at: 0,
+            name_at: 0,
+            inbox: Vec::new(),
+            sms_ref: 0,
+            batt: None,
         },
     });
     Box::into_raw(o)
@@ -514,6 +612,29 @@ pub extern "C" fn wos_signal(os_ptr: *mut Os, sig_ptr: *const u8) -> u32 {
         }
         41311..=41318 => {
             wos_call_signal(os_ptr, code, sig_ptr);
+            2
+        }
+        // APP_MN_SMS_IND: stock has stored it and keeps handling it.
+        0xa1c8 => {
+            let o = unsafe { &mut *os_ptr };
+            if let Some(m) = services::decode_sms_ind(sig_ptr) {
+                let when_min = wp_shell::platform::epoch_min(&o.phone.wall());
+                let from = m.from.clone();
+                let name = o.phone.contacts.iter().find(|c| c.number == from).map(|c| c.name.clone());
+                o.phone.inbox.push(wp_shell::platform::SmsMessage { from: m.from, text: m.text, when_min });
+                if o.phone.inbox.len() > 200 {
+                    o.phone.inbox.remove(0);
+                }
+                let now = o.phone.now;
+                o.shell.sms_arrived(name.as_deref().unwrap_or(&from), &mut o.phone, now);
+            }
+            2
+        }
+        // APP_MN_SEND_SMS_CNF: result u32 at +0x10, 0 = sent.
+        0xa1c5 => {
+            let o = unsafe { &mut *os_ptr };
+            let r = unsafe { *(sig_ptr.add(0x10) as *const u32) };
+            o.shell.sys.say(if r == 0 { "Message sent." } else { "Message not sent." });
             2
         }
         _ => 0,
@@ -615,6 +736,7 @@ pub extern "C" fn wos_frame(os_ptr: *mut Os, now: u32) -> u32 {
     }
     let o = unsafe { &mut *os_ptr };
     o.phone.now = now;
+    o.phone.refresh_radio();
     let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
     (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2
 }

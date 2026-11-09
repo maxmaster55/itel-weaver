@@ -60,6 +60,12 @@ def main():
     ap.add_argument("--passes", type=int, default=6, help="live frames after takeover")
     ap.add_argument("--frame-ms", type=int, default=40, help="tick advance per live frame")
     ap.add_argument("--limit", type=int, default=40, help="hits to print")
+    ap.add_argument("--own-lcd", action="store_true",
+                    help="hosted build with its own panel path (lcd_own.c): while live, stock "
+                         "blits must be dropped and frames must reach the LCDC")
+    ap.add_argument("--no-mem-hook", action="store_true",
+                    help="skip the alignment hook: Unicorn's memory hooks break Thumb IT state "
+                         "(the fb.rs panic, docs/27), so use this to check the live path itself")
     args = ap.parse_args()
 
     data = open(args.image, "rb").read()
@@ -70,6 +76,15 @@ def main():
     mu.mem_map(0x88000000, 0x1180000)           # UserImg
     mu.mem_write(0x88000000, data)
     mu.mem_protect(0x88000000, 0x1180000, U.UC_PROT_READ | U.UC_PROT_EXEC)
+
+    # Peripherals for the hosted build's own panel path (lcd_own.c), with the
+    # status bits it polls already "done": SPI TX_END + TXF empty, LCDC frame.
+    for base in (0x20800000, 0x20A00000, 0x20E00000, 0x21500000, 0x402E0000,
+                 0x70B00000, 0x71300000):
+        mu.mem_map(base, 0x4000)
+    mu.mem_write(0x70B00028, struct.pack("<I", 1 << 8))   # SPI int_raw
+    mu.mem_write(0x70B00034, struct.pack("<I", 1 << 7))   # SPI sts2
+    mu.mem_write(0x2080011C, struct.pack("<I", 1))        # LCDC irq raw
 
     stack_base, stack_top = 0x70000000, 0x7000C800   # P_APP 51200 B
     mu.mem_map(stack_base, 0xD000)
@@ -121,6 +136,7 @@ def main():
         if address == 0x8151EBE2:                      # SCI_FREE
             return ret(uc, 0)
         if address == 0x8151E24E:                      # SCI_GetTickCount
+            tick[0] += 1                               # time passes in busy-waits
             return ret(uc, tick[0])
         if address == 0x81010608:                      # LCD_GetMainBuffer
             return ret(uc, (lcd_raw + 255) & ~255)
@@ -140,7 +156,8 @@ def main():
                 hits.append((pc, address, size, "W" if access == U.UC_MEM_WRITE else "R"))
 
     mu.hook_add(U.UC_HOOK_CODE, hook_code)
-    mu.hook_add(U.UC_HOOK_MEM_READ | U.UC_HOOK_MEM_WRITE, hook_mem)
+    if not args.no_mem_hook:
+        mu.hook_add(U.UC_HOOK_MEM_READ | U.UC_HOOK_MEM_WRITE, hook_mem)
 
     def run(entry, stop, lr, r0, count=80_000_000):
         mu.reg_write(UC_ARM_REG_SP, stack_top)
@@ -207,8 +224,16 @@ def main():
         # Since 2026-11-09 the live gate refills the main buffer with
         # WeaverOS's frame and then lets the blit through (dropping it left
         # the panel black on the device).
-        print(f"layer blit while live: ok={ok}, reached stock blend {n}x (want 1)")
-        gate_ok &= ok and n == 1
+        want = 0 if args.own_lcd else 1
+        print(f"layer blit while live: ok={ok}, reached stock blend {n}x (want {want})")
+        gate_ok &= ok and n == want
+        if args.own_lcd:
+            ybase, = struct.unpack("<I", mu.mem_read(0x20800024, 4))
+            ctrl, = struct.unpack("<I", mu.mem_read(0x20800000, 4))
+            fb_ok = ybase != 0 and (ybase << 2) % 32 == 0 and ctrl & 8
+            print(f"own panel path: LCDC image base {ybase << 2:#x}, ctrl {ctrl:#x} "
+                  f"({'frames reach the LCDC' if fb_ok else 'NO FRAME STARTED'})")
+            gate_ok &= bool(fb_ok)
 
     print(f"\nstack peak: {stack_top - minsp[0]} bytes; other kernel calls: "
           + ", ".join(f"{a:#x}x{n}" for a, n in sorted(kernel_calls.items())))

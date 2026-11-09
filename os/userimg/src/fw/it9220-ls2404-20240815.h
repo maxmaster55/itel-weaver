@@ -67,6 +67,36 @@
 #define FW_ARMVB_FM_SET_VOLUME  0x88682519u /* takes (r0, r1): prototype unverified */
 #define FW_ARMVB_FM_SET_MUTE    0x886820cbu /* (is_mute); string names it */
 
+/* ---- UserImg: stock phone-app state getters (docs/31) ---------------
+ * The stock status bar (0x882EC5E4) calls the first three. All take
+ * dual_sys (0 = SIM1) and only read state the stock phone app keeps. */
+#define FW_PHONE_SIGNAL_BARS    0x882ed71bu /* (sim) -> 0..5 */
+#define FW_PHONE_PLMN_STATUS    0x883850cdu /* (sim) -> 1,2,3 = in service */
+#define FW_PHONE_SIM_STATUS     0x88385729u /* (sim) -> 0 ready, 7 absent, 8 not yet */
+#define FW_PHONE_PS_READY       0x88389861u /* (sim) -> 0/1, radio powered */
+#define FW_PHONE_NETWORK_NAME   0x883004fdu /* (sim, {u16 *buf; u16 len} *, 0): UCS2, len in chars */
+
+/* ---- SMS (docs/11, docs/31): the path stock ATC +CMGS uses ----------
+ * Veneers are ARM (`ldr pc,[pc,#-4]`): call them with bit 0 clear. */
+#define FW_SMS_GET_SMSC         0x880d9aa4u /* veneer: (sim, addr180 *out) -> 0 if set */
+#define FW_SMS_SEND_PDU         0x8838a9f4u /* veneer: (sim, smsc_enc *, tpdu256 *, more) -> 0 queued */
+#define FW_SMS_DECODE           0x88080d15u /* (sim, sig[0x1c], sig+0x18c, sig+0x1b3, out0x130) */
+#define FW_BCD_TO_ASCII         0x88b2d441u /* (ton, bcd_len, bcd *, out, cap 0x2a) */
+
+/* ---- Power, battery, clock (docs/31) -------------------------------- */
+#define FW_PHONE_PS_OFF         0x88389ab7u /* (sim): MMIAPIPHONE_PoweroffPSorSim */
+#define FW_PHONE_SAVE_OFF_TIME  0x88362ca9u /* (): NV "last power-off time" */
+#define FW_MMI_PRE_SHUTDOWN     0x88b2ff99u /* (): mmi_default.c, stock runs it first */
+#define FW_MMI_PRE_SHUTDOWN2    0x88b2f119u /* (0) */
+#define FW_SCI_SLEEP            0x880da418u /* veneer: (ms) */
+#define FW_POWER_OFF            0x880d9dc8u /* veneer: noreturn */
+#define FW_POWER_RESET          0x8838bac4u /* veneer: noreturn */
+#define FW_CHG_MODULE_INFO      0x8838bb44u /* veneer: () -> {u32 state @0; u32 mV @0xc; u32 pct @0x10; ...} */
+#define FW_TM_GET_DATE          0x880da1c0u /* veneer: (u8 mday, u8 mon, u16 year, u8 wday, pad[3] *) */
+#define FW_TM_GET_TIME          0x880da1b8u /* veneer: (u8 sec, u8 min, u8 hour, pad *) */
+#define FW_TM_SET_DATE          0x88604cb8u /* veneer: (date by value: r0, r1) -> 0 ok */
+#define FW_TM_SET_TIME          0x88604cc0u /* veneer: (time by value: r0) -> 0 ok */
+
 /* ---- Signals and keys ---------------------------------------------- */
 #define FW_SIG_KEY_DOWN         0x201u
 #define FW_SIG_KEY_UP           0x202u

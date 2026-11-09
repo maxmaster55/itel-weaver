@@ -243,6 +243,137 @@ extern "C" {
     fn wos_fm_set_mute(is_mute: i32) -> i32;
     fn wos_audio_set_mic_mute(is_mute: i32) -> i32;
     fn wos_audio_set_speaker_mute(is_mute: i32) -> i32;
+    fn wos_phone_status(sim: u32, out: *mut u32);
+    fn wos_power_down(restart: i32);
+    fn wos_battery(out: *mut u32) -> i32;
+    fn wos_clock_get(out: *mut u32);
+    fn wos_clock_set(year: u32, mon: u32, day: u32, hour: u32, min: u32, sec: u32) -> i32;
+    fn wos_sms_send_pdu(sim: u32, tpdu: *const u8, len: u32) -> i32;
+    fn wos_sms_decode(
+        sig: *const u8,
+        from: *mut u8,
+        from_cap: u32,
+        text: *mut u8,
+        text_cap: u32,
+        alphabet: *mut u32,
+        scts: *mut u8,
+    ) -> i32;
+    fn wos_phone_network_name(sim: u32, buf: *mut u16, cap: u32) -> u32;
+}
+
+/// What the stock phone app knows about the network (stock getters).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RadioStatus {
+    /// 0..5, as the stock status bar shows it.
+    pub bars: u8,
+    /// Stock plmn_status: 1, 2, 3 = in service; 4..7 emergency only; 0 none.
+    pub plmn: u32,
+    /// Stock sim_status: 0 ready, 7 no SIM, 8 not read yet, others not ready.
+    pub sim: u32,
+    /// The radio is powered on.
+    pub ps_ready: bool,
+}
+
+impl RadioStatus {
+    pub fn registered(&self) -> bool {
+        self.ps_ready && (1..=3).contains(&self.plmn)
+    }
+    pub fn emergency_only(&self) -> bool {
+        self.ps_ready && (4..=7).contains(&self.plmn)
+    }
+}
+
+pub fn radio_status(sim: u32) -> RadioStatus {
+    let mut o = [0u32; 4];
+    unsafe { wos_phone_status(sim, o.as_mut_ptr()) };
+    RadioStatus { bars: o[0].min(5) as u8, plmn: o[1], sim: o[2], ps_ready: o[3] != 0 }
+}
+
+/// Queue an SMS (split into concatenated parts when long). Returns the
+/// number of parts queued, or an error the UI can show. Delivery to the
+/// network is reported later by APP_MN_SEND_SMS_CNF (0xA1C5).
+pub fn send_sms(sim: u32, number: &str, text: &str, reference: u8) -> Result<usize, &'static str> {
+    let pdus = crate::sms_codec::sms_submit_pdus(number, text, reference).ok_or("Check the number and the length.")?;
+    for (i, p) in pdus.iter().enumerate() {
+        let r = unsafe { wos_sms_send_pdu(sim, p.as_ptr(), p.len() as u32) };
+        if r != 0 {
+            return Err(match (r, i) {
+                (-2, _) => "No message centre number on the SIM.",
+                (_, 0) => "The network did not take the message.",
+                _ => "Only part of the message was sent.",
+            });
+        }
+    }
+    Ok(pdus.len())
+}
+
+/// A received SMS as stock decoded it (APP_MN_SMS_IND).
+pub struct IncomingSms {
+    pub from: String,
+    pub text: String,
+    /// yy mm dd hh mi ss tz, decimal.
+    pub scts: [u8; 7],
+}
+
+pub fn decode_sms_ind(sig: *const u8) -> Option<IncomingSms> {
+    let mut from = [0u8; 64];
+    let mut ud = [0u8; 256];
+    let mut alphabet = 0u32;
+    let mut scts = [0u8; 7];
+    let n = unsafe {
+        wos_sms_decode(sig, from.as_mut_ptr(), 64, ud.as_mut_ptr(), 256, &mut alphabet, scts.as_mut_ptr())
+    };
+    if n < 0 {
+        return None;
+    }
+    let ud = &ud[..n as usize];
+    let text = match alphabet {
+        0 => crate::sms_codec::gsm7_decode_septets(ud),
+        2 => crate::sms_codec::utf16be_decode(ud),
+        _ => ud.iter().map(|&b| b as char).collect(),
+    };
+    let flen = from.iter().position(|&b| b == 0).unwrap_or(from.len());
+    let from = String::from(core::str::from_utf8(&from[..flen]).unwrap_or("?"));
+    Some(IncomingSms { from, text, scts })
+}
+
+/// Radio off, then power off or restart the way stock does. Only returns if
+/// the kernel refused.
+pub fn power_down(restart: bool) {
+    unsafe { wos_power_down(restart as i32) }
+}
+
+/// (percent 0..=100, charging) from the stock charge manager.
+pub fn battery() -> Option<(u8, bool)> {
+    let mut o = [0u32; 3];
+    if unsafe { wos_battery(o.as_mut_ptr()) } == 0 || o[0] > 100 {
+        return None;
+    }
+    Some((o[0] as u8, (1..=5).contains(&o[1])))
+}
+
+/// (year, month, day, hour, minute, second) from the kernel's clock.
+pub fn clock() -> Option<[u32; 6]> {
+    let mut o = [0u32; 6];
+    unsafe { wos_clock_get(o.as_mut_ptr()) };
+    let ok = (2000..2100).contains(&o[0]) && (1..=12).contains(&o[1]) && (1..=31).contains(&o[2])
+        && o[3] < 24 && o[4] < 60 && o[5] < 60;
+    if ok { Some(o) } else { None }
+}
+
+pub fn set_clock(c: [u32; 6]) -> bool {
+    unsafe { wos_clock_set(c[0], c[1], c[2], c[3], c[4], c[5]) == 0 }
+}
+
+pub fn network_name(sim: u32) -> Option<String> {
+    let mut buf = [0u16; 128];
+    let n = unsafe { wos_phone_network_name(sim, buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    let s: String = core::char::decode_utf16(buf[..n.min(buf.len())].iter().copied())
+        .map(|r| r.unwrap_or('?'))
+        .filter(|c| *c != '\0')
+        .collect();
+    let s = String::from(s.trim());
+    if s.is_empty() { None } else { Some(s) }
 }
 
 // ----------------------------------------------------------------------------
@@ -400,6 +531,30 @@ mod tests {
 
 #[cfg(test)]
 mod mock_ffi {
+    #[no_mangle]
+    pub extern "C" fn wos_phone_status(_sim: u32, out: *mut u32) {
+        unsafe { for i in 0..4 { *out.add(i) = [4, 1, 0, 1][i]; } }
+    }
+    #[no_mangle]
+    pub extern "C" fn wos_power_down(_r: i32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_battery(_o: *mut u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_clock_get(_o: *mut u32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_clock_set(_y: u32, _m: u32, _d: u32, _h: u32, _mi: u32, _s: u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_sms_send_pdu(_sim: u32, _tpdu: *const u8, _len: u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_sms_decode(
+        _sig: *const u8, _from: *mut u8, _fc: u32, _text: *mut u8, _tc: u32, _a: *mut u32, _s: *mut u8,
+    ) -> i32 { -1 }
+    #[no_mangle]
+    pub extern "C" fn wos_phone_network_name(_sim: u32, buf: *mut u16, _cap: u32) -> u32 {
+        let s = [b'v' as u16, b'o' as u16];
+        unsafe { buf.copy_from_nonoverlapping(s.as_ptr(), 2) };
+        2
+    }
     #[no_mangle]
     pub extern "C" fn wos_mmi_make_call(_dual_sys: u32, _number_str: *const u8, _number_len: u32) {}
     #[no_mangle]
