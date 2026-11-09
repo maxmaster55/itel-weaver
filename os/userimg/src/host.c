@@ -33,33 +33,34 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "host_controls.h"
+#include "fw.h"
 
-#define STOCK_DISPATCH ((void *(*)(void **))0x88b0a779u)
-#define STOCK_UPDATE   ((int (*)(int))0x882ce7fbu)
-#define STOCK_LCD      ((int (*)(int, int, int, int, int, int))0x882baa15u)
-#define GET_BUFFER     ((uint16_t *(*)(void))0x81010609u)
-#define GET_TICK       ((uint32_t (*)(void))0x8151e24fu)
-#define INVALIDATE     ((int (*)(int, int, int, int, int))0x80eaa149u)
-#define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))0x8151e879u)
-#define PERIOD_TIMER   ((void *(*)(const char *, void (*)(uint32_t), uint32_t, uint32_t, uint32_t))0x8151cfafu)
-#define SEND_SIGNAL    ((uint32_t (*)(void *, uint32_t))0x8151ad71u)
-#define ADI_RD         ((uint32_t (*)(uint32_t))0x8102f9b9u)
-#define ADI_WR         ((void (*)(uint32_t, uint32_t))0x8102f9e3u)
-#define BL_SET         ((void (*)(uint32_t))0x8105ae79u)
+#define STOCK_DISPATCH ((void *(*)(void **))FW_STOCK_EXT_DISPATCH)
+#define STOCK_UPDATE   ((int (*)(int))FW_STOCK_MMI_UPDATE)
+#define STOCK_LCD      ((int (*)(int, int, int, int, int, int))FW_STOCK_GUILCD_FLUSH)
+#define GET_BUFFER     ((uint16_t *(*)(void))FW_LCD_GET_MAIN_BUFFER)
+#define GET_TICK       ((uint32_t (*)(void))FW_SCI_GET_TICK)
+#define INVALIDATE     ((int (*)(int, int, int, int, int))FW_LCD_INVALIDATE_RECT)
+#define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))FW_SCI_ALLOC_APP)
+#define PERIOD_TIMER   ((void *(*)(const char *, void (*)(uint32_t), uint32_t, uint32_t, uint32_t))FW_SCI_PERIOD_TIMER)
+#define SEND_SIGNAL    ((uint32_t (*)(void *, uint32_t))FW_SCI_SEND_SIGNAL)
+#define ADI_RD         ((uint32_t (*)(uint32_t))FW_ADI_READ)
+#define ADI_WR         ((void (*)(uint32_t, uint32_t))FW_ADI_WRITE)
+#define BL_SET         ((void (*)(uint32_t))FW_BL_SET_BRIGHTNESS)
 /* Stock MMI (UserImg) screen-power functions, verified in the backup image. */
-#define WAKE           ((void (*)(void))0x88b2f3e9u)
-#define KEEP_AWAKE     ((void (*)(void))0x88b2f06du)
-#define LCD_ON         ((int (*)(void))0x88b2ee91u)
+#define WAKE           ((void (*)(void))FW_STOCK_LCD_WAKE)
+#define KEEP_AWAKE     ((void (*)(void))FW_STOCK_LCD_KEEP_AWAKE)
+#define LCD_ON         ((int (*)(void))FW_STOCK_LCD_IS_ON)
 
-#define LCD_RAW_SLOT   (*(uint32_t volatile *)0x81c20038u)
-#define POOL_BASE      0x81c903d4u
+#define LCD_RAW_SLOT   (*(uint32_t volatile *)FW_LCD_RAW_SLOT)
+#define POOL_BASE      FW_APP_POOL_BASE
 #define POOL_MAGIC     (*(uint32_t volatile *)(POOL_BASE + 0u))
 #define POOL_AVAIL     (*(uint32_t volatile *)(POOL_BASE + 8u))
-#define POOL_MAGIC_OK  0x42595445u
+#define POOL_MAGIC_OK  FW_APP_POOL_MAGIC
 
 #define HOST_MAGIC 0x484f5354u /* 'HOST' */
 #define TICK_CODE  0x7e57u     /* not a stock code (stock MMI uses 0xe1xx) */
-#define P_APP      21u
+#define P_APP      FW_P_APP_TASK_ID
 #define TICK_MS    40u
 #define T_READY_MS 12000u
 #define STEP_MS    1500u
@@ -93,19 +94,19 @@ typedef struct {
 } Host;
 
 static uint32_t *app_thread(void) {
-    uint32_t *thread = *(uint32_t **)0x81c21f78u;
+    uint32_t *thread = *(uint32_t **)FW_TX_CURRENT_THREAD;
     uintptr_t a = (uintptr_t)thread;
-    if (a < 0x80000008u || a > 0x83fff000u || (a & 3u)) return NULL;
-    if (thread[-2] != 0x20021201u || thread[-1] != P_APP) return NULL;
+    if (a < FW_RAM_LO + 8u || a > FW_RAM_HI - 0x1000u || (a & 3u)) return NULL;
+    if (thread[-2] != FW_TX_THREAD_TAG || thread[-1] != P_APP) return NULL;
     return thread;
 }
 
 static Host *host(void) {
     uint32_t *t = app_thread();
     if (!t) return NULL;
-    Host *h = (Host *)t[25];
+    Host *h = (Host *)t[FW_THREAD_PARAM_WORD];
     uintptr_t a = (uintptr_t)h;
-    if (a >= 0x80000000u && a <= 0x84000000u - sizeof(Host) && !(a & 3u) && h->magic == HOST_MAGIC)
+    if (a >= FW_RAM_LO && a <= FW_RAM_HI - sizeof(Host) && !(a & 3u) && h->magic == HOST_MAGIC)
         return h;
     return NULL;
 }
@@ -123,7 +124,7 @@ static uint32_t heap_free(void) {
 static void backlight_on(Host *h, uint32_t now) {
     if (h->last_bl && now - h->last_bl < BL_MS) return;
     h->last_bl = now ? now : 1;
-    ADI_WR(0x40608480u, ADI_RD(0x40608480u) | 0x1000u);
+    ADI_WR(FW_ADI_BL_REG, ADI_RD(FW_ADI_BL_REG) | FW_ADI_BL_BIT);
     BL_SET(100u);
 }
 
@@ -133,8 +134,8 @@ static void present(Host *h, uint32_t now) {
     uint16_t *px = GET_BUFFER();
     const uint16_t *src = wos_fb_pixels(h->os);
     if (!px || !src) return;
-    for (int i = 0; i < 240 * 320; i++) px[i] = src[i];
-    INVALIDATE(0, 0, 0, 239, 319);
+    for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = src[i];
+    INVALIDATE(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
     h->last_present = now ? now : 1;
     backlight_on(h, now);
 }
@@ -184,7 +185,7 @@ void *wos_entry_ext_signal(void **signal) {
     /* Our tick first, even after a hand-back: the loop frees whatever it
      * dispatched, so it must never free (or leave us pointing at) tick_sig. */
     if (h->tick_sig && (uint32_t *)sig == h->tick_sig) {
-        void *spare = SCI_ALLOC(16u, 0x44444444u, "wos-tick-spare", 1);
+        void *spare = SCI_ALLOC(16u, FW_APP_POOL, "wos-tick-spare", 1);
         h->tick_pending = 0;
         if (!spare) {
             /* The loop will free tick_sig itself: forget it so tick_cb can
@@ -201,18 +202,18 @@ void *wos_entry_ext_signal(void **signal) {
     uint32_t sender = *(uint32_t *)(sig + 12);
     if (h->step < ST_LIVE || !h->os) return STOCK_DISPATCH(signal);
 
-    if (sender == 2 && (code == 0x201 || code == 0x202)) {
+    if (sender == FW_SIG_SENDER_KEYPAD && (code == FW_SIG_KEY_DOWN || code == FW_SIG_KEY_UP)) {
         uint32_t key = *(uint32_t *)(sig + 16);
         uint32_t now = GET_TICK();
-        if (key == 0x2a) wos_escape_key(&h->star_down, code == 0x201, now);
-        if (key == 0x23) wos_escape_key(&h->hash_down, code == 0x201, now);
+        if (key == FW_KEY_STAR) wos_escape_key(&h->star_down, code == FW_SIG_KEY_DOWN, now);
+        if (key == FW_KEY_HASH) wos_escape_key(&h->hash_down, code == FW_SIG_KEY_DOWN, now);
         if (wos_escape_due(h->star_down, h->hash_down, now)) {
             hand_back(h);
             return NULL;
         }
-        if (code == 0x201 && ensure_awake()) h->last_present = 0; /* force a present */
+        if (code == FW_SIG_KEY_DOWN && ensure_awake()) h->last_present = 0; /* force a present */
         if (__builtin_setjmp(h->jb) == 0) {
-            if (code == 0x201) wos_key(h->os, key, now);
+            if (code == FW_SIG_KEY_DOWN) wos_key(h->os, key, now);
             else wos_key_up(h->os, key);
         } else {
             return STOCK_DISPATCH(signal); /* panicked: already handed back */
@@ -247,14 +248,14 @@ int wos_entry_mmi_update(int argument) {
 
     if (!h) {
         if (now < T_READY_MS || LCD_RAW_SLOT == 0u || heap_free() < HEAP_START) return result;
-        Host *n = (Host *)SCI_ALLOC(sizeof(Host), 0x44444444u, "weaveros-host", 1);
+        Host *n = (Host *)SCI_ALLOC(sizeof(Host), FW_APP_POOL, "weaveros-host", 1);
         if (!n) return result;
         uint8_t *b = (uint8_t *)n;
         for (size_t i = 0; i < sizeof(Host); i++) b[i] = 0;
         n->magic = HOST_MAGIC;
         n->step = ST_CLAIMED;
         n->t0 = now ? now : 1;
-        t[25] = (uint32_t)n;
+        t[FW_THREAD_PARAM_WORD] = (uint32_t)n;
         return result;
     }
 
@@ -263,7 +264,7 @@ int wos_entry_mmi_update(int argument) {
         if (__builtin_setjmp(h->jb) == 0) h->os = wos_init_own(now);
         else return result; /* panicked in init: handed back */
         if (!h->os) { hand_back(h); return result; }
-        h->tick_sig = (uint32_t *)SCI_ALLOC(16u, 0x44444444u, "wos-tick", 1);
+        h->tick_sig = (uint32_t *)SCI_ALLOC(16u, FW_APP_POOL, "wos-tick", 1);
         h->step = ST_LIVE;
         (void)ensure_awake();
         if (__builtin_setjmp(h->jb) == 0) (void)wos_frame(h->os, now);

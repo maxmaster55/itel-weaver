@@ -97,6 +97,14 @@ This section supersedes the historical notes below. Read
 - Known, not changed: the shell's sleep state (bit 2 of `wos_frame`) is not
   used by the host, so the panel never turns off; `wall()` jumps back after
   the 32-bit tick wraps.
+### Portability: firmware map (2026-11-07, cloud session)
+
+- All stock addresses used by `host.c`/`glue.c` moved to
+  `os/userimg/src/fw/it9220-ls2404-20240815.h` via `fw.h`; objects are
+  byte-identical before and after (clang Thumb-2 check). New checker
+  `src/re/fw_map_check.py`, run by `build-weaveros-host.sh`. Porting steps:
+  `docs/25-porting.md`. Duplicate unused address constants were removed from
+  `services.rs`.
 
 ## Historical handoff (superseded)
 
