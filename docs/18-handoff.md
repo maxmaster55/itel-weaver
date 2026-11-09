@@ -139,6 +139,11 @@ This section supersedes the historical notes below. Read
   verifier's `fb.rs:152` panic is a Unicorn IT-state bug (docs/27). Not
   device-tested. Next: owner's census photos -> forward/handle/drop table.
 
+- 2026-11-09: census image `68d21f19` was black on the device (backlight
+  on). Cause and the two follow-up images (`dbfbe489` fix, `e505947d`
+  pass-through fallback) are in docs/24 "Device result: black screen".
+  Owner flashes with `itel-flash` (src/dumper, PR #8).
+
 ## Historical handoff (superseded)
 
 # Handoff: state of WeaverOS on 2026-11-06 (afternoon)

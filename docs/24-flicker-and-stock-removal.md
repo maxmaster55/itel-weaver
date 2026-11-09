@@ -138,3 +138,18 @@ of length 76800", which is not a real out-of-range), so the host hands back to
 stock. The owner's device runs the shell normally, so this is probably the
 emulator or this cloud toolchain, but rerun the verifier with the flake
 toolchain: it now prints the host's `to_stock` state.
+
+## Device result: black screen (2026-11-09)
+
+Image `68d21f19` (layer_gate dropping blits while live, plus the census):
+the panel stays black with the backlight on, and the owner saw no boot
+animation. The only display-path change from the device-proven `edc9189b` is
+dropping the ui_layer.c blits, so those blits are what carry the main buffer
+to the panel in this build (consistent with docs/22: our pixels only reached
+the panel on passes where the stock update ran).
+
+Change: while live, `layer_gate` now refills the main buffer with WeaverOS's
+frame and lets the blit through (image `dbfbe489…a4db`).
+`HOST_CFLAGS=-DWOS_LAYER_PASS` builds a plain pass-through, i.e. the
+`edc9189b` display path, as the fallback test (image `e505947d…4e73`).
+Both pass the FP and alignment checks; neither is device-tested yet.
