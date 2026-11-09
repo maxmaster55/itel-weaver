@@ -112,3 +112,39 @@ python3 src/dumper/build.py              # -> src/dumper/dist/itel-dump-<os>
 
 `build.py --zip stock.zip` (or `--pac`) builds the loaders into the
 executable. Without either option it downloads the stock zip.
+
+## itel-flash: write a UserImg (WRITES THE PHONE)
+
+`itel_flash.py` (`itel-flash-linux` / `itel-flash-windows.exe`) writes one
+image to the **UserImg partition only** (id `0x80000004`, fixed in the code;
+it cannot write BOOT0, BOOT1, KernelImg or NV and never sends erase or
+repartition commands). Same drivers and the same hold-`*` plug-in as
+itel-dump.
+
+    itel-flash user-census-68d21f19.bin        # flash a WeaverOS image
+    itel-flash --restore user.bin               # put your stock backup back
+
+What it does:
+
+1. Refuses anything that is not a stock-shaped DHTB UserImg of exactly
+   0x1180000 bytes (the `src/re/userimg_image.py check` rules).
+2. Shows the sha256 and asks you to type its first 8 characters
+   (`--yes-sha256 <full sha>` skips the prompt).
+3. Download mode, stock FDL1/FDL2 into RAM.
+4. Reads the UserImg that is on the phone now into `backup-user.bin`
+   (`--no-backup` skips it).
+5. Writes the image (4 KiB blocks over libusb, like `scripts/userimg-write.sh`;
+   the erase inside the first step can take up to 30 s).
+6. Reads it back and compares the sha256. `VERIFIED` means the phone holds
+   exactly the image.
+
+`--restore` only accepts the stock UserImg (sha256 `efb33902…e8cf`). A bad
+image cannot block recovery: the hold-`*` listener is in KernelImg and runs
+before UserImg (docs/14), so you can always plug in holding `*` and restore.
+
+Tested against the simulated phone (`python3 src/dumper/test_itel_flash.py`):
+write + read-back over the USB and COM-port framings, the backup, refusals
+for bad images, wrong confirmations and non-stock `--restore`. Over a COM
+port (Windows Unisoc driver) write blocks are trimmed off 512-byte multiples
+like the loader upload; that path has not been tried on the phone, so on
+Windows prefer the WinUSB (Zadig) driver.
