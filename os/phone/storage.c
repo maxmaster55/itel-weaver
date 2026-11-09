@@ -10,7 +10,12 @@
 
 static FATFS volume;
 static int disk_ready, mount_result = FR_NOT_READY;
-static uint8_t bounce[512] __attribute__((aligned(32)));
+/* 512-aligned: one DMA block never crosses the controller's 4 KiB SDMA
+ * boundary, and no other variable shares its 64-byte cache lines. */
+static uint8_t bounce[512] __attribute__((aligned(512)));
+static char diag_text[160];
+static uint32_t last_probe_ms;
+extern uint32_t sys_timer_ms(void);
 static uint8_t copy_buffer[4096];
 static unsigned operation_budget;
 #define PATH_CAPACITY 1024
@@ -77,21 +82,74 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *buffer) {
     return RES_PARERR; /* Formatting/partitioning are deliberately not built. */
 }
 
+static const char *mode_name(unsigned mode) {
+    return mode == 0 ? "fast" : mode == SDIO_MODE_SLOW ? "slow" : "slow 1-bit";
+}
+/* Say what the card holds, so a failed mount can be read off the screen:
+ * sector 0 signature, the first partition's type and start, and the first
+ * bytes of the volume boot record found there. */
+static void describe_card(unsigned mode) {
+    uint8_t type = 0; uint32_t start = 0;
+    char vbr[9] = "?";
+    int n;
+    if (sdio_read_block(0, bounce)) {
+        n = snprintf(diag_text, sizeof(diag_text), "stage %u, OCR %08x, %s, sector 0 unreadable",
+            sdio_diag.stage, sdio_diag.ocr, mode_name(mode));
+        (void)n; return;
+    }
+    {
+        int sig = bounce[510] == 0x55 && bounce[511] == 0xaa;
+        type = bounce[450];
+        start = bounce[454] | bounce[455] << 8 | bounce[456] << 16 | (uint32_t)bounce[457] << 24;
+        memcpy(vbr, bounce + 3, 8); vbr[8] = 0;
+        n = snprintf(diag_text, sizeof(diag_text), "OCR %08x %s%s, %s; sector 0 %s, part type %02x at %u, oem '%s'",
+            sdio_diag.ocr, sdio_diag.flags & SDIO_MODE_4BIT_ON ? "4-bit" : "1-bit",
+            sdio_diag.flags & SDIO_MODE_HS_ON ? " HS" : "", mode_name(mode),
+            sig ? "55aa" : "no sig", type, (unsigned)start, vbr);
+    }
+    if (type && type != 0xee && start && (size_t)n < sizeof(diag_text) && !sdio_read_block(start, bounce)) {
+        memcpy(vbr, bounce + 3, 8); vbr[8] = 0;
+        snprintf(diag_text + n, sizeof(diag_text) - n, "; vbr %s '%s'",
+            bounce[510] == 0x55 && bounce[511] == 0xaa ? "55aa" : "no sig", vbr);
+    }
+}
 int wos_storage_init(void) {
-    uint8_t mbr[512] __attribute__((aligned(32)));
+    /* Try the fast card setup first; if the card answers but its data does
+     * not make sense, set it up again slower and then on one data line. */
+    static const unsigned modes[] = { 0, SDIO_MODE_SLOW, SDIO_MODE_SLOW | SDIO_MODE_1BIT };
+    unsigned i;
     f_mount(NULL, "", 0);
-    disk_ready = 0;
+    last_probe_ms = sys_timer_ms();
     mount_result = FR_NOT_READY;
-    fprintf(stderr, "WeaverOS: probing microSD\n");
-    sdio_init();
-    if (sdcard_init()) { fprintf(stderr, "WeaverOS: card unavailable\n"); return 0; }
-    disk_ready = 1;
-    if (!sdio_read_block(0, mbr))
-        fprintf(stderr, "WeaverOS: SD sector0 sig=%02x%02x partition=%02x OEM=%.8s\n", mbr[511], mbr[510], mbr[450], mbr + 3);
-    mount_result = f_mount(&volume, "", 1);
-    fprintf(stderr, "WeaverOS: mount result=%d fs=%u cluster=%u sectors\n", mount_result, volume.fs_type, volume.csize);
+    snprintf(diag_text, sizeof(diag_text), "no card answered");
+    for (i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
+        disk_ready = 0;
+        sdio_mode = modes[i];
+        fprintf(stderr, "WeaverOS: probing microSD (%s)\n", mode_name(modes[i]));
+        sdio_init();
+        if (sdcard_init()) {
+            snprintf(diag_text, sizeof(diag_text), "no card answered (stage %u, %s)", sdio_diag.stage, mode_name(modes[i]));
+            fprintf(stderr, "WeaverOS: card unavailable\n");
+            if (i == 0) continue; /* a bad high-speed switch can look like no card */
+            break;
+        }
+        disk_ready = 1;
+        describe_card(modes[i]);
+        mount_result = f_mount(&volume, "", 1);
+        fprintf(stderr, "WeaverOS: SD %s; mount result=%d fs=%u\n", diag_text, mount_result, volume.fs_type);
+        if (mount_result == FR_OK || mount_result == FR_NOT_ENABLED) break;
+        f_mount(NULL, "", 0);
+    }
     return mount_result == FR_OK;
 }
+/* Card inserted after boot, or a failed first try: probe again when the
+ * user opens the card, at most every 3 s. */
+int wos_storage_retry(void) {
+    if (mount_result == FR_OK) return 1;
+    if (sys_timer_ms() - last_probe_ms < 3000) return 0;
+    return wos_storage_init();
+}
+const char *wos_storage_diag(void) { return diag_text; }
 int wos_storage_status(void) { return mount_result; }
 uint32_t wos_storage_capacity_kb(void) {
     uint64_t size;
@@ -267,4 +325,10 @@ int wos_storage_remove(const char *path) {
     if (!strcmp(resolved, "/")) return FR_DENIED;
     operation_budget = 20000;
     return remove_tree(resolved, 0);
+}
+uint32_t wos_storage_free_kb(void) {
+    FATFS *fs; DWORD clusters; uint64_t size;
+    if (mount_result != FR_OK || f_getfree("", &clusters, &fs) != FR_OK) return 0;
+    size = (uint64_t)clusters * fs->csize / 2;
+    return size > UINT32_MAX ? UINT32_MAX : (uint32_t)size;
 }

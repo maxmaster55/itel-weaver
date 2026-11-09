@@ -31,6 +31,9 @@ int sdio_verbose = 1;
 
 #define SDIO_BASE_FREQ 26000000
 static int sdio_fault;
+/* WeaverOS: retry modes and what the last init saw (see sdio.h). */
+unsigned sdio_mode;
+sdio_diag_t sdio_diag;
 static int sdio_deadline(uint32_t start) {
 	if (sys_timer_ms() - start < 1000) return 0;
 	sdio_fault = 1;
@@ -293,6 +296,10 @@ static uint32_t sdio_cmd_impl(uint32_t cmd_tr, uint32_t arg,
 		}
 	} while (!(cmd_int & tmp));
 	if (data && (cmd_int & SDIO_INT_ERR)) sdio_fault = 1;
+	/* The A7 may refill lines of the buffer speculatively while the DMA
+	 * runs (prefetcher on, Normal cacheable memory). Drop them again so
+	 * the CPU reads what the card sent, not stale cache. */
+	if (data) clean_invalidate_dcache_range(data, (char*)data + size * cnt);
 	SDIO_LOG("sdio INT: 0x%08x\n", cmd_int);
 
 #if 0 // unnecessary
@@ -328,7 +335,8 @@ int sdcard_init(void) {
 	uint32_t resp[4], sd_int;
 	uint32_t time0, sd_ver = 0, rca;
 	sdio_base_t *sdio = SDIO0_BASE;
-	if (sdio_fault) return 1;
+	if (sdio_fault) { sdio_diag.stage = 1; return 1; }
+	sdio_diag.stage = 0; sdio_diag.ocr = 0; sdio_diag.flags = 0;
 
 #if 0 // doesn't work
 	if (!(sdio->int_st & SDIO_INT_CARD)) {
@@ -373,16 +381,19 @@ int sdcard_init(void) {
 		}
 	}
 	DBG_LOG("sdio: ACMD%u failed\n", 41);
+	sdio_diag.stage = 41;
 	return 1;
 
 acmd51_done:
 	sdio_shl = sd_ver == 1 && (resp[0] & (1u << 30)) ? 0 : 9;
 	DBG_LOG("sdio: OCR=0x%08x, address shift=%u\n", resp[0], sdio_shl);
+	sdio_diag.ocr = resp[0];
 
 	// read CID
 	sd_int = sdio_cmd(SDIO_CMD2_TR, 0, SDIO_CMD2_INT, NULL, 0, resp);
 	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
 		DBG_LOG("sdio: CMD%u failed\n", 2);
+		sdio_diag.stage = 2;
 		return 1;
 	}
 
@@ -390,6 +401,7 @@ acmd51_done:
 	sd_int = sdio_cmd(SDIO_CMD3_TR, 0, SDIO_INT_COMMON, NULL, 0, resp);
 	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
 		DBG_LOG("sdio: CMD%u failed\n", 3);
+		sdio_diag.stage = 3;
 		return 1;
 	}
 	rca = resp[0] >> 16;
@@ -400,39 +412,45 @@ acmd51_done:
 	sd_int = sdio_cmd(SDIO_CMD9_TR, rca, SDIO_CMD9_INT, NULL, 0, resp);
 	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
 		DBG_LOG("sdio: CMD%u failed\n", 9);
+		sdio_diag.stage = 9;
 		return 1;
 	}
 
-	sdio_sdfreq(sdio, 25000000);
+	/* Slow mode: stay well under the default-speed limit. */
+	sdio_sdfreq(sdio, sdio_mode & SDIO_MODE_SLOW ? 12000000 : 25000000);
 
 	// select/deselect card
 	sd_int = sdio_cmd(SDIO_CMD7_TR, rca, SDIO_INT_COMMON, NULL, 0, resp);
 	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
 		DBG_LOG("sdio: CMD%u failed\n", 7);
+		sdio_diag.stage = 7;
 		return 1;
 	}
 
-#if 1
+	if (!(sdio_mode & SDIO_MODE_1BIT)) {
 	// set bus width (4-bit)
 	sd_int = sdio_cmd(SDIO_CMD55_TR, rca, SDIO_INT_COMMON, NULL, 0, NULL);
 	if (sd_int & SDIO_INT_CMD_COMPLETE)
 		sd_int = sdio_cmd(SDIO_ACMD6_TR, 2, SDIO_INT_COMMON, NULL, 0, resp);
 	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
 		DBG_LOG("sdio: ACMD%u failed\n", 6);
+		sdio_diag.stage = 6;
 		return 1;
 	}
 	sdio->ctrl1 = (sdio->ctrl1 & ~0x22) | 2; // 4-bit mode
-#endif
+	sdio_diag.flags |= SDIO_MODE_4BIT_ON;
+	}
 
 	// set block length
 	sd_int = sdio_cmd(SDIO_CMD16_TR, 512, SDIO_INT_COMMON, NULL, 0, resp);
 	if (!(sd_int & SDIO_INT_CMD_COMPLETE)) {
 		DBG_LOG("sdio: CMD%u failed\n", 16);
+		sdio_diag.stage = 16;
 		return 1;
 	}
 
 #if SDIO_HIGHSPEED
-	{
+	if (!(sdio_mode & SDIO_MODE_SLOW)) {
 		uint8_t data[64] __attribute__((aligned(32)));
 		int i, j;
 		//sdio->ctrl1 |= 4; // HI_SPD_EN
@@ -454,6 +472,7 @@ acmd51_done:
 			if (!(data[0xd] & 2)) break;
 		}
 		if (i == 2) {
+			sdio_diag.flags |= SDIO_MODE_HS_ON;
 			sdio_sdfreq(sdio, 50000000);
 			DBG_LOG("sdio: high speed enabled\n");
 		}

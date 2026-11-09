@@ -38,6 +38,9 @@ extern "C" {
     fn wos_storage_size(path: *const core::ffi::c_char) -> i32;
     fn wos_storage_status() -> i32;
     fn wos_storage_capacity_kb() -> u32;
+    fn wos_storage_free_kb() -> u32;
+    fn wos_storage_retry() -> i32;
+    fn wos_storage_diag() -> *const core::ffi::c_char;
     fn wos_storage_mkdir(path: *const core::ffi::c_char) -> i32;
     fn wos_storage_write(path: *const core::ffi::c_char, data: *const u8, len: u32, overwrite: i32) -> i32;
     fn wos_storage_copy(from: *const core::ffi::c_char, to: *const core::ffi::c_char, move_file: i32) -> i32;
@@ -342,7 +345,7 @@ impl Platform for RamPhone {
             imei: Vec::new(),
             sims: alloc::vec![SimInfo { slot: 0, present: false, operator: None, number: None }],
             storage_total_kb: match unsafe { wos_storage_capacity_kb() } { 0 => None, n => Some(n) },
-            storage_free_kb: None,
+            storage_free_kb: match unsafe { wos_storage_free_kb() } { 0 => None, n => Some(n) },
             ram_kb: Some(65536),
             base: String::from("RAM mode (no modem)"),
         }
@@ -355,6 +358,7 @@ impl Platform for RamPhone {
     }
     fn list_dir(&self, path: &str) -> Vec<DirEntry> {
         if let Some(path) = sd_path(path) {
+            if path.as_bytes() == b"/" { unsafe { wos_storage_retry(); } }
             let mut entries: Vec<DirEntry> = Vec::new();
             let result = unsafe { wos_storage_list(path.as_ptr(), sd_entry, &mut entries as *mut _ as *mut core::ffi::c_void) };
             self.last_list_result.set(result);
@@ -384,7 +388,11 @@ impl Platform for RamPhone {
         if sd_path(path).is_some() {
             let mounted = unsafe { wos_storage_status() };
             let listed = self.last_list_result.get();
-            fs_result(if mounted != 0 { mounted } else if listed < 0 { -listed } else { 0 }).err().map(String::from)
+            let msg = fs_result(if mounted != 0 { mounted } else if listed < 0 { -listed } else { 0 }).err()?;
+            if mounted == 0 { return Some(String::from(msg)); }
+            // Not mounted: add what the card reader saw, for a photo.
+            let diag = unsafe { core::ffi::CStr::from_ptr(wos_storage_diag()) }.to_string_lossy();
+            Some(alloc::format!("{msg} ({diag})"))
         }
         else { None }
     }
