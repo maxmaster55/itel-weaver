@@ -10,6 +10,9 @@
   Cause found: stock's ESD check task (docs/31). Fix image
   `user-calls-sms-88c4a9ad.bin` stops it, repairs the panel path, shows a
   diag strip and a panic screen.
+- 20:43 check-in: no device result yet. Internet/browser research in
+  `docs/32-internet-and-browser.md` (stock has PDP, sockets, TLS, HTTP and
+  a WAP browser; suggested: open stock browser first, then own text browser).
 - Cloud build: `scripts/build-weaveros-host-cloud.sh` (no Nix).
 
 # Latest handoff — 2026-11-09 (WeaverOS-only boot works)
