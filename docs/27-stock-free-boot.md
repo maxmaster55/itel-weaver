@@ -229,6 +229,32 @@ claimed it, and shows the counts on a WeaverOS debug screen. It changes no
 behaviour. That gives the forward/handle/drop table for Phase 3 from real
 traffic: boot, SIM, network, an incoming call, an SMS.
 
+### Census build (2026-11-09)
+
+Implemented: `host.c` keeps a 96-entry `(code, sender) -> count` table in the
+`Host` block (`census_note` on every signal reaching `wos_entry_ext_signal`
+once the host exists, marked `W` when WeaverOS swallowed it). The shell shows
+it under Settings -> Signal census through `Platform::signal_census`
+(`wos_census_text`; `glue.c` has a weak empty version for builds without a
+host). Routing is unchanged. Limit: counting starts when the host is claimed
+(~12 s after boot), so the earliest SIM/network signals are not seen.
+
+Image `68d21f19b260cdd3d58b9e7bb01c604840c23c134c6335956f07d6e48c1f43e2`,
+built with `scripts/build-weaveros-host.sh` and the pinned flake toolchain
+(cloud: rust-overlay overridden to a local git checkout of the locked rev,
+because the tarball fetch is blocked). FP check: 75,699 instructions, 0
+violations. Alignment verifier: 0 unaligned accesses, layer gate OK, stack
+peak 2,056 bytes. **Not device-tested.**
+
+The verifier still ends with `to_stock=1`: the shell "panics" in
+`Framebuffer::add` (`fb.rs:152`) with a range that is in bounds. Traced in
+Unicorn: at the loop's `cmp r1, r2` (`0x88ce2cfc` in this build) CPSR is
+`0x20003df3`, i.e. the IT-state bits are set outside any IT block (stale from
+the loop's `it cs`), so the compare is skipped as a failed condition and the
+bounds branch is taken with valid values (start `0xfc35`, end `0xfc3c`, len
+`0x12c00`). That is a Unicorn IT-state bug, not a code bug; `fb.rs` is
+unchanged since the device-proven image `edc9189b`.
+
 ## Risks and recovery
 
 | Risk | How likely | What protects us |

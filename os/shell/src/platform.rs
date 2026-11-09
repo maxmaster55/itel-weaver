@@ -258,6 +258,10 @@ pub trait Platform {
     fn close_media(&mut self);
 
     fn log(&mut self, msg: &str);
+
+    /// Diagnostic text: counts of the stock signals this build has seen
+    /// (docs/27). None where the build has no stock OS underneath.
+    fn signal_census(&self) -> Option<String> { None }
 }
 
 /// Minutes since 2000-01-01 00:00 for a wall time (civil-from-days, so it

@@ -296,6 +296,14 @@ void wos_c_fault(const uint8_t* p, size_t n) {
     for (;;) __asm__ __volatile__("" ::: "memory");
 }
 
+/* Signal census text for the shell (docs/27). host.c overrides it; builds
+ * without a host have no census. */
+__attribute__((weak))
+size_t wos_census_text(char* buf, size_t cap) {
+    (void)buf; (void)cap;
+    return 0;
+}
+
 #ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
 /*
