@@ -23,6 +23,10 @@ int wos_storage_copy(const char *, const char *, int);
 int wos_storage_remove(const char *);
 static int card_fd, card_missing, fail_read, fail_write;
 static off_t card_size;
+#include "sdio.h"
+unsigned sdio_mode;
+sdio_diag_t sdio_diag;
+uint32_t sys_timer_ms(void) { return 0; }
 void sdio_init(void) {}
 int sdcard_init(void) { return card_missing; }
 int sdio_read_block(uint32_t index, uint8_t *buffer) {

@@ -1,4 +1,4 @@
-/* WeaverOS's own panel path for the hosted build (docs/30).
+/* WeaverOS's own panel path for the hosted build (docs/31).
  *
  * The hosted build keeps the stock kernel and radio alive, but the stock
  * flush path (GUILCD / ui_layer / LCD_InvalidateRect) kept leaving the panel

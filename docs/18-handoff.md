@@ -1,10 +1,26 @@
 # Latest handoff — 2026-11-09 (hosted calls and SMS)
 
 - Hosted build with its own panel path, radio status, SMS send/receive, power
-  menu, real battery and clock: `docs/30-hosted-calls-sms.md`. First image
+  menu, real battery and clock: `docs/31-hosted-calls-sms.md`. First image
   `user-calls-sms-362446bd.bin` in project files weaveros-builds/, waiting
   for the owner's device test (README-calls-sms.md).
 - Cloud build: `scripts/build-weaveros-host-cloud.sh` (no Nix).
+
+# Latest handoff — 2026-11-09 (WeaverOS-only boot works)
+
+- The owner confirmed `user-weaveros-only-f1c9ee80.bin` (merge `585ef44`)
+  "is now working fine": the WeaverOS-only flashed boot is solved.
+- The three device fixes after launcher v2 (details in docs/28 "Device
+  fixes"):
+  1. The panel is always reset, which cured the 2x stretched picture.
+  2. The ADI and LCD/SPI waits are bounded.
+  3. The stock AP watchdog (APB `0x40310000`) is stopped. It caused the
+     freeze at ~14 s.
+- Next steps, owned by other threads:
+  - calls and SMS through a hosted build that uses the fpdoom LCD path;
+  - RTC and the SD card ("card does not contain a supported filesystem").
+- The diag overlay (5 numbers at the bottom) and the start blinks are still
+  in the image. They can be removed once nothing more needs debugging.
 
 # Latest handoff — 2026-11-09 (calls and SMS research)
 

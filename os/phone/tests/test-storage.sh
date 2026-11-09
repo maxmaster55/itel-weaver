@@ -44,5 +44,11 @@ PY
     fat*) fsck.fat -n "$scratch/$fs-pristine.img";;
     exfat) fsck.exfat -n "$scratch/$fs-pristine.img";;
   esac
-  rm "$image" "$scratch/$fs-pristine.img" "$scratch/$fs-mbr.img"
+  # GPT, as Linux disk tools often create: protective MBR + GPT entry.
+  gpt="$scratch/$fs-gpt.img"
+  truncate -s 160M "$gpt"
+  sgdisk -n 1:2048:+128M -t 1:0700 "$gpt" >/dev/null
+  dd if="$scratch/$fs-pristine.img" of="$gpt" bs=512 seek=2048 conv=notrunc status=none
+  "$scratch/storage-test" "$gpt" "$type"
+  rm "$image" "$scratch/$fs-pristine.img" "$scratch/$fs-mbr.img" "$gpt"
 done

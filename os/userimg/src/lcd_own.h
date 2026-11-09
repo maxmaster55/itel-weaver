@@ -1,4 +1,4 @@
-/* WeaverOS's own panel path for the hosted build (lcd_own.c, docs/30). */
+/* WeaverOS's own panel path for the hosted build (lcd_own.c, docs/31). */
 #ifndef WOS_LCD_OWN_H
 #define WOS_LCD_OWN_H
 #include <stdint.h>

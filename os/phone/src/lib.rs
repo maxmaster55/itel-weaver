@@ -38,10 +38,17 @@ extern "C" {
     fn wos_storage_size(path: *const core::ffi::c_char) -> i32;
     fn wos_storage_status() -> i32;
     fn wos_storage_capacity_kb() -> u32;
+    fn wos_storage_free_kb() -> u32;
+    fn wos_storage_retry() -> i32;
+    fn wos_storage_diag() -> *const core::ffi::c_char;
     fn wos_storage_mkdir(path: *const core::ffi::c_char) -> i32;
     fn wos_storage_write(path: *const core::ffi::c_char, data: *const u8, len: u32, overwrite: i32) -> i32;
     fn wos_storage_copy(from: *const core::ffi::c_char, to: *const core::ffi::c_char, move_file: i32) -> i32;
     fn wos_storage_remove(path: *const core::ffi::c_char) -> i32;
+    fn wos_rtc_read(days: *mut u32, sod: *mut u32) -> i32;
+    fn wos_rtc_write(days: u32, sod: u32) -> i32;
+    fn wos_battery_mv() -> i32;
+    fn wos_charger_present() -> i32;
     fn weaver_jpeg_decode(data: *const u8, len: u32, pixels: *mut u16, capacity: u32, width: *mut u32, height: *mut u32) -> i32;
 }
 
@@ -197,6 +204,49 @@ fn from_secs(s: u64) -> WallTime {
     }
 }
 
+// ------------------------------------------------------------ the RTC
+
+/// Days from each candidate RTC epoch to 2000-01-01. The stock date code
+/// counts from 1980; Linux's driver from 1970. Pick the one that gives a
+/// plausible date, and keep writing in that one.
+const RTC_EPOCHS: [i64; 3] = [7305, 10957, 0]; // 1980, 1970, 2000
+
+/// RTC time as seconds since 2000-01-01, and the epoch it was read in.
+fn rtc_now() -> Option<(u64, i64)> {
+    let (mut days, mut sod) = (0u32, 0u32);
+    if unsafe { wos_rtc_read(&mut days, &mut sod) } != 0 { return None; }
+    for off in RTC_EPOCHS {
+        let d = days as i64 - off;
+        if d < 0 { continue; }
+        let s = d as u64 * 86400 + sod as u64;
+        let y = from_secs(s).year;
+        if (2024..=2040).contains(&y) { return Some((s, off)); }
+    }
+    None
+}
+
+fn rtc_set(secs: u64, epoch: i64) -> bool {
+    let days = (secs / 86400) as i64 + epoch;
+    if !(0..=0xffff).contains(&days) { return false; }
+    unsafe { wos_rtc_write(days as u32, (secs % 86400) as u32) == 0 }
+}
+
+// ------------------------------------------------------------ the battery
+
+/// Open-circuit Li-ion curve, mV to percent (linear between points).
+fn battery_pct(mv: i32) -> u8 {
+    const CURVE: [(i32, i32); 9] = [
+        (3400, 0), (3500, 5), (3600, 15), (3700, 30), (3800, 50),
+        (3900, 65), (4000, 80), (4100, 90), (4200, 100),
+    ];
+    if mv <= CURVE[0].0 { return 0; }
+    for w in CURVE.windows(2) {
+        let ((v0, p0), (v1, p1)) = (w[0], w[1]);
+        if mv <= v1 { return (p0 + (p1 - p0) * (mv - v0) / (v1 - v0)) as u8; }
+    }
+    100
+}
+
 /// "YYYY MM DD HH MM SS" from build.sh, local time.
 fn build_time() -> WallTime {
     let s = option_env!("WOS_BUILD_TIME").unwrap_or("2026 11 06 12 00 00");
@@ -247,6 +297,10 @@ struct RamPhone {
     contacts: Vec<Contact>,
     prefs: Option<Vec<u8>>,
     last_list_result: Cell<i32>,
+    /// RTC epoch in use (days to 2000-01-01); None if the RTC is unreadable.
+    rtc_epoch: Option<i64>,
+    /// Last battery reading: (timer ms, smoothed mV or -1, charger present).
+    batt: Cell<(u32, i32, bool)>,
 }
 
 impl Platform for RamPhone {
@@ -254,7 +308,17 @@ impl Platform for RamPhone {
         from_secs(self.base_s + self.now as u64 / 1000)
     }
     fn battery(&self) -> Battery {
-        Battery { pct: None, charging: false }
+        // The ADC takes a few ms; sample every 10 s, smooth out load spikes.
+        let (at, mv, chg) = self.batt.get();
+        let fresh = at != 0 && self.now.wrapping_sub(at) < 10_000;
+        let (mv, chg) = if fresh { (mv, chg) } else {
+            let m = unsafe { wos_battery_mv() };
+            let c = unsafe { wos_charger_present() } != 0;
+            let m = if m < 0 { -1 } else if mv < 0 || c != chg { m } else { (mv * 3 + m) / 4 };
+            self.batt.set((self.now.max(1), m, c));
+            (m, c)
+        };
+        Battery { pct: if mv < 0 { None } else { Some(battery_pct(mv)) }, charging: chg }
     }
     fn signal(&self) -> Option<u8> {
         None
@@ -333,7 +397,14 @@ impl Platform for RamPhone {
     }
     fn apply_prefs(&mut self, _p: &Prefs) {}
     fn set_wall(&mut self, w: WallTime) -> bool {
-        self.base_s = to_secs(&w).saturating_sub(self.now as u64 / 1000);
+        let secs = to_secs(&w);
+        self.base_s = secs.saturating_sub(self.now as u64 / 1000);
+        update_fat_time(w);
+        // Keep the time across reboots (and for the stock OS) in the PMIC RTC.
+        match self.rtc_epoch {
+            Some(e) => rtc_set(secs, e),
+            None => { let ok = rtc_set(secs, RTC_EPOCHS[0]); if ok { self.rtc_epoch = Some(RTC_EPOCHS[0]); } ok }
+        };
         true
     }
     fn device_info(&self) -> DeviceInfo {
@@ -342,7 +413,7 @@ impl Platform for RamPhone {
             imei: Vec::new(),
             sims: alloc::vec![SimInfo { slot: 0, present: false, operator: None, number: None }],
             storage_total_kb: match unsafe { wos_storage_capacity_kb() } { 0 => None, n => Some(n) },
-            storage_free_kb: None,
+            storage_free_kb: match unsafe { wos_storage_free_kb() } { 0 => None, n => Some(n) },
             ram_kb: Some(65536),
             base: String::from("RAM mode (no modem)"),
         }
@@ -355,6 +426,7 @@ impl Platform for RamPhone {
     }
     fn list_dir(&self, path: &str) -> Vec<DirEntry> {
         if let Some(path) = sd_path(path) {
+            if path.as_bytes() == b"/" { unsafe { wos_storage_retry(); } }
             let mut entries: Vec<DirEntry> = Vec::new();
             let result = unsafe { wos_storage_list(path.as_ptr(), sd_entry, &mut entries as *mut _ as *mut core::ffi::c_void) };
             self.last_list_result.set(result);
@@ -384,7 +456,11 @@ impl Platform for RamPhone {
         if sd_path(path).is_some() {
             let mounted = unsafe { wos_storage_status() };
             let listed = self.last_list_result.get();
-            fs_result(if mounted != 0 { mounted } else if listed < 0 { -listed } else { 0 }).err().map(String::from)
+            let msg = fs_result(if mounted != 0 { mounted } else if listed < 0 { -listed } else { 0 }).err()?;
+            if mounted == 0 { return Some(String::from(msg)); }
+            // Not mounted: add what the card reader saw, for a photo.
+            let diag = unsafe { core::ffi::CStr::from_ptr(wos_storage_diag()) }.to_string_lossy();
+            Some(alloc::format!("{msg} ({diag})"))
         }
         else { None }
     }
@@ -509,8 +585,13 @@ fn fat_time(w: WallTime) -> u32 {
 /// Set everything up; returns the 240x320 RGB565 framebuffer to show.
 #[no_mangle]
 pub extern "C" fn wos_init(now: u32) -> *mut u16 {
-    update_fat_time(build_time());
-    let base_s = to_secs(&build_time()).saturating_sub(now as u64 / 1000);
+    // The PMIC RTC keeps running across reboots; the build time is only a
+    // fallback when it is unreadable or was never set.
+    let rtc = rtc_now();
+    let start = rtc.map(|(s, _)| s).unwrap_or_else(|| to_secs(&build_time()));
+    update_fat_time(from_secs(start));
+    let base_s = start.saturating_sub(now as u64 / 1000);
+    log(if rtc.is_some() { "WeaverOS: clock from the PMIC RTC" } else { "WeaverOS: RTC unreadable, clock from build time" });
     let mut o = Box::new(Os {
         shell: Shell::new(),
         fb: Framebuffer::new(),
@@ -521,6 +602,8 @@ pub extern "C" fn wos_init(now: u32) -> *mut u16 {
             contacts: alloc::vec![Contact { name: String::from("Youssef"), number: String::from("+201029914996"), is_sim: false }],
             prefs: None,
             last_list_result: Cell::new(0),
+            rtc_epoch: rtc.map(|(_, e)| e),
+            batt: Cell::new((0, -1, false)),
         },
     });
     let p = o.fb.px.as_mut_ptr();

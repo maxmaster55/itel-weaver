@@ -103,7 +103,7 @@ _Static_assert(offsetof(app_mn_setup_ind_t, calling_uri) == 132, "calling_uri of
 
 // 5. Glue wrappers called by Rust services module
 
-/* Radio status from the stock phone app (fw map, docs/30). out[0] bars 0..5,
+/* Radio status from the stock phone app (fw map, docs/31). out[0] bars 0..5,
  * out[1] plmn_status, out[2] sim_status, out[3] radio powered. */
 void wos_phone_status(uint32_t sim, uint32_t *out) {
     if (!out || sim > 1u) return;
