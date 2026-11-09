@@ -13,6 +13,38 @@
 
 #define FATAL() ERR_EXIT("error at syscode.c:%d\n", __LINE__)
 
+#if STANDALONE
+/* WeaverOS-only boot: the stock kernel's other bus masters (the PM
+ * co-processor, the modem side) still run and may use the ADI bus too.
+ * Never hang on it: re-issue a read whose answer does not come, or whose
+ * address echo (bits 30:16, as the stock driver checks) is someone else's;
+ * give up on a write after 10 ms. Every give-up is counted and shown in
+ * glue.c's overlay. */
+unsigned sys_adi_timeouts;
+
+uint32_t adi_read(uint32_t addr) {
+	int32_t a;
+	uint32_t base = 0x40600000, t0, tries;
+	for (tries = 0; tries < 5; tries++) {
+		MEM4(base + 0x28) = addr;
+		t0 = sys_timer_ms();
+		while ((a = MEM4(base + 0x2c)) < 0)
+			if (sys_timer_ms() - t0 > 5) break;
+		if (a >= 0 && ((uint32_t)a >> 16 & 0x7fff) == (addr >> 2 & 0x7fff))
+			return (uint16_t)a;
+	}
+	sys_adi_timeouts++;
+	return a < 0 ? 0 : (uint16_t)a;
+}
+
+void adi_write(uint32_t addr, uint32_t val) {
+	uint32_t base = 0x40600000;
+	uint32_t t0 = sys_timer_ms();
+	while (MEM4(base + 0x30) & 0x800)
+		if (sys_timer_ms() - t0 > 10) { sys_adi_timeouts++; break; }
+	MEM4(addr) = val;
+}
+#else
 uint32_t adi_read(uint32_t addr) {
 	int32_t a;
 	uint32_t base = 0x40600000;
@@ -33,6 +65,7 @@ void adi_write(uint32_t addr, uint32_t val) {
 #endif
 	MEM4(addr) = val;
 }
+#endif
 
 void adi_write_or(uint32_t addr, uint32_t val) {
 	adi_write(addr, adi_read(addr) | val);
@@ -387,7 +420,14 @@ static const lcd_config_t* lcm_init(void) {
 	LCM_CR(0x10) = 1;
 	LCM_CR(0x14) = 0xa50100;
 
+#if STANDALONE
+	/* After the stock kernel the backlight is on, so the check below would
+	 * skip the reset and the panel would keep the stock driver's interface
+	 * settings (seen: picture stretched to twice its width). Always reset. */
+	lcm_reset(20, 0);
+#else
 	if (!is_whtled_on()) lcm_reset(10, 0);
+#endif
 
 	if (sys_data.spi) {
 		lcd = lcd_spi_init(sys_data.spi);

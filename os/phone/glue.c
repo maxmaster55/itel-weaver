@@ -83,7 +83,7 @@ static void put_str(char *b, unsigned *n, const char *s) {
 }
 
 static uint32_t diag_frames;
-extern unsigned sys_lcd_timeouts;
+extern unsigned sys_lcd_timeouts, sys_adi_timeouts;
 
 /* Called from the vectors below in abort/undefined mode. */
 __attribute__((used, noinline, externally_visible))
@@ -155,11 +155,13 @@ static void vectors_on(void) {
 		:: "r"(abt), "r"(und) : "r3", "memory");
 }
 
-/* Bottom-left: frames drawn, ms timer, LCD waits that timed out. */
+/* Bottom-left: frames drawn, ms timer, LCD waits that timed out, ADI
+ * accesses that timed out. */
 static void diag_overlay(uint16_t *fb, uint32_t now) {
 	draw_hex(fb, 2, 306, diag_frames, 5, 0xffe0);
 	draw_hex(fb, 46, 306, now, 8, 0x07ff);
 	draw_hex(fb, 114, 306, sys_lcd_timeouts, 3, 0xf81f);
+	draw_hex(fb, 146, 306, sys_adi_timeouts, 3, 0xffff);
 }
 #endif
 
@@ -218,7 +220,16 @@ int main(int argc, char **argv) {
 		/* The red key is the power button: not in the keypad matrix, so
 		 * fpdoom only uses it as a modifier. Poll it and send it alone as
 		 * 0x8000 (End). */
+#if STANDALONE
+		{	/* the power key is read over the shared ADI bus: not every spin */
+			static uint32_t pb_t;
+			uint32_t t = sys_timer_ms();
+			if (t - pb_t >= 20) { pb_t = t; pb = keypad_read_pb() & 1; }
+			else pb = pb_last;
+		}
+#else
 		pb = keypad_read_pb() & 1;
+#endif
 		if (pb && !pb_last) {
 			printf("key 0x8000 (power)\n");
 			wos_key(0x8000, sys_timer_ms());
