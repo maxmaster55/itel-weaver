@@ -58,7 +58,9 @@ Today (hosted image): the kernel starts `T_P_APP` at `0x88A5FDEF`
 loop, and seven patched `BL`s hand WeaverOS a slice of each pass. Stock keeps
 drawing, so it shows through.
 
-Target: one patch at the top of `APP_Task` jumps into a WeaverOS entry that
+Target (revised after Phase 1, see "Phase 1 findings": the takeover point
+moves from the top of `APP_Task` to its main loop). The original idea was one
+patch at the top of `APP_Task` jumping into a WeaverOS entry that
 
 1. runs **only the init calls classified "keep"** (Phase 1 builds that list
    from the phone's `user.bin`),
@@ -113,9 +115,9 @@ calls and SMS through `CC_*` / `MNSMS_*` with a WeaverOS signal layer
 and alarm power-on. Each piece is tested while stock is still there as a
 fallback.
 
-**Phase 4. Boot straight into WeaverOS (second flash).** Patch the top of
-`APP_Task`, run only the "keep" init list, run WeaverOS's own loop. Stock UI
-is never initialised. Test list: cold boot, charger-off boot, alarm,
+**Phase 4. Boot straight into WeaverOS (second flash).** Replace the
+`APP_Task` main loop with WeaverOS's own loop and signal filter (see
+"Phase 1 findings"). Stock UI never gets a key or a frame on the panel. Test list: cold boot, charger-off boot, alarm,
 incoming/outgoing call, emergency call, SMS in/out, low battery, a night idle
 (watchdog), USB plug.
 
@@ -123,6 +125,109 @@ incoming/outgoing call, emergency call, SMS in/out, low battery, a night idle
 test list. The `*`+`#` escape becomes a WeaverOS safe mode (minimal dialler
 and reboot) instead of stock, since stock is no longer initialised. Recovery
 from anything worse is re-flashing the stock UserImg through hold-`*`.
+
+## Phase 1 findings (2026-11-09, from the phone's `user.bin`)
+
+Static reading of `user.bin` (sha256 `efb33902…e8cf`) with the new read-only
+tool `src/re/userimg_map.py` (`callers`, `strings`, `kids`, `apptable`,
+`apptask`). The kernel image was not available, so anything that needs
+kernel RAM (which handler sits in each app struct) is still open. Names come
+from assert file names and trace strings next to the code; "inferred" marks
+guesses.
+
+### APP_Task (`0x88A5FDEE`, mmimain.c)
+
+Common init, in order, before the power-on switch:
+`0x88A5F858(0x1000)`, `0x882B4020`, `0x88A600B4` (module init: about 50
+module register calls), `0x88391ABC` (user NV registration),
+`0x88A61A54` (mmk_modinfo.c), `0x88AF83C2` + `0x88AF937E`
+(mmi_resource.c), `0x88A5FBE6` (MMK queue and early services),
+`0x88A9A898`. Then `restart = 0x880D9FB8()` (kernel power-on reason) picks
+one of five paths through a `tbb` at `0x88A5FE80`:
+
+| Reason | Case | Calls `APP_RegisterPsService` (radio)? | Meaning (inferred) |
+| --- | --- | --- | --- |
+| 1, 4 | `0x88A5FE8A` | yes | Normal power-on (power key / software restart) |
+| 2 | `0x88A5FEBE` | no; calls `0x88A9A90E(2)` | Alarm power-on (radio off) |
+| 3 | `0x88A5FEDC` | no; calls `0x88A9FCA0` | Charger plugged in while off (charging screen, radio off) |
+| 5 | `0x88A5FF00` | yes; may call `0x883896F0(1,1)` (leads to `MMIAPIPHONE_PowerOnPs`) | Restart after a reset, powers the radio silently |
+| 0, ≥6 | `0x88A5FF7A` | no; `0x88B2FF98` (mmi_default.c) then `0x880D9DC8` | Unknown/abnormal; looks like power-off |
+
+All paths then run `0x88B2FD1A(1)` (backlight timer), `0x880F26D6`, the
+watchdog registration `0x88B49924(…, 0x2BF20)`, `0x8845E3E8`, and the main
+loop. The charger and alarm paths are real separate boots WeaverOS must
+handle (Phase 3).
+
+### How the main loop routes signals (`0x88B0A778`)
+
+It switches on the **sending task** at `sig+0x0C`:
+
+| Sender | Goes to | What it is |
+| --- | --- | --- |
+| 2 (T_KPDSVR) | `0x8854BF04` `MMK_DispatchMSGKbd` (mmk_kbd.c) | Keys → stock windows. WeaverOS already swallows these. |
+| 0x0B | dropped | — |
+| 0x15 (P_APP itself), ids `0xE10C`, `0xE10D`, `0xE1xx` | `0x8838E290`, `0x880468D0`, `0x88B2FFF2` (mmi_default.c) | MMK timers and internal events |
+| anything else | `0x88B0A668` | **Radio/system signals → stock "apps"** |
+
+`0x88B0A668` walks a 228-entry table at `0x886E1D78` of
+`{u16 first_id, u16 last_id, app*}` and calls `app->handler(app, id, sig)`
+until one returns 1. The app structs are in RAM (filled in at init), so the
+table says **which signals go to which app**, not yet the handler address.
+The main ones:
+
+| App struct | Signal ranges | Who (from ranges and nearby code) |
+| --- | --- | --- |
+| `0x81CEE328` | `0xA101–0xA148` (SIM, network), `0x901–0x905` (battery/charger), `0xA401–0xA40D`, `0xA501–0xA5FF`, `0xAF02–0xAF1A` and more (32 ranges) | Phone app: SIM, network registration, PS power-on, charger |
+| `0x81E3AE68` | `0xA15D–0xA1A2`, `0xA136`, `0xA252` | Call control (41311 `0xA15F` … 41317 `0xA165` are in here) |
+| `0x820046B8` | `0xA1BE–0xA1DE`, `0xA10F`, `0x10F`, `0x113`, `0x115` | SMS (41416 `0xA1C8` is in here) |
+| `0x81E422A8` | `0x604–0x607`, `0x50A–0x514`, `0xA13C–0xA13E`, `0xA151–0xA153`, `0xAA11–0xAA13` | Phonebook (`HandlePBPsMsg`, mmipb_app.c) |
+| `0x81E44764` | 39 ids in `0xA1EF–0xA222` | Not identified yet |
+| `0x81E44E0C` | 89 ids in `0x97xx` | Bluetooth |
+| `0x81E425C8` | `0xA1E4–0xA1F6`, `0xA260` | Network time / settings (`HandleReasonDescInd`, SNTP) |
+| `0x8200F94C` | `0xB201–0xB204` | Audio service (`AP_DispatchSignalToAPSrv`) |
+
+### What this changes in the plan
+
+- **Radio start-up lives in the stock phone app, not the kernel.** The
+  PS power-on (`MMIAPIPHONE_BootPowerOnPs`, `MMIAPIPHONE_PowerOnPsOnSimCnf`)
+  runs from the phone app's handlers when the SIM signals arrive. So
+  "keep only the kernel" cannot mean dropping every stock app: the phone,
+  call, SMS, phonebook and audio apps have to keep receiving their signals,
+  because they hold the radio state machines.
+- **But those apps also open stock windows** (the incoming-call screen, SMS
+  pop-ups, SIM PIN prompt). That is the real work of Phase 3: for calls,
+  SMS and PIN, WeaverOS answers the signal itself (kernel `CC_*` /
+  `MNSMS_*`, docs/17) and does not forward it, and forwards only the pure
+  service signals (SIM ready, network, battery, phonebook, time).
+- **The takeover point is the loop, not the top of APP_Task.** The init
+  calls are shared by UI and services in ways a static read can't untangle
+  safely (one module-init function registers ~50 modules). The lower-risk
+  design for Phase 4 is: keep stock init as is, then replace the main loop
+  with WeaverOS's own loop that
+  - never calls `MMITHEME_UpdateRect` (`0x882CE7FA`, mmitheme_update.c, the
+    stock screen flush) once WeaverOS owns the panel,
+  - never forwards keypad signals (sender 2),
+  - forwards radio signals to `0x88B0A668` through a WeaverOS filter
+    (forward / handle / drop per range, from the table above),
+  - still runs the MMK queue and timers, because the service apps use them.
+  Stock windows that the startup opens then exist but never get a key, never
+  get flushed, and can be closed once WeaverOS is up. Taking over the top of
+  APP_Task stays a later option once the device census below shows which
+  init calls are UI-only.
+- **Why WeaverOS's flush only works after `MMITHEME_UpdateRect`** (docs/22)
+  is still open. That function takes `MMI_UPDATE_MUTEX` (`0x882CE39C`),
+  checks panel state (`0x88B2EE90`) and blends the layers
+  (`0x882CE6E2`). Phase 2 has to find which part the panel path needs.
+
+### Next: a signal census on the phone
+
+Static reading cannot say which MMK messages and timers the service apps
+need, or which stock windows exist after boot. The next image is a
+diagnostic build (on top of the flicker fix, PR #6) that counts, per signal
+id and sender, what reaches `0x88B0A778` and `0x88B0A668` and which app
+claimed it, and shows the counts on a WeaverOS debug screen. It changes no
+behaviour. That gives the forward/handle/drop table for Phase 3 from real
+traffic: boot, SIM, network, an incoming call, an SMS.
 
 ## Risks and recovery
 
