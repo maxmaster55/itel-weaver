@@ -1,3 +1,16 @@
+# Latest handoff — 2026-11-09 (calls and SMS research)
+
+- The whole radio protocol stack is inside the stock KernelImg on the AP
+  (ThreadX); there is no separate modem to talk to. Calls and SMS therefore
+  need the stock kernel running. The owner chose the hosted route
+  (stock kernel + radio, WeaverOS as the only app). Details and the step
+  plan: `docs/29-calls-and-sms.md`.
+- New lead: the stock AT-command task (T_P_ATC) in UserImg can be used as an
+  internal call/SMS API: input `0x88B3E52F(link, len, buf)`, output through
+  the veneer at `0x8838BA9C`. ATC does not open call audio.
+- Step 0 of that plan is the flashed hosted black screen, which the boot
+  thread owns. No image was built for calls/SMS yet.
+
 # Latest handoff — 2026-11-09 (WeaverOS-only boot)
 
 - Owner: every hosted image now ends at "logo, then blank, backlight on",
