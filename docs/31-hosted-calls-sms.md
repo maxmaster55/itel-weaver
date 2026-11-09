@@ -98,6 +98,34 @@ closes the screen. "Later" leaves the screen; the phone then works for
 emergency calls only. Not device-tested; if it misbehaves, remove the SIM
 PIN with another phone.
 
+## Device result 362446bd and the ESD fix (2026-11-09)
+
+Owner: WeaverOS appeared over the stock screen, the picture glitched and the
+phone stopped responding. Finding: stock's mainapp.c runs an LCD "ESD" check
+from its own task (`esd_TASK`, created at `0x8805FA60`). A 2 s period timer
+(`ESD_TIMER`, handle at `0x81C24334`, callback `0x8805F9F8`) posts to it; the
+task calls the kernel check (veneer `0x880D9510`) and, on failure, a full MMK
+repaint (`0x88B32AA6`). That path reaches the panel outside every gate
+(GUILCD, ui_layer, P_APP), and with our SPI/LCDC set-up its read fails, so
+its recovery puts stock's panel set-up and picture back.
+
+Fix (image after 35d48afa):
+- `esd_hold`: while our panel path is live, the ESD timer is stopped
+  (`SCI_IsTimerActive`/`SCI_DeactiveTimer`, every pass because stock's wake
+  may restart it); hand-back restarts it.
+- Self-repair: our LCDC set-up carries a marker in `bg_color`; if the marker
+  or the LCDC→SPI routing is gone, the next frame re-inits the panel path.
+- Hand-back restores stock's saved SPI1/LCDC registers (and SPI clock).
+- A Rust panic on our panel path paints "WEAVEROS PANIC <file:line>" and
+  holds it; any key after 3 s hands back to stock.
+- Diag strip at the top-left of every frame:
+  `F` frames, `T` timeouts/frame timeouts, `I` inits, `R` repairs, `W` stock
+  wakes, `E` ESD timer stops, `K` keys. If K rises when keys are pressed the
+  phone is alive; R or W rising means stock still re-programs the panel.
+
+`userimg_align_check.py --own-lcd` now checks that the ESD timer is stopped
+and that a re-programmed LCDC is repaired.
+
 ## Known gaps
 
 - Stock's start-up UI shows for ~13 s before WeaverOS takes over.

@@ -29,6 +29,7 @@ KERNEL_BASE = 0x80E65E00
 FUNCS = {
     "FW_SCI_ALLOC_APP": "k", "FW_SCI_FREE": "k", "FW_SCI_GET_TICK": "k",
     "FW_SCI_PERIOD_TIMER": "k", "FW_SCI_SEND_SIGNAL": "k",
+    "FW_SCI_ACTIVE_TIMER": "k", "FW_SCI_DEACTIVE_TIMER": "k", "FW_SCI_IS_TIMER_ACTIVE": "k",
     "FW_LCD_GET_MAIN_BUFFER": "k", "FW_LCD_INVALIDATE_RECT": "k",
     "FW_ADI_READ": "k", "FW_ADI_WRITE": "k", "FW_BL_SET_BRIGHTNESS": "k",
     "FW_STOCK_EXT_DISPATCH": "u", "FW_STOCK_MMI_UPDATE": "u",
@@ -119,6 +120,9 @@ def main():
     for fw_name, plan_name in [("FW_SCI_ALLOC_APP", "SCI_ALLOC_APP"), ("FW_SCI_FREE", "SCI_FREE"),
                                ("FW_SCI_SEND_SIGNAL", "SCI_SendSignal"),
                                ("FW_SCI_PERIOD_TIMER", "SCI_CreatePeriodTimer"),
+                               ("FW_SCI_ACTIVE_TIMER", "SCI_ActiveTimer"),
+                               ("FW_SCI_DEACTIVE_TIMER", "SCI_DeactiveTimer"),
+                               ("FW_SCI_IS_TIMER_ACTIVE", "SCI_IsTimerActive"),
                                ("FW_SCI_GET_TICK", "SCI_GetTickCount"),
                                ("FW_LCD_INVALIDATE_RECT", "LCD_InvalidateRect")]:
         if plan_name in kernel:
