@@ -52,6 +52,10 @@
 #define WAKE           ((void (*)(void))FW_STOCK_LCD_WAKE)
 #define KEEP_AWAKE     ((void (*)(void))FW_STOCK_LCD_KEEP_AWAKE)
 #define LCD_ON         ((int (*)(void))FW_STOCK_LCD_IS_ON)
+#define TIMER_ACTIVE   ((void (*)(void *))FW_SCI_ACTIVE_TIMER)
+#define TIMER_DEACTIVE ((void (*)(void *))FW_SCI_DEACTIVE_TIMER)
+#define TIMER_RUNNING  ((uint32_t (*)(void *))FW_SCI_IS_TIMER_ACTIVE)
+#define ESD_TIMER      (*(void *volatile *)FW_ESD_TIMER_SLOT)
 
 #define LCD_RAW_SLOT   (*(uint32_t volatile *)FW_LCD_RAW_SLOT)
 #define POOL_BASE      FW_APP_POOL_BASE
@@ -69,6 +73,9 @@
 #define HEAP_INIT  (512u << 10)
 #define KEEP_MS    5000u
 #define BL_MS      1000u
+#define FAULT_HOLD_MS 3000u    /* a fault screen stays at least this long */
+
+extern void wos_draw_text(uint16_t *px, int x, int y, const uint8_t *s, int n, int sc, uint16_t color);
 
 extern void *wos_init_own(uint32_t now);
 extern uint32_t wos_frame(void *os, uint32_t now); /* bit0 changed, bit1 animating, bit2 asleep */
@@ -100,6 +107,9 @@ typedef struct {
     uint32_t bl_off;
     void *dma_raw;
     WosLcd lcd;
+    /* Device-test counters, shown in the top-left corner (diag strip). */
+    uint32_t wakes, keys, esd_stops, esd_held;
+    uint32_t fault;                  /* tick of a Rust panic shown on our panel; 0 = none */
     /* Signal census (docs/27): counts only, never changes routing. */
     struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
     uint32_t census_n, census_lost, census_total;
@@ -152,13 +162,66 @@ static void backlight_off(Host *h) {
     ADI_WR(FW_ADI_BL_REG, ADI_RD(FW_ADI_BL_REG) & ~FW_ADI_BL_BIT);
 }
 
+static char *put_dec(char *o, const char *end, uint32_t v);
+static char *put_str(char *o, const char *end, const char *s);
+
+/* One tiny line at the top-left of every own-path frame, for device photos:
+ * F frames, T timeouts/frame timeouts, I inits, R repairs (stock had
+ * re-programmed the panel path), W stock wakes, E ESD timer stops, K keys. */
+static void diag_strip(Host *h, uint16_t *px) {
+    char b[80]; char *o = b; const char *end = b + sizeof b;
+    o = put_str(o, end, "F"); o = put_dec(o, end, h->lcd.frames);
+    o = put_str(o, end, " T"); o = put_dec(o, end, h->lcd.timeouts);
+    o = put_str(o, end, "/"); o = put_dec(o, end, h->lcd.frame_timeouts);
+    o = put_str(o, end, " I"); o = put_dec(o, end, h->lcd.inits);
+    o = put_str(o, end, " R"); o = put_dec(o, end, h->lcd.repairs);
+    o = put_str(o, end, " W"); o = put_dec(o, end, h->wakes);
+    o = put_str(o, end, " E"); o = put_dec(o, end, h->esd_stops);
+    o = put_str(o, end, " K"); o = put_dec(o, end, h->keys);
+    int n = (int)(o - b), w = n * 4 + 2;
+    if (w > FW_LCD_W) w = FW_LCD_W;
+    for (int y = 0; y < 7; y++)
+        for (int x = 0; x < w; x++) px[y * FW_LCD_W + x] = 0;
+    wos_draw_text(px, 1, 1, (const uint8_t *)b, n, 1, 0xffe0);
+}
+
+static void *esd_timer(void) {
+    uintptr_t a = (uintptr_t)ESD_TIMER;
+    if (a < FW_RAM_LO || a > FW_RAM_HI - 16u || (a & 3u)) return NULL;
+    return (void *)a;
+}
+
+/* Stock's ESD check (FW_ESD_TIMER_SLOT) talks to the panel from its own task
+ * every 2 s. With our SPI/LCDC set-up its read fails, and its recovery puts
+ * stock's panel set-up and picture back: stock showing through, a scrambled
+ * picture. Keep its timer stopped while we own the panel (stock's wake may
+ * restart it, so this runs every pass); restart it on hand-back. */
+static void esd_hold(Host *h) {
+    void *t = esd_timer();
+    if (t && TIMER_RUNNING(t)) {
+        TIMER_DEACTIVE(t);
+        h->esd_stops++;
+        h->esd_held = 1;
+    }
+}
+
+static void esd_release(Host *h) {
+    void *t = esd_timer();
+    if (h->esd_held && t && !TIMER_RUNNING(t)) TIMER_ACTIVE(t);
+    h->esd_held = 0;
+}
+
 /* Copy WeaverOS's frame into the stock scan-out buffer and flush. Runs after
  * the stock update returned on this pass (display path set up, mutex free). */
 static void present(Host *h, uint32_t now) {
     const uint16_t *src = wos_fb_pixels(h->os);
     if (h->own) {
         if (!src) return;
-        wos_lcd_own_present(&h->lcd, src);
+        uint16_t *dst = wos_lcd_own_begin(&h->lcd);
+        if (!dst) return;
+        for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) dst[i] = src[i];
+        diag_strip(h, dst);
+        wos_lcd_own_commit(&h->lcd);
         h->last_present = now ? now : 1;
         backlight_on(h, now);
         return;
@@ -176,6 +239,7 @@ static void present(Host *h, uint32_t now) {
  * in its settings: with our own path, set them up again afterwards. */
 static int ensure_awake(Host *h) {
     if (LCD_ON()) return 0;
+    if (h) h->wakes++;
     if (h && h->own) wos_lcd_own_idle(&h->lcd);
     WAKE();
     if (h && h->own) (void)wos_lcd_own_init(&h->lcd);
@@ -192,17 +256,41 @@ __attribute__((unused)) static int own_lcd_start(Host *h) {
     if (!wos_lcd_dma_ok(buf, n)) return 0; /* leak 150 KB once: rare, harmless */
     h->dma_raw = raw;
     h->lcd.dma = buf;
-    if (wos_lcd_own_init(&h->lcd) != 0) return 0;
+    wos_lcd_own_save(&h->lcd);
+    esd_hold(h);
+    if (wos_lcd_own_init(&h->lcd) != 0) { esd_release(h); return 0; }
     h->own = 1;
     return 1;
 }
 
 /* Hand the phone back to stock for the rest of this boot. */
 static void hand_back(Host *h) {
-    if (h->own) wos_lcd_own_idle(&h->lcd);
+    if (h->own) {
+        wos_lcd_own_idle(&h->lcd);
+        wos_lcd_own_restore(&h->lcd);   /* stock's SPI/LCDC registers */
+    }
     h->own = 0;
     h->to_stock = 1;
+    esd_release(h);  /* stock's ESD check also re-inits the panel the stock way */
     WAKE(); /* stock repaints and the screen is on */
+}
+
+/* Rust panic while we own the panel: paint it and hold it for a photo. Keys
+ * hand the phone back after FAULT_HOLD_MS; the radio keeps running. */
+static int fault_show(Host *h, const uint8_t *p, size_t n) {
+    if (!h->own || h->fault) return 0;
+    uint16_t *px = wos_lcd_own_begin(&h->lcd);
+    if (!px) return 0;
+    for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = 0x0008;
+    wos_draw_text(px, 4, 12, (const uint8_t *)"WEAVEROS PANIC", 14, 2, 0xf800);
+    if (p && n) wos_draw_text(px, 4, 34, p, (int)(n > 400u ? 400u : n), 2, 0xffff);
+    wos_draw_text(px, 4, 290, (const uint8_t *)"ANY KEY: BACK TO STOCK", 22, 2, 0x07e0);
+    diag_strip(h, px);
+    wos_lcd_own_commit(&h->lcd);
+    backlight_on(h, 0);
+    uint32_t now = GET_TICK();
+    h->fault = now ? now : 1;
+    return 1;
 }
 
 /* Rust panic (glue.c's weak version paints and spins; this one hands back). */
@@ -210,7 +298,7 @@ void wos_c_fault(const uint8_t *p, size_t n) {
     (void)p; (void)n;
     Host *h = host();
     if (h) {
-        hand_back(h);
+        if (!fault_show(h, p, n)) hand_back(h);
         __builtin_longjmp(h->jb, 1); /* back into the hook that armed jb */
     }
     for (;;) {}
@@ -326,10 +414,19 @@ void *wos_entry_ext_signal(void **signal) {
     census_note(h, code, sender);
     if (h->to_stock) return STOCK_DISPATCH(signal);
     if (h->step < ST_LIVE || !h->os) return STOCK_DISPATCH(signal);
+    if (h->fault) {
+        /* Never call into WeaverOS again this boot. Keys only end the hold. */
+        if (sender == FW_SIG_SENDER_KEYPAD && (code == FW_SIG_KEY_DOWN || code == FW_SIG_KEY_UP)) {
+            if (code == FW_SIG_KEY_DOWN && GET_TICK() - h->fault >= FAULT_HOLD_MS) hand_back(h);
+            return NULL;
+        }
+        return STOCK_DISPATCH(signal);
+    }
 
     if (sender == FW_SIG_SENDER_KEYPAD && (code == FW_SIG_KEY_DOWN || code == FW_SIG_KEY_UP)) {
         uint32_t key = *(uint32_t *)(sig + 16);
         uint32_t now = GET_TICK();
+        if (code == FW_SIG_KEY_DOWN) h->keys++;
         if (key == FW_KEY_STAR) wos_escape_key(&h->star_down, code == FW_SIG_KEY_DOWN, now);
         if (key == FW_KEY_HASH) wos_escape_key(&h->hash_down, code == FW_SIG_KEY_DOWN, now);
         if (wos_escape_due(h->star_down, h->hash_down, now)) {
@@ -341,7 +438,8 @@ void *wos_entry_ext_signal(void **signal) {
             if (code == FW_SIG_KEY_DOWN) wos_key(h->os, key, now);
             else wos_key_up(h->os, key);
         } else {
-            return STOCK_DISPATCH(signal); /* panicked: already handed back */
+            /* panicked: on the fault screen (keys stay ours) or handed back */
+            return h->fault ? NULL : STOCK_DISPATCH(signal);
         }
         h->frame_due = 1;
         census_swallowed(h, code, sender);
@@ -433,6 +531,11 @@ int wos_entry_mmi_update(int argument) {
     }
 
     /* Live. */
+    if (h->fault) {
+        if (h->own) esd_hold(h);
+        return result;
+    }
+    if (h->own) esd_hold(h);
     /* Check on timer-driven updates too: holding keys need not emit repeats. */
     if (wos_escape_due(h->star_down, h->hash_down, now)) {
         hand_back(h);

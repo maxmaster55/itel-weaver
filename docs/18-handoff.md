@@ -6,6 +6,10 @@
   for the owner's device test (README-calls-sms.md).
 - 15:43 check-in: SIM PIN/PUK screen (docs/31). Image
   `user-calls-sms-35d48afa.bin` supersedes 362446bd.
+- Device result 362446bd: stock drew over WeaverOS, glitch, no response.
+  Cause found: stock's ESD check task (docs/31). Fix image
+  `user-calls-sms-88c4a9ad.bin` stops it, repairs the panel path, shows a
+  diag strip and a panic screen.
 - Cloud build: `scripts/build-weaveros-host-cloud.sh` (no Nix).
 
 # Latest handoff — 2026-11-09 (WeaverOS-only boot works)

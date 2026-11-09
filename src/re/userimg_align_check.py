@@ -122,6 +122,11 @@ def main():
             uc.reg_write(UC_ARM_REG_R0, r0)
         uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
+    # Stock ESD timer (FW_ESD_TIMER_SLOT): a fake running timer the own
+    # panel path must stop. esd = [running, stops]
+    esd = [1, 0]
+    mu.mem_write(0x81C24334, struct.pack("<I", 0x83F00000))
+
     def hook_code(uc, address, size, _):
         sp = uc.reg_read(UC_ARM_REG_SP)
         minsp[0] = min(minsp[0], sp)
@@ -138,6 +143,14 @@ def main():
         if address == 0x8151E24E:                      # SCI_GetTickCount
             tick[0] += 1                               # time passes in busy-waits
             return ret(uc, tick[0])
+        if address == 0x8151D53E:                      # SCI_IsTimerActive
+            return ret(uc, esd[0])
+        if address == 0x8151D49A:                      # SCI_DeactiveTimer
+            esd[0] = 0; esd[1] += 1
+            return ret(uc, 0)
+        if address == 0x8151D34C:                      # SCI_ActiveTimer
+            esd[0] = 1
+            return ret(uc, 0)
         if address == 0x81010608:                      # LCD_GetMainBuffer
             return ret(uc, (lcd_raw + 255) & ~255)
         if address == 0x80EAA148:                      # LCD_InvalidateRect
@@ -234,6 +247,16 @@ def main():
             print(f"own panel path: LCDC image base {ybase << 2:#x}, ctrl {ctrl:#x} "
                   f"({'frames reach the LCDC' if fb_ok else 'NO FRAME STARTED'})")
             gate_ok &= bool(fb_ok)
+            print(f"stock ESD timer: stopped {esd[1]}x, running now={esd[0]} (want stopped)")
+            gate_ok &= esd[1] >= 1 and esd[0] == 0
+            # Stock re-programs the LCDC behind our back (ESD recovery, wake):
+            # the next frame must notice and set the panel path up again.
+            mu.mem_write(0x20800010, struct.pack("<I", 0))   # LCDC bg_color
+            key(0x201, 0x05); key(0x202, 0x05); tick[0] += 100; mmi_update()
+            bg, = struct.unpack("<I", mu.mem_read(0x20800010, 4))
+            print(f"after stock re-programmed the LCDC: bg_color {bg:#x} "
+                  f"({'repaired' if bg == 0x00010203 else 'NOT REPAIRED'})")
+            gate_ok &= bg == 0x00010203
 
     print(f"\nstack peak: {stack_top - minsp[0]} bytes; other kernel calls: "
           + ", ".join(f"{a:#x}x{n}" for a, n in sorted(kernel_calls.items())))

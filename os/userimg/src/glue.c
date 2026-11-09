@@ -438,6 +438,11 @@ static void draw_text(uint16_t* px, int x0, int y0, const uint8_t* s, int n, int
     }
 }
 
+/* For host.c (own panel path: diag strip, fault screen). */
+void wos_draw_text(uint16_t* px, int x, int y, const uint8_t* s, int n, int sc, uint16_t color) {
+    if (px && s && n > 0) draw_text(px, x, y, s, n, sc, color);
+}
+
 /* Called from the Rust panic handler (lib.rs). Paints the panic text so the
  * owner can read file:line, then holds it on screen. */
 __attribute__((weak)) /* host.c overrides: hands the phone back to stock instead of spinning */

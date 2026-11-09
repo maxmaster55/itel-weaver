@@ -39,6 +39,7 @@
 #define LCDC_BASE 0x20800000u           /* UMS9117 LCDC */
 #define PANEL_RESET 0x402e160cu         /* fpdoom lcm_reset: +0x1000 set, +0x2000 clear */
 #define LCD_HZ 48000000u
+#define LCD_MARKER 0x00010203u            /* bg_color while WeaverOS owns the LCDC */
 #define SPI_CLK 192000000u
 
 typedef volatile struct {
@@ -214,7 +215,8 @@ static void lcdc_init(WosLcd *l) {
     LCDC->ctrl |= 1;
     LCDC->ctrl |= 2;            /* fmark mode */
     LCDC->ctrl &= ~4u;
-    LCDC->bg_color = 0;
+    LCDC->bg_color = LCD_MARKER;   /* the image layer covers the panel: never shown */
+    l->marker_ok = LCDC->bg_color == LCD_MARKER;
     LCDC->disp_size = FW_LCD_W | FW_LCD_H << 16;
     LCDC->lcm_start = 0;
     LCDC->lcm_size = FW_LCD_W | FW_LCD_H << 16;
@@ -303,11 +305,27 @@ int wos_lcd_own_init(WosLcd *l) {
     return 0;
 }
 
-void wos_lcd_own_present(WosLcd *l, const uint16_t *src) {
-    if (!l->ready || !l->dma || !src) return;
+/* Still our set-up? (stock ESD check / wake may have re-programmed it) */
+static int intact(WosLcd *l) {
+    if (LCDC->cap.base_addr != (SPI_BASE >> 2)) return 0;
+    if (!(SPI->ctl7 & 1u << 14)) return 0;
+    if (l->marker_ok && LCDC->bg_color != LCD_MARKER) return 0;
+    return 1;
+}
+
+uint16_t *wos_lcd_own_begin(WosLcd *l) {
+    if (!l->ready || !l->dma) return NULL;
     wait_frame(l);
+    if (!intact(l)) {
+        l->repairs++;
+        (void)wos_lcd_own_init(l);
+    }
+    return l->dma;
+}
+
+void wos_lcd_own_commit(WosLcd *l) {
     uint16_t *dst = l->dma;
-    for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) dst[i] = src[i];
+    if (!l->ready || !dst) return;
     /* page reset: re-send RAMWR at 8 bits, back to 17-bit RGB565 */
     WAIT(l, !(SPI->sts2 & 1u << 7));
     WAIT(l, SPI->sts2 & 1u << 8);
@@ -328,6 +346,45 @@ void wos_lcd_own_present(WosLcd *l, const uint16_t *src) {
     LCDC->ctrl |= 8u;           /* start refresh */
     l->busy = 1;
     l->frames++;
+}
+
+void wos_lcd_own_present(WosLcd *l, const uint16_t *src) {
+    uint16_t *dst = wos_lcd_own_begin(l);
+    if (!dst || !src) return;
+    for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) dst[i] = src[i];
+    wos_lcd_own_commit(l);
+}
+
+/* Config registers only (no data, status or clear registers). */
+static volatile uint32_t *const SPI_CFG[] = {
+    (volatile uint32_t *)0x21500054u,   /* SPI1 clock select (spi_init sets 192 MHz) */
+    &SPI->clkd, &SPI->ctl0, &SPI->ctl1, &SPI->ctl2, &SPI->ctl3, &SPI->ctl4, &SPI->ctl5,
+    &SPI->int_en, &SPI->dspwait, &SPI->ctl6, &SPI->ctl7, &SPI->ctl8, &SPI->ctl9,
+    &SPI->ctl10, &SPI->ctl11, &SPI->ctl12,
+};
+static volatile uint32_t *const LCDC_CFG[] = {
+    &LCDC->ctrl, &LCDC->disp_size, &LCDC->lcm_start, &LCDC->lcm_size, &LCDC->bg_color,
+    &LCDC->img.ctrl, &LCDC->img.y_base_addr, &LCDC->img.size_xy, &LCDC->img.pitch,
+    &LCDC->img.disp_xy, &LCDC->cap.ctrl, &LCDC->cap.base_addr, &LCDC->cap.start_xy,
+    &LCDC->cap.size_xy, &LCDC->cap.pitch, &LCDC->irq.en,
+};
+_Static_assert(sizeof SPI_CFG / sizeof SPI_CFG[0] <= 20, "spi save");
+_Static_assert(sizeof LCDC_CFG / sizeof LCDC_CFG[0] <= 20, "lcdc save");
+
+void wos_lcd_own_save(WosLcd *l) {
+    for (unsigned i = 0; i < sizeof SPI_CFG / sizeof SPI_CFG[0]; i++) l->spi_save[i] = *SPI_CFG[i];
+    for (unsigned i = 0; i < sizeof LCDC_CFG / sizeof LCDC_CFG[0]; i++) l->lcdc_save[i] = *LCDC_CFG[i];
+    l->saved = 1;
+}
+
+/* After wos_lcd_own_idle. LCDC ctrl goes back without its start bit. */
+void wos_lcd_own_restore(WosLcd *l) {
+    if (!l->saved) return;
+    for (unsigned i = 0; i < sizeof SPI_CFG / sizeof SPI_CFG[0]; i++) *SPI_CFG[i] = l->spi_save[i];
+    for (unsigned i = 1; i < sizeof LCDC_CFG / sizeof LCDC_CFG[0]; i++) *LCDC_CFG[i] = l->lcdc_save[i];
+    LCDC->ctrl = l->lcdc_save[0] & ~8u;
+    LCDC->irq.clr |= 1u;
+    l->ready = 0;
 }
 
 /* Let a frame in flight finish (before handing the panel back to stock). */

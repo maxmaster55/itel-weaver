@@ -17,6 +17,16 @@
 #define FW_SCI_FREE             0x8151ebe3u /* (ptr, file, line) */
 #define FW_SCI_GET_TICK         0x8151e24fu /* ms since boot, wraps */
 #define FW_SCI_PERIOD_TIMER     0x8151cfafu /* (name, cb, param, ms, auto) */
+/* Timer control (veneers 0x880da380/368/370; stock calls IsActive then
+ * Deactive, Change then Active). */
+#define FW_SCI_ACTIVE_TIMER     0x8151d34du /* (timer) */
+#define FW_SCI_DEACTIVE_TIMER   0x8151d49bu /* (timer) */
+#define FW_SCI_IS_TIMER_ACTIVE  0x8151d53fu /* (timer) -> nonzero if running */
+/* mainapp.c ESD block 0x81c24320: +3 esd init done, +0x14 ESD_TIMER (2 s
+ * period, callback 0x8805f9f8 posts to esd_TASK, which runs the kernel LCD
+ * check 0x880d9510 and on failure 0x88b32aa6 repaints). It reaches the panel
+ * from its own task, outside every gate. */
+#define FW_ESD_TIMER_SLOT       0x81c24334u
 #define FW_SCI_SEND_SIGNAL      0x8151ad71u /* (sig, task id) */
 #define FW_TX_CURRENT_THREAD    0x81c21f78u /* ThreadX _tx_thread_current_ptr */
 #define FW_TX_THREAD_TAG        0x20021201u /* MOCOR header word before TX_THREAD */
