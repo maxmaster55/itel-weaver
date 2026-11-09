@@ -82,7 +82,7 @@ static void put_str(char *b, unsigned *n, const char *s) {
 	while (*s) b[(*n)++] = *s++;
 }
 
-static uint32_t diag_frames;
+static uint32_t diag_frames, diag_start_ms;
 extern unsigned sys_lcd_timeouts, sys_adi_timeouts;
 
 /* Called from the vectors below in abort/undefined mode. */
@@ -162,6 +162,7 @@ static void diag_overlay(uint16_t *fb, uint32_t now) {
 	draw_hex(fb, 46, 306, now, 8, 0x07ff);
 	draw_hex(fb, 114, 306, sys_lcd_timeouts, 3, 0xf81f);
 	draw_hex(fb, 146, 306, sys_adi_timeouts, 3, 0xffff);
+	draw_hex(fb, 178, 306, diag_start_ms, 5, 0x07e0);	/* when WeaverOS started */
 }
 #endif
 
@@ -187,6 +188,7 @@ int main(int argc, char **argv) {
 
 	fpu_on();
 #if STANDALONE
+	diag_start_ms = sys_timer_ms();
 	vectors_on();
 #endif
 	weaver_torch_set(0);
