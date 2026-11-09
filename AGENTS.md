@@ -59,6 +59,7 @@ AGENTS.md          this file
 docs/              device facts (01-05), missing features (06)
 scripts/           setup, phone access, RAM runs (see below)
 src/re/, src/tools reverse-engineering and .pac tooling (Python)
+src/dumper/        itel-dump: one-file read-only user.bin dumper (Win/Linux)
 os/                WeaverOS
   living/          framebuffer, cells, palette, Terminus text in 3 sizes
   shell/           the whole UI: screens, settings, motion (no_std + alloc)
