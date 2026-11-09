@@ -204,14 +204,17 @@ def main():
         mu.mem_write(slot + 20, struct.pack("<I", 0))   # test the gate as live
         ok, n = layer_blit()
         r0 = mu.reg_read(UC_ARM_REG_R0)
-        print(f"layer blit while live: ok={ok}, reached stock blend {n}x (want 0), r0={r0}")
-        gate_ok &= ok and n == 0 and r0 == 0
+        # Since 2026-11-09 the live gate refills the main buffer with
+        # WeaverOS's frame and then lets the blit through (dropping it left
+        # the panel black on the device).
+        print(f"layer blit while live: ok={ok}, reached stock blend {n}x (want 1)")
+        gate_ok &= ok and n == 1
 
     print(f"\nstack peak: {stack_top - minsp[0]} bytes; other kernel calls: "
           + ", ".join(f"{a:#x}x{n}" for a, n in sorted(kernel_calls.items())))
     if not gate_ok:
         print("\nRESULT: layer_gate did not pass stock blits through before takeover "
-              "and drop them while live.")
+              "and while live.")
         return 1
     if not hits:
         print("\nRESULT: no unaligned data access from blob code; layer_gate OK.")

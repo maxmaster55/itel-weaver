@@ -313,8 +313,22 @@ int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
  * callers ignore the return value. */
 #define STOCK_LAYER_BLEND ((int (*)(int, int, int, int, int))FW_STOCK_LAYER_BLEND)
 int wos_entry_layer_gate(int a, int b, int c, int d, int e) {
+#ifndef WOS_LAYER_PASS
+    /* Device result 2026-11-09 (image 68d21f19): dropping these blits while
+     * live left the panel black with the backlight on. This blit is what
+     * carries the main buffer to the panel, so let it through, but refill
+     * the main buffer with WeaverOS's frame first: whatever stock drew into
+     * it since our last present never reaches the screen. */
     Host *h = host();
-    if (h && !h->to_stock && h->step >= ST_LIVE) return 0;
+    if (h && !h->to_stock && h->step >= ST_LIVE && h->os) {
+        uint16_t *px = GET_BUFFER();
+        const uint16_t *src = wos_fb_pixels(h->os);
+        if (px && src)
+            for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = src[i];
+    }
+#endif
+    /* WOS_LAYER_PASS: plain pass-through, the display path of the
+     * device-proven image edc9189b (stock blits reach the panel). */
     return STOCK_LAYER_BLEND(a, b, c, d, e);
 }
 
