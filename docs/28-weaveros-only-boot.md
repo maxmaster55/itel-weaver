@@ -105,6 +105,37 @@ What the emulator cannot check:
 - the modem's reaction to the AP going away;
 - whether the stock kernel's clock setup suits fpdoom's LCD SPI timing.
 
+## Device fixes after v2 (2026-11-09)
+
+The owner confirmed that `f1c9ee80` works. It took three fixes on top of the
+launcher, all in the STANDALONE parts of fpdoom
+(`os/vendor/fpdoom/ums9117/syscode.c`, `lcd_spi.h`).
+
+1. **Stretched picture.** fpdoom resets the panel only when the backlight is
+   off. After the stock kernel the backlight is on, so the panel kept the
+   stock interface setup and the picture came out 2x. Fix: always call
+   `lcm_reset(20, 0)`.
+2. **Bus hangs.**
+   - ADI reads retry up to 5 times, with a 5 ms timeout and the address echo
+     check (bits 30:16 == (addr>>2)&0x7fff).
+   - ADI writes time out after 10 ms.
+   - The SPI and LCDC waits time out after 100 ms.
+   - These are counted in `sys_adi_timeouts` and `sys_lcd_timeouts`.
+3. **Freeze at ~14 s after power-on.** The stock kernel also starts the AP
+   watchdog, which fpdoom did not know about:
+   - it is at APB `0x40310000`;
+   - registers: LOAD at 0/4, CTRL at 8, busy is bit 4 of 0x10, lock at
+     0x20 (0xE551 unlocks, 0x1AAE locks);
+   - it raises IRQ 0x7c at 3 s and resets the chip at 12 s;
+   - only the stock idle path feeds it.
+
+   `sys_wdg_stop` now stops it as well as the PMIC watchdog
+   (ADI `0x40608040`). In a hosted build, where the kernel stays alive, do
+   not stop it. Let the idle thread run instead.
+
+The diag overlay shows five numbers along the bottom: frames, ms, LCD
+timeouts, ADI timeouts and the WeaverOS start time.
+
 ## Reading the device result
 
 The RAM build blinks the backlight at each start step (`sys_diag_blink`):
