@@ -237,6 +237,18 @@ int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
     return STOCK_LCD(a, b, c, d, e, f);
 }
 
+/* Stock widgets (lists, scrolling strings, menu layers) also blit layers
+ * through ui_layer.c's blend+flush wrapper, which reaches LCD_InvalidateRect
+ * without passing the GUILCD core: the stock UI flashing over WeaverOS
+ * (docs/24). Drop it the same way while WeaverOS owns the screen. Both stock
+ * callers ignore the return value. */
+#define STOCK_LAYER_BLEND ((int (*)(int, int, int, int, int))FW_STOCK_LAYER_BLEND)
+int wos_entry_layer_gate(int a, int b, int c, int d, int e) {
+    Host *h = host();
+    if (h && !h->to_stock && h->step >= ST_LIVE) return 0;
+    return STOCK_LAYER_BLEND(a, b, c, d, e);
+}
+
 int wos_entry_mmi_update(int argument) {
     int result = STOCK_UPDATE(argument); /* stock first, every pass */
 

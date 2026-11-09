@@ -103,3 +103,38 @@ Next, with the phone's `user.bin`: find the phone build's equivalent of the
 `0x8833cec4` wrapper (the other function that calls the blend veneer
 outside the GUILCD core), check it's the only ungated path, and gate it the
 same way as `lcd_gate` (drop while WeaverOS is live, from any thread).
+
+## Fix, with the phone's own UserImg (2026-11-09)
+
+The phone backup (`user.bin`, sha256 `efb33902…e8cf`, re-dumped by the owner
+on 2026-11-09) has the same structure as the PAC:
+
+- One veneer to the kernel blend+flush, `0x8838bb94` → `0x80fb83cd`; no
+  UserImg veneer to `LCD_InvalidateRect`.
+- Its callers: the GUILCD core `0x882baa14` (already gated), `0x88af6782`
+  (only called from that core), and **`0x88af6ba4`, the ui_layer.c wrapper**
+  (5 args, returns the blend result). Only two BLs reach that wrapper:
+  `0x88af5228` (in `0x88af509e`) and `0x88af5b68` (in `0x88af5a2c`). Neither
+  caller reads r0 afterwards.
+- Kernel chain that makes this a panel flush: blend `0x80fb83cc` →
+  `0x80fb8ad0` → `0x80fb91b2` → `0x80fb82ca` → `LCD_InvalidateRect`.
+
+Fix: a fourth blob entry, `layer_gate` at `0x88cdb030`, patched into those two
+BLs (`src/re/userimg_patch_plan.py`). In `host.c` it drops the blit while
+WeaverOS is live, exactly like `lcd_gate`, and otherwise calls the stock
+wrapper. Builds without a host (diag, stable, launch, animation) get a weak
+pass-through from `entry.s`.
+
+Checked in the cloud session, with clang/ld.lld and nightly Rust instead of
+the flake toolchain: the patch plan's original-bytes checks pass on the
+backup; the FP check passes; `userimg_align_check.py` (now also exercising
+the gate) shows a blit passing through before takeover and dropped while
+live, with no unaligned accesses. **Not device-tested.** The owner must build
+with `scripts/build-weaveros-host.sh` and rerun the verifiers before flashing.
+
+Open item found by the verifier: in this emulation the shell panics on the
+first live frame (`fb.rs:152`, "range end index 64572 out of range for slice
+of length 76800", which is not a real out-of-range), so the host hands back to
+stock. The owner's device runs the shell normally, so this is probably the
+emulator or this cloud toolchain, but rerun the verifier with the flake
+toolchain: it now prints the host's `to_stock` state.

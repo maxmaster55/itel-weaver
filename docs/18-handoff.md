@@ -106,6 +106,18 @@ This section supersedes the historical notes below. Read
   `docs/25-porting.md`. Duplicate unused address constants were removed from
   `services.rs`.
 
+### Stock layer-blit gate (2026-11-09, cloud session)
+
+- Flicker fix for the stock UI showing through: new `layer_gate` hook drops
+  ui_layer.c blend+flush blits while WeaverOS is live (2 BL sites,
+  `0xAF5228`, `0xAF5B68`). Details and checks in docs/24. Not device-tested.
+  The owner rebuilds with `scripts/build-weaveros-host.sh` before any flash.
+- Firmware map fix: `ARMVB_FM_SetMute` / `SetVolume` pointed inside their
+  functions (docs/17 listed trace-call sites). SetMute is now at its real entry;
+  SetVolume reports unavailable because its real entry takes 2 unverified args.
+- `fw_map_check.py --userimg` is now clean on the backup (hand-checked leaf
+  entries are listed in the script).
+
 ## Historical handoff (superseded)
 
 # Handoff: state of WeaverOS on 2026-11-06 (afternoon)
