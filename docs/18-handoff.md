@@ -1,3 +1,14 @@
+# Latest handoff — 2026-11-09 (itel-dump)
+
+- New `src/dumper/`: `itel-dump`, a single read-only program (Windows .exe and
+  Linux binary, built by the `itel-dump` GitHub Actions workflow) that copies
+  the phone's UserImg to `user.bin`. It is `scripts/userimg-readback.sh` in one
+  program: run-mode 0x82, stock FDL1/FDL2 into RAM, `READ_FLASH 0x80000004`.
+  It has no write/erase code; the test asserts that. Tested against a simulated
+  phone only, not yet on the device.
+- Purpose: the owner can produce `user.bin` from any machine, so the flicker fix
+  (ui_layer.c wrapper, docs/24) can get the phone build's addresses.
+
 # Latest handoff — 2026-11-07
 
 This section supersedes the historical notes below. Read
