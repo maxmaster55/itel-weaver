@@ -71,11 +71,21 @@ static void spi_set_ctl12_tx_rx(spi_base_t *spi) {
 	spi->ctl12 |= 3;	// SW_TX_REQ(2) | SW_RX_REQ(1)
 }
 
+#if STANDALONE
+/* WeaverOS-only boot: bounded SPI waits (see LCD_WAIT in syscode.c). */
+extern unsigned sys_lcd_timeouts;
+uint32_t sys_timer_ms(void);
+#define SPI_WAIT(cond) do { uint32_t t0_ = sys_timer_ms(); \
+	while (cond) if (sys_timer_ms() - t0_ > 100) { sys_lcd_timeouts++; break; } } while (0)
+#else
+#define SPI_WAIT(cond) while (cond)
+#endif
+
 static void spi_wait_tx(spi_base_t *spi) {
-	while (!(spi->int_raw & 1 << 8));	// TX_END_IRQ
+	SPI_WAIT(!(spi->int_raw & 1 << 8));	// TX_END_IRQ
 	spi->int_clr |= 1 << 8;
-	while (spi->sts2 & 1 << 8);	// BUSY
-	while (!(spi->sts2 & 1 << 7));	// TXF_REAL_EMPTY
+	SPI_WAIT(spi->sts2 & 1 << 8);	// BUSY
+	SPI_WAIT(!(spi->sts2 & 1 << 7));	// TXF_REAL_EMPTY
 }
 
 static uint32_t spi_send_recv(spi_base_t *spi, int data, int data_len, int dummy_len) {
@@ -84,7 +94,7 @@ static uint32_t spi_send_recv(spi_base_t *spi, int data, int data_len, int dummy
 	spi_set_ctl12_tx_rx(spi);
 	spi->txd = data;
 	spi_wait_tx(spi);
-	while (spi->sts2 & 1 << 5);	// RXF_REAL_EMPTY
+	SPI_WAIT(spi->sts2 & 1 << 5);	// RXF_REAL_EMPTY
 	return spi->txd;
 }
 
@@ -118,8 +128,8 @@ static void spi_refresh_next(uint32_t spi_base) {
 	spi_base_t *spi = (spi_base_t*)spi_base;
 	struct sys_display *disp = &sys_data.display;
 	unsigned len = disp->w1 * disp->h1;
-	while (!(spi->sts2 & 1 << 7));	// TXF_REAL_EMPTY
-	while (spi->sts2 & 1 << 8);	// BUSY
+	SPI_WAIT(!(spi->sts2 & 1 << 7));	// TXF_REAL_EMPTY
+	SPI_WAIT(spi->sts2 & 1 << 8);	// BUSY
 	spi_set_tx_len(spi, len, 0);
 	spi->ctl12 |= 2;
 }
