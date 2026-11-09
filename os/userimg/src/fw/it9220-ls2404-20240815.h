@@ -83,6 +83,9 @@
 #define FW_SMS_DECODE           0x88080d15u /* (sim, sig[0x1c], sig+0x18c, sig+0x1b3, out0x130) */
 #define FW_BCD_TO_ASCII         0x88b2d441u /* (ton, bcd_len, bcd *, out, cap 0x2a) */
 
+#define FW_SIM_PIN_RESPONSE     0x88604c08u /* veneer: (sim, op 0 verify / 4 unblock, pin_num,
+                                               MN_BLOCK *pin, MN_BLOCK *new_or_NULL) */
+
 /* ---- Power, battery, clock (docs/31) -------------------------------- */
 #define FW_PHONE_PS_OFF         0x88389ab7u /* (sim): MMIAPIPHONE_PoweroffPSorSim */
 #define FW_PHONE_SAVE_OFF_TIME  0x88362ca9u /* (): NV "last power-off time" */

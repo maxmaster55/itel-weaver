@@ -245,6 +245,7 @@ extern "C" {
     fn wos_audio_set_speaker_mute(is_mute: i32) -> i32;
     fn wos_phone_status(sim: u32, out: *mut u32);
     fn wos_power_down(restart: i32);
+    fn wos_sim_pin(sim: u32, op: u32, pin_num: u32, pin: *const u8, n: u32, new_pin: *const u8, n2: u32) -> i32;
     fn wos_battery(out: *mut u32) -> i32;
     fn wos_clock_get(out: *mut u32);
     fn wos_clock_set(year: u32, mon: u32, day: u32, hour: u32, min: u32, sec: u32) -> i32;
@@ -335,6 +336,16 @@ pub fn decode_sms_ind(sig: *const u8) -> Option<IncomingSms> {
     let flen = from.iter().position(|&b| b == 0).unwrap_or(from.len());
     let from = String::from(core::str::from_utf8(&from[..flen]).unwrap_or("?"));
     Some(IncomingSms { from, text, scts })
+}
+
+/// Answer the SIM's PIN request: verify `pin`, or with `new_pin`, unblock
+/// with the PUK in `pin`. True when stock queued it.
+pub fn sim_pin(sim: u32, pin_num: u32, pin: &str, new_pin: Option<&str>) -> bool {
+    let (op, np, nn) = match new_pin {
+        Some(n) => (4, n.as_ptr(), n.len() as u32),
+        None => (0, core::ptr::null(), 0),
+    };
+    unsafe { wos_sim_pin(sim, op, pin_num, pin.as_ptr(), pin.len() as u32, np, nn) == 0 }
 }
 
 /// Radio off, then power off or restart the way stock does. Only returns if
@@ -537,6 +548,8 @@ mod mock_ffi {
     }
     #[no_mangle]
     pub extern "C" fn wos_power_down(_r: i32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_sim_pin(_s: u32, _o: u32, _p: u32, _a: *const u8, _n: u32, _b: *const u8, _m: u32) -> i32 { 0 }
     #[no_mangle]
     pub extern "C" fn wos_battery(_o: *mut u32) -> i32 { 0 }
     #[no_mangle]

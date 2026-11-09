@@ -53,7 +53,7 @@ HAND_CHECKED = {
 }
 # FM_* entries are ARM import veneers (ldr pc, [pc, #-4]), not Thumb functions.
 VENEERS = ["FW_FM_OPEN", "FW_FM_MANUAL_SEEK", "FW_FM_PLAY_STOP", "FW_FM_CLOSE",
-           "FW_SMS_GET_SMSC", "FW_SMS_SEND_PDU", "FW_SCI_SLEEP", "FW_POWER_OFF", "FW_POWER_RESET",
+           "FW_SMS_GET_SMSC", "FW_SMS_SEND_PDU", "FW_SIM_PIN_RESPONSE", "FW_SCI_SLEEP", "FW_POWER_OFF", "FW_POWER_RESET",
            "FW_CHG_MODULE_INFO", "FW_TM_GET_DATE", "FW_TM_GET_TIME", "FW_TM_SET_DATE", "FW_TM_SET_TIME"]
 
 

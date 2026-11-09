@@ -86,10 +86,22 @@ in RAM; reading stock's stored messages back is a later step.
   `{u8 mday; u8 mon; u16 year; u8 wday}`, time `{u8 sec; u8 min; u8 hour}`),
   set through `TM_SetSysDate/Time` (`0x88604CB8`, `0x88604CC0`, by value).
 
+## SIM PIN / PUK
+
+On `0xA10D` (SIM asks for a code; PIN number at +0x10, PUK flag at +0x14,
+SIM at +0x18) WeaverOS opens its own PIN screen (4-8 digits, or an 8-digit
+PUK then a new PIN). The answer goes through stock's PIN response veneer
+`0x88604C08(sim, op, pin_num, MN_BLOCK *pin, MN_BLOCK *new_pin)`, with
+`MN_BLOCK = {u16 len; u8 digits[100]}`; op 0 verify (assumed from the MN
+enum), 4 unblock. A wrong code brings a new `0xA10D`; `0xA10E` (SIM ready)
+closes the screen. "Later" leaves the screen; the phone then works for
+emergency calls only. Not device-tested; if it misbehaves, remove the SIM
+PIN with another phone.
+
 ## Known gaps
 
 - Stock's start-up UI shows for ~13 s before WeaverOS takes over.
-- No SIM PIN screen yet (`0xA10D`; PIN calls in docs/29).
+- The SIM PIN op value for verify (0) is not device-confirmed.
 - The inbox is this boot's messages only; no call log yet.
 - Holding * and # hands back to stock, whose screen may look wrong after our
   panel set-up until a restart.

@@ -193,6 +193,8 @@ pub struct MocorPhone {
     pub inbox: Vec<wp_shell::platform::SmsMessage>,
     pub sms_ref: u8,
     pub batt: Option<(u8, bool)>,
+    /// pin_num from the SIM's last PIN request (0xA10D +0x10).
+    pub pin_num: u32,
 }
 
 impl MocorPhone {
@@ -238,6 +240,9 @@ impl Platform for MocorPhone {
             Some((pct, charging)) => Battery { pct: Some(pct), charging },
             None => Battery { pct: None, charging: false },
         }
+    }
+    fn submit_sim_pin(&mut self, pin: &str, new_pin: Option<&str>) -> bool {
+        services::sim_pin(0, self.pin_num, pin, new_pin)
     }
     fn power_off(&mut self) -> bool {
         services::power_down(false);
@@ -552,6 +557,7 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             inbox: Vec::new(),
             sms_ref: 0,
             batt: None,
+            pin_num: 1,
         },
     });
     log("WeaverOS UserImg: Os initialized");
@@ -590,6 +596,7 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             inbox: Vec::new(),
             sms_ref: 0,
             batt: None,
+            pin_num: 1,
         },
     });
     Box::into_raw(o)
@@ -612,6 +619,28 @@ pub extern "C" fn wos_signal(os_ptr: *mut Os, sig_ptr: *const u8) -> u32 {
         }
         41311..=41318 => {
             wos_call_signal(os_ptr, code, sig_ptr);
+            2
+        }
+        // SIM wants its PIN: pin_num u32 at +0x10, blocked (PUK) byte at
+        // +0x14, dual_sys at +0x18 (handler 0x88386DCE, window 0x883854C2).
+        // Stock still gets it and opens its own (never drawn) PIN window.
+        0xa10d => {
+            let o = unsafe { &mut *os_ptr };
+            let sim = unsafe { *(sig_ptr.add(0x18) as *const u32) };
+            if sim == 0 {
+                o.phone.pin_num = unsafe { *(sig_ptr.add(0x10) as *const u32) };
+                let puk = unsafe { *sig_ptr.add(0x14) } != 0;
+                let now = o.phone.now;
+                o.shell.sim_pin_needed(puk, &mut o.phone, now);
+            }
+            2
+        }
+        // SIM ready (dual_sys at +0x10).
+        0xa10e => {
+            let o = unsafe { &mut *os_ptr };
+            if unsafe { *(sig_ptr.add(0x10) as *const u32) } == 0 {
+                o.shell.sim_ready(&mut o.phone);
+            }
             2
         }
         // APP_MN_SMS_IND: stock has stored it and keeps handling it.

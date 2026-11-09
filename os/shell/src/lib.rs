@@ -112,6 +112,10 @@ pub trait Screen {
     fn fullscreen(&self) -> bool {
         false
     }
+    /// The SIM PIN screen (so a repeated request does not stack a second).
+    fn is_sim_pin(&self) -> bool {
+        false
+    }
     /// The lock screen (so waking does not stack a second one).
     fn is_lock(&self) -> bool {
         false
@@ -269,6 +273,27 @@ impl Shell {
             15
         } else {
             30
+        }
+    }
+
+    /// The SIM wants its PIN (or PUK). A second request while the screen is
+    /// up means the last code was wrong.
+    pub fn sim_pin_needed(&mut self, puk: bool, p: &mut dyn Platform, now: u32) {
+        if self.asleep {
+            self.wake(p, now);
+        }
+        let wrong = self.stack.last().is_some_and(|s| s.is_sim_pin());
+        if wrong {
+            self.stack.pop();
+        }
+        self.apply(Nav::Push(Box::new(screens::simpin::SimPin::new(puk, wrong))), p);
+    }
+
+    /// The SIM is ready: close the PIN screen if it is still up.
+    pub fn sim_ready(&mut self, p: &mut dyn Platform) {
+        if self.stack.last().is_some_and(|s| s.is_sim_pin()) {
+            self.apply(Nav::Pop, p);
+            self.sys.say("SIM ready.");
         }
     }
 

@@ -4,6 +4,8 @@
   menu, real battery and clock: `docs/31-hosted-calls-sms.md`. First image
   `user-calls-sms-362446bd.bin` in project files weaveros-builds/, waiting
   for the owner's device test (README-calls-sms.md).
+- 15:43 check-in: SIM PIN/PUK screen (docs/31). Image
+  `user-calls-sms-35d48afa.bin` supersedes 362446bd.
 - Cloud build: `scripts/build-weaveros-host-cloud.sh` (no Nix).
 
 # Latest handoff — 2026-11-09 (WeaverOS-only boot works)
