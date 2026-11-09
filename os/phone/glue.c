@@ -157,6 +157,7 @@ static void vectors_on(void) {
 
 /* Bottom-left: frames drawn, ms timer, LCD waits that timed out, ADI
  * accesses that timed out. */
+__attribute__((unused))
 static void diag_overlay(uint16_t *fb, uint32_t now) {
 	draw_hex(fb, 2, 306, diag_frames, 5, 0xffe0);
 	draw_hex(fb, 46, 306, now, 8, 0x07ff);
@@ -248,8 +249,11 @@ int main(int argc, char **argv) {
 		t_draw += sys_timer_ms() - a;
 		frames++;
 #if STANDALONE
-		/* diag: always show the counters, refresh at least every 250 ms */
 		diag_frames++;
+#endif
+#if STANDALONE && defined(WOS_DIAG)
+		/* diag build (-DWOS_DIAG): show the counters, refresh every 250 ms.
+		 * Off by default: the panel then only refreshes on changes. */
 		diag_overlay(fb, now);
 		flags |= 1;
 #endif
