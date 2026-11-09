@@ -25,6 +25,7 @@
  || !defined(FW_LCD_W) || !defined(FW_LCD_H) || !defined(FW_ADI_READ) || !defined(FW_ADI_WRITE) \
  || !defined(FW_ADI_BL_REG) || !defined(FW_ADI_BL_BIT) || !defined(FW_BL_SET_BRIGHTNESS) \
  || !defined(FW_STOCK_EXT_DISPATCH) || !defined(FW_STOCK_MMI_UPDATE) || !defined(FW_STOCK_GUILCD_FLUSH) \
+ || !defined(FW_STOCK_LAYER_BLEND) \
  || !defined(FW_STOCK_LCD_WAKE) || !defined(FW_STOCK_LCD_KEEP_AWAKE) || !defined(FW_STOCK_LCD_IS_ON) \
  || !defined(FW_MMI_MAKE_CALL) || !defined(FW_MMI_HANG_UP_CALL) || !defined(FW_MMI_ANSWER_CALL) \
  || !defined(FW_MMI_SET_CALL_VOLUME) || !defined(FW_MMI_ENABLE_MUTE) || !defined(FW_ARMVB_DOWNLINK_MUTE) \

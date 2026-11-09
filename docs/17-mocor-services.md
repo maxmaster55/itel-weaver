@@ -259,8 +259,8 @@ All FM Radio hardware control routes through Spreadtrum / Unisoc kernel drivers 
 | **FM Auto Seek** | `FM_AutoSeek`<br>`0x811c7b7f` | `0x8838b6c4` | `0x811c7b7f` | `(start_freq, direction, step, callback)` |
 | **FM Soft Mute** | `FM_Softmute`<br>`0x811c7c4d` | `0x8838aa94` | `0x811c7c4d` | Mutes FM audio stream. |
 | **FM Unsoft Mute** | `FM_UnSoftmute`<br>`0x811c7c6f` | `0x8838aa9c` | `0x811c7c6f` | Unmutes FM audio stream. |
-| **FM Volume** | `ARMVB_FM_SetVolume`<br>`0x8868252e` | — | — | Sets FM audio hardware volume (0..7). |
-| **FM Mute** | `ARMVB_FM_SetMute`<br>`0x886820f2` | — | — | `(is_mute)`: 1 = mute, 0 = unmute. |
+| **FM Volume** | `ARMVB_FM_SetVolume`<br>`0x88682518` (corrected 2026-11-09; `0x8868252e` is inside it; takes 2 args) | — | — | Sets FM audio hardware volume (0..7). |
+| **FM Mute** | `ARMVB_FM_SetMute`<br>`0x886820ca` (corrected 2026-11-09; `0x886820f2` is inside it) | — | — | `(is_mute)`: 1 = mute, 0 = unmute. |
 
 ---
 

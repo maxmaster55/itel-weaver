@@ -32,12 +32,19 @@ FUNCS = {
     "FW_LCD_GET_MAIN_BUFFER": "k", "FW_LCD_INVALIDATE_RECT": "k",
     "FW_ADI_READ": "k", "FW_ADI_WRITE": "k", "FW_BL_SET_BRIGHTNESS": "k",
     "FW_STOCK_EXT_DISPATCH": "u", "FW_STOCK_MMI_UPDATE": "u",
-    "FW_STOCK_GUILCD_FLUSH": "u", "FW_STOCK_LCD_WAKE": "u",
+    "FW_STOCK_GUILCD_FLUSH": "u", "FW_STOCK_LAYER_BLEND": "u", "FW_STOCK_LCD_WAKE": "u",
     "FW_STOCK_LCD_KEEP_AWAKE": "u", "FW_STOCK_LCD_IS_ON": "u",
     "FW_MMI_MAKE_CALL": "u", "FW_MMI_HANG_UP_CALL": "u", "FW_MMI_ANSWER_CALL": "u",
     "FW_MMI_SET_CALL_VOLUME": "u", "FW_MMI_ENABLE_MUTE": "u",
     "FW_ARMVB_DOWNLINK_MUTE": "u", "FW_ARMVB_FM_SET_VOLUME": "u",
     "FW_ARMVB_FM_SET_MUTE": "u",
+}
+# Entries checked by hand that legitimately start without PUSH {lr}:
+# leaf functions or wrappers that tail-call. Only add one after reading its
+# disassembly in that build.
+HAND_CHECKED = {
+    "FW_STOCK_LCD_IS_ON",   # leaf: ldr r0, =state; ldr r0, [r0, #0x24]; ... (device-proven)
+    "FW_MMI_HANG_UP_CALL",  # mov r2, r0; ... tail-calls 0x880e184a (docs/23)
 }
 # FM_* entries are ARM import veneers (ldr pc, [pc, #-4]), not Thumb functions.
 VENEERS = ["FW_FM_OPEN", "FW_FM_MANUAL_SEEK", "FW_FM_PLAY_STOP", "FW_FM_CLOSE"]
@@ -62,6 +69,9 @@ def is_thumb_entry(img, base, addr):
     h1, h2 = struct.unpack_from("<HH", img, off)
     if (h1 & 0xFF00) == 0xB500:            # push {..., lr}
         return True
+    if (h1 & 0xFF00) == 0xB400 and off + 6 <= len(img):   # push {r0-r3} (varargs spill), then
+        h1, h2 = struct.unpack_from("<HH", img, off + 2)  # the real prologue
+        return (h1 & 0xFF00) == 0xB500 or (h1 == 0xE92D and bool(h2 & 0x4000))
     if h1 == 0xE92D and (h2 & 0x4000):     # push.w {..., lr}
         return True
     return False
@@ -91,7 +101,8 @@ def main():
     hooks = {n: t for n, t, _ in plan.ENTRIES}
     pairs = [("FW_STOCK_EXT_DISPATCH", hooks["ext_signal"] | 1),
              ("FW_STOCK_MMI_UPDATE", hooks["mmi_update"] | 1),
-             ("FW_STOCK_GUILCD_FLUSH", hooks["lcd_gate"] | 1)]
+             ("FW_STOCK_GUILCD_FLUSH", hooks["lcd_gate"] | 1),
+             ("FW_STOCK_LAYER_BLEND", hooks["layer_gate"] | 1)]
     kernel = {k.split("(")[0].split(" ")[0]: v[0] for k, v in plan.KERNEL.items()}
     for fw_name, plan_name in [("FW_SCI_ALLOC_APP", "SCI_ALLOC_APP"), ("FW_SCI_FREE", "SCI_FREE"),
                                ("FW_SCI_SEND_SIGNAL", "SCI_SendSignal"),
@@ -111,7 +122,7 @@ def main():
     if a.kernel:
         images["k"] = (open(a.kernel, "rb").read(), KERNEL_BASE)
     for name, where in FUNCS.items():
-        if where in images and name in fw:
+        if where in images and name in fw and name not in HAND_CHECKED:
             img, base = images[where]
             if not is_thumb_entry(img, base, fw[name]):
                 # A leaf function may start without PUSH {lr}: disassemble it

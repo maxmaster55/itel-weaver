@@ -42,7 +42,30 @@ hook_lcd_gate:
     nop
     nop
 
+    // Entry 3: +0x30 (0x88cdb030) layer_gate
     .org 0x30
+    .globl hook_layer_gate
+    .thumb_func
+hook_layer_gate:
+    b.w wos_entry_layer_gate
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+
+    .org 0x40
+
+    // Builds without their own layer gate (diag, stable, launch, animation)
+    // pass straight through to stock: FW_STOCK_LAYER_BLEND, ui_layer.c
+    // blend+flush wrapper. Tail jump keeps r0..r3 and the stack argument.
+    .weak wos_entry_layer_gate
+    .thumb_func
+wos_entry_layer_gate:
+    ldr.w pc, 1f
+    .p2align 2
+1:  .word 0x88af6ba5
 
     // Assembly memset and memcpy to prevent GCC infinite self-recursion
     .globl memset

@@ -67,7 +67,7 @@ typedef int (*fm_close_fn)(void);
 #define FM_Close ((fm_close_fn)FW_FM_CLOSE)
 
 typedef int (*armvb_fm_set_volume_fn)(uint32_t volume);
-#define ARMVB_FM_SetVolume ((armvb_fm_set_volume_fn)FW_ARMVB_FM_SET_VOLUME)
+/* ARMVB_FM_SetVolume (FW_ARMVB_FM_SET_VOLUME) is not called: see wos_fm_set_volume. */
 
 typedef int (*armvb_fm_set_mute_fn)(int is_mute);
 #define ARMVB_FM_SetMute ((armvb_fm_set_mute_fn)FW_ARMVB_FM_SET_MUTE)
@@ -142,7 +142,10 @@ int wos_fm_close(void) {
 }
 
 int wos_fm_set_volume(uint32_t volume) {
-    return ARMVB_FM_SetVolume(volume);
+    /* The real entry takes two arguments whose meaning is unverified; report
+     * "unavailable" rather than call it with a guessed second argument. */
+    (void)volume;
+    return -1;
 }
 
 int wos_fm_set_mute(int is_mute) {
