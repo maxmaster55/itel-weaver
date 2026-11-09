@@ -1,99 +1,153 @@
-/* WeaverOS launcher UserImg: hand the phone to the standalone RAM WeaverOS.
+/* WeaverOS-only boot: the stock kernel starts the hardware, then the UserImg
+ * hands the whole phone to the standalone RAM WeaverOS (os/phone built with
+ * STANDALONE=1, the same build that runs perfectly when loaded over USB).
+ * No stock UI ever runs. No calls/SMS: the stock radio stack stops with it.
  *
- * The owner's choice (2026-11-06): no stock UI at all. The stock kernel boots
- * as normal (it sets up DRAM, clocks, power, the panel); the first time the
- * stock app task reaches its UI update -- before the stock UI draws anything
- * -- we stop the stock OS for good and start the RAM build of WeaverOS (the
- * fpdoom-based os/phone build that runs perfectly when loaded over USB),
- * built with STANDALONE=1 so it needs no PC.
- *
- * Hand-off, using stock kernel functions (no hand-written system-register code;
- * the RAM build's own start code turns the MMU and caches off and builds its
- * own tables, exactly as when FDL1 starts it):
- *   1. with the kernel still alive, copy the embedded image into a stock heap
- *      block (reading the blob may demand-page from NAND, which needs the kernel);
- *   2. mask IRQ and FIQ with the kernel's own functions (threadx_os.c);
- *   3. copy the image to its load address 0x80100000 (stock code lives there,
- *      which is why interrupts must already be off and nothing stock may run);
- *   4. clean the whole D-cache with MMU_DmaCacheSync (mmu.c), so the image is
- *      in RAM when the RAM build turns the caches off;
- *   5. jump to 0x80100200 in ARM state (after the 0x200-byte DHTB header).
- * The RAM build stops the stock hardware watchdog as its first step.
- *
- * The modem is not started (no stock OS any more): no calls in this image.
+ * Version 2 (2026-11-09). The first launcher (392cdcf) froze on the logo:
+ *   - it copied the image to 0x80100000 with the stock MMU still on. That
+ *     address is below the AP kernel (0x80E66000), in memory the AP kernel
+ *     does not map and the modem (CP) side uses;
+ *   - it busy-waited on the kernel tick inside the very first UI update to
+ *     blink the backlight, which may never advance that early;
+ *   - it was built before the strict-alignment rule (docs/22).
+ * Now:
+ *   1. on the first stock UI update (T_P_APP, kernel alive), allocate two
+ *      blocks from the stock app pool: one for the image, one for the
+ *      hand-off code below; copy both there (reading the blob demand-pages
+ *      from NAND, which needs the kernel);
+ *   2. check, with the CPU's own address translation (ATS1CPR), that both
+ *      blocks sit at the same physical address as their virtual one, so the
+ *      code keeps running when the MMU goes off. If not, or anything else
+ *      looks wrong, give up and let the stock phone boot as normal;
+ *   3. jump into the copied hand-off code, which masks all interrupts,
+ *      cleans the caches, turns the MMU and caches off, copies the image to
+ *      0x81000000 (inside the dead AP kernel's code area, see
+ *      os/vendor/fpdoom/ums9117/entry.c STANDALONE_RAM_ADDR) and jumps to
+ *      its ARM entry (+0x200) exactly as FDL does in RAM mode.
+ * The RAM build stops the hardware watchdog first and blinks the backlight
+ * at each start step (2: running, 3: own MMU, then pins, LCD, LCDC).
  */
 #include <stdint.h>
 #include <stddef.h>
+#include "fw.h"
 
-#define STOCK_DISPATCH ((void *(*)(void **))0x88b0a779u)
-#define STOCK_UPDATE   ((int (*)(int))0x882ce7fbu)
-#define STOCK_LCD      ((int (*)(int, int, int, int, int, int))0x882baa15u)
-#define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))0x8151e879u)
-#define IRQ_DISABLE    ((int (*)(void))0x81519ddbu)            /* threadx_os.c:670 */
-#define FIQ_DISABLE    ((int (*)(void))0x8151acebu)            /* threadx_os.c:751 */
-#define CACHE_SYNC     ((void (*)(uint32_t, uint32_t, uint32_t))0x811e44fdu) /* MMU_DmaCacheSync */
+#define STOCK_DISPATCH ((void *(*)(void **))FW_STOCK_EXT_DISPATCH)
+#define STOCK_UPDATE   ((int (*)(int))FW_STOCK_MMI_UPDATE)
+#define STOCK_LCD      ((int (*)(int, int, int, int, int, int))FW_STOCK_GUILCD_FLUSH)
+#define SCI_ALLOC      ((void *(*)(uint32_t, uint32_t, const char *, uint32_t))FW_SCI_ALLOC_APP)
+#define POOL_MAGIC     (*(uint32_t volatile *)(FW_APP_POOL_BASE + 0u))
+#define POOL_AVAIL     (*(uint32_t volatile *)(FW_APP_POOL_BASE + 8u))
 
-#define LOAD_ADDR  0x80100000u
-#define ENTRY_ADDR 0x80100200u
+#define RAM_WINDOW_LO  0x80f00000u   /* STANDALONE_RAM_ADDR in the RAM build */
+#define RAM_WINDOW_HI  0x81b00000u   /* + STANDALONE_RAM_SIZE */
+#define LOAD_ADDR      0x81000000u   /* image here; below it the RAM build's
+                                        stack (grows down, ~1 MB) and MMU table */
 
 extern const uint8_t wos_ram_image[];
 extern const uint8_t wos_ram_image_end[];
+extern const uint8_t wos_handoff_code[];
+extern const uint8_t wos_handoff_code_end[];
 
 void *wos_entry_ext_signal(void **signal) { return STOCK_DISPATCH(signal); }
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) { return STOCK_LCD(a, b, c, d, e, f); }
 
-/* Steps 2-5. Kept in its own small, aligned section so it sits in one blob page
- * that is already resident when it starts (it is entered from the same page
- * group's caller); it touches nothing in the stock code area it overwrites. */
-__attribute__((noinline, noreturn, section(".text.wos_handoff"), aligned(64)))
-static void handoff(const uint32_t *src, uint32_t words) {
-    (void)IRQ_DISABLE();
-    (void)FIQ_DISABLE();
-    volatile uint32_t *dst = (volatile uint32_t *)LOAD_ADDR;
-    for (uint32_t i = 0; i < words; i++) dst[i] = src[i];
-    CACHE_SYNC(LOAD_ADDR, 0x100000u, 0u); /* > 4 KB: whole-cache clean+invalidate */
-    ((void (*)(void))ENTRY_ADDR)();        /* even address: BLX switches to ARM */
-    for (;;) {}
+static uint32_t cpu_mode(void) {
+    uint32_t v;
+    __asm__ volatile("mrs %0, cpsr" : "=r"(v));
+    return v & 0x1fu;
 }
 
-/* Progress blinks (see sys_diag_blink in the RAM build). While the kernel is
- * alive, use ITS functions: the PMIC bus accessors behind the stock
- * "LCMBackLight ON/OFF" routine (sub_80f470fe: clearing bit 12 of ADI
- * 0x40608480 turns the backlight off) and LCD_SetBackLightBrightness. */
-#define GET_TICK  ((uint32_t (*)(void))0x8151e24fu)
-#define ADI_RD    ((uint32_t (*)(uint32_t))0x8102f9b9u)
-#define ADI_WR    ((void (*)(uint32_t, uint32_t))0x8102f9e3u)
-#define BL_SET    ((void (*)(uint32_t))0x8105ae79u)       /* brightness 0..100 */
-#define BL_REG    0x40608480u
-static void wait_ms(uint32_t ms) { uint32_t t = GET_TICK(); while (GET_TICK() - t < ms) {} }
-static void blink(void) {
-    uint32_t v = ADI_RD(BL_REG);
-    ADI_WR(BL_REG, v & ~0x1000u);
-    BL_SET(0);
-    wait_ms(400);
-    ADI_WR(BL_REG, v | 0x1000u);
-    BL_SET(100);
-    wait_ms(700);
+/* Physical address of va, or 1 if it does not translate (PAR.F). */
+static uint32_t va_to_pa(uint32_t va) {
+    uint32_t par;
+    __asm__ volatile("mcr p15, 0, %1, c7, c8, 0\n\t"   /* ATS1CPR */
+                     "isb\n\t"
+                     "mrc p15, 0, %0, c7, c4, 0"       /* PAR */
+                     : "=r"(par) : "r"(va) : "memory");
+    if (par & 1u) return 1u;
+    if (par & 2u)                                      /* supersection */
+        return (par & 0xff000000u) | (va & 0x00ffffffu);
+    return (par & 0xfffff000u) | (va & 0xfffu);
 }
 
+static int identity_mapped(uint32_t start, uint32_t len) {
+    for (uint32_t a = start & ~0xfffu; a < start + len; a += 0x1000u)
+        if (va_to_pa(a) != a) return 0;
+    return va_to_pa(start + len - 1u) == start + len - 1u;
+}
+
+static int overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen) {
+    return a < b + blen && b < a + alen;
+}
+
+/* T_P_APP's TX_THREAD, as host.c finds it; NULL in any other thread. */
+static uint32_t *app_thread(void) {
+    uint32_t *thread = *(uint32_t **)FW_TX_CURRENT_THREAD;
+    uintptr_t a = (uintptr_t)thread;
+    if (a < FW_RAM_LO + 8u || a > FW_RAM_HI - 0x1000u || (a & 3u)) return NULL;
+    if (thread[-2] != FW_TX_THREAD_TAG || thread[-1] != FW_P_APP_TASK_ID) return NULL;
+    return thread;
+}
+
+/* One try per boot. The blob has no writable data, so the "tried" mark goes
+ * in T_P_APP's entry-parameter word, which ThreadX reads once at thread
+ * creation and never again (docs/16; host.c keeps its state pointer there). */
+#define TRIED_MARK 0x574f5346u   /* 'WOSF' */
+
+/* Every check passes or the stock phone boots unchanged. */
 int wos_entry_mmi_update(int argument) {
-    blink(); /* 1: launcher reached (first stock UI update) */
+    uint32_t *th = app_thread();
+    if (!th || th[FW_THREAD_PARAM_WORD] == TRIED_MARK)
+        return STOCK_UPDATE(argument);
     uint32_t size = (uint32_t)(wos_ram_image_end - wos_ram_image);
-    uint32_t words = (size + 3u) / 4u;
-    /* Sanity: a broken build must never jump into garbage. */
-    if (size < 0x1000u || size > 0x200000u ||
+    uint32_t code = (uint32_t)(wos_handoff_code_end - wos_handoff_code);
+    size = (size + 3u) & ~3u;
+    code = (code + 3u) & ~3u;
+
+    if (size < 0x1000u || size > RAM_WINDOW_HI - LOAD_ADDR - 0x400000u ||
         wos_ram_image[0] != 'D' || wos_ram_image[1] != 'H' ||
-        wos_ram_image[2] != 'T' || wos_ram_image[3] != 'B')
+        wos_ram_image[2] != 'T' || wos_ram_image[3] != 'B' ||
+        code < 16u || code > 0x400u)
+        return STOCK_UPDATE(argument);
+    /* privileged (not User mode), or the hand-off cannot touch the MMU */
+    if (cpu_mode() == 0x10u)
+        return STOCK_UPDATE(argument);
+    /* the pool asserts instead of failing, so ask only when it has room */
+    if (POOL_MAGIC != FW_APP_POOL_MAGIC || POOL_AVAIL < size + code + 0x40000u)
         return STOCK_UPDATE(argument);
 
-    uint32_t *stage = (uint32_t *)SCI_ALLOC(words * 4u, 0x44444444u, "weaveros-launch", 1);
-    uintptr_t a = (uintptr_t)stage;
-    /* The staging copy must not lie where the image is going. */
-    if (!stage || (a & 3u) || (a < LOAD_ADDR + words * 4u && a + words * 4u > LOAD_ADDR))
+    /* from here on, failing leaks the blocks: never try twice */
+    th[FW_THREAD_PARAM_WORD] = TRIED_MARK;
+    uint32_t *stage = (uint32_t *)SCI_ALLOC(size, FW_APP_POOL, "weaveros-image", 1);
+    uint32_t *tramp = (uint32_t *)SCI_ALLOC(code + 64u, FW_APP_POOL, "weaveros-handoff", 1);
+    if (!stage || !tramp)
         return STOCK_UPDATE(argument);
+    uint32_t s = (uint32_t)stage, t = ((uint32_t)tramp + 31u) & ~31u;
+    if ((s & 3u) || overlaps(t, code, LOAD_ADDR, size) ||
+        overlaps(t, code, RAM_WINDOW_LO, LOAD_ADDR - RAM_WINDOW_LO) ||
+        overlaps(s, size, RAM_WINDOW_LO, LOAD_ADDR - RAM_WINDOW_LO) ||
+        !identity_mapped(s, size) || !identity_mapped(t, code))
+        return STOCK_UPDATE(argument);   /* blocks leak; stock carries on */
 
     const uint32_t *img = (const uint32_t *)wos_ram_image;
-    for (uint32_t i = 0; i < words; i++) stage[i] = img[i]; /* may demand-page: kernel alive */
-    blink(); /* 2: image staged, jumping */
-    handoff(stage, words);
+    for (uint32_t i = 0; i < size / 4u; i++) stage[i] = img[i];   /* demand-pages */
+    const uint32_t *hc = (const uint32_t *)wos_handoff_code;
+    uint32_t *td = (uint32_t *)t;
+    for (uint32_t i = 0; i < code / 4u; i++) td[i] = hc[i];
+
+    /* ARM-state entry (even address): r0 = staged image, r1 = load address,
+     * r2 = bytes. It never returns. The copy reaches RAM because the code
+     * cleans the whole data cache before it turns the caches off, and the
+     * instruction cache is invalidated there too. */
+    void (*go)(uint32_t, uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t, uint32_t))t;
+    /* the hand-off code was written as data: push it to the point of
+     * unification and drop stale instructions before running it */
+    for (uint32_t a = t & ~31u; a < t + code; a += 32u)
+        __asm__ volatile("mcr p15, 0, %0, c7, c11, 1" :: "r"(a) : "memory"); /* DCCMVAU */
+    __asm__ volatile("dsb\n\t"
+                     "mcr p15, 0, %0, c7, c5, 0\n\t"   /* ICIALLU */
+                     "mcr p15, 0, %0, c7, c5, 6\n\t"   /* BPIALL */
+                     "dsb\n\tisb" :: "r"(0) : "memory");
+    go(s, LOAD_ADDR, size);
+    for (;;) {}
 }

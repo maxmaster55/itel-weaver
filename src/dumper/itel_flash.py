@@ -207,8 +207,10 @@ def main(argv=None) -> int:
             return 1
         d.log("")
         d.log("VERIFIED: the phone's UserImg now equals the image.")
-        d.log("Unplug the phone and power it on. If it shows a repeating logo,")
-        d.log("restore with:  itel-flash --restore <your stock user.bin>")
+        d.log("The phone is still running the download loader. Unplug it, take the")
+        d.log("battery out for a few seconds, put it back and power on with the red key")
+        d.log("(USB unplugged). If it shows a repeating logo, restore with:")
+        d.log("  itel-flash --restore <your stock user.bin>")
         return 0
     except (FlashError, d.DumpError, OSError) as e:
         d.log(f"\nERROR: {e}")
