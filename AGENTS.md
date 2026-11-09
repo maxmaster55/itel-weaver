@@ -135,8 +135,10 @@ How the phone build fits together:
 - `glue.c` turns on the VFP. It hands the shell's framebuffer to the LCD,
   maps key codes, polls the power button (the red key), and refreshes only
   changed frames.
-- In RAM mode there is no modem, audio, FM, SD card, RTC or fuel gauge. The
-  clock starts at build time and settings live in RAM.
+- In RAM mode and the WeaverOS-only build there is no modem, audio or FM.
+  The SD card, PMIC RTC and battery ADC are driven bare-metal
+  (os/phone/storage.c, os/phone/pmic.c, docs/30); the clock falls back to
+  the build time if the RTC is unreadable.
 
 ## Device facts that cost time
 
