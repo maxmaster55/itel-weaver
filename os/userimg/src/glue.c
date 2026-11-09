@@ -176,6 +176,57 @@ int wos_sms_decode(const uint8_t *sig, char *from, uint32_t from_cap,
     return (int)n;
 }
 
+/* Power off (restart = 0) or restart (1) the way stock's power-off window
+ * does it, without the window: radio off for both SIMs, the fixed 2 s stock
+ * waits for the network detach, save the power-off time, stock's own
+ * pre-shutdown steps, then the kernel call. Does not return on success. */
+void wos_power_down(int restart) {
+    ((void (*)(uint32_t))FW_PHONE_PS_OFF)(0);
+    ((void (*)(uint32_t))FW_PHONE_PS_OFF)(1);
+    ((void (*)(uint32_t))FW_SCI_SLEEP)(2000);
+    ((void (*)(void))FW_PHONE_SAVE_OFF_TIME)();
+    ((void (*)(void))FW_MMI_PRE_SHUTDOWN)();
+    ((void (*)(uint32_t))FW_MMI_PRE_SHUTDOWN2)(0);
+    if (restart) ((void (*)(void))FW_POWER_RESET)();
+    else ((void (*)(void))FW_POWER_OFF)();
+}
+
+/* Battery from the stock charge manager: out[0] percent 0..100, out[1]
+ * charge state (0 idle, 1..5 charging, 6 stopping), out[2] mV. Returns 0
+ * when the manager gave nothing. */
+int wos_battery(uint32_t *out) {
+    const uint8_t *p = ((const uint8_t *(*)(void))FW_CHG_MODULE_INFO)();
+    if (!out || !p || ((uintptr_t)p & 3u)) return 0;
+    out[0] = *(const uint32_t *)(p + 0x10);
+    out[1] = *(const uint32_t *)(p + 0x00);
+    out[2] = *(const uint32_t *)(p + 0x0c);
+    return 1;
+}
+
+/* Wall clock from the kernel (RTC-backed). out: year, month, day, hour,
+ * minute, second. */
+void wos_clock_get(uint32_t *out) {
+    uint32_t d[2] = { 0, 0 }, t = 0;
+    ((void (*)(uint32_t *))FW_TM_GET_DATE)(d);
+    ((void (*)(uint32_t *))FW_TM_GET_TIME)(&t);
+    out[0] = d[0] >> 16;          /* u16 year */
+    out[1] = (d[0] >> 8) & 0xffu; /* mon */
+    out[2] = d[0] & 0xffu;        /* mday */
+    out[3] = (t >> 16) & 0xffu;   /* hour */
+    out[4] = (t >> 8) & 0xffu;    /* min */
+    out[5] = t & 0xffu;           /* sec */
+}
+
+int wos_clock_set(uint32_t year, uint32_t mon, uint32_t day, uint32_t hour, uint32_t min, uint32_t sec) {
+    if (year < 2000u || year > 2099u || mon < 1u || mon > 12u || day < 1u || day > 31u ||
+        hour > 23u || min > 59u || sec > 59u) return -1;
+    uint32_t d0 = day | mon << 8 | year << 16, d1 = 0;  /* wday 0: the kernel works it out */
+    uint32_t t = sec | min << 8 | hour << 16;
+    int a = (int)((uint32_t (*)(uint32_t, uint32_t))FW_TM_SET_DATE)(d0, d1);
+    int b = (int)((uint32_t (*)(uint32_t))FW_TM_SET_TIME)(t);
+    return a || b ? -1 : 0;
+}
+
 typedef struct { uint16_t *ptr; uint16_t len; uint16_t pad; } wos_ucs2_t;
 uint32_t wos_phone_network_name(uint32_t sim, uint16_t *buf, uint32_t cap) {
     if (!buf || cap < 64u || sim > 1u) return 0;

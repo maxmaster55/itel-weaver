@@ -244,6 +244,10 @@ extern "C" {
     fn wos_audio_set_mic_mute(is_mute: i32) -> i32;
     fn wos_audio_set_speaker_mute(is_mute: i32) -> i32;
     fn wos_phone_status(sim: u32, out: *mut u32);
+    fn wos_power_down(restart: i32);
+    fn wos_battery(out: *mut u32) -> i32;
+    fn wos_clock_get(out: *mut u32);
+    fn wos_clock_set(year: u32, mon: u32, day: u32, hour: u32, min: u32, sec: u32) -> i32;
     fn wos_sms_send_pdu(sim: u32, tpdu: *const u8, len: u32) -> i32;
     fn wos_sms_decode(
         sig: *const u8,
@@ -331,6 +335,34 @@ pub fn decode_sms_ind(sig: *const u8) -> Option<IncomingSms> {
     let flen = from.iter().position(|&b| b == 0).unwrap_or(from.len());
     let from = String::from(core::str::from_utf8(&from[..flen]).unwrap_or("?"));
     Some(IncomingSms { from, text, scts })
+}
+
+/// Radio off, then power off or restart the way stock does. Only returns if
+/// the kernel refused.
+pub fn power_down(restart: bool) {
+    unsafe { wos_power_down(restart as i32) }
+}
+
+/// (percent 0..=100, charging) from the stock charge manager.
+pub fn battery() -> Option<(u8, bool)> {
+    let mut o = [0u32; 3];
+    if unsafe { wos_battery(o.as_mut_ptr()) } == 0 || o[0] > 100 {
+        return None;
+    }
+    Some((o[0] as u8, (1..=5).contains(&o[1])))
+}
+
+/// (year, month, day, hour, minute, second) from the kernel's clock.
+pub fn clock() -> Option<[u32; 6]> {
+    let mut o = [0u32; 6];
+    unsafe { wos_clock_get(o.as_mut_ptr()) };
+    let ok = (2000..2100).contains(&o[0]) && (1..=12).contains(&o[1]) && (1..=31).contains(&o[2])
+        && o[3] < 24 && o[4] < 60 && o[5] < 60;
+    if ok { Some(o) } else { None }
+}
+
+pub fn set_clock(c: [u32; 6]) -> bool {
+    unsafe { wos_clock_set(c[0], c[1], c[2], c[3], c[4], c[5]) == 0 }
 }
 
 pub fn network_name(sim: u32) -> Option<String> {
@@ -503,6 +535,14 @@ mod mock_ffi {
     pub extern "C" fn wos_phone_status(_sim: u32, out: *mut u32) {
         unsafe { for i in 0..4 { *out.add(i) = [4, 1, 0, 1][i]; } }
     }
+    #[no_mangle]
+    pub extern "C" fn wos_power_down(_r: i32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_battery(_o: *mut u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_clock_get(_o: *mut u32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_clock_set(_y: u32, _m: u32, _d: u32, _h: u32, _mi: u32, _s: u32) -> i32 { 0 }
     #[no_mangle]
     pub extern "C" fn wos_sms_send_pdu(_sim: u32, _tpdu: *const u8, _len: u32) -> i32 { 0 }
     #[no_mangle]

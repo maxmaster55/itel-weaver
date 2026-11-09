@@ -192,6 +192,7 @@ pub struct MocorPhone {
     /// Received messages this boot, oldest first (stock keeps its own copy).
     pub inbox: Vec<wp_shell::platform::SmsMessage>,
     pub sms_ref: u8,
+    pub batt: Option<(u8, bool)>,
 }
 
 impl MocorPhone {
@@ -203,6 +204,20 @@ impl MocorPhone {
         }
         self.radio_at = self.now | 1;
         self.radio = services::radio_status(0);
+        self.batt = services::battery();
+        // The kernel clock is the phone's real (RTC-backed) time.
+        if let Some(c) = services::clock() {
+            let w = WallTime {
+                year: c[0] as u16,
+                month: c[1] as u8,
+                day: c[2] as u8,
+                weekday: 0,
+                hour: c[3] as u8,
+                minute: c[4] as u8,
+                second: c[5] as u8,
+            };
+            self.base_s = to_secs(&w).saturating_sub(self.now as u64 / 1000);
+        }
         if self.radio.registered() {
             if self.operator.is_none() || self.now.wrapping_sub(self.name_at) >= 5000 {
                 self.name_at = self.now | 1;
@@ -219,10 +234,18 @@ impl Platform for MocorPhone {
         from_secs(self.base_s + self.now as u64 / 1000)
     }
     fn battery(&self) -> Battery {
-        Battery {
-            pct: None,
-            charging: false,
+        match self.batt {
+            Some((pct, charging)) => Battery { pct: Some(pct), charging },
+            None => Battery { pct: None, charging: false },
         }
+    }
+    fn power_off(&mut self) -> bool {
+        services::power_down(false);
+        false
+    }
+    fn restart(&mut self) -> bool {
+        services::power_down(true);
+        false
     }
     fn signal(&self) -> Option<u8> {
         // The shell draws 0..4 bars; stock keeps 0..5.
@@ -386,7 +409,14 @@ impl Platform for MocorPhone {
     fn apply_prefs(&mut self, _p: &Prefs) {}
     fn set_wall(&mut self, w: WallTime) -> bool {
         self.base_s = to_secs(&w).saturating_sub(self.now as u64 / 1000);
-        true
+        services::set_clock([
+            w.year as u32,
+            w.month as u32,
+            w.day as u32,
+            w.hour as u32,
+            w.minute as u32,
+            w.second as u32,
+        ])
     }
     fn device_info(&self) -> DeviceInfo {
         DeviceInfo {
@@ -521,6 +551,7 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             name_at: 0,
             inbox: Vec::new(),
             sms_ref: 0,
+            batt: None,
         },
     });
     log("WeaverOS UserImg: Os initialized");
@@ -558,6 +589,7 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             name_at: 0,
             inbox: Vec::new(),
             sms_ref: 0,
+            batt: None,
         },
     });
     Box::into_raw(o)

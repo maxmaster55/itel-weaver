@@ -1,3 +1,11 @@
+# Latest handoff — 2026-11-09 (hosted calls and SMS)
+
+- Hosted build with its own panel path, radio status, SMS send/receive, power
+  menu, real battery and clock: `docs/30-hosted-calls-sms.md`. First image
+  `user-calls-sms-362446bd.bin` in project files weaveros-builds/, waiting
+  for the owner's device test (README-calls-sms.md).
+- Cloud build: `scripts/build-weaveros-host-cloud.sh` (no Nix).
+
 # Latest handoff — 2026-11-09 (calls and SMS research)
 
 - The whole radio protocol stack is inside the stock KernelImg on the AP

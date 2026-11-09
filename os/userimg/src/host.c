@@ -97,6 +97,7 @@ typedef struct {
      * panel; 0 = the stock flush path (the fallback when the DMA buffer is
      * not identity mapped). */
     uint32_t own;
+    uint32_t bl_off;
     void *dma_raw;
     WosLcd lcd;
     /* Signal census (docs/27): counts only, never changes routing. */
@@ -133,10 +134,22 @@ static uint32_t heap_free(void) {
 }
 
 static void backlight_on(Host *h, uint32_t now) {
+    h->bl_off = 0;
     if (h->last_bl && now - h->last_bl < BL_MS) return;
     h->last_bl = now ? now : 1;
     ADI_WR(FW_ADI_BL_REG, ADI_RD(FW_ADI_BL_REG) | FW_ADI_BL_BIT);
     BL_SET(100u);
+}
+
+/* WeaverOS's own sleep (screen timeout, red key at home): backlight off,
+ * the panel keeps its picture. backlight_on undoes it on the next frame
+ * after a key wakes the shell. */
+static void backlight_off(Host *h) {
+    if (h->bl_off) return;
+    h->bl_off = 1;
+    h->last_bl = 0;
+    BL_SET(0u);
+    ADI_WR(FW_ADI_BL_REG, ADI_RD(FW_ADI_BL_REG) & ~FW_ADI_BL_BIT);
 }
 
 /* Copy WeaverOS's frame into the stock scan-out buffer and flush. Runs after
@@ -425,14 +438,22 @@ int wos_entry_mmi_update(int argument) {
         hand_back(h);
         return result;
     }
-    if (now - h->last_keep >= KEEP_MS) { KEEP_AWAKE(); h->last_keep = now ? now : 1; }
+    if (now - h->last_keep >= KEEP_MS) {
+        KEEP_AWAKE();
+        h->last_keep = now ? now : 1;
+        h->bl_off = 0; /* if stock's keep-awake lit the backlight, the next asleep frame turns it off again */
+    }
     int force = ensure_awake(h);
     if (h->frame_due || force || now - h->last_present >= 1000u) {
         h->frame_due = 0;
         uint32_t f = 0;
         if (__builtin_setjmp(h->jb) == 0) f = wos_frame(h->os, now);
         else return result;
-        if ((f & 1u) || force) present(h, now);
+        if (f & 4u) {                              /* WeaverOS is asleep */
+            backlight_off(h);
+            h->last_present = now ? now : 1;       /* idle at 1 frame/s */
+        }
+        else if ((f & 1u) || force) present(h, now);
         else backlight_on(h, now);
     }
     return result;
