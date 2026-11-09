@@ -32,6 +32,7 @@ extern "C" {
     fn weaver_torch_set(on: i32) -> i32;
     fn weaver_torch_get() -> i32;
     fn wos_c_log(p: *const u8, n: usize);
+    fn wos_c_fatal_show();
     fn wos_storage_list(path: *const core::ffi::c_char, callback: extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_char, u32, u32), data: *mut core::ffi::c_void) -> i32;
     fn wos_storage_read(path: *const core::ffi::c_char, offset: u32, data: *mut u8, len: u32) -> i32;
     fn wos_storage_size(path: *const core::ffi::c_char) -> i32;
@@ -79,12 +80,67 @@ fn log(s: &str) {
     unsafe { wos_c_log(s.as_ptr(), s.len()) }
 }
 
+/// The framebuffer the LCD shows, for the panic screen (0 before wos_init).
+static FB_PTR: AtomicU32 = AtomicU32::new(0);
+
+/// Fixed-size text for the panic path: it must not allocate (an allocation
+/// failure is one of the panics it reports).
+struct PanicText {
+    b: [u8; 640],
+    n: usize,
+}
+
+impl core::fmt::Write for PanicText {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for &c in s.as_bytes() {
+            if self.n < self.b.len() {
+                self.b[self.n] = if c.is_ascii_graphic() || c == b' ' { c } else { b' ' };
+                self.n += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Paint `msg` on a red screen and push it to the LCD. Used for panics, and
+/// by glue.c (`wos_fatal_text`) for CPU exceptions.
+fn fatal_screen(msg: &[u8]) {
+    let p = FB_PTR.load(Ordering::Relaxed);
+    if p == 0 {
+        return;
+    }
+    // SAFETY: FB_PTR is the shell's own W*H framebuffer; the wrapper is
+    // forgotten below, never dropped.
+    let mut fb = unsafe { Framebuffer::from_leaked(p as usize as *mut u16) };
+    fb.rect(0, 0, 240, 320, [110, 0, 0]);
+    let cols = (232 / wp_living::text::adv().max(1)) as usize;
+    let mut y = 4;
+    for chunk in msg.chunks(cols.max(1)) {
+        if let Ok(s) = core::str::from_utf8(chunk) {
+            wp_living::text::draw(&mut fb, 4, y, s, [255, 255, 255]);
+        }
+        y += wp_living::text::line();
+        if y > 300 {
+            break;
+        }
+    }
+    core::mem::forget(fb);
+    unsafe { wos_c_fatal_show() }
+}
+
+#[no_mangle]
+pub extern "C" fn wos_fatal_text(p: *const u8, n: usize) {
+    // SAFETY: glue.c passes a valid buffer.
+    fatal_screen(unsafe { core::slice::from_raw_parts(p, n) })
+}
+
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write;
-    let mut s = String::new();
-    let _ = write!(s, "PANIC: {}", info);
-    log(&s);
+    let mut t = PanicText { b: [0; 640], n: 0 };
+    let _ = write!(t, "PANIC: {}", info);
+    unsafe { wos_c_log(t.b.as_ptr(), t.n) };
+    fatal_screen(&t.b[..t.n]);
     loop {
         core::hint::spin_loop();
     }
@@ -468,6 +524,7 @@ pub extern "C" fn wos_init(now: u32) -> *mut u16 {
         },
     });
     let p = o.fb.px.as_mut_ptr();
+    FB_PTR.store(p as usize as u32, Ordering::Relaxed);
     unsafe { OS = Some(o) };
     log("WeaverOS: shell ready");
     p

@@ -414,6 +414,17 @@ static const lcd_config_t* lcm_init(void) {
 
 #define REFRESH_CLEAR_RANGE 1
 
+#if STANDALONE
+/* WeaverOS-only boot: after the stock kernel the LCD path may behave
+ * differently; never hang the whole phone on it. Count the give-ups
+ * (glue.c shows the count on screen in the diag overlay). */
+unsigned sys_lcd_timeouts;
+#define LCD_WAIT(cond) do { uint32_t t0_ = sys_timer_ms(); \
+	while (cond) if (sys_timer_ms() - t0_ > 100) { sys_lcd_timeouts++; break; } } while (0)
+#else
+#define LCD_WAIT(cond) while (cond)
+#endif
+
 void sys_start_refresh(void) {
 	int mask = 1;
 
@@ -427,8 +438,8 @@ void sys_start_refresh(void) {
 		lcm_set_mode(0x28); // 8x2 BE
 	} else {
 		spi_base_t *spi = (spi_base_t*)sys_data.spi;
-		while (!(spi->sts2 & 1 << 7));	// TXF_REAL_EMPTY
-		while (spi->sts2 & 1 << 8);	// BUSY
+		LCD_WAIT(!(spi->sts2 & 1 << 7));	// TXF_REAL_EMPTY
+		LCD_WAIT(spi->sts2 & 1 << 8);	// BUSY
 		spi->ctl7 &= ~(1 << 14); // RGB565_EN
 		spi_set_chnl_len(spi, 8);
 		spi_send(0, 0x2c);
@@ -461,7 +472,7 @@ void sys_wait_refresh(void) {
 
 	if (!(LCDC_BASE->irq.en & mask)) return;
 
-	while ((LCDC_BASE->irq.raw & mask) == 0);
+	LCD_WAIT((LCDC_BASE->irq.raw & mask) == 0);
 	LCDC_BASE->irq.clr |= mask;
 }
 
