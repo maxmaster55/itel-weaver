@@ -1,3 +1,24 @@
+# Latest handoff — 2026-11-09 (WeaverOS-only boot)
+
+- Owner: every hosted image now ends at "logo, then blank, backlight on",
+  even `edc9189b` written with itel-flash. Agent reviews found the itel-flash
+  write byte-identical to spd_dump's and no persistent state in any image, so
+  the cause is unproven. The owner asked for the flashed image to work the way
+  RAM mode does.
+- New: the launcher UserImg v2 (`os/userimg/src/launch.c`,
+  `scripts/build-weaveros-launcher.sh`, docs/28). The stock kernel boots, and
+  on the first UI update the whole phone goes to the standalone RAM WeaverOS
+  at `0x81000000`, inside the dead AP kernel area. MMU off, then a jump, the
+  way FDL does it. No radio. Unicorn check: `src/re/userimg_launch_emu.py`
+  (4/4 pass).
+- fpdoom changes, STANDALONE only:
+  - RAM window `0x80F00000..0x81B00000`;
+  - `os/phone/standalone.ld`;
+  - `start.s` moves `sp` with the image (no effect when loaded at the link
+    address).
+- itel-flash now tells the owner to pull the battery after a write. The phone
+  is otherwise left running FDL2, which looks blank with the backlight on.
+
 # Latest handoff — 2026-11-09 (itel-dump)
 
 - New `src/dumper/`: `itel-dump`, a single read-only program (Windows .exe and

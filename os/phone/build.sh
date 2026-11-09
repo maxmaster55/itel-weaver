@@ -27,5 +27,6 @@ rm -f obj/weaveros.elf   # always relink: the Rust library changes underneath ma
 make FPDOOM="$F" TOOLCHAIN=arm-none-eabi CC=arm-none-eabi-gcc \
     STANDALONE="${STANDALONE:-0}" \
     EXTRA_CFLAGS="-DITEL_LCD_HZ=$LCD_HZ -Wno-format -Wno-unterminated-string-initialization $([ "${STANDALONE:-0}" = 1 ] && echo "-DSTANDALONE=1 -I$PWD/gen")" \
-    SYSDIR="$F/fpdoom" SYSDIR_T117="$F/ums9117" PACK_RELOC="$BIN/pack_reloc" "$@"
+    SYSDIR="$F/fpdoom" SYSDIR_T117="$F/ums9117" PACK_RELOC="$BIN/pack_reloc" \
+    $([ "${STANDALONE:-0}" = 1 ] && echo "LDSCRIPT=$PWD/standalone.ld") "$@"
 ls -la weaveros.bin

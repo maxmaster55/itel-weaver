@@ -143,9 +143,19 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 #if STANDALONE
 	/* no probing: it writes 0x81000000/0x82000000/0x83000000, which belong
 	 * to the stock kernel. Override with -DSTANDALONE_RAM_SIZE=0x4000000. */
-#ifndef STANDALONE_RAM_SIZE
-#define STANDALONE_RAM_SIZE 0x1c00000 /* 28 MB: only memory the stock AP kernel itself used (its data reaches 0x81c9xxxx); the modem shared area may sit above */
+	/* Started by the launcher UserImg after the stock kernel booted, so the
+	 * modem (CP) is still running in the low part of DRAM. Stay inside the
+	 * stock AP kernel's own code area, dead once the launcher takes over:
+	 * KernelImg payload 0x80E66000..0x81A92000, page pool from 0x81B00000.
+	 * The launcher copies this image to STANDALONE_RAM_ADDR + 0x100000; the stack grows
+	 * down from there, the MMU table sits at STANDALONE_RAM_ADDR. */
+#ifndef STANDALONE_RAM_ADDR
+#define STANDALONE_RAM_ADDR 0x80f00000
 #endif
+#ifndef STANDALONE_RAM_SIZE
+#define STANDALONE_RAM_SIZE 0xc00000 /* 12 MB, up to 0x81B00000 */
+#endif
+	ram_addr = STANDALONE_RAM_ADDR;
 	ram_size = STANDALONE_RAM_SIZE;
 #else
 	ram_size = get_ram_size(ram_addr);
@@ -161,7 +171,7 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 		uint32_t cb = 3 << 2; // Outer and Inner Write-Back, no Write-Allocate
 		unsigned i;
 		for (i = 0; i < 0x200; i++) tab[i] = 0; // no access
-		for (; i < 0x800 + (ram_size >> 20); i++)
+		for (; i < (ram_addr >> 20) + (ram_size >> 20); i++)
 			tab[i] = i << 20 | 3 << 10 | 2; // read/write
 		for (; i < 0x1000; i++) tab[i] = 0; // no access
 #if 0
@@ -173,7 +183,7 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 		tab[i] = i << 20 | 0x23 << 10 | cb | 2; // read only
 #endif
 		for (i = 0; i < ram_size >> 20; i++)
-			tab[ram_addr >> 20 | i] |= cb;
+			tab[(ram_addr >> 20) + i] |= cb; /* "+": ram_addr need not be 16 MB aligned */
 // TODO: binaries don't start when ACTLR.SMP is enabled for fpmenu
 #if !NO_ACTLR
 		// setup ACTLR

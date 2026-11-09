@@ -30,12 +30,16 @@ CODE32_FN _start
 	orr	r0, #0x1000 // 12
 	mcr	p15, #0, r0, c1, c0, #0 // Write Control Register
 	msr	CPSR_c, #0xdf // SYS mode
-	ldr	sp, 1f
 
 	ldr	r2, 3f
 	ldr	r1, 4f
 	adr	r0, _start
+	ldr	sp, 1f
 	subs	r2, r0, r2
+	// WeaverOS: started away from its link address (the launcher UserImg
+	// puts it at 0x81000000), the stack moves with the image; the literal
+	// is an absolute symbol the relocation pass does not touch.
+	add	sp, sp, r2
 	push	{r0-r1}
 	add	r1, r0
 	blne	apply_reloc
