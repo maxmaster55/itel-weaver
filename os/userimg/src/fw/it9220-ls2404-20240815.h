@@ -1,0 +1,72 @@
+/* Firmware map: itel IT9220, UMS9117 MOCOR LS2404, the phone's own build
+ * (KernelImg + UserImg from dump/backup-20261106-093440, kernel dated
+ * 2024-08-15). Every value here is specific to this exact pair of images.
+ * The stock PAC Itel_IT9220_UMS9117_LS2404_EG_20240919 is a DIFFERENT build:
+ * its UserImg and parts of its kernel sit at other addresses (docs/24).
+ *
+ * Function addresses carry the Thumb bit. Where each was proven: docs/15,
+ * docs/17, docs/21, docs/22 and the comments in host.c / glue.c.
+ * Included only through fw.h. */
+#ifndef WOS_FW_MAP_H
+#define WOS_FW_MAP_H
+
+#define WOS_FW_NAME "it9220-ls2404-20240815"
+
+/* ---- KernelImg: OS services ---------------------------------------- */
+#define FW_SCI_ALLOC_APP        0x8151e879u /* (size, pool, file, line) */
+#define FW_SCI_FREE             0x8151ebe3u /* (ptr, file, line) */
+#define FW_SCI_GET_TICK         0x8151e24fu /* ms since boot, wraps */
+#define FW_SCI_PERIOD_TIMER     0x8151cfafu /* (name, cb, param, ms, auto) */
+#define FW_SCI_SEND_SIGNAL      0x8151ad71u /* (sig, task id) */
+#define FW_TX_CURRENT_THREAD    0x81c21f78u /* ThreadX _tx_thread_current_ptr */
+#define FW_TX_THREAD_TAG        0x20021201u /* MOCOR header word before TX_THREAD */
+#define FW_P_APP_TASK_ID        21u         /* T_P_APP, the MMI task */
+#define FW_THREAD_PARAM_WORD    25u         /* TX_THREAD entry parameter (+100) */
+#define FW_APP_POOL             0x44444444u /* stock application byte pool */
+#define FW_APP_POOL_BASE        0x81c903d4u /* that pool's control block */
+#define FW_APP_POOL_MAGIC       0x42595445u /* 'BYTE' at +0, available at +8 */
+#define FW_RAM_LO               0x80000000u /* plausible RAM pointer range */
+#define FW_RAM_HI               0x84000000u
+
+/* ---- KernelImg: LCD and backlight ---------------------------------- */
+#define FW_LCD_GET_MAIN_BUFFER  0x81010609u /* allocates while RAW_SLOT is 0 */
+#define FW_LCD_RAW_SLOT         0x81c20038u /* main buffer pointer, 0 until set up */
+#define FW_LCD_INVALIDATE_RECT  0x80eaa149u /* (lcd, l, t, r, b) */
+#define FW_LCD_W                240
+#define FW_LCD_H                320
+#define FW_ADI_READ             0x8102f9b9u
+#define FW_ADI_WRITE            0x8102f9e3u
+#define FW_ADI_BL_REG           0x40608480u /* backlight enable, bit 12 */
+#define FW_ADI_BL_BIT           0x1000u
+#define FW_BL_SET_BRIGHTNESS    0x8105ae79u /* (percent) */
+
+/* ---- UserImg: stock MMI the hooks wrap ----------------------------- */
+#define FW_STOCK_EXT_DISPATCH   0x88b0a779u /* external-signal dispatch */
+#define FW_STOCK_MMI_UPDATE     0x882ce7fbu /* screen update, run first each pass */
+#define FW_STOCK_GUILCD_FLUSH   0x882baa15u /* GUILCD core, gated by lcd_gate */
+#define FW_STOCK_LCD_WAKE       0x88b2f3e9u /* exit sleep + backlight + timer */
+#define FW_STOCK_LCD_KEEP_AWAKE 0x88b2f06du /* re-arm the idle timer */
+#define FW_STOCK_LCD_IS_ON      0x88b2ee91u /* 1 on/dim, 0 asleep */
+
+/* ---- UserImg: call, audio and FM services (not device-verified) ---- */
+#define FW_MMI_MAKE_CALL        0x880e1d25u
+#define FW_MMI_HANG_UP_CALL     0x880e5507u
+#define FW_MMI_ANSWER_CALL      0x880e6191u
+#define FW_MMI_SET_CALL_VOLUME  0x8804bb3fu
+#define FW_MMI_ENABLE_MUTE      0x8804c055u
+#define FW_ARMVB_DOWNLINK_MUTE  0x8867faefu
+#define FW_FM_OPEN              0x8838be84u
+#define FW_FM_MANUAL_SEEK       0x8838be94u
+#define FW_FM_PLAY_STOP         0x8838b6ccu
+#define FW_FM_CLOSE             0x8838be8cu
+#define FW_ARMVB_FM_SET_VOLUME  0x8868252fu
+#define FW_ARMVB_FM_SET_MUTE    0x886820f3u
+
+/* ---- Signals and keys ---------------------------------------------- */
+#define FW_SIG_KEY_DOWN         0x201u
+#define FW_SIG_KEY_UP           0x202u
+#define FW_SIG_SENDER_KEYPAD    2u          /* T_KPDSVR */
+#define FW_KEY_STAR             0x2au
+#define FW_KEY_HASH             0x23u
+
+#endif

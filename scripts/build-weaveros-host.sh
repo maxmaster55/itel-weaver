@@ -17,8 +17,11 @@ mkdir -p "$out"
 )
 cc() { nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding -fno-builtin -mno-unaligned-access "$@"; }
 nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
-cc -DWOS_DIAG os/userimg/src/glue.c -o "$out/glue.o"
-cc -Wall -Wextra -Werror ${HOST_CFLAGS:-} os/userimg/src/host.c -o "$out/host.o"
+# Firmware map (os/userimg/src/fw.h): FW_CFLAGS='-DWOS_FW_MAP="fw/<name>.h"'
+# selects another build's addresses for both C files; the default is the phone.
+python3 src/re/fw_map_check.py >/dev/null
+cc -DWOS_DIAG ${FW_CFLAGS:-} os/userimg/src/glue.c -o "$out/glue.o"
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/host.c -o "$out/host.o"
 nix develop .#kernel -c arm-none-eabi-ld -T os/userimg/userimg.ld \
   "$out/entry.o" "$out/host.o" "$out/glue.o" \
   os/userimg/target/armv7-linux-androideabi/release/libwos_userimg.a -o "$out/host.elf"
