@@ -36,6 +36,7 @@ ENTRIES = [
     ("ext_signal", 0x88B0A778, "APP_Task external-signal dispatch (arg r0 = &signal_ptr)"),
     ("mmi_update", 0x882CE7FA, "MMI screen update after every message (no args)"),
     ("lcd_gate",   0x882BAA14, "GUILCD invalidate core (r0..r3 + stack args)"),
+    ("layer_gate", 0x88AF6BA4, "ui_layer.c blend+flush wrapper (r0..r3 + 1 stack arg)"),
 ]
 
 # Patch sites: (file offset, original bytes, entry name, why)
@@ -47,6 +48,11 @@ SITES = [
     (0x2BAE30, "fff7f0fd", "lcd_gate", "GUILCD wrapper 0x882bae22 -> core"),
     (0x2BAE86, "fff7c5fd", "lcd_gate", "GUILCD full-screen wrapper 0x882bae4c -> core"),
     (0x2BAE9C, "fff7bafd", "lcd_gate", "GUILCD wrapper 0x882bae8e -> core"),
+    # The other route to the panel (docs/24): stock widgets (lists, scrolling
+    # strings, menu layers) blit through this wrapper -> kernel blend 0x80fb83cd
+    # -> LCD_InvalidateRect, bypassing the GUILCD core. Both callers ignore r0.
+    (0xAF5228, "01f0bcfc", "layer_gate", "UILAYER blit 0x88af509e -> blend wrapper"),
+    (0xAF5B68, "01f01cf8", "layer_gate", "UILAYER blit 0x88af5a2c -> blend wrapper"),
 ]
 
 # Kernel functions WeaverOS calls directly (Thumb bit set). "veneer" is the

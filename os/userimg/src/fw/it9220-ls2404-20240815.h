@@ -44,6 +44,8 @@
 #define FW_STOCK_EXT_DISPATCH   0x88b0a779u /* external-signal dispatch */
 #define FW_STOCK_MMI_UPDATE     0x882ce7fbu /* screen update, run first each pass */
 #define FW_STOCK_GUILCD_FLUSH   0x882baa15u /* GUILCD core, gated by lcd_gate */
+#define FW_STOCK_LAYER_BLEND    0x88af6ba5u /* ui_layer.c blend+flush wrapper (5 args),
+                                               gated by layer_gate (docs/24) */
 #define FW_STOCK_LCD_WAKE       0x88b2f3e9u /* exit sleep + backlight + timer */
 #define FW_STOCK_LCD_KEEP_AWAKE 0x88b2f06du /* re-arm the idle timer */
 #define FW_STOCK_LCD_IS_ON      0x88b2ee91u /* 1 on/dim, 0 asleep */
@@ -59,8 +61,11 @@
 #define FW_FM_MANUAL_SEEK       0x8838be94u
 #define FW_FM_PLAY_STOP         0x8838b6ccu
 #define FW_FM_CLOSE             0x8838be8cu
-#define FW_ARMVB_FM_SET_VOLUME  0x8868252fu
-#define FW_ARMVB_FM_SET_MUTE    0x886820f3u
+/* docs/17 listed 0x8868252e / 0x886820f2 for the two below: those are the
+ * trace calls INSIDE the functions, not their entries (checked against the
+ * backup with fw_map_check.py, 2026-11-09). Calling them jumped mid-function. */
+#define FW_ARMVB_FM_SET_VOLUME  0x88682519u /* takes (r0, r1): prototype unverified */
+#define FW_ARMVB_FM_SET_MUTE    0x886820cbu /* (is_mute); string names it */
 
 /* ---- Signals and keys ---------------------------------------------- */
 #define FW_SIG_KEY_DOWN         0x201u

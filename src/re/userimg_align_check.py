@@ -89,7 +89,8 @@ def main():
     mu.mem_write(0x81C903D4 + 8, struct.pack("<I", 8 << 20))
 
     BX_LR = b"\x70\x47"
-    for ea in (0x88B0A778, 0x882CE7FA, 0x882BAA14):   # stock dispatch/update/lcd core
+    LAYER_BLEND = 0x88AF6BA4                          # stock ui_layer.c blend+flush wrapper
+    for ea in (0x88B0A778, 0x882CE7FA, 0x882BAA14, LAYER_BLEND):  # stock dispatch/update/lcd core/blend
         mu.mem_protect(0x88000000, 0x1180000, U.UC_PROT_ALL)
         mu.mem_write(ea, BX_LR)
     mu.mem_protect(0x88000000, 0x1180000, U.UC_PROT_READ | U.UC_PROT_EXEC)
@@ -99,6 +100,7 @@ def main():
     kernel_calls = {}
     hits = []
     minsp = [stack_top]
+    blends = [0]
 
     def ret(uc, r0=None):
         if r0 is not None:
@@ -109,6 +111,8 @@ def main():
         sp = uc.reg_read(UC_ARM_REG_SP)
         minsp[0] = min(minsp[0], sp)
         assert stack_base <= sp <= stack_top, f"stack overflow sp={sp:#x} pc={address:#x}"
+        if address == LAYER_BLEND:
+            blends[0] += 1
         if address == 0x8151E878:                      # SCI_ALLOC_APP: 4 mod 8, like SCI
             n = uc.reg_read(UC_ARM_REG_R0)
             a = ((pool[0] + 7) & ~7) + 4
@@ -159,6 +163,19 @@ def main():
         mu.mem_write(sigp, struct.pack("<I", sig))
         return run(0x88A6004E, 0x88A60052, 0x88A60053, sigp)
 
+    def layer_blit():
+        """A stock widget blit through the patched BL at 0x88af5228 -> blob layer_gate."""
+        for r, v in zip((UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), (22, 33, 44)):
+            mu.reg_write(r, v)
+        before = blends[0]
+        ok = run(0x88AF5228, 0x88AF522C, 0x88AF522D, 11)
+        return ok, blends[0] - before
+
+    gate_ok = True
+    ok, n = layer_blit()
+    print(f"layer blit before takeover: ok={ok}, reached stock blend {n}x (want 1)")
+    gate_ok &= ok and n == 1
+
     steps = ["take over", "claim state", "wos_init_own", "first wos_frame", "present"]
     for i, name in enumerate(steps):
         before = len(hits)
@@ -179,11 +196,25 @@ def main():
         for k in (0x05, 0x02, 0x03, 0x0d):            # down, up, right, ok
             key(0x201, k); key(0x202, k); tick[0] += 100; mmi_update()
         print(f"after keys: unaligned so far={len(hits)}")
+        # Host block: magic, os, text_size, step @+12, t0, to_stock @+20.
+        slot = struct.unpack("<I", mu.mem_read(tx + 100, 4))[0]
+        step, _, to_stock = struct.unpack("<III", mu.mem_read(slot + 12, 12))
+        print(f"host state: step={step} to_stock={to_stock}"
+              + (" (handed back to stock during emulation)" if to_stock else ""))
+        mu.mem_write(slot + 20, struct.pack("<I", 0))   # test the gate as live
+        ok, n = layer_blit()
+        r0 = mu.reg_read(UC_ARM_REG_R0)
+        print(f"layer blit while live: ok={ok}, reached stock blend {n}x (want 0), r0={r0}")
+        gate_ok &= ok and n == 0 and r0 == 0
 
     print(f"\nstack peak: {stack_top - minsp[0]} bytes; other kernel calls: "
           + ", ".join(f"{a:#x}x{n}" for a, n in sorted(kernel_calls.items())))
+    if not gate_ok:
+        print("\nRESULT: layer_gate did not pass stock blits through before takeover "
+              "and drop them while live.")
+        return 1
     if not hits:
-        print("\nRESULT: no unaligned data access from blob code.")
+        print("\nRESULT: no unaligned data access from blob code; layer_gate OK.")
         return 0
     byfn = {}
     for pc, addr, size, kind in hits:
