@@ -39,6 +39,130 @@ void wos_c_log(const char *p, unsigned n) {
 	printf("%.*s\n", (int)n, p);
 }
 
+/* ---------------------------------------------------------------- fatal
+ * Panics (src/lib.rs) and CPU exceptions paint a red screen with the
+ * reason, so a phone with no USB log still says why it stopped. */
+void wos_fatal_text(const char *p, unsigned n);
+
+void wos_c_fatal_show(void) {
+	sys_start_refresh();
+	sys_wait_refresh();
+}
+
+#if STANDALONE
+static const uint16_t hexfont[16] = { /* 3x5, bit 14 = top left */
+	0x7b6f, 0x2c97, 0x73e7, 0x73cf, 0x5bc9, 0x79cf, 0x79ef, 0x7249,
+	0x7bef, 0x7bcf, 0x7bed, 0x6bae, 0x7927, 0x6b6e, 0x79e7, 0x79e4 };
+
+/* `n` hex digits of v at (x, y), 2x scale, on a black box. */
+static void draw_hex(uint16_t *fb, int x, int y, uint32_t v, int n, uint16_t c) {
+	int d, r, k;
+	for (r = -1; r < 11; r++)
+		for (k = -1; k < n * 8; k++)
+			if (x + k >= 0 && x + k < 240 && y + r >= 0 && y + r < 320)
+				fb[(y + r) * 240 + x + k] = 0;
+	for (d = 0; d < n; d++) {
+		uint16_t g = hexfont[(v >> (4 * (n - 1 - d))) & 15];
+		for (r = 0; r < 5; r++)
+			for (k = 0; k < 3; k++)
+				if (g & 1 << (14 - r * 3 - k)) {
+					int px = x + d * 8 + k * 2, py = y + r * 2;
+					fb[py * 240 + px] = c; fb[py * 240 + px + 1] = c;
+					fb[(py + 1) * 240 + px] = c; fb[(py + 1) * 240 + px + 1] = c;
+				}
+	}
+}
+
+static void put_hex(char *b, unsigned *n, uint32_t v) {
+	int i;
+	for (i = 7; i >= 0; i--) b[(*n)++] = "0123456789ABCDEF"[(v >> (4 * i)) & 15];
+}
+
+static void put_str(char *b, unsigned *n, const char *s) {
+	while (*s) b[(*n)++] = *s++;
+}
+
+static uint32_t diag_frames;
+extern unsigned sys_lcd_timeouts;
+
+/* Called from the vectors below in abort/undefined mode. */
+__attribute__((used, noinline, externally_visible))
+void wos_exception(uint32_t type, uint32_t lr, uint32_t spsr) {
+	static const char *const names[] = { "RESET", "UNDEF", "SVC", "PREFETCH ABORT",
+		"DATA ABORT", "?", "IRQ", "FIQ" };
+	uint32_t dfsr, dfar, ifsr, ifar;
+	char b[200]; unsigned n = 0;
+	__asm__ volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(dfsr));
+	__asm__ volatile("mrc p15, 0, %0, c6, c0, 0" : "=r"(dfar));
+	__asm__ volatile("mrc p15, 0, %0, c5, c0, 1" : "=r"(ifsr));
+	__asm__ volatile("mrc p15, 0, %0, c6, c0, 2" : "=r"(ifar));
+	put_str(b, &n, "CPU "); put_str(b, &n, names[type & 7]);
+	put_str(b, &n, "   LR "); put_hex(b, &n, lr);
+	put_str(b, &n, "   SPSR "); put_hex(b, &n, spsr);
+	put_str(b, &n, "   DFSR "); put_hex(b, &n, dfsr);
+	put_str(b, &n, "   DFAR "); put_hex(b, &n, dfar);
+	put_str(b, &n, "   IFSR "); put_hex(b, &n, ifsr);
+	put_str(b, &n, "   IFAR "); put_hex(b, &n, ifar);
+	put_str(b, &n, "   FRAMES "); put_hex(b, &n, diag_frames);
+	put_str(b, &n, "   MS "); put_hex(b, &n, sys_timer_ms());
+	wos_fatal_text(b, n);
+	for (;;) {}
+}
+
+__asm__(
+	".section .text.wos_vectors, \"ax\", %progbits\n"
+	".balign 32\n"
+	".arm\n"
+	"wos_vectors:\n"
+	"	b .\n"			/* reset */
+	"	b 1f\n"		/* undefined */
+	"	b .\n"			/* svc */
+	"	b 3f\n"		/* prefetch abort */
+	"	b 4f\n"		/* data abort */
+	"	b .\n"
+	"	b 6f\n"		/* irq: never enabled */
+	"	b 7f\n"		/* fiq */
+	"1:	mov r0, #1\n	b 9f\n"
+	"3:	mov r0, #3\n	b 9f\n"
+	"4:	mov r0, #4\n	b 9f\n"
+	"6:	mov r0, #6\n	b 9f\n"
+	"7:	mov r0, #7\n	b 9f\n"
+	"9:	mov r1, lr\n	mrs r2, spsr\n"
+	"	ldr r3, =wos_exception\n	blx r3\n	b .\n"
+	".ltorg\n"
+	".text\n");
+
+static uint64_t exc_stack[2][1024];
+
+/* Vectors at our own table (the stock ones are gone) and a stack for
+ * each exception mode, so a fault shows a red screen instead of a hang. */
+static void vectors_on(void) {
+	extern char wos_vectors[];
+	uint32_t sctlr;
+	__asm__ volatile("mcr p15, 0, %0, c12, c0, 0\n\tisb" :: "r"(wos_vectors));
+	/* ARM-state vectors, low vectors: clear TE (the Thumb stock kernel may
+	 * have set it) and V */
+	__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+	sctlr &= ~(1u << 30 | 1u << 13);
+	__asm__ volatile("mcr p15, 0, %0, c1, c0, 0\n\tisb" :: "r"(sctlr));
+	register uint64_t *abt __asm__("r0") = &exc_stack[0][1024];
+	register uint64_t *und __asm__("r1") = &exc_stack[1][1024];
+	__asm__ volatile(
+		"mrs r3, cpsr\n\t"
+		"cps #0x17\n\t" "mov sp, %0\n\t"
+		"cps #0x1b\n\t" "mov sp, %1\n\t"
+		"msr cpsr_c, r3"
+		:: "r"(abt), "r"(und) : "r3", "memory");
+}
+
+/* Bottom-left: frames drawn, ms timer, LCD waits that timed out. */
+static void diag_overlay(uint16_t *fb, uint32_t now) {
+	draw_hex(fb, 2, 306, diag_frames, 5, 0xffe0);
+	draw_hex(fb, 46, 306, now, 8, 0x07ff);
+	draw_hex(fb, 114, 306, sys_lcd_timeouts, 3, 0xf81f);
+}
+#endif
+
 /* LLVM may emit bcmp for slice compares; fpdoom's libc has only memcmp. */
 int memcmp(const void *a, const void *b, unsigned n);
 int bcmp(const void *a, const void *b, unsigned n) { return memcmp(a, b, n); }
@@ -60,6 +184,9 @@ int main(int argc, char **argv) {
 	(void)argc; (void)argv;
 
 	fpu_on();
+#if STANDALONE
+	vectors_on();
+#endif
 	weaver_torch_set(0);
 	wos_storage_init();
 	printf("WeaverOS: display %ux%u\n", disp->w2, disp->h2);
@@ -107,6 +234,12 @@ int main(int argc, char **argv) {
 		flags = wos_frame(now);
 		t_draw += sys_timer_ms() - a;
 		frames++;
+#if STANDALONE
+		/* diag: always show the counters, refresh at least every 250 ms */
+		diag_frames++;
+		diag_overlay(fb, now);
+		flags |= 1;
+#endif
 		if (flags & 1) {
 			sys_start_refresh();
 			sys_wait_refresh();
