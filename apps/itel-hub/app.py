@@ -38,7 +38,7 @@ PASSWORD = os.environ.get("APP_PASSWORD", "")
 PROVIDER = os.environ.get("PROVIDER", "anthropic").strip().lower()
 ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-opus-5-5")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5")
-MAX_TURNS = int(os.environ.get("MAX_TURNS", "20"))
+MAX_TURNS = max(1, int(os.environ.get("MAX_TURNS", "20")))
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
 
 SYSTEM_PROMPT = (
@@ -69,6 +69,7 @@ WEB_CACHE = {}        # url -> (time, simplified doc); small LRU
 GIST_ID = os.environ.get("GIST_ID", "").strip()
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 _gist_dirty = threading.Event()
+_gist_ok = threading.Event()      # set once the gist was read (or found empty)
 
 
 def _gist(method, body=None):
@@ -82,28 +83,66 @@ def _gist(method, body=None):
         return json.loads(r.read())
 
 
+def _gist_read():
+    """Return the saved dict, {} for an empty gist, or raise."""
+    f = _gist("GET")["files"].get("hub.json")
+    text = (f or {}).get("content", "").strip()
+    data = json.loads(text) if text else {}
+    return data if isinstance(data, dict) else {}
+
+
 def _gist_writer():
+    delay = 5
     while True:
         _gist_dirty.wait()
-        time.sleep(5)          # batch quick edits into one upload
+        time.sleep(delay)      # batch quick edits into one upload
+        if not _gist_ok.is_set():
+            # never overwrite the gist before we've managed to read it once
+            try:
+                data = _gist_read()
+            except Exception as e:
+                print("still can't read gist:", type(e).__name__, e)
+                delay = min(delay * 2, 300)
+                continue
+            with LOCK:
+                merge(data, keep_newer=True)
+            _gist_ok.set()
         _gist_dirty.clear()
         with LOCK:
             text = json.dumps(STATE, ensure_ascii=False)
         try:
             _gist("PATCH", {"files": {"hub.json": {"content": text}}})
+            delay = 5
         except Exception as e:
             print("could not save to gist:", type(e).__name__, e)
+            _gist_dirty.set()   # try again later
+            delay = min(delay * 2, 300)
+
+
+def merge(data, keep_newer=False):
+    """Load saved data into STATE. With keep_newer, items made since start-up
+    (before the gist could be read) are kept too."""
+    for k, v in data.items():
+        if k not in STATE:
+            continue
+        if keep_newer and isinstance(v, list) and isinstance(STATE[k], list) and k != "chat":
+            have = {json.dumps(x, sort_keys=True) for x in v}
+            STATE[k] = v + [x for x in STATE[k] if json.dumps(x, sort_keys=True) not in have]
+        elif not keep_newer or not STATE[k]:
+            STATE[k] = v
+    STATE["next_id"] = max([STATE["next_id"]] + [
+        x.get("id", 0) + 1 for k in ("notes", "todos", "bookmarks") for x in STATE[k]
+        if isinstance(x, dict)])
 
 
 def load():
     data = None
     if GIST_ID and GITHUB_TOKEN:
         try:
-            f = _gist("GET")["files"].get("hub.json")
-            if f and f.get("content", "").strip():
-                data = json.loads(f["content"])
+            data = _gist_read()
+            _gist_ok.set()
         except Exception as e:
-            print("could not read gist:", type(e).__name__, e)
+            print("could not read gist (will retry before saving):", type(e).__name__, e)
         threading.Thread(target=_gist_writer, daemon=True).start()
     if data is None:
         try:
@@ -114,7 +153,7 @@ def load():
         except Exception as e:
             print("could not read hub.json:", e)
     if isinstance(data, dict):
-        STATE.update({k: v for k, v in data.items() if k in STATE})
+        merge(data)
     if STATE["feeds"] is None:
         STATE["feeds"] = [list(x) for x in tools.DEFAULT_FEEDS]
 
@@ -204,7 +243,7 @@ def page(title, body, home=True):
         f"<title>{E(title)}</title></head>"
         '<body style="font-family:sans-serif;margin:4px;word-wrap:break-word">'
         f"{nav}{body}</body></html>"
-    ).encode("utf-8")
+    ).encode("utf-8", "replace")
 
 
 def hidden():
@@ -276,9 +315,10 @@ def web_home(note=""):
 
 def get_doc(url, refresh=False):
     with LOCK:
-        hit = WEB_CACHE.get(url)
-    if hit and not refresh and time.time() - hit[0] < 900:
-        return hit[1]
+        hit = WEB_CACHE.pop(url, None)
+        if hit and not refresh and time.time() - hit[0] < 900:
+            WEB_CACHE[url] = hit          # most recently used goes last
+            return hit[1]
     final, mime, text = web.fetch(url)
     doc = web.simplify(final, text, mime)
     doc["url"] = final
@@ -300,13 +340,17 @@ def web_view(url, n, refresh=False):
 
     def link(m):
         i = int(m.group(1))
-        target = doc["links"][i - 1]
-        return f'<a href="/web/view{q(u=target)}">'
+        if not 1 <= i <= len(doc["links"]):
+            return "<a>"
+        return f'<a href="/web/view{q(u=doc["links"][i - 1])}">'
 
     body = re.sub(r"\x00L(\d+)\x00", link, body).replace("\x00E\x00", "</a>")
 
     def form(m):
-        f = doc["forms"][int(m.group(1))]
+        i = int(m.group(1))
+        if i >= len(doc["forms"]):
+            return ""
+        f = doc["forms"][i]
         parts = [f"<form method=get action=/web/form>{hidden()}"
                  f'<input type=hidden name=_a value="{E(f["action"])}">']
         for kind, name, value in f["fields"]:

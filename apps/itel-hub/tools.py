@@ -74,6 +74,8 @@ def _eval(n):
             raise CalcError("Power too big.")
         try:
             r = _BIN[type(n.op)](a, b)
+            if isinstance(r, complex):
+                raise CalcError("No real answer.")
             if isinstance(r, int) and abs(r) > 10**100:
                 raise CalcError("Number too big.")
             return r
@@ -85,7 +87,7 @@ def _eval(n):
             and len(n.args) == 1 and not n.keywords):
         try:
             return _FN[n.func.id](_eval(n.args[0]))
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, TypeError):
             raise CalcError(f"{n.func.id} can't take that number.")
     raise CalcError("Only numbers, + - * / ^ ( ) and sqrt sin cos tan log ln.")
 

@@ -8,20 +8,24 @@ Safety: only http/https, and never private, loopback or link-local addresses
 (the server must not become a door into its own network).
 """
 
-import gzip
 import html
+import http.client
 import ipaddress
 import re
 import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+import time
 import zlib
 from html.parser import HTMLParser
 
 MAX_BYTES = 3_000_000
 TIMEOUT = 15
 PAGE_CHARS = 3500          # visible text per phone page
+MAX_LINKS = 2000
+MAX_PAGES = 60
+DEADLINE = 25              # seconds for the whole download
 UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36")
 
@@ -63,10 +67,40 @@ def _check_host(host):
     except socket.gaierror:
         raise FetchError(f"Can't find the site {host}.")
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0].split("%")[0])
-        if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast
-                or ip.is_reserved or ip.is_unspecified):
-            raise FetchError("That address is not allowed.")
+        _check_ip(info[4][0])
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _check_ip(addr):
+    ip = ipaddress.ip_address(addr.split("%")[0])
+    if ip.version == 6:
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if inner is None and ip in _NAT64:
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is not None:
+            ip = inner
+    if not ip.is_global or ip.is_multicast or (ip.version == 6 and ip.is_site_local):
+        raise FetchError("That address is not allowed.")
+
+
+def quote_url(url):
+    """Percent-encode spaces and non-ASCII so urllib can send the URL."""
+    p = urllib.parse.urlsplit(url.strip())
+    host = p.hostname or ""
+    try:
+        host.encode("ascii")
+    except UnicodeEncodeError:
+        try:
+            netloc = p.netloc.replace(host, host.encode("idna").decode("ascii"))
+            p = p._replace(netloc=netloc)
+        except UnicodeError:
+            raise FetchError("That site name is not valid.")
+    safe = "%/:=&?~+!$,;'@()*[]-._"
+    return urllib.parse.urlunsplit(p._replace(
+        path=urllib.parse.quote(p.path, safe=safe),
+        query=urllib.parse.quote(p.query, safe=safe), fragment=""))
 
 
 def check_url(url):
@@ -81,15 +115,76 @@ class _Redirect(urllib.request.HTTPRedirectHandler):
     max_redirections = 6
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        newurl = quote_url(newurl)
         check_url(newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_opener = urllib.request.build_opener(_Redirect)
+# Check the address actually connected to, so a DNS answer that changes
+# between the check and the connect (rebinding) can't reach private hosts.
+class _CheckedHTTP(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _check_ip(self.sock.getpeername()[0])
+
+
+class _CheckedHTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        _check_ip(self.sock.getpeername()[0])
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_CheckedHTTP, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_CheckedHTTPS, req, context=self._context)
+
+
+# No proxies: the checks above must see the real server.
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHandler,
+                                      _HTTPSHandler, _Redirect)
+
+
+def read_limited(r, limit):
+    """Read at most limit+1 bytes, giving up after DEADLINE seconds overall."""
+    end, parts, n = time.monotonic() + DEADLINE, [], 0
+    while n <= limit:
+        if time.monotonic() > end:
+            raise FetchError("The site is too slow.")
+        chunk = r.read(min(65536, limit + 1 - n))
+        if not chunk:
+            break
+        parts.append(chunk)
+        n += len(chunk)
+    return b"".join(parts)
+
+
+def _inflate(raw, enc, limit):
+    if enc == "gzip":
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    else:
+        d = zlib.decompressobj()
+        try:
+            out = d.decompress(raw, limit + 1)
+        except zlib.error:
+            d = zlib.decompressobj(-zlib.MAX_WBITS)
+        else:
+            if len(out) > limit or d.unconsumed_tail:
+                raise FetchError("The page is too big.")
+            return out
+    out = d.decompress(raw, limit + 1)
+    if len(out) > limit or d.unconsumed_tail:
+        raise FetchError("The page is too big.")
+    return out
 
 
 def fetch(url, data=None):
     """Return (final_url, content_type, text). Raises FetchError."""
+    url = quote_url(url)
     check_url(url)
     req = urllib.request.Request(url, data=data, headers={
         "User-Agent": UA,
@@ -99,7 +194,7 @@ def fetch(url, data=None):
     })
     try:
         with _opener.open(req, timeout=TIMEOUT) as r:
-            raw = r.read(MAX_BYTES + 1)
+            raw = read_limited(r, MAX_BYTES)
             final = r.geturl()
             ctype = r.headers.get("Content-Type", "")
             enc = (r.headers.get("Content-Encoding") or "").lower()
@@ -116,18 +211,11 @@ def fetch(url, data=None):
         raise FetchError(f"Can't open the page: {type(e).__name__}")
     if len(raw) > MAX_BYTES:
         raise FetchError("The page is too big.")
-    try:
-        if enc == "gzip":
-            raw = gzip.decompress(raw)
-        elif enc == "deflate":
-            try:
-                raw = zlib.decompress(raw)
-            except zlib.error:
-                raw = zlib.decompress(raw, -zlib.MAX_WBITS)
-    except Exception:
-        raise FetchError("The page came back damaged.")
-    if len(raw) > 4 * MAX_BYTES:
-        raise FetchError("The page is too big.")
+    if enc in ("gzip", "deflate"):
+        try:
+            raw = _inflate(raw, enc, 4 * MAX_BYTES)
+        except zlib.error:
+            raise FetchError("The page came back damaged.")
     mime = ctype.split(";")[0].strip().lower()
     if mime and not (mime.startswith("text/") or "html" in mime or "xml" in mime):
         raise FetchError(f"This is a file ({mime}), not a page.")
@@ -141,9 +229,15 @@ def _decode(raw, ctype):
         m = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", raw[:4096], re.I)
         cs = m.group(1).decode("ascii", "ignore") if m else "utf-8"
     try:
-        return raw.decode(cs, "replace")
+        text = raw.decode(cs, "replace")
     except LookupError:
-        return raw.decode("utf-8", "replace")
+        text = raw.decode("utf-8", "replace")
+    return clean(text)
+
+
+def clean(text):
+    """Drop NULs (used as markers below) and lone surrogates."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
 def unwrap(url):
@@ -157,8 +251,8 @@ def unwrap(url):
 
 
 class _Simplifier(HTMLParser):
-    """Collect a list of items: ("text", s) ("br",) ("head", s) ("link", n, label)
-    ("form", n) ... A form's fields are kept in self.forms[n]."""
+    """Collect a list of items: ("text", s) ("br",) ("bold", on) ("link", n, label)
+    ("form", n). A form's fields are kept in self.forms[n]."""
 
     def __init__(self, base):
         super().__init__(convert_charrefs=True)
@@ -169,25 +263,34 @@ class _Simplifier(HTMLParser):
         self.title = ""
         self._skip = 0
         self._in_title = False
-        self._head = None      # heading text being collected
+        self._head = False     # inside h1..h6
         self._a = None         # [href, text parts]
         self._form = None
         self._pre = 0
 
-    # -- helpers
     def _emit(self, *item):
         if self._a is not None and item[0] == "text":
             self._a[1].append(item[1])
-        elif self._head is not None and item[0] == "text":
-            self._head.append(item[1])
         else:
             self.out.append(item)
 
+    def _end_head(self):
+        if self._head:
+            self._head = False
+            self.out.append(("bold", False))
+            self.out.append(("br",))
+
     def handle_starttag(self, tag, attrs):
-        a = dict(attrs)
+        a = {k: (v or "") for k, v in attrs}
+        if tag == "body":
+            # a <head> or <title> left open (valid HTML5) must not hide the page
+            self._skip, self._in_title = 0, False
+            return
         if tag == "title":
             self._in_title = True
             return
+        if self._in_title and (tag in BLOCK or tag in HEAD or tag in ("a", "br", "li")):
+            self._in_title = False
         if tag in SKIP:
             if tag not in VOID:
                 self._skip += 1
@@ -199,22 +302,27 @@ class _Simplifier(HTMLParser):
             if tag == "li":
                 self.out.append(("text", "- "))
         if tag in HEAD:
+            self._end_head()
             self.out.append(("br",))
-            self._head = []
+            self.out.append(("bold", True))
+            self._head = True
         elif tag == "br":
             self.out.append(("br",))
         elif tag == "pre":
             self._pre += 1
-        elif tag == "a" and a.get("href") and self._a is None:
-            href = a["href"].strip()
-            if not href.lower().startswith(("javascript:", "mailto:", "tel:", "#", "data:")):
+        elif tag == "a":
+            if self._a is not None:      # <a> never closed: end it here
+                self.handle_endtag("a")
+            href = a.get("href", "").strip()
+            if href and not href.lower().startswith(
+                    ("javascript:", "mailto:", "tel:", "#", "data:")):
                 self._a = [urllib.parse.urljoin(self.base, href), []]
         elif tag == "img":
-            alt = (a.get("alt") or "").strip()
+            alt = clean(a.get("alt", "")).strip()
             if alt and len(alt) < 80:
                 self._emit("text", f"[{alt}] ")
         elif tag == "form":
-            method = (a.get("method") or "get").lower()
+            method = a.get("method", "get").lower() or "get"
             action = urllib.parse.urljoin(self.base, a.get("action") or self.base)
             self._form = {"action": action, "method": method, "fields": []}
         elif tag in ("input", "textarea") and self._form is not None:
@@ -223,9 +331,9 @@ class _Simplifier(HTMLParser):
             if not name:
                 return
             if t in ("text", "search", "textarea", "email", "number", "url", "tel"):
-                self._form["fields"].append(("text", name, a.get("value") or ""))
+                self._form["fields"].append(("text", name, a.get("value", "")))
             elif t == "hidden":
-                self._form["fields"].append(("hidden", name, a.get("value") or ""))
+                self._form["fields"].append(("hidden", name, a.get("value", "")))
 
     def handle_endtag(self, tag):
         if tag == "title":
@@ -237,27 +345,25 @@ class _Simplifier(HTMLParser):
             return
         if self._skip:
             return
-        if tag in HEAD and self._head is not None:
-            text = " ".join("".join(self._head).split())
-            self._head = None
-            if text:
-                self.out.append(("head", text))
-            self.out.append(("br",))
+        if tag in HEAD:
+            if self._a is not None:
+                self.handle_endtag("a")
+            self._end_head()
         elif tag == "a" and self._a is not None:
             href, parts = self._a
             self._a = None
             label = " ".join("".join(parts).split())
             if label:
-                self.links.append(unwrap(href))
-                item = ("link", len(self.links), label)
-                if self._head is not None:
-                    self._head.append(label)
+                if len(self.links) < MAX_LINKS:
+                    self.links.append(unwrap(href))
+                    self.out.append(("link", len(self.links), label))
                 else:
-                    self.out.append(item)
+                    self.out.append(("text", label))
         elif tag == "form" and self._form is not None:
             f = self._form
             self._form = None
-            if f["method"] == "get" and any(k == "text" for k, _, _ in f["fields"]):
+            if (f["method"] == "get" and len(self.forms) < 20
+                    and any(k == "text" for k, _, _ in f["fields"])):
                 self.forms.append(f)
                 self.out.append(("form", len(self.forms) - 1))
         elif tag == "pre":
@@ -287,37 +393,66 @@ class _Simplifier(HTMLParser):
 
 def simplify(base, source, mime="text/html"):
     """Return {"title", "pages": [html fragments], "links": [...], "forms": [...]}"""
+    source = clean(source)
     if mime == "text/plain":
-        text = html.escape(source).replace("\n", "<br>")
-        return {"title": base, "pages": _split_plain(text), "links": [], "forms": []}
+        return {"title": base, "pages": _split_plain(source), "links": [], "forms": []}
+    p = _parse(base, source)
+    if p._in_title:
+        # <title> never closed: the parser read the whole page as the title.
+        # Close it before the first tag after it and parse again.
+        m = re.search(r"<title[^>]*>[^<]*", source, re.I)
+        if m:
+            p = _parse(base, source[:m.end()] + "</title>" + source[m.end():])
+    if p._a is not None:  # unclosed <a> at the end
+        p.handle_endtag("a")
+    p._end_head()
+    return {"title": " ".join(p.title.split())[:200] or base,
+            "pages": _paginate(p.out), "links": p.links, "forms": p.forms}
+
+
+def _parse(base, source):
     p = _Simplifier(base)
     try:
         p.feed(source)
         p.close()
     except Exception:
         pass
-    if p._a is not None:  # unclosed <a> at the end
-        p.handle_endtag("a")
-    return {"title": " ".join(p.title.split()) or base,
-            "pages": _paginate(p.out), "links": p.links, "forms": p.forms}
+    return p
 
 
 def _split_plain(text):
-    return [text[i:i + PAGE_CHARS] for i in range(0, max(len(text), 1), PAGE_CHARS)]
+    """Split raw text near PAGE_CHARS at line or word breaks, then escape."""
+    pages = []
+    while text and len(pages) < MAX_PAGES:
+        if len(text) <= PAGE_CHARS:
+            cut = len(text)
+        else:
+            cut = text.rfind("\n", PAGE_CHARS // 2, PAGE_CHARS)
+            if cut < 0:
+                cut = text.rfind(" ", PAGE_CHARS // 2, PAGE_CHARS)
+            if cut < 0:
+                cut = PAGE_CHARS
+        pages.append(html.escape(text[:cut].strip("\n")).replace("\n", "<br>"))
+        text = text[cut:]
+    return [p for p in pages if p] or ["(This page has no readable text.)"]
 
 
 def _paginate(items):
     """Render items to HTML fragments of about PAGE_CHARS visible characters.
-    Links and forms keep markers that the server fills in per request."""
-    pages, cur, count, brs = [], [], 0, 0
+    Links and forms keep NUL markers that the server fills in per request
+    (page text has had every NUL removed, so markers can't be forged)."""
+    pages, cur, count, brs, bold = [], [], 0, 0, False
 
     def flush():
         nonlocal cur, count
+        if bold:
+            cur.append("</b>")
         body = "".join(cur).strip()
         body = re.sub(r"^(<br>)+|(<br>)+$", "", body)
-        if body:
+        body = body.replace("<b></b>", "")
+        if body and len(pages) < MAX_PAGES:
             pages.append(body)
-        cur, count = [], 0
+        cur, count = (["<b>"] if bold else []), 0
 
     for it in items:
         kind = it[0]
@@ -328,6 +463,11 @@ def _paginate(items):
             if count >= PAGE_CHARS:
                 flush()
                 brs = 0
+            continue
+        if kind == "bold":
+            if it[1] != bold:
+                cur.append("<b>" if it[1] else "</b>")
+                bold = it[1]
             continue
         brs = 0
         if kind == "text":
@@ -343,9 +483,6 @@ def _paginate(items):
                 t = t[cut:].lstrip()
             cur.append(html.escape(t))
             count += len(t)
-        elif kind == "head":
-            cur.append(f"<b>{html.escape(it[1])}</b>")
-            count += len(it[1])
         elif kind == "link":
             cur.append(f"\x00L{it[1]}\x00{html.escape(it[2])}\x00E\x00")
             count += len(it[2]) + 4

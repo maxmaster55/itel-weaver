@@ -12,7 +12,11 @@ import urllib.request
 os.environ.setdefault("APP_PASSWORD", "pw")
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
 
+import json  # noqa: E402
+import time  # noqa: E402
+
 import app  # noqa: E402
+app.time_sleep_real = time.sleep
 import tools  # noqa: E402
 import web  # noqa: E402
 
@@ -39,7 +43,7 @@ class Simplify(unittest.TestCase):
         body = d["pages"][0]
         self.assertNotIn("alert", body)
         self.assertNotIn(".x{}", body)
-        self.assertIn("<b>Big news</b>", body)
+        self.assertRegex(body, r"<b>Big \x00L\d+\x00news\x00E\x00</b>")
         self.assertIn("- one", body)
         self.assertIn("[A cat]", body)
         self.assertIn("line1<br>line2", body)
@@ -60,6 +64,63 @@ class Simplify(unittest.TestCase):
         d = web.simplify("https://a.example/", "<p><a href=/x>never closed <b>text")
         self.assertTrue(d["pages"][0])
         self.assertEqual(d["links"], ["https://a.example/x"])
+
+    def test_heading_links(self):
+        d = web.simplify("http://x/", '<h2><a href="/a">Story one</a></h2><p>after</p>')
+        self.assertEqual(d["links"], ["http://x/a"])
+        self.assertIn("<b>\x00L1\x00Story one\x00E\x00</b>", d["pages"][0])
+
+    def test_unclosed_head_and_title(self):
+        for src in ("<html><head><title>T</title><body><p>Hello body</p>",
+                    "<title>T<p>Hello body</p>"):
+            self.assertIn("Hello body", web.simplify("http://x/", src)["pages"][0], src)
+
+    def test_nested_a(self):
+        d = web.simplify("http://x/", "<a href=/1>one <a href=/2>two</a> <p>other text</p>")
+        self.assertEqual(d["links"], ["http://x/1", "http://x/2"])
+        self.assertIn("other text", re.sub(r"\x00L\d+\x00.*?\x00E\x00", "", d["pages"][0]))
+
+    def test_nul_markers_cannot_be_forged(self):
+        d = web.simplify("http://x/", "<p>hi \x00L99\x00 there \x00F0\x00</p>")
+        self.assertNotIn("\x00", d["pages"][0])
+        d = web.simplify("http://x/", "a\x00L9\x00b", "text/plain")
+        self.assertNotIn("\x00", d["pages"][0])
+
+    def test_plain_split_keeps_entities(self):
+        d = web.simplify("http://x/", "&" * 4000 + " " + "a" * 3499 + "\n\n\n" + "z", "text/plain")
+        for p in d["pages"]:
+            self.assertFalse(p.endswith("&am") or p.startswith("p;") or p.endswith("<"), p[-10:])
+        self.assertIn("z", d["pages"][-1])
+
+    def test_bold_closed_across_pages(self):
+        d = web.simplify("http://x/", "<h1>" + "word " * 3000 + "</h1><p>tail</p>")
+        for p in d["pages"]:
+            self.assertEqual(p.count("<b>"), p.count("</b>"), p[:40])
+
+    def test_gzip_bomb(self):
+        import gzip as gz
+        bomb = gz.compress(b"a" * (13 * 1024 * 1024))
+        with self.assertRaises(web.FetchError):
+            web._inflate(bomb, "gzip", 4 * web.MAX_BYTES)
+        self.assertEqual(web._inflate(gz.compress(b"hello"), "gzip", 100), b"hello")
+        import zlib
+        self.assertEqual(web._inflate(zlib.compress(b"hi"), "deflate", 100), b"hi")
+        raw = zlib.compressobj(wbits=-15)
+        self.assertEqual(web._inflate(raw.compress(b"yo") + raw.flush(), "deflate", 100), b"yo")
+
+    def test_ip_ranges(self):
+        for ip in ("100.100.100.200", "fec0::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1",
+                   "2002:7f00:1::", "192.168.1.1", "::1", "0.0.0.0", "224.0.0.1"):
+            with self.assertRaises(web.FetchError, msg=ip):
+                web._check_ip(ip)
+        web._check_ip("8.8.8.8")
+        web._check_ip("2606:4700::1111")
+
+    def test_quote_url(self):
+        self.assertEqual(web.quote_url("https://ar.wikipedia.org/wiki/مصر"),
+                         "https://ar.wikipedia.org/wiki/%D9%85%D8%B5%D8%B1")
+        self.assertEqual(web.quote_url("http://x.org/a b?q=1 2"), "http://x.org/a%20b?q=1%202")
+        self.assertEqual(web.quote_url("http://x.org/a%20b?x=%41"), "http://x.org/a%20b?x=%41")
 
     def test_normalize(self):
         self.assertEqual(web.normalize("bbc.com"), "https://bbc.com")
@@ -86,7 +147,8 @@ class Tools(unittest.TestCase):
         self.assertEqual(c("sqrt(16)"), "4")
         self.assertEqual(c("exp(0)"), "1")
         self.assertEqual(c("1,5*2"), "3")
-        for bad in ("", "__import__('os')", "1/0", "9**9**9", "a+1", "2^1000000"):
+        for bad in ("", "__import__('os')", "1/0", "9**9**9", "a+1", "2^1000000",
+                    "(-8)^0.5", "sqrt((-8)^0.5)"):
             with self.assertRaises(tools.CalcError, msg=bad):
                 c(bad)
 
@@ -118,6 +180,48 @@ class Tools(unittest.TestCase):
             self.assertEqual(tools.feed("https://x/atom"), [("B", "https://n.example/b", "S")])
         finally:
             tools.get = old
+
+
+class Gist(unittest.TestCase):
+    def test_no_overwrite_before_read(self):
+        calls = []
+        saved = {"notes": [{"id": 7, "t": 1, "text": "old"}], "next_id": 8}
+        state = {"fail": True}
+
+        def fake(method, body=None):
+            calls.append(method)
+            if method == "GET":
+                if state["fail"]:
+                    raise OSError("offline")
+                return {"files": {"hub.json": {"content": json.dumps(saved)}}}
+            return {}
+        old = (app._gist, app.time.sleep)
+        app._gist, app.time.sleep = fake, lambda s: None
+        try:
+            app._gist_ok.clear()
+            with app.LOCK:
+                app.STATE["notes"] = [{"id": 1, "t": 2, "text": "new"}]
+            app._gist_dirty.set()
+            t = threading.Thread(target=app._gist_writer, daemon=True)
+            t.start()
+            for _ in range(200):
+                if calls.count("GET") >= 2:
+                    break
+                app.time_sleep_real(0.005)
+            self.assertNotIn("PATCH", calls)
+            state["fail"] = False
+            for _ in range(400):
+                if "PATCH" in calls:
+                    break
+                app.time_sleep_real(0.005)
+            self.assertIn("PATCH", calls)
+            texts = [n["text"] for n in app.STATE["notes"]]
+            self.assertEqual(texts, ["old", "new"])
+            self.assertGreater(app.STATE["next_id"], 7)
+        finally:
+            app._gist, app.time.sleep = old
+            app._gist_ok.clear()
+            app._gist_dirty.clear()
 
 
 class Server(unittest.TestCase):
@@ -175,7 +279,7 @@ class Server(unittest.TestCase):
         doc["url"] = url
         app.WEB_CACHE[url] = (1e18, doc)
         s, body = self.get(f"/web/view?s={tok}&u={urllib.parse.quote(url)}")
-        self.assertIn("Big news", body)
+        self.assertIn(">news</a></b>", body)
         self.assertIn("/web/view?s=", body)
         self.assertNotIn("\x00", body)
         self.assertIn('name="f_q"', body)
