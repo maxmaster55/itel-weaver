@@ -1,3 +1,13 @@
+# Latest handoff — 2026-11-10 (first hosted device result: freeze after takeover)
+
+- Owner flashed a hosted image: WeaverOS took the screen over (the own-LCD
+  path works), then froze with the strip `F66 T0/10 I2 R1 W0 E1 K0`.
+- Reading: 10 late frames while stock still touched the panel, then
+  `lcd_own.c` switched the LCDC interrupt on (its 3-late-frames fallback) and
+  the stock kernel's handler took it. Fix: never enable that interrupt; three
+  late frames in a row now re-run the panel set-up (counted in R). This is
+  the best explanation, not proven until the next device run.
+
 # Latest handoff — 2026-11-10 (complete test image)
 
 - The hosted build now also has the SD card (stock file system, drive E:)

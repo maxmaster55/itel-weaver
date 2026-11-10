@@ -392,7 +392,6 @@ size_t wos_census_text(char *buf, size_t cap) {
     o = put_dec(o, end, h->lcd.timeouts);
     o = put_str(o, end, "/");
     o = put_dec(o, end, h->lcd.frame_timeouts);
-    if (h->lcd.irq_en) o = put_str(o, end, " irq");
     o = put_str(o, end, "\ncode  from count\n");
     for (uint32_t i = 0; i < h->census_n && o + 24 < end; i++) {
         o = put_hex(o, end, h->census[i].code, 4);

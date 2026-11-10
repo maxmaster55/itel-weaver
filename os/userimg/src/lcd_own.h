@@ -6,7 +6,7 @@
 
 typedef struct {
     uint16_t *dma;              /* 240x320 RGB565, 32-byte aligned, VA == PA */
-    uint32_t ready, busy, irq_en, late_run;
+    uint32_t ready, busy, stuck, late_run;
     uint32_t inits, frames, timeouts, frame_timeouts;
     /* Self-repair: our LCDC set-up carries a marker in bg_color. If anything
      * else (stock ESD check, stock wake) re-programs the LCDC or the SPI,
