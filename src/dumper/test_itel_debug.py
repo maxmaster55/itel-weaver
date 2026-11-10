@@ -12,10 +12,12 @@ import struct
 import subprocess
 import tempfile
 import unittest
+import sys
 import zlib
 from pathlib import Path
 
-import itel_debug as dbg
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import itel_debug as dbg  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "os" / "usbdbg"
@@ -58,10 +60,11 @@ class SimLink:
         n = self.lib.sim_control(setup8(rt, req, val, idx, length), buf, 512)
         return n if n < 0 else buf.raw[:n]
 
-    def enumerate(self):
+    def enumerate(self, check_state=True):
         for _ in range(4400):           # cable settles 4 s, then 300 ms off the bus
             self.lib.sim_tick(1)
-        assert self.lib.sim_state() == 2, self.lib.sim_state()
+        if check_state:
+            assert self.lib.sim_state() == 2, self.lib.sim_state()
         self.lib.sim_bus_reset()
         self.lib.sim_tick(1)
         dev = self.ctl(0x80, 6, 0x100, 0, 64)
@@ -69,6 +72,10 @@ class SimLink:
         cfg = self.ctl(0x80, 6, 0x200, 0, 255)
         assert self.ctl(0x00, 9, 1) == b""
         return dev, cfg
+
+    def enumerate_any(self):
+        """Enumerate without peeking at the native driver (src/re/usbdbg_emu.py)."""
+        return self.enumerate(check_state=False)
 
     def write(self, data):
         self.lib.sim_bulk_out(data, len(data))
