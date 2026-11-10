@@ -9,7 +9,6 @@ use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::Anim;
 use crate::platform::{Contact, Key, Platform};
-use crate::screens::GREEN;
 use crate::ui::{self, Ctx};
 use crate::{Nav, Screen, Sys};
 
@@ -131,7 +130,7 @@ impl Screen for Dialer {
         if just && !n.is_empty() {
             let last = &n[n.len() - 1..];
             let lx = x0 + glyph::advance(s, &n[..n.len() - 1]) + if n.len() > 1 { s } else { 0 };
-            glyph::text(fb, lx, row, s, last, P::VIOLET_CORE);
+            glyph::text(fb, lx, row, s, last, P::accent_hot());
         }
         if n.is_empty() {
             text::centred(fb, W as i32 / 2, 80, "type a number", P::DIM);
@@ -139,7 +138,7 @@ impl Screen for Dialer {
         // Who is this?
         if let Some(cs) = &self.contacts {
             if let Some(c) = cs.iter().find(|c| !n.is_empty() && c.number.ends_with(n) && n.len() >= 3) {
-                text::centred(fb, W as i32 / 2, 140, &c.name, GREEN);
+                text::centred(fb, W as i32 / 2, 140, &c.name, P::ok());
             }
         }
         // A keypad hint at the bottom.

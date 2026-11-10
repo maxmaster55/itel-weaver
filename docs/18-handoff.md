@@ -1,3 +1,18 @@
+# Latest handoff — 2026-11-10 (Glowgrid restyle)
+
+- The whole UI now follows the owner's design system, Glowgrid
+  (github.com/maxmaster55/pixal_design_system): `docs/33-glowgrid-design.md`.
+  Themes Ember/Forge/Frost in Settings > Display > Theme; Plex/Silkscreen/
+  Pixelify/VT323 bitmap type; cave scenes on home and lock.
+- WeaverOS-only image `user-glowgrid-5f652d44.bin` in project files
+  weaveros-builds/ (README-glowgrid.md). Same stock region as the
+  device-proven `1923dd00`; only the WeaverOS blob differs. Not device-tested.
+- Cloud recipe for the launcher image: `OUT=... NIX_DEVELOP_ARGS="--override-input
+  rust-overlay git+file://<local rust-overlay checkout>?rev=<flake.lock rev>"
+  scripts/build-weaveros-launcher.sh`, with an `xxd` on PATH (the kernel
+  shell has none) and the device inputs (pinmap/keymap from the stock .pac
+  KernelImg via `fphelper_t117 unpack`, the user.bin backup).
+
 # Latest handoff — 2026-11-09 (hosted calls and SMS)
 
 - Hosted build with its own panel path, radio status, SMS send/receive, power

@@ -92,7 +92,7 @@ impl Screen for SimPin {
     fn draw(&mut self, fb: &mut Framebuffer, _cx: &Ctx, _sys: &Sys) -> bool {
         ui::title(fb, ui::BODY_Y + 6, self.prompt(), P::DIM);
         if self.wrong {
-            text::centred(fb, W as i32 / 2, 70, "Wrong code, try again", P::AMBER);
+            text::centred(fb, W as i32 / 2, 70, "Wrong code, try again", P::DANGER);
         }
         let stars: String = self.digits.chars().map(|_| '*').collect();
         fb.rect(40, 110, W as i32 - 80, 36, ui::SURFACE);

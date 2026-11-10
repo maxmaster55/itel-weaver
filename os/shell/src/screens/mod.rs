@@ -47,26 +47,36 @@ pub struct AppInfo {
     pub app: App,
     pub name: &'static str,
     pub icon: &'static [u8; 7],
-    pub accent: [u8; 3],
+    /// The app's light, looked up at draw time (it follows the theme).
+    pub accent: fn() -> [u8; 3],
 }
 
-pub const GREEN: [u8; 3] = [120, 210, 140];
-pub const RED: [u8; 3] = [235, 96, 96];
-pub const PAPER: [u8; 3] = [226, 184, 130];
+/// SIM-card gold, so carrier screens never look like ours.
+pub const SIM_GOLD: [u8; 3] = [214, 186, 92];
+
+fn ink() -> [u8; 3] {
+    P::INK
+}
+fn dim() -> [u8; 3] {
+    P::DIM
+}
+fn sim_gold() -> [u8; 3] {
+    SIM_GOLD
+}
 
 pub const APPS: [AppInfo; 12] = [
-    AppInfo { app: App::Phone, name: "Phone", icon: &icon::PHONE, accent: GREEN },
-    AppInfo { app: App::Calls, name: "Calls", icon: &icon::CALLS, accent: P::COLD },
-    AppInfo { app: App::Contacts, name: "Contacts", icon: &icon::CONTACTS, accent: P::INK },
-    AppInfo { app: App::Messages, name: "Messages", icon: &icon::MESSAGES, accent: P::COLD },
-    AppInfo { app: App::Agent, name: "Agent", icon: &icon::AGENT, accent: P::VIOLET },
-    AppInfo { app: App::Files, name: "Files", icon: &icon::FILES, accent: P::EMBER },
-    AppInfo { app: App::Reader, name: "Reader", icon: &icon::READER, accent: PAPER },
-    AppInfo { app: App::Clock, name: "Clock", icon: &icon::CLOCK, accent: P::INK },
-    AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: GREEN },
-    AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: P::DIM },
-    AppInfo { app: App::Radio, name: "Radio", icon: &icon::RADIO, accent: P::COLD },
-    AppInfo { app: App::Sim, name: "SIM", icon: &icon::SIM, accent: [214, 186, 92] },
+    AppInfo { app: App::Phone, name: "Phone", icon: &icon::PHONE, accent: P::ok },
+    AppInfo { app: App::Calls, name: "Calls", icon: &icon::CALLS, accent: P::accent },
+    AppInfo { app: App::Contacts, name: "Contacts", icon: &icon::CONTACTS, accent: ink },
+    AppInfo { app: App::Messages, name: "Messages", icon: &icon::MESSAGES, accent: P::accent },
+    AppInfo { app: App::Agent, name: "Agent", icon: &icon::AGENT, accent: P::agent },
+    AppInfo { app: App::Files, name: "Files", icon: &icon::FILES, accent: P::accent_hot },
+    AppInfo { app: App::Reader, name: "Reader", icon: &icon::READER, accent: P::accent_hot },
+    AppInfo { app: App::Clock, name: "Clock", icon: &icon::CLOCK, accent: ink },
+    AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: P::ok },
+    AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: dim },
+    AppInfo { app: App::Radio, name: "Radio", icon: &icon::RADIO, accent: P::accent },
+    AppInfo { app: App::Sim, name: "SIM", icon: &icon::SIM, accent: sim_gold },
 ];
 
 pub fn open(app: App) -> Box<dyn Screen> {

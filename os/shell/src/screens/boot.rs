@@ -93,13 +93,13 @@ impl Boot {
             let landed = k >= 1.0;
             let glow = libm::expf(-((tx - sweep) * (tx - sweep)) / 5.0);
             let c = if landed {
-                P::mix(P::wire(0.5), P::VIOLET_CORE, glow * 0.9)
+                P::mix(P::wire(0.5), P::accent_hot(), glow * 0.9)
             } else {
-                P::mix(P::MOTE, P::COLD, k)
+                P::mix(P::mote(), P::accent(), k)
             };
             cell_sized(fb, x, y, if landed { 5 } else { 3 }, c);
             if landed && glow > 0.25 {
-                fb.add(tx as i32 * 6 - 1, ty as i32 * 6 - 1, 7, 7, P::COLD, (glow * 90.0) as u32);
+                fb.add(tx as i32 * 6 - 1, ty as i32 * 6 - 1, 7, 7, P::accent(), (glow * 90.0) as u32);
             }
         }
         let _ = n;
@@ -107,7 +107,10 @@ impl Boot {
         // The subtitle fades in under the mark.
         let sub = ((t - 1700.0) / 400.0).clamp(0.0, 1.0);
         if sub > 0.0 {
-            text::centred(fb, W as i32 / 2, 21 * 6 + 42, "O P E R A T I N G   S Y S T E M", P::scale(P::DIM, sub));
+            // A Glowgrid kicker: Silkscreen caps in the cold counter-light.
+            let k = "OPERATING SYSTEM";
+            let f = text::Face::LabelBig;
+            text::label_in(fb, f, (W as i32 - text::label_width_in(f, k)) / 2, 21 * 6 + 42, k, P::scale(P::cold(), sub));
         }
 
         // Fade out into the first screen.

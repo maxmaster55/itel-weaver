@@ -16,7 +16,6 @@ pub const MAX_FREQ_KHZ: u32 = 108_000;
 pub const STEP_KHZ: u32 = 100; // 0.1 MHz
 
 /// Radio accent: cold cyan (amber is reserved for decisions).
-const ACCENT: [u8; 3] = P::COLD;
 
 pub const DEFAULT_PRESETS: [u32; 9] = [
     88_700, 91_200, 94_900, 98_200, 100_000, 101_500, 103_000, 104_200, 107_000,
@@ -161,7 +160,7 @@ impl Screen for FmRadio {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "FM Radio", ACCENT);
+        ui::title(fb, ui::BODY_Y + 6, "FM Radio", P::accent());
 
         // Signal bars and stereo badge only when the receiver measures
         // them; nothing is made up.
@@ -170,10 +169,10 @@ impl Screen for FmRadio {
                 let bx = 16 + bar * 5;
                 let bh = 3 + bar * 2;
                 let by = 62 - bh;
-                let c = if bar < bars as i32 { crate::screens::GREEN } else { ui::SEAM };
+                let c = if bar < bars as i32 { P::ok() } else { ui::SEAM };
                 fb.rect(bx, by, 3, bh, c);
             }
-            let (mode_str, mode_c) = if stereo { ("STEREO", P::COLD) } else { ("MONO", P::DIM) };
+            let (mode_str, mode_c) = if stereo { ("STEREO", P::accent()) } else { ("MONO", P::DIM) };
             text::small(|| text::right(fb, W as i32 - 16, 52, mode_str, mode_c));
         }
 
@@ -185,7 +184,7 @@ impl Screen for FmRadio {
         let fw = glyph::advance(s, &freq_str);
         let fx = (40 - fw - 4) / 2;
         glyph::text(fb, fx.max(2), 11, s, &freq_str, if self.muted { P::DIM } else { P::INK });
-        text::draw(fb, (fx + fw + 2) * 6, 80, "MHz", ACCENT);
+        text::draw(fb, (fx + fw + 2) * 6, 80, "MHz", P::accent());
 
         // Analog dial ruler
         fb.rect(16, 118, W as i32 - 32, 28, ui::SURFACE);
@@ -207,7 +206,7 @@ impl Screen for FmRadio {
         let needle_f = self.dial_anim.at(cx.now, cx.policy);
         let pct = (needle_f - MIN_FREQ_KHZ as f32) / (MAX_FREQ_KHZ - MIN_FREQ_KHZ) as f32;
         let needle_x = 20 + (pct * (W as f32 - 40.0)).clamp(0.0, W as f32 - 40.0) as i32;
-        fb.rect(needle_x - 1, 116, 3, 30, ACCENT);
+        fb.rect(needle_x - 1, 116, 3, 30, P::accent());
 
         // Presets row 1..9
         let start_px = 12;
@@ -217,7 +216,7 @@ impl Screen for FmRadio {
             let bx = start_px + i as i32 * (btn_w + btn_gap);
             let by = 162;
             let active = self.freq == self.presets[i];
-            let bg = if active { ACCENT } else { ui::SURFACE };
+            let bg = if active { P::accent() } else { ui::SURFACE };
             let fg = if active { P::BG } else { P::INK };
             fb.rect(bx, by, btn_w, 20, bg);
             let digit = [(b'1' + i as u8) as char];

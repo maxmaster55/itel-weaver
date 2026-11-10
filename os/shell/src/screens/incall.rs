@@ -192,8 +192,8 @@ impl Screen for InCall {
         }
 
         let accent = match self.status {
-            CallStatus::Calling | CallStatus::Answering => P::COLD,
-            CallStatus::Active => crate::screens::GREEN,
+            CallStatus::Calling | CallStatus::Answering => P::accent(),
+            CallStatus::Active => P::ok(),
             CallStatus::Ended => P::DIM,
         };
         let title_text = match self.status {
@@ -206,17 +206,17 @@ impl Screen for InCall {
 
         // Contact name or number
         if let Some(ref name) = self.name {
-            text::centred(fb, W as i32 / 2, 54, name, P::INK);
-            text::centred(fb, W as i32 / 2, 70, &self.number, P::DIM);
+            text::centred(fb, W as i32 / 2, 54, &text::fit(name, W as i32 - 16), P::INK);
+            text::centred(fb, W as i32 / 2, 55 + text::line(), &self.number, P::DIM);
         } else {
             text::centred(fb, W as i32 / 2, 60, &self.number, P::INK);
         }
 
         // Phone icon in center
         let icon_c = if self.status == CallStatus::Active {
-            crate::screens::GREEN
+            P::ok()
         } else {
-            P::mix(P::COLD, P::INK, p * 0.5)
+            P::mix(P::accent(), P::INK, p * 0.5)
         };
         ui::draw_icon(fb, (W as i32 - 7 * 5) / 2, 88, 5, &ui::icon::PHONE, icon_c);
 
@@ -236,7 +236,7 @@ impl Screen for InCall {
         } else if self.status == CallStatus::Ended {
             text::centred(fb, W as i32 / 2, 150, "Press any key", P::DIM);
         } else if self.known {
-            text::centred(fb, W as i32 / 2, 150, "Connecting...", P::COLD);
+            text::centred(fb, W as i32 / 2, 150, "Connecting...", P::accent());
         } else {
             text::centred(fb, W as i32 / 2, 150, "Call progress unknown", P::DIM);
             text::centred(fb, W as i32 / 2, 150 + text::line(), "in this build", P::DIM);
@@ -247,7 +247,7 @@ impl Screen for InCall {
             text::centred(fb, W as i32 / 2, 192, "[MUTED]", P::INK);
         }
         if self.speaker {
-            text::centred(fb, W as i32 / 2, 210, "[SPEAKER ON]", P::COLD);
+            text::centred(fb, W as i32 / 2, 210, "[SPEAKER ON]", P::accent());
         }
 
         // DTMF digits entered during call
@@ -354,23 +354,23 @@ impl Screen for IncomingCall {
             if p > 0.5 { self.pulse.to(0.0); } else { self.pulse.to(1.0); }
         }
         let title = if self.gone { "Missed call" } else { "Incoming Call" };
-        ui::title(fb, ui::BODY_Y + 6, title, if self.gone { P::DIM } else { crate::screens::GREEN });
+        ui::title(fb, ui::BODY_Y + 6, title, if self.gone { P::DIM } else { P::decide() });
 
         let display_name = self.name.as_deref().unwrap_or(&self.number);
-        text::centred(fb, W as i32 / 2, 75, display_name, P::INK);
+        text::centred(fb, W as i32 / 2, 75, &text::fit(display_name, W as i32 - 16), P::INK);
         if self.name.is_some() {
             text::centred(fb, W as i32 / 2, 95, &self.number, P::DIM);
         }
 
         // Animated ringing phone icon
-        let glow = P::mix(crate::screens::GREEN, P::INK, p * 0.5);
+        let glow = P::mix(P::ok(), P::INK, p * 0.5);
         ui::draw_icon(fb, (W as i32 - 7 * 6) / 2, 130, 6, &ui::icon::PHONE, glow);
 
         if self.gone {
             return false;
         }
-        text::centred(fb, W as i32 / 2, 205, "Call / Soft L: Answer", crate::screens::GREEN);
-        text::centred(fb, W as i32 / 2, 225, "End / Soft R: Reject", crate::screens::RED);
+        text::centred(fb, W as i32 / 2, 205, "Call / Soft L: Answer", P::ok());
+        text::centred(fb, W as i32 / 2, 225, "End / Soft R: Reject", P::DANGER);
 
         true
     }

@@ -7,13 +7,16 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-out=/mnt/data/agent-scratch/weaveros-userimg-launcher
+out=${OUT:-/mnt/data/agent-scratch/weaveros-userimg-launcher}
+# Extra args for every `nix develop` (e.g. --override-input in a sandbox
+# that cannot fetch flake tarballs); empty by default.
+nixargs=(${NIX_DEVELOP_ARGS:-})
 mkdir -p "$out" os/userimg/ram
 echo "=== 1. standalone RAM WeaverOS (no PC needed) ==="
-( cd os/phone && STANDALONE=1 nix develop "$root#kernel" -c bash -c 'export PATH=${WOS_EXTRA_PATH:+$WOS_EXTRA_PATH:}$HOME/.local/bin:$PATH; ./build.sh' )
+( cd os/phone && STANDALONE=1 nix develop "$root#kernel" "${nixargs[@]}" -c bash -c 'export PATH=${WOS_EXTRA_PATH:+$WOS_EXTRA_PATH:}$HOME/.local/bin:$PATH; ./build.sh' )
 cp os/phone/weaveros.bin os/userimg/ram/weaveros-ram.bin
 echo "=== 2. launcher blob ==="
-k() { nix develop "$root#kernel" -c "$@"; }
+k() { nix develop "$root#kernel" "${nixargs[@]}" -c "$@"; }
 k arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 k arm-none-eabi-gcc -c -mcpu=cortex-a7 -I os/userimg/ram os/userimg/src/launch_img.s -o "$out/launch_img.o"
 k arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \

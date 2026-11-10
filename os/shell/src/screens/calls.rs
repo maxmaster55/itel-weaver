@@ -8,7 +8,7 @@ use core::fmt::Write;
 use wp_living::{palette as P, text, Framebuffer, W};
 
 use crate::platform::{CallEntry, CallKind, Contact, Key, Platform};
-use crate::screens::{dialer, messages, GREEN, RED};
+use crate::screens::{dialer, messages};
 use crate::ui::{self, Ctx, List, Row};
 use crate::{Nav, Screen, Sys};
 
@@ -125,9 +125,9 @@ impl Screen for Calls {
                 title: &titles[i],
                 sub: &subs[i],
                 accent: match e.kind {
-                    CallKind::Missed => RED,
-                    CallKind::Incoming => P::COLD,
-                    CallKind::Outgoing => GREEN,
+                    CallKind::Missed => P::DANGER,
+                    CallKind::Incoming => P::accent(),
+                    CallKind::Outgoing => P::ok(),
                 },
                 right: &rights[i],
             })

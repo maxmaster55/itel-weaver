@@ -13,7 +13,6 @@ use wp_living::{glyph, palette as P, text, Framebuffer, W};
 use crate::motion::{Anim, Policy};
 use crate::platform::{epoch_min, DeviceInfo, Key, Platform, UsbMode, WallTime};
 use crate::prefs::{CallerId, DateFormat, NetworkMode, Prefs, TIMEOUTS};
-use crate::screens::{GREEN, RED};
 use crate::sound::{Sound, SoundKind, MESSAGE_DESCRIPTIONS, MESSAGE_TONES, RINGTONES, RING_DESCRIPTIONS};
 use crate::ui::{self, Ctx, List, Row};
 use crate::{Nav, PowerRequest, Screen, Sys};
@@ -21,6 +20,9 @@ use crate::{Nav, PowerRequest, Screen, Sys};
 pub const VERSION: &str = "WeaverOS 0.1 (it9220)";
 
 // ---------------------------------------------------------------- engine
+
+/// The Glowgrid themes, in `palette::THEMES` order.
+const THEME_NAMES: [&str; 3] = ["Ember", "Forge", "Frost"];
 
 pub enum Kind {
     /// On/off.
@@ -216,12 +218,12 @@ impl Screen for Page {
                     _ if !on => P::DORMANT,
                     Kind::Toggle(get, _) => {
                         if get(&sys.prefs) {
-                            GREEN
+                            P::ok()
                         } else {
                             P::DIM
                         }
                     }
-                    Kind::Open(_) => P::COLD,
+                    Kind::Open(_) => P::accent(),
                     _ => P::INK,
                 };
                 Row { title: it.title, sub: it.sub, accent, right: &rights[i] }
@@ -234,7 +236,7 @@ impl Screen for Page {
             let n = self.nudge.at(cx.now, cx.policy) as i32 / 10;
             let w = W as i32 - 20;
             fb.rect(10, ui::BODY_Y + ui::BODY_H - 4, w, 2, ui::SEAM);
-            fb.rect(10, ui::BODY_Y + ui::BODY_H - 4, ((w as f32 * f) as i32 + n).clamp(0, w), 2, P::COLD);
+            fb.rect(10, ui::BODY_Y + ui::BODY_H - 4, ((w as f32 * f) as i32 + n).clamp(0, w), 2, P::accent());
         }
         a || self.nudge.active()
     }
@@ -328,6 +330,11 @@ fn display() -> Page {
                     |p, i| p.screen_timeout_s = TIMEOUTS[i],
                     timeout_names(),
                 ),
+            ),
+            item(
+                "Theme",
+                "colour of the lights",
+                Kind::Choice(|p| p.theme as usize, |p, i| p.theme = i as u8, &THEME_NAMES)
             ),
             item(
                 "Text size",
@@ -490,7 +497,7 @@ impl Screen for TonePicker {
             .map(|(i, name)| Row {
                 title: name,
                 sub: descriptions[i],
-                accent: P::COLD,
+                accent: P::accent(),
                 right: if i == saved as usize { "set" } else { "" },
             })
             .collect();
@@ -500,9 +507,9 @@ impl Screen for TonePicker {
             let elapsed = cx.now.wrapping_sub(start);
             if elapsed < duration {
                 playing = true;
-                text::draw(fb, 12, 262, "Playing preview", P::COLD);
+                text::draw(fb, 12, 262, "Playing preview", P::accent());
                 fb.rect(12, 282, 216, 2, ui::SEAM);
-                fb.rect(12, 282, (216 * elapsed / duration) as i32, 2, P::COLD);
+                fb.rect(12, 282, (216 * elapsed / duration) as i32, 2, P::accent());
             } else {
                 self.playing = None;
             }
@@ -722,11 +729,13 @@ fn dialog(fb: &mut Framebuffer, cx: &Ctx, grow: &mut Anim, accent: [u8; 3], body
     let g = grow.at(cx.now, cx.policy);
     let h = (150.0 * g) as i32;
     let y = 170 - h / 2;
-    fb.rect(14, y, W as i32 - 28, h, ui::SURFACE);
-    fb.rect(14, y, W as i32 - 28, 2, accent);
+    ui::panel(fb, 14, y, W as i32 - 28, h, ui::SURFACE, 3);
+    fb.rect(15, y, W as i32 - 30, 2, accent);
     if g > 0.8 {
-        text::wrap(Some(fb), 24, y + 16, 32, body, 0, 4, P::INK);
-        text::wrap(Some(fb), 24, y + 70, 32, note, 0, 3, P::DIM);
+        let cols = ((W as i32 - 28 - 20) / text::adv()) as usize;
+        let n = text::wrap(Some(fb), 24, y + 14, cols, body, 0, 4, P::INK).min(4) as i32;
+        let ny = (y + 18 + n * text::line()).max(y + 70);
+        text::wrap(Some(fb), 24, ny, cols, note, 0, ((y + h - ny - 4) / text::line()).max(0) as usize, P::DIM);
     }
     grow.active()
 }
@@ -744,7 +753,7 @@ impl Screen for Confirm {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        dialog(fb, cx, &mut self.grow, P::AMBER, self.msg, "")
+        dialog(fb, cx, &mut self.grow, P::decide(), self.msg, "")
     }
 }
 
@@ -884,7 +893,7 @@ impl Screen for SetWall {
         let row = 14;
         for (i, s) in parts.iter().enumerate() {
             let on = i == self.field;
-            glyph::text(fb, x, row + if on { b } else { 0 }, 2, s, if on { P::AMBER } else { P::DIM });
+            glyph::text(fb, x, row + if on { b } else { 0 }, 2, s, if on { P::decide() } else { P::DIM });
             x += glyph::advance(2, s) + 2;
             if i < n - 1 {
                 glyph::text(fb, x, row, 2, sep, ui::SEAM);
@@ -1007,7 +1016,7 @@ impl Screen for PinPad {
         let s = self.shake.at(cx.now, cx.policy);
         self.shake.to(0.0);
         let s = libm::sinf(s / 40.0) * s / 60.0;
-        pin_dots(fb, 150, self.digits.len(), self.digits.len().max(4), s, P::AMBER);
+        pin_dots(fb, 150, self.digits.len(), self.digits.len().max(4), s, P::decide());
         text::centred(fb, W as i32 / 2, 200, "4 to 8 digits", P::DIM);
         self.shake.active()
     }
@@ -1082,13 +1091,12 @@ impl Screen for UsbScreen {
             Row {
                 title: usb_name(m),
                 sub,
-                accent: if matches!(m, UsbMode::Keyboard | UsbMode::Mouse) { P::AMBER } else { P::COLD },
+                accent: if matches!(m, UsbMode::Keyboard | UsbMode::Mouse) { P::decide() } else { P::accent() },
                 right: if cx.usb == m { "*" } else { "" },
             }
         });
         let a = self.list.draw(fb, cx, ui::BODY_Y + 24, 4 * 32, &rows);
-        text::draw(fb, 10, 200, "HID modes stay on only until you", P::DIM);
-        text::draw(fb, 10, 212, "pick another mode or unplug.", P::DIM);
+        text::wrap(Some(fb), 10, 196, (220 / text::adv()) as usize, "HID modes stay on only until you pick another mode or unplug.", 0, 4, P::DIM);
         a
     }
 }
@@ -1136,7 +1144,7 @@ impl Screen for ConfirmHid {
         let mut s = String::from("Act as ");
         s.push_str(what);
         s.push_str(" on the connected computer?");
-        dialog(fb, cx, &mut self.grow, P::AMBER, &s, "You can switch back in USB settings at any time.")
+        dialog(fb, cx, &mut self.grow, P::decide(), &s, "You can switch back in USB settings at any time.")
     }
 }
 
@@ -1196,11 +1204,11 @@ impl Screen for BatteryScreen {
                     P::DIM
                 } else if filled {
                     if cx.battery.charging {
-                        P::EMBER
+                        P::ember()
                     } else if f <= 15.0 {
-                        RED
+                        P::DANGER
                     } else {
-                        GREEN
+                        P::ok()
                     }
                 } else {
                     P::DORMANT
@@ -1233,7 +1241,7 @@ impl Screen for BatteryScreen {
             W as i32 / 2,
             240,
             if saver { "saver: on" } else { "saver: off" },
-            if saver { GREEN } else { P::DIM },
+            if saver { P::ok() } else { P::DIM },
         );
         self.fill.active() || cx.policy == Policy::Full && cx.battery.charging
     }
@@ -1382,9 +1390,12 @@ impl Screen for About {
             }
         }
         for (n, (k, v)) in lines.iter().enumerate() {
-            let y = 104 + n as i32 * 15;
-            text::draw(fb, 12, y, k, P::DIM);
-            text::right(fb, W as i32 - 12, y, v, P::INK);
+            let y = 104 + n as i32 * (text::line() + 2);
+            if y + text::line() > 266 {
+                break;
+            }
+            let kw = text::draw(fb, 12, y, k, P::DIM);
+            text::right(fb, W as i32 - 12, y, &text::fit(v, W as i32 - 12 - kw - 8), P::INK);
         }
         text::centred(fb, W as i32 / 2, 270, "Living Pixels UI - weave-core", ui::SEAM);
         cx.policy == Policy::Full

@@ -70,7 +70,7 @@ impl Screen for ClockApp {
         // Seconds as a row of 60 tiny cells filling left to right.
         let y = 18 * CS;
         for i in 0..60 {
-            let c = if (i as u8) <= w.second { P::COLD } else { ui::SEAM };
+            let c = if (i as u8) <= w.second { P::accent() } else { ui::SEAM };
             fb.rect(10 + i * 37 / 10, y, 2, 4, c);
         }
         text::draw(fb, 8, 126, "Alarms", P::DIM);
@@ -97,11 +97,12 @@ impl Screen for ClockApp {
             .map(|(i, a)| Row {
                 title: &labels[i],
                 sub: "",
-                accent: if a.on { P::AMBER } else { P::DIM },
+                accent: if a.on { P::decide() } else { P::DIM },
                 right: if a.on { "on" } else { "off" },
             })
             .collect();
-        self.list.draw(fb, cx, 142, 130, &rows);
+        let ly = (126 + text::line() + 2).max(142);
+        self.list.draw(fb, cx, ly, 272 - ly, &rows);
         true
     }
 }
@@ -168,12 +169,13 @@ impl Screen for AlarmEdit {
         let row = 14;
         let hx = 3;
         let mx = 23;
-        let hc = if self.on_min { P::DIM } else { P::AMBER };
-        let mc = if self.on_min { P::AMBER } else { P::DIM };
+        let hc = if self.on_min { P::DIM } else { P::decide() };
+        let mc = if self.on_min { P::decide() } else { P::DIM };
         glyph::text(fb, hx, row + if self.on_min { 0 } else { b }, 2, &hs, hc);
         glyph::text(fb, 19, row, 2, ":", P::DIM);
         glyph::text(fb, mx, row + if self.on_min { b } else { 0 }, 2, &ms, mc);
-        text::centred(fb, W as i32 / 2, 180, "Up/Down change, Left/Right switch", P::DIM);
+        text::centred(fb, W as i32 / 2, 180, "Up/Down: change", P::DIM);
+        text::centred(fb, W as i32 / 2, 181 + text::line(), "Left/Right: hour or minute", P::DIM);
         self.bump.active()
     }
 }
@@ -219,11 +221,11 @@ impl Screen for Ringing {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         let k = libm::sinf(cx.now as f32 / 260.0) * 0.5 + 0.5;
-        fb.clear(P::scale(P::AMBER, 0.06 + k * 0.10));
+        fb.clear(P::scale(P::decide(), 0.06 + k * 0.10));
         let mut s = String::new();
         let _ = write!(s, "{:02}:{:02}", self.h, self.m);
-        glyph::text_centred(fb, 14, 2, &s, P::mix(P::AMBER, P::INK, k * 0.4));
-        text::centred(fb, W as i32 / 2, 170, "ALARM", P::AMBER);
+        glyph::text_centred(fb, 14, 2, &s, P::mix(P::decide(), P::INK, k * 0.4));
+        text::centred(fb, W as i32 / 2, 170, "ALARM", P::decide());
         ui::softkeys(fb, "Snooze", "", "Stop");
         true
     }

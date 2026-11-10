@@ -8,15 +8,14 @@ use wp_living::{palette as P, text, Framebuffer, W};
 
 use crate::motion::Anim;
 use crate::platform::{Key, Platform};
-use crate::screens::PAPER;
 use crate::ui::{self, Ctx};
 use crate::{Nav, Screen, Sys};
 
 const TOP: i32 = ui::BODY_Y + 18;
 
-/// Lines per page and columns per line for the current text size.
+/// Lines per page and the line width in pixels for the current text size.
 fn page() -> (usize, usize) {
-    (((ui::BODY_H - 26) / text::line()) as usize, ((W as i32 - 12) / text::adv()) as usize)
+    (((ui::BODY_H - 26) / text::line()) as usize, (W as i32 - 16) as usize)
 }
 
 pub struct Reader {
@@ -28,17 +27,16 @@ pub struct Reader {
     total: usize,
     line: usize,
     y: Anim,
-    /// Columns the layout was made for; re-wrapped when the size changes.
-    cols: usize,
+    /// Text size the layout was made for; re-wrapped when it changes.
+    size: usize,
 }
 
 impl Reader {
     pub fn new(title: &str, bytes: &[u8]) -> Self {
         let body = ui::printable(bytes);
-        let cols = page().1;
-        let lines = layout(&body, cols);
+        let lines = layout(&body, page().1, text::width);
         let total = lines.len();
-        Reader { title: String::from(title), body, lines, total, line: 0, y: Anim::new(0.0, 0.35, 0.0), cols }
+        Reader { title: String::from(title), body, lines, total, line: 0, y: Anim::new(0.0, 0.35, 0.0), size: text::size() }
     }
 
     fn max_line(&self) -> usize {
@@ -68,13 +66,13 @@ impl Screen for Reader {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        let (lines, cols) = page();
+        let (lines, maxw) = page();
         let lh = text::line();
-        if cols != self.cols {
+        if text::size() != self.size {
             // Keep the reading position as a fraction of the book.
             let f = self.line as f32 / self.total.max(1) as f32;
-            self.cols = cols;
-            self.lines = layout(&self.body, cols);
+            self.size = text::size();
+            self.lines = layout(&self.body, maxw, text::width);
             self.total = self.lines.len();
             self.line = ((f * self.total as f32) as usize).min(self.max_line());
             self.y.snap(self.line as f32);
@@ -84,34 +82,43 @@ impl Screen for Reader {
         let first = y as usize;
         let frac = ((y - first as f32) * lh as f32) as i32;
 
-        // Draw one extra line so the scroll can slide; clip to the page.
-        fb.rect(0, TOP - 2, W as i32, lines as i32 * lh + 4, [10, 9, 8]);
+        // Glowgrid: colour on dark covers, ink on paper inside. The page is
+        // the theme's paper tint with ink text. Draw one extra line so the
+        // scroll can slide; clip to the page.
+        let paper = P::paper();
+        fb.rect(0, TOP - 4, W as i32, lines as i32 * lh + 8, paper);
         for (i, &(a, b)) in self.lines.iter().skip(first).take(lines + 1).enumerate() {
             let ln = &self.body[a as usize..b as usize];
-            text::draw(fb, 6, TOP - frac + i as i32 * lh, ln, PAPER);
+            text::draw(fb, 8, TOP - frac + i as i32 * lh, ln, P::PAPER_INK);
         }
-        // Clip what slid outside the page.
-        fb.rect(0, ui::BODY_Y, W as i32, TOP - 2 - ui::BODY_Y, P::BG);
-        let bottom = TOP + lines as i32 * lh + 2;
+        // Clip what slid outside the page: the margins stay paper, the
+        // rest is the dark ground.
+        fb.rect(0, TOP - 4, W as i32, 4, paper);
+        fb.rect(0, TOP + lines as i32 * lh, W as i32, 4, paper);
+        fb.rect(0, ui::BODY_Y, W as i32, TOP - 4 - ui::BODY_Y, P::BG);
+        let bottom = TOP + lines as i32 * lh + 4;
         fb.rect(0, bottom, W as i32, ui::BODY_Y + ui::BODY_H - bottom, P::BG);
 
         let pct = if self.max_line() == 0 { 100 } else { self.line * 100 / self.max_line() };
         let mut s = String::new();
         let _ = core::fmt::write(&mut s, format_args!("{}%", pct));
-        text::small(|| {
-            text::draw(fb, 6, ui::BODY_Y + 3, &self.title, P::DIM);
-            text::right(fb, W as i32 - 6, ui::BODY_Y + 3, &s, P::DIM);
-        });
-        // Progress wire under the page.
+        // Running head in Silkscreen, like a book's folio.
+        let pw = text::label_width(&s);
+        let t = text::fit(&self.title, W as i32 - 24 - pw);
+        text::label(fb, 6, ui::BODY_Y + 4, &t, P::accent());
+        text::label(fb, W as i32 - 6 - pw, ui::BODY_Y + 4, &s, P::DIM);
+        // Progress under the page: stone track, accent fill, hard pixels.
         let w = (W as i32 - 12) * pct as i32 / 100;
-        fb.rect(6, bottom + 2, W as i32 - 12, 1, ui::SEAM);
-        fb.rect(6, bottom + 2, w, 1, PAPER);
+        fb.rect(6, bottom + 3, W as i32 - 12, 2, ui::SEAM);
+        fb.rect(6, bottom + 3, w, 2, P::accent());
         self.y.active()
     }
 }
 
-/// Greedy word wrap into byte ranges (ASCII text, see `ui::printable`).
-fn layout(s: &str, cols: usize) -> Vec<(u32, u32)> {
+/// Greedy word wrap into byte ranges (ASCII text, see `ui::printable`),
+/// `maxw` pixels wide as measured by `width`.
+fn layout(s: &str, maxw: usize, width: impl Fn(&str) -> i32) -> Vec<(u32, u32)> {
+    let maxw = maxw as i32;
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
@@ -123,13 +130,23 @@ fn layout(s: &str, cols: usize) -> Vec<(u32, u32)> {
             out.push((start as u32, start as u32));
         }
         while start < end {
-            if end - start <= cols {
+            // The first byte that no longer fits (at least one per line),
+            // measured one character at a time so long books open fast.
+            let mut w = 0;
+            let mut lim = start;
+            while lim < end {
+                w += width(&s[lim..lim + 1]);
+                if w > maxw && lim > start {
+                    break;
+                }
+                lim += 1;
+            }
+            if lim == end {
                 out.push((start as u32, end as u32));
                 break;
             }
-            // Break at the last space within the column limit; a space
-            // right after the limit means the word fits exactly.
-            let lim = start + cols;
+            // Break at the last space within the limit; a space right
+            // after the limit means the word fits exactly.
             let cut = b[start..=lim].iter().rposition(|&c| c == b' ').map(|p| start + p);
             match cut {
                 Some(c) if c > start => {
@@ -154,7 +171,7 @@ mod tests {
     #[test]
     fn wraps_on_spaces_and_keeps_paragraphs() {
         let s = "aaa bbb ccc\n\nddd";
-        let l = layout(s, 7);
+        let l = layout(s, 7, |t| t.len() as i32);
         let lines: alloc::vec::Vec<&str> = l.iter().map(|&(a, b)| &s[a as usize..b as usize]).collect();
         assert_eq!(lines, ["aaa bbb", "ccc", "", "ddd"]);
     }

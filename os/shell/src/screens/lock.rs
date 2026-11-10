@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 
 use wp_living::cells::CS;
+use wp_living::scene::{Chamber, Layout, Scene};
 use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::{Anim, Policy};
@@ -44,6 +45,9 @@ pub struct Lock {
     shackle: Anim,
     shake: Anim,
     hint: Anim,
+    /// The Glowgrid cave behind the lock, made on first draw. The padlock
+    /// is its focal light.
+    scene: Option<Scene>,
 }
 
 impl Default for Lock {
@@ -61,6 +65,7 @@ impl Lock {
             shackle: Anim::new(0.0, 0.35, 0.45),
             shake: Anim::new(0.0, 0.35, 0.7),
             hint: Anim::snappy(0.0),
+            scene: None,
         }
     }
 }
@@ -186,7 +191,19 @@ impl Screen for Lock {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
-        fb.clear(P::BG);
+        let full_motion = cx.policy == Policy::Full;
+        let scene = self.scene.get_or_insert_with(|| {
+            Scene::new(Layout {
+                seed: 2605,
+                title: Chamber { cx: 30.0, cy: 17.0, rx: 31.0, ry: 17.0 },
+                focal: None,
+                glow_at: Some((30, 44)),
+                pool_y: 70,
+                // The hint and PIN line.
+                extra: Some(Chamber { cx: 30.0, cy: 61.0, rx: 34.0, ry: 6.0 }),
+            })
+        });
+        scene.draw(fb, cx.now, !full_motion);
         if let Stage::Armed(t) = self.stage {
             if cx.now.wrapping_sub(t) >= ARM_MS {
                 self.stage = Stage::Keys;
@@ -206,7 +223,7 @@ impl Screen for Lock {
         let breath = if full { libm::sinf(cx.now as f32 / 700.0) * 0.5 + 0.5 } else { 0.5 };
         let lift = self.shackle.at(cx.now, cx.policy);
         let pin = matches!(self.stage, Stage::Pin);
-        let accent = if pin || matches!(self.stage, Stage::Armed(_)) { P::AMBER } else { P::mix(P::DIM, P::INK, breath * 0.5) };
+        let accent = if pin || matches!(self.stage, Stage::Armed(_)) { P::decide() } else { P::mix(P::DIM, P::INK, breath * 0.5) };
         let ly = if pin { 150 } else { 168 };
         padlock(fb, W as i32 / 2, ly, 6, lift, accent);
 
@@ -214,20 +231,20 @@ impl Screen for Lock {
         self.hint.to(0.0);
         match self.stage {
             Stage::Keys => text::centred(fb, W as i32 / 2, hy, "Unlock: Left soft, then *", P::DIM),
-            Stage::Armed(_) => text::centred(fb, W as i32 / 2, hy, "Now press *", P::AMBER),
+            Stage::Armed(_) => text::centred(fb, W as i32 / 2, hy, "Now press *", P::decide()),
             Stage::Pin => {
                 let s = self.shake.at(cx.now, cx.policy);
                 self.shake.to(0.0);
                 let s = libm::sinf(s / 40.0) * s / 60.0;
-                pin_dots(fb, 222, self.pin.len(), self.pin.len().max(4), s, P::AMBER);
+                pin_dots(fb, 222, self.pin.len(), self.pin.len().max(4), s, P::decide());
                 text::centred(fb, W as i32 / 2, hy, "Enter PIN", P::DIM);
             }
         }
         if !self.emergency.is_empty() {
-            text::centred(fb, W as i32 / 2, 130, &self.emergency, P::EMBER);
+            text::centred(fb, W as i32 / 2, 130, &self.emergency, P::ember());
         }
         if cx.battery.charging {
-            text::centred(fb, W as i32 / 2, 268, "charging", P::EMBER);
+            text::centred(fb, W as i32 / 2, 268, "charging", P::ember());
         }
         ui::status_bar(fb, cx, sys.prefs.saver);
         let (l, c, r) = match self.stage {

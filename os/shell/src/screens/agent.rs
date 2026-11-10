@@ -82,21 +82,21 @@ impl Screen for Agent {
             let a = unit(i * 11) * 6.283 + t * speed * if i % 2 == 0 { 1.0 } else { -1.0 };
             let x = ccx + libm::cosf(a) * r;
             let y = ccy + libm::sinf(a) * r * 0.8;
-            let c = P::mix(P::VIOLET, P::DORMANT, (r - 3.5) / 7.0);
+            let c = P::mix(P::agent(), P::DORMANT, (r - 3.5) / 7.0);
             cell_sized(fb, x, y, 3, c);
         }
         let pulse = libm::sinf(t * 2.2) * 0.5 + 0.5;
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let core = dx == 0 && dy == 0;
-                let c = if core { P::VIOLET_CORE } else { P::mix(P::VIOLET, P::VIOLET_CORE, pulse * 0.4) };
+                let c = if core { P::agent_core() } else { P::mix(P::agent(), P::agent_core(), pulse * 0.4) };
                 cell_sized(fb, ccx + dx as f32, ccy + dy as f32, 5, c);
             }
         }
-        fb.add((ccx * 6.0) as i32 - 14, (ccy * 6.0) as i32 - 14, 34, 34, P::VIOLET, (25.0 + pulse * 25.0 + e * 4.0).min(120.0) as u32);
+        fb.add((ccx * 6.0) as i32 - 14, (ccy * 6.0) as i32 - 14, 34, 34, P::agent(), (25.0 + pulse * 25.0 + e * 4.0).min(120.0) as u32);
 
-        text::centred(fb, W as i32 / 2, 140, "Ask the agent", P::VIOLET);
-        ui::field(fb, 12, 166, 216, &self.q, cx.now, P::VIOLET);
+        text::centred(fb, W as i32 / 2, 140, "Ask the agent", P::agent());
+        ui::field(fb, 12, 166, 216, &self.q, cx.now, P::agent());
         if let Some(a) = &self.answer {
             text::wrap(Some(fb), 14, 200, 35, a, 0, 6, P::DIM);
         }
