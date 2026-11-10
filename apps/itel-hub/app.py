@@ -1,0 +1,730 @@
+"""itel hub: AI chat, web launcher, tools and news for feature phones.
+
+Built for the itel IT9220's stock browser (and CloudMosa Cloud Phone): plain
+HTML forms, no JavaScript, no cookies, pages of a few kilobytes. The stock
+OS menu shortcut can be pointed here (see README.md and docs/33).
+
+Environment variables:
+  APP_PASSWORD       password to open the hub (required)
+  PROVIDER           "anthropic" (default) or "openai"
+  ANTHROPIC_API_KEY  your Claude API key (when PROVIDER=anthropic)
+  ANTHROPIC_MODEL    default: claude-opus-5-5
+  OPENAI_API_KEY     your OpenAI key (when PROVIDER=openai)
+  OPENAI_MODEL       default: gpt-5
+  DATA_DIR           where notes, to-dos, bookmarks and feeds are saved
+                     (default: ./data)
+  GIST_ID, GITHUB_TOKEN
+                     optional: also keep that data in a private GitHub gist,
+                     so it survives free hosts that wipe their disk on sleep
+  PORT               default: 8000
+  MAX_TURNS          past exchanges sent to the AI, default: 20
+"""
+
+import hashlib
+import hmac
+import html
+import json
+import os
+import re
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import tools
+import web
+
+PASSWORD = os.environ.get("APP_PASSWORD", "")
+PROVIDER = os.environ.get("PROVIDER", "anthropic").strip().lower()
+ANTHROPIC_MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-opus-5-5")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-5")
+MAX_TURNS = max(1, int(os.environ.get("MAX_TURNS", "20")))
+DATA_DIR = os.environ.get("DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
+
+SYSTEM_PROMPT = (
+    "You are a helpful assistant. The user is reading on a small feature-phone "
+    "screen with a very basic browser. Keep answers short and direct unless the "
+    "user asks for detail. Use plain text only: no markdown, no tables, no "
+    "headings, no bold. Use short paragraphs and simple '-' lists if needed. "
+    "Reply in the same language the user writes in."
+)
+
+LOCK = threading.Lock()
+
+
+def token():
+    """The access key in every link. It comes from the password, so links and
+    bookmarks keep working after the server restarts, and change if the
+    password changes."""
+    return hmac.new(PASSWORD.encode(), b"itel-hub-v1", hashlib.sha256).hexdigest()[:20]
+
+
+# ---------------------------------------------------------------- storage
+
+STATE = {"chat": [], "notes": [], "todos": [], "bookmarks": [], "feeds": None,
+         "city": "", "next_id": 1}
+WEB_CACHE = {}        # url -> (time, simplified doc); small LRU
+
+
+GIST_ID = os.environ.get("GIST_ID", "").strip()
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+_gist_dirty = threading.Event()
+_gist_ok = threading.Event()      # set once the gist was read (or found empty)
+
+
+def _gist(method, body=None):
+    import urllib.request
+    req = urllib.request.Request(
+        f"https://api.github.com/gists/{GIST_ID}", method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": f"Bearer {GITHUB_TOKEN}",
+                 "Accept": "application/vnd.github+json", "User-Agent": "itel-hub"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def _gist_read():
+    """Return the saved dict, {} for an empty gist, or raise."""
+    f = _gist("GET")["files"].get("hub.json")
+    text = (f or {}).get("content", "").strip()
+    data = json.loads(text) if text else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _gist_writer():
+    delay = 5
+    while True:
+        _gist_dirty.wait()
+        time.sleep(delay)      # batch quick edits into one upload
+        if not _gist_ok.is_set():
+            # never overwrite the gist before we've managed to read it once
+            try:
+                data = _gist_read()
+            except Exception as e:
+                print("still can't read gist:", type(e).__name__, e)
+                delay = min(delay * 2, 300)
+                continue
+            with LOCK:
+                merge(data, keep_newer=True)
+            _gist_ok.set()
+        _gist_dirty.clear()
+        with LOCK:
+            text = json.dumps(STATE, ensure_ascii=False)
+        try:
+            _gist("PATCH", {"files": {"hub.json": {"content": text}}})
+            delay = 5
+        except Exception as e:
+            print("could not save to gist:", type(e).__name__, e)
+            _gist_dirty.set()   # try again later
+            delay = min(delay * 2, 300)
+
+
+def merge(data, keep_newer=False):
+    """Load saved data into STATE. With keep_newer, items made since start-up
+    (before the gist could be read) are kept too."""
+    for k, v in data.items():
+        if k not in STATE:
+            continue
+        if keep_newer and isinstance(v, list) and isinstance(STATE[k], list) and k != "chat":
+            have = {json.dumps(x, sort_keys=True) for x in v}
+            STATE[k] = v + [x for x in STATE[k] if json.dumps(x, sort_keys=True) not in have]
+        elif not keep_newer or not STATE[k]:
+            STATE[k] = v
+    STATE["next_id"] = max([STATE["next_id"]] + [
+        x.get("id", 0) + 1 for k in ("notes", "todos", "bookmarks") for x in STATE[k]
+        if isinstance(x, dict)])
+
+
+def load():
+    data = None
+    if GIST_ID and GITHUB_TOKEN:
+        try:
+            data = _gist_read()
+            _gist_ok.set()
+        except Exception as e:
+            print("could not read gist (will retry before saving):", type(e).__name__, e)
+        threading.Thread(target=_gist_writer, daemon=True).start()
+    if data is None:
+        try:
+            with open(os.path.join(DATA_DIR, "hub.json"), encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            print("could not read hub.json:", e)
+    if isinstance(data, dict):
+        merge(data)
+    if STATE["feeds"] is None:
+        STATE["feeds"] = [list(x) for x in tools.DEFAULT_FEEDS]
+
+
+def save():
+    """Write the state atomically (and queue a gist upload). Call with LOCK held."""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        path = os.path.join(DATA_DIR, "hub.json")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(STATE, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError as e:
+        print("could not save hub.json:", e)
+    if GIST_ID and GITHUB_TOKEN:
+        _gist_dirty.set()
+
+
+def new_id():
+    i = STATE["next_id"]
+    STATE["next_id"] = i + 1
+    return i
+
+
+# ---------------------------------------------------------------- AI
+
+_anthropic_client = None
+_openai_client = None
+
+
+def ask_ai(messages):
+    global _anthropic_client, _openai_client
+    if PROVIDER == "openai":
+        if _openai_client is None:
+            from openai import OpenAI
+            _openai_client = OpenAI()
+        resp = _openai_client.chat.completions.create(
+            model=OPENAI_MODEL,
+            messages=[{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+        )
+        return resp.choices[0].message.content or "(empty reply)"
+
+    if _anthropic_client is None:
+        import anthropic
+        _anthropic_client = anthropic.Anthropic()
+    resp = _anthropic_client.beta.messages.create(
+        model=ANTHROPIC_MODEL,
+        max_tokens=16000,
+        system=SYSTEM_PROMPT,
+        messages=messages,
+        output_config={"effort": "low"},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+    )
+    if resp.stop_reason == "refusal":
+        return "(Claude declined to answer that one.)"
+    text = "".join(b.text for b in resp.content if b.type == "text").strip()
+    if resp.stop_reason == "max_tokens":
+        text += "\n(reply cut off)"
+    return text or "(empty reply)"
+
+
+def plain(text):
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    text = re.sub(r"^#{1,6}\s*", "", text, flags=re.M)
+    text = re.sub(r"`{3}[a-zA-Z]*\n?", "", text)
+    return text
+
+
+# ---------------------------------------------------------------- HTML
+
+E = html.escape
+
+
+def q(**kw):
+    """Query string with the access key."""
+    kw = {"s": token(), **kw}
+    return "?" + urllib.parse.urlencode(kw)
+
+
+def page(title, body, home=True):
+    nav = f'<a href="/{q()}" accesskey="0">0 Home</a><hr>' if home else ""
+    return (
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
+        '<meta name="viewport" content="width=device-width">'
+        f"<title>{E(title)}</title></head>"
+        '<body style="font-family:sans-serif;margin:4px;word-wrap:break-word">'
+        f"{nav}{body}</body></html>"
+    ).encode("utf-8", "replace")
+
+
+def hidden():
+    return f'<input type=hidden name=s value="{token()}">'
+
+
+def err(msg):
+    return f'<p style="color:red">{E(msg)}</p>' if msg else ""
+
+
+def login_page(error=""):
+    return page("Login", err(error) +
+                "<form method=post action=/login>Password:<br>"
+                "<input type=password name=p size=12><br>"
+                "<input type=submit value=Enter></form>", home=False)
+
+
+MENU = [("1", "/chat", "AI chat"), ("2", "/web", "Web"), ("3", "/notes", "Notes"),
+        ("4", "/todo", "To-do"), ("5", "/calc", "Calculator"),
+        ("6", "/conv", "Converter"), ("7", "/weather", "Weather"), ("8", "/news", "News")]
+
+
+def home_page():
+    items = "".join(f'<a href="{p}{q()}" accesskey="{k}">{k} {E(n)}</a><br>' for k, p, n in MENU)
+    tip = ("<p><small>Press the number keys to jump. Bookmark this page to skip "
+           "the password next time.</small></p>")
+    return page("itel hub", f"<b>itel hub</b><br>{items}{tip}", home=False)
+
+
+# ---------------------------------------------------------------- chat
+
+def chat_page(note=""):
+    out = [f"<form method=post action=/chat/send>{hidden()}"
+           '<textarea name=t rows=3 cols=20 style="width:98%"></textarea><br>'
+           f'<input type=submit value=Send> <a href="/chat/new{q()}">New</a> '
+           f'<a href="/chat{q()}">Reload</a></form>', err(note)]
+    with LOCK:
+        msgs = list(STATE["chat"][-2 * MAX_TURNS:])
+    pairs = [msgs[i:i + 2] for i in range(0, len(msgs), 2)]
+    for pair in reversed(pairs):
+        for m in pair:
+            who = "You" if m["role"] == "user" else "AI"
+            out.append(f"<p><b>{who}:</b> {E(plain(m['content'])).replace(chr(10), '<br>')}</p>")
+        out.append("<hr>")
+    return page("Chat", "".join(out))
+
+
+# ---------------------------------------------------------------- web
+
+def web_home(note=""):
+    with LOCK:
+        bms = list(STATE["bookmarks"])
+    out = [err(note),
+           f"<form method=get action=/web/go>{hidden()}"
+           "Address or search:<br><input name=u size=18 style=\"width:95%\"><br>"
+           "<input type=submit value=Go></form><b>Bookmarks</b><br>"]
+    for b in bms:
+        out.append(f'<a href="/web/view{q(u=b["url"])}">{E(b["name"])}</a> '
+                   f'<small><a href="/web/unmark{q(id=b["id"])}">[x]</a></small><br>')
+    if not bms:
+        out.append("<small>None yet. Open a page and press Bookmark.</small><br>")
+    out.append("<p><small>Quick: "
+               f'<a href="/web/view{q(u="https://lite.cnn.com/")}">CNN lite</a> '
+               f'<a href="/web/view{q(u="https://en.m.wikipedia.org/")}">Wikipedia</a> '
+               f'<a href="/web/view{q(u="https://ar.m.wikipedia.org/")}">ويكيبيديا</a>'
+               "</small></p>")
+    return page("Web", "".join(out))
+
+
+def get_doc(url, refresh=False):
+    with LOCK:
+        hit = WEB_CACHE.pop(url, None)
+        if hit and not refresh and time.time() - hit[0] < 900:
+            WEB_CACHE[url] = hit          # most recently used goes last
+            return hit[1]
+    final, mime, text = web.fetch(url)
+    doc = web.simplify(final, text, mime)
+    doc["url"] = final
+    with LOCK:
+        WEB_CACHE[url] = (time.time(), doc)
+        while len(WEB_CACHE) > 40:
+            WEB_CACHE.pop(next(iter(WEB_CACHE)))
+    return doc
+
+
+def web_view(url, n, refresh=False):
+    try:
+        doc = get_doc(url, refresh)
+    except web.FetchError as e:
+        return web_home(f"{e} ({url[:80]})")
+    pages = doc["pages"]
+    n = max(0, min(n, len(pages) - 1))
+    body = pages[n]
+
+    def link(m):
+        i = int(m.group(1))
+        if not 1 <= i <= len(doc["links"]):
+            return "<a>"
+        return f'<a href="/web/view{q(u=doc["links"][i - 1])}">'
+
+    body = re.sub(r"\x00L(\d+)\x00", link, body).replace("\x00E\x00", "</a>")
+
+    def form(m):
+        i = int(m.group(1))
+        if i >= len(doc["forms"]):
+            return ""
+        f = doc["forms"][i]
+        parts = [f"<form method=get action=/web/form>{hidden()}"
+                 f'<input type=hidden name=_a value="{E(f["action"])}">']
+        for kind, name, value in f["fields"]:
+            if kind == "hidden":
+                parts.append(f'<input type=hidden name="f_{E(name)}" value="{E(value)}">')
+            else:
+                parts.append(f'<input name="f_{E(name)}" value="{E(value)}" size=14> ')
+        parts.append("<input type=submit value=Go></form>")
+        return "".join(parts)
+
+    body = re.sub(r"\x00F(\d+)\x00", form, body)
+    nav = []
+    if n > 0:
+        nav.append(f'<a href="/web/view{q(u=url, n=n - 1)}" accesskey="7">7 Prev</a>')
+    if n < len(pages) - 1:
+        nav.append(f'<a href="/web/view{q(u=url, n=n + 1)}" accesskey="9">9 Next</a>')
+    pos = f"{n + 1}/{len(pages)} " if len(pages) > 1 else ""
+    navs = (" | ".join(nav) + "<br>") if nav else ""
+    top = (f"<b>{E(doc['title'][:80])}</b><br><small>{pos}"
+           f'<a href="/web{q()}" accesskey="1">1 Web</a> '
+           f'<a href="/web/mark{q(u=url)}">Bookmark</a> '
+           f'<a href="/web/view{q(u=url, n=n, r=1)}">Reload</a></small><br>{navs}')
+    return page(doc["title"][:40], f"{top}<hr>{body}<hr>{navs}<small>{E(doc['url'][:100])}</small>")
+
+
+# ---------------------------------------------------------------- notes / todo
+
+def notes_page(note=""):
+    with LOCK:
+        items = list(reversed(STATE["notes"]))
+    out = [err(note), f"<form method=post action=/notes/add>{hidden()}"
+           '<textarea name=t rows=3 cols=20 style="width:98%"></textarea><br>'
+           "<input type=submit value=Save></form>"]
+    for n in items:
+        when = time.strftime("%d %b %H:%M", time.gmtime(n["t"]))
+        out.append(f"<p><small>{when} <a href=\"/notes/del{q(id=n['id'])}\">[delete]</a></small><br>"
+                   f"{E(n['text']).replace(chr(10), '<br>')}</p>")
+    if not items:
+        out.append("<small>No notes yet.</small>")
+    return page("Notes", "".join(out))
+
+
+def todo_page(note=""):
+    with LOCK:
+        items = list(STATE["todos"])
+    out = [err(note), f"<form method=post action=/todo/add>{hidden()}"
+           "<input name=t size=16> <input type=submit value=Add></form>"]
+    for t in items:
+        box = "[x]" if t["done"] else "[ ]"
+        text = f"<s>{E(t['text'])}</s>" if t["done"] else E(t["text"])
+        out.append(f'<a href="/todo/toggle{q(id=t["id"])}">{box}</a> {text} '
+                   f'<small><a href="/todo/del{q(id=t["id"])}">del</a></small><br>')
+    if any(t["done"] for t in items):
+        out.append(f'<p><a href="/todo/clear{q()}">Remove done items</a></p>')
+    if not items:
+        out.append("<small>Nothing to do.</small>")
+    return page("To-do", "".join(out))
+
+
+# ---------------------------------------------------------------- tools pages
+
+def calc_page(expr="", res="", note=""):
+    body = (f"<form method=get action=/calc>{hidden()}"
+            f'<input name=e value="{E(expr)}" size=16> <input type=submit value="="></form>')
+    if res:
+        body += f"<p><b>{E(expr)} = {E(res)}</b></p>"
+    body += err(note)
+    body += ("<small>Use * or x to multiply, / to divide, ^ for power, % for percent. "
+             "Also sqrt( ) sin( ) cos( ) tan( ) log( ) ln( ) pi.</small>")
+    return page("Calculator", body)
+
+
+def conv_page(v="1", f="USD", t="EGP", res="", note=""):
+    units = " ".join(f"<b>{g}</b>: {' '.join(u)}<br>" for g, u in tools.UNITS.items())
+    body = (f"<form method=get action=/conv>{hidden()}"
+            f'<input name=v value="{E(v)}" size=6> '
+            f'<input name=f value="{E(f)}" size=5> to '
+            f'<input name=t value="{E(t)}" size=5> <input type=submit value=Go></form>'
+            + (f"<p><b>{E(res)}</b></p>" if res else "") + err(note) +
+            "<small>Currencies: any 3-letter code (USD EGP EUR SAR GBP ...).<br>"
+            f"{units}</small>")
+    return page("Converter", body)
+
+
+def weather_page(city, note=""):
+    body = [f"<form method=get action=/weather>{hidden()}"
+            f'City: <input name=c value="{E(city)}" size=12> <input type=submit value=Go></form>',
+            err(note)]
+    if city and not note:
+        try:
+            w = tools.weather(city)
+        except (web.FetchError, OSError, ValueError, KeyError) as e:
+            body.append(err(f"Weather not available: {e}"))
+        else:
+            body.append(f"<b>{E(w['place'])}</b><br>Now: {w['temp']}&deg;C, {E(w['now'])}<br>"
+                        f"Feels {w['feels']}&deg;C, humidity {w['hum']}%, wind {w['wind']} km/h<br><br>")
+            for label, desc, lo, hi, rain in w["days"]:
+                rain_txt = f", rain {rain}%" if rain else ""
+                body.append(f"{label}: {lo}-{hi}&deg;C {E(desc)}{rain_txt}<br>")
+    return page("Weather", "".join(body))
+
+
+def news_page(note=""):
+    with LOCK:
+        feeds = list(STATE["feeds"])
+    out = [err(note), "<b>News</b><br>"]
+    for i, (name, _) in enumerate(feeds):
+        out.append(f'<a href="/news/feed{q(i=i)}">{E(name)}</a> '
+                   f'<small><a href="/news/del{q(i=i)}">[x]</a></small><br>')
+    out.append(f"<p><small>Add a feed (RSS or Atom address):</small>"
+               f"<form method=post action=/news/add>{hidden()}"
+               "Name <input name=n size=10><br>Address <input name=u size=14><br>"
+               "<input type=submit value=Add></form></p>")
+    return page("News", "".join(out))
+
+
+def feed_page(i):
+    with LOCK:
+        feeds = list(STATE["feeds"])
+    if not 0 <= i < len(feeds):
+        return news_page("That feed is gone.")
+    name, url = feeds[i]
+    try:
+        items = tools.feed(url)
+    except (web.FetchError, OSError, ValueError) as e:
+        return news_page(f"{name}: {e}")
+    out = [f'<b>{E(name)}</b> <small><a href="/news{q()}">all feeds</a></small><br>']
+    for title, link, summary in items[:25]:
+        t = E(title)
+        if link:
+            t = f'<a href="/web/view{q(u=link)}">{t}</a>'
+        out.append(f"<p>{t}" + (f"<br><small>{E(summary[:160])}</small>" if summary else "") + "</p>")
+    if not items:
+        out.append("<small>No stories.</small>")
+    return page(name, "".join(out))
+
+
+# ---------------------------------------------------------------- server
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "hub"
+    sys_version = ""
+
+    def send(self, body, status=200, location=None):
+        self.send_response(status)
+        if location:
+            self.send_header("Location", location)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def go(self, path, **kw):
+        return self.send(b"", 302, path + q(**kw))
+
+    def params(self):
+        query = urllib.parse.urlparse(self.path).query
+        data = dict(urllib.parse.parse_qsl(query, keep_blank_values=True))
+        if self.command == "POST":
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            raw = self.rfile.read(max(0, min(n, 100_000))).decode("utf-8", "replace")
+            data.update(urllib.parse.parse_qsl(raw, keep_blank_values=True))
+        return data
+
+    def authed(self, p):
+        return bool(PASSWORD) and hmac.compare_digest(p.get("s", "").encode(), token().encode())
+
+    def do_GET(self):
+        self.route()
+
+    def do_POST(self):
+        self.route()
+
+    def route(self):
+        path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
+        p = self.params()
+        if path == "/healthz":
+            return self.send(b"ok")
+        if path == "/login" and self.command == "POST":
+            if not PASSWORD:
+                return self.send(login_page("APP_PASSWORD is not set on the server."))
+            if not hmac.compare_digest(p.get("p", "").encode(), PASSWORD.encode()):
+                time.sleep(1)
+                return self.send(login_page("Wrong password."))
+            return self.go("/")
+        if not self.authed(p):
+            return self.send(login_page())
+        try:
+            return self.app(path, p)
+        except Exception as e:  # never show a blank page on the phone
+            print("error", path, type(e).__name__, e)
+            return self.send(page("Error", err(f"Something went wrong: {type(e).__name__}")))
+
+    def app(self, path, p):
+        post = self.command == "POST"
+        text = p.get("t", "").strip()
+        try:
+            item_id = int(p.get("id", "0"))
+        except ValueError:
+            item_id = 0
+
+        if path == "/":
+            return self.send(home_page())
+
+        # chat
+        if path == "/chat":
+            return self.send(chat_page())
+        if path == "/chat/new":
+            with LOCK:
+                STATE["chat"] = []
+                save()
+            return self.go("/chat")
+        if path == "/chat/send" and post:
+            if not text:
+                return self.go("/chat")
+            with LOCK:
+                history = STATE["chat"][-2 * MAX_TURNS:]
+            try:
+                reply = ask_ai(history + [{"role": "user", "content": text}])
+            except Exception as e:
+                return self.send(chat_page(f"Error: {type(e).__name__}: {e}"[:300]))
+            with LOCK:
+                STATE["chat"] = (STATE["chat"] + [{"role": "user", "content": text},
+                                                  {"role": "assistant", "content": reply}])[-4 * MAX_TURNS:]
+                save()
+            return self.go("/chat")
+
+        # web
+        if path == "/web":
+            return self.send(web_home())
+        if path == "/web/go":
+            u = p.get("u", "").strip()
+            if not u:
+                return self.go("/web")
+            return self.go("/web/view", u=web.normalize(u) or web.search_url(u))
+        if path == "/web/view":
+            u = p.get("u", "")
+            try:
+                n = int(p.get("n", "0"))
+            except ValueError:
+                n = 0
+            return self.send(web_view(u, n, p.get("r") == "1"))
+        if path == "/web/form":
+            action = p.get("_a", "")
+            fields = [(k[2:], v) for k, v in p.items() if k.startswith("f_")]
+            sep = "&" if "?" in action else "?"
+            target = action.split("#")[0] + sep + urllib.parse.urlencode(fields)
+            return self.go("/web/view", u=target)
+        if path == "/web/mark":
+            u = p.get("u", "")
+            with LOCK:
+                hit = WEB_CACHE.get(u)
+                name = (hit[1]["title"] if hit else u)[:60]
+                if u and not any(b["url"] == u for b in STATE["bookmarks"]):
+                    STATE["bookmarks"].append({"id": new_id(), "name": name, "url": u})
+                    save()
+            return self.go("/web")
+        if path == "/web/unmark":
+            with LOCK:
+                STATE["bookmarks"] = [b for b in STATE["bookmarks"] if b["id"] != item_id]
+                save()
+            return self.go("/web")
+
+        # notes
+        if path == "/notes":
+            return self.send(notes_page())
+        if path == "/notes/add" and post:
+            if text:
+                with LOCK:
+                    STATE["notes"].append({"id": new_id(), "t": time.time(), "text": text[:5000]})
+                    save()
+            return self.go("/notes")
+        if path == "/notes/del":
+            with LOCK:
+                STATE["notes"] = [n for n in STATE["notes"] if n["id"] != item_id]
+                save()
+            return self.go("/notes")
+
+        # to-do
+        if path == "/todo":
+            return self.send(todo_page())
+        if path == "/todo/add" and post:
+            if text:
+                with LOCK:
+                    STATE["todos"].append({"id": new_id(), "text": text[:300], "done": False})
+                    save()
+            return self.go("/todo")
+        if path in ("/todo/toggle", "/todo/del", "/todo/clear"):
+            with LOCK:
+                if path == "/todo/toggle":
+                    for t in STATE["todos"]:
+                        if t["id"] == item_id:
+                            t["done"] = not t["done"]
+                elif path == "/todo/del":
+                    STATE["todos"] = [t for t in STATE["todos"] if t["id"] != item_id]
+                else:
+                    STATE["todos"] = [t for t in STATE["todos"] if not t["done"]]
+                save()
+            return self.go("/todo")
+
+        # tools
+        if path == "/calc":
+            e = p.get("e", "")
+            if not e:
+                return self.send(calc_page())
+            try:
+                return self.send(calc_page(e, tools.calc(e)))
+            except tools.CalcError as x:
+                return self.send(calc_page(e, note=str(x)))
+        if path == "/conv":
+            v, f, t = p.get("v", ""), p.get("f", "").strip(), p.get("t", "").strip()
+            if not v:
+                return self.send(conv_page())
+            try:
+                return self.send(conv_page(v, f, t, tools.convert(v, f, t)))
+            except (tools.CalcError, web.FetchError, OSError, ValueError) as x:
+                return self.send(conv_page(v, f, t, note=str(x)))
+        if path == "/weather":
+            c = p.get("c", "").strip()
+            with LOCK:
+                if c and c != STATE["city"]:
+                    STATE["city"] = c[:60]
+                    save()
+                city = STATE["city"]
+            return self.send(weather_page(city))
+
+        # news
+        if path == "/news":
+            return self.send(news_page())
+        if path == "/news/feed":
+            try:
+                return self.send(feed_page(int(p.get("i", "-1"))))
+            except ValueError:
+                return self.go("/news")
+        if path == "/news/add" and post:
+            name, u = p.get("n", "").strip()[:40], p.get("u", "").strip()
+            u = web.normalize(u) or ""
+            if not u:
+                return self.send(news_page("Type the feed's address."))
+            with LOCK:
+                STATE["feeds"].append([name or u[:40], u])
+                save()
+            return self.go("/news")
+        if path == "/news/del":
+            try:
+                i = int(p.get("i", "-1"))
+            except ValueError:
+                i = -1
+            with LOCK:
+                if 0 <= i < len(STATE["feeds"]):
+                    del STATE["feeds"][i]
+                    save()
+            return self.go("/news")
+
+        return self.send(page("Not found", "Not found."), 404)
+
+    def log_message(self, fmt, *args):
+        # never log the access key or what was typed
+        print(self.command, urllib.parse.urlparse(self.path).path, args[1] if len(args) > 1 else "")
+
+
+def main():
+    load()
+    port = int(os.environ.get("PORT", "8000"))
+    print(f"itel hub on port {port}, provider={PROVIDER}, data={DATA_DIR}")
+    if not PASSWORD:
+        print("WARNING: APP_PASSWORD is not set; nobody can log in.")
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

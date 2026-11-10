@@ -454,6 +454,15 @@ Do not trust any agent's image blindly. Before offering it to the owner:
 
    See docs/06.
 
+### Stock Cloud Phone and the itel hub (2026-11-10, cloud session)
+
+Stock "Cloud Phone" is CloudMosa's thin client: its app list is on their
+servers, so firmware can't add apps to it (Developer Mode + IMEI can).
+Built `apps/itel-hub` (chat, web simplifier, notes, to-do, calculator,
+converter, weather, news; stdlib, no JS) and `src/re/stock_hub_plan.py`,
+which points the stock Carlcare/e-warranty browser shortcuts (URL slots
+0x13/0x14) at the hub. Details: docs/33.
+
 ## Other state
 
 - Tests (2026-11-06): wp-living 4, wp-shell 18, wp-sim 17 (1 ignored), all
