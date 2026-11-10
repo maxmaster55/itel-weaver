@@ -74,8 +74,16 @@ static int waited_out(WosLcd *l, uint32_t t0) {
     if (GET_TICK() - t0 > 100u) { l->timeouts++; return 1; }
     return 0;
 }
+/* A frame is 240*320*17 bits: 27 ms at 48 MHz, longer if the bus runs
+ * slower. Starting the next frame before the last one ended restarts the
+ * panel write from the top (tearing), so wait generously for the end. */
+#define FRAME_WAIT_MS 150u
+/* This many late frames in a row = the controller is stuck, set it up again.
+ * (3 was far too eager on the phone: every set-up resets the panel, which
+ * showed as glitching, 2026-11-10.) */
+#define STUCK_FRAMES 20u
 static int frame_waited_out(WosLcd *l, uint32_t t0) {
-    if (GET_TICK() - t0 > 60u) { l->frame_timeouts++; return 1; }
+    if (GET_TICK() - t0 > FRAME_WAIT_MS) { l->frame_timeouts++; return 1; }
     return 0;
 }
 #define WAIT(l, cond) do { uint32_t t0_ = GET_TICK(); \
@@ -255,10 +263,10 @@ static void wait_frame(WosLcd *l) {
      * its handler would take an interrupt it did not start. On the phone
      * that froze everything right after three late frames in a row
      * (strip "F66 T0/10 I2 R1", 2026-11-10). The raw bit latches with the
-     * interrupt masked, so polling is enough. Three late frames in a row
-     * mean the controller is stuck: set the panel path up again instead. */
+     * interrupt masked, so polling is enough. Only a long run of late
+     * frames means the controller is stuck. */
     if (late) {
-        if (++l->late_run >= 3) { l->late_run = 0; l->stuck = 1; }
+        if (++l->late_run >= STUCK_FRAMES) { l->late_run = 0; l->stuck = 1; }
     } else {
         l->late_run = 0;
     }

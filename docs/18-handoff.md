@@ -1,3 +1,14 @@
+# Latest handoff — 2026-11-10 (second hosted device result: glitching)
+
+- With PR #30 the phone no longer froze, but the owner saw glitching and the
+  strip was unreadable. PR #30 re-ran the panel set-up (with a panel reset)
+  after only 3 late frames, and late frames are common on the device.
+- Now: a frame may take 150 ms before it counts as late, only 20 late frames
+  in a row re-run the set-up, and the strip is drawn double size.
+- Still unknown: why frames are late at all (bus slower than 48 MHz under
+  stock? raw bit cleared by stock?), and whether stock re-programs the panel
+  path repeatedly (R keeps rising). Ask for a photo of the strip.
+
 # Latest handoff — 2026-11-10 (first hosted device result: freeze after takeover)
 
 - Owner flashed a hosted image: WeaverOS took the screen over (the own-LCD
