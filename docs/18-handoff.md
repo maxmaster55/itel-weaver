@@ -9,6 +9,14 @@
   test_weave test_builder in apps/itel-hub).
 - Installing from the phone and dictating on it wait on internet and mic
   drivers ("Port stock drivers into WeaverOS" thread).
+- Image `user-weaveros-apps-f61bcb76.bin` + `README-apps.md` +
+  `sdcard-apps.zip` in project files weaveros-builds/ (built from the
+  Glowgrid line; stock region byte-identical). Not device-tested yet.
+- Cloud build that worked (no full nix shell): worktree, stock .pac from
+  the androiddatahost zip, user.bin from uploads/hearth, gcc pack_reloc,
+  `nix build --inputs-from path:<tree> nixpkgs#gcc-arm-embedded nixpkgs#xxd
+  nixpkgs#gnumake`, maps via `unpac` + `fphelper_t117 unpack`, a `nix`
+  shim that runs the `-c` command, then scripts/build-weaveros-launcher.sh.
 
 # Latest handoff — 2026-11-10 (Glowgrid restyle)
 
