@@ -118,3 +118,12 @@ https://www.cloudphone.tech/my, then register the address as a widget).
 Settings: `APP_PASSWORD`, `PROVIDER` (anthropic/openai), `ANTHROPIC_API_KEY`,
 `ANTHROPIC_MODEL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, `MAX_TURNS`, `DATA_DIR`,
 `GIST_ID`, `GITHUB_TOKEN`, `PORT`.
+
+## Voice typing for the phone (`/api/dictate`)
+
+The WeaverOS Agent screen records the microphone (hold `#`) and posts the
+AMR recording to `/api/dictate?s=<key>`. The hub converts it with the bundled
+ffmpeg and sends it to an OpenAI-compatible transcription service. Set
+`STT_API_KEY` (or `OPENAI_API_KEY`); optional `STT_BASE_URL` and `STT_MODEL`
+(default `whisper-1`). Without a key the phone is told that speech-to-text is
+not set up. The chat and app builder keep using `PROVIDER` as before.

@@ -407,6 +407,40 @@ class Server(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode()
 
+    def post_bytes(self, path, data, ctype):
+        req = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": ctype})
+        try:
+            with self.opener.open(req, timeout=5) as r:
+                return r.status, r.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_dictate(self):
+        tok = app.token()
+        audio = b"#!AMR\n" + bytes(500)
+        s, body = self.post_bytes("/api/dictate?s=wrong", audio, "audio/amr")
+        self.assertEqual(s, 401)
+        s, body = self.post_bytes(f"/api/dictate?s={tok}", b"", "audio/amr")
+        self.assertEqual(s, 400)
+        old_key = {k: os.environ.pop(k, None) for k in ("STT_API_KEY", "OPENAI_API_KEY")}
+        try:
+            s, body = self.post_bytes(f"/api/dictate?s={tok}", audio, "audio/amr")
+            self.assertEqual(s, 503)
+            self.assertIn("not set up", json.loads(body)["error"])
+        finally:
+            for k, v in old_key.items():
+                if v is not None:
+                    os.environ[k] = v
+        seen = []
+        real = app.transcribe
+        app.transcribe = lambda a: (seen.append(a) or "a shopping list", "")
+        try:
+            s, body = self.post_bytes(f"/api/dictate?s={tok}", audio, "audio/amr")
+        finally:
+            app.transcribe = real
+        self.assertEqual((s, json.loads(body)), (200, {"text": "a shopping list"}))
+        self.assertEqual(seen, [audio])
+
     def test_login_and_pages(self):
         s, body = self.get("/")
         self.assertIn("Password", body)

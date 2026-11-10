@@ -1,3 +1,10 @@
+# Latest handoff — 2026-11-10 night (voice typing)
+
+- Agent screen: hold `#` records the request, the hub's new `/api/dictate`
+  turns it into words (docs/39, apps/itel-hub/README.md). The hub needs
+  `STT_API_KEY` or `OPENAI_API_KEY`; until the owner sets one the phone says
+  speech-to-text is not set up. Untested on a phone and against a real key.
+
 # Latest handoff — 2026-11-10 night (sound and microphone, hosted)
 
 - New: sound and microphone in the hosted build through the stock audio

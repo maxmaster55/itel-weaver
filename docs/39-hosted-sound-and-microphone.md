@@ -45,11 +45,22 @@ task. Addresses are in `os/userimg/src/fw/it9220-ls2404-20240815.h`
   Stop reports whether `/sdcard/mic-test.amr` starts with `#!AMR`.
 - A hand-back to stock stops the tone and closes a running recording.
 
+## Voice typing
+
+- Agent screen: hold `#`, say the app, press any key (30 s at most). The
+  recording goes to `/sdcard/dictate.amr`, is read back, deleted, and posted
+  to the hub's `/api/dictate` as `audio/amr`. The words land in the text
+  field to check before Build. The hub password is asked first when no key
+  is stored.
+- Hub: `transcribe()` in apps/itel-hub/app.py converts with ffmpeg and calls
+  an OpenAI-compatible transcription API. It needs `STT_API_KEY` or
+  `OPENAI_API_KEY` on the server; without one the phone shows that
+  speech-to-text is not set up. The conversion and the API call are not
+  tested here (no ffmpeg or key in the build container); the routing is.
+
 ## Open
 
-- First device run of both paths.
-- Voice typing: upload the AMR file to the hub and turn it into text. The hub
-  has no speech-to-text yet; it needs a provider and a key, which is the
-  owner's choice.
+- First device run of sound, recording and voice typing.
+- A speech-to-text key on the hub (the owner's choice of provider).
 - PCM playback (the full synthesized sounds) once the WAV format number is
   known.

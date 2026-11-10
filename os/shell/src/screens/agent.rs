@@ -6,6 +6,10 @@
 //! offers to open it. The hub's password is asked once and swapped for a
 //! key kept in settings (`hub_key`). Builds without a data link say so and
 //! point to the hub's web page and the SD card instead. `*` opens Apps.
+//!
+//! Voice: hold `#` and say the app. The microphone records to the card, the
+//! hub turns the recording into words (`/api/dictate`) and they land in the
+//! text field to check before Build.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -29,12 +33,21 @@ const BUILD_MAX_MS: u32 = 6 * 60 * 1000;
 /// A built app is at most 64 KB; JSON escaping can nearly double that.
 const ANSWER_MAX: u32 = 160 * 1024;
 const FORM: &str = "application/x-www-form-urlencoded";
+/// Where the spoken request is recorded.
+const VOICE_FILE: &str = "/sdcard/dictate.amr";
+/// Longest recording: AMR is about 1.6 KB a second and a POST carries 64 KB.
+const VOICE_MAX_MS: u32 = 30_000;
+const VOICE_MAX_BYTES: usize = 60 * 1024;
+/// Most characters taken from the hub's transcript.
+const VOICE_TEXT_MAX: usize = 300;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Login,
     Build,
     Poll(u32),
+    /// Send the recording, get its words back.
+    Dictate,
 }
 
 struct Job {
@@ -64,6 +77,10 @@ pub struct Agent {
     /// The last failure was the certificate: the next try may go on anyway.
     cert_retry: bool,
     trust: bool,
+    /// Recording since this tick.
+    rec: Option<u32>,
+    /// A finished recording on its way to the hub.
+    voice: Option<alloc::vec::Vec<u8>>,
 }
 
 impl Default for Agent {
@@ -128,6 +145,8 @@ impl Agent {
             installed: None,
             cert_retry: false,
             trust: false,
+            rec: None,
+            voice: None,
         }
     }
 
@@ -152,10 +171,12 @@ impl Agent {
                 Some(format!("s={}&t={}", sys.prefs.hub_key, form_escape(&self.request))),
             ),
             Step::Poll(id) => (format!("{HUB}/api/app?id={id}&s={}", sys.prefs.hub_key), None),
+            Step::Dictate => (format!("{HUB}/api/dictate?s={}", sys.prefs.hub_key), None),
         };
-        let mut req = match &body {
-            Some(b) => HttpRequest::post(&url, FORM, b.as_bytes()),
-            None => HttpRequest::get(&url),
+        let mut req = match (&body, job.step, &self.voice) {
+            (_, Step::Dictate, Some(audio)) => HttpRequest::post(&url, "audio/amr", audio),
+            (Some(b), _, _) => HttpRequest::post(&url, FORM, b.as_bytes()),
+            _ => HttpRequest::get(&url),
         };
         req.trust_any_cert = self.trust;
         req.max_body = ANSWER_MAX;
@@ -195,7 +216,7 @@ impl Agent {
                         sys.prefs.hub_key = k;
                         sys.prefs_dirty = true;
                         self.password.clear();
-                        self.begin(Step::Build, now);
+                        self.begin(if self.voice.is_some() { Step::Dictate } else { Step::Build }, now);
                     }
                     _ => self.fail(&error.unwrap_or_else(|| format!("The hub did not answer the login (HTTP {}).", a.status))),
                 }
@@ -210,6 +231,23 @@ impl Agent {
                     format!("The hub could not start the build (HTTP {}). It may be waking up: try again in a minute.", a.status)
                 })),
             },
+            Step::Dictate => {
+                self.job = None;
+                self.voice = None;
+                match text_of(&field(&v, "text")).map(|t| String::from(t.trim())) {
+                    Some(t) if !t.is_empty() => {
+                        if !self.q.text.is_empty() && !self.q.text.ends_with(' ') {
+                            self.q.text.push(' ');
+                        }
+                        self.q.text.extend(t.chars().take(VOICE_TEXT_MAX));
+                        self.answer = Some(String::from("Check the words, then press Build."));
+                    }
+                    Some(_) => self.answer = Some(String::from("The hub heard no words. Hold # and try again.")),
+                    None => self.fail(&error.unwrap_or_else(|| {
+                        format!("The hub could not turn the recording into words (HTTP {}).", a.status)
+                    })),
+                }
+            }
             Step::Poll(_) => {
                 let status = text_of(&field(&v, "status")).unwrap_or_default();
                 match status.as_str() {
@@ -262,6 +300,41 @@ impl Agent {
         self.fail("Too many apps with this name on the card.");
     }
 
+    /// Hold #: record the request instead of typing it.
+    fn start_voice(&mut self, p: &mut dyn Platform, now: u32) {
+        if self.link == NetLink::Unavailable {
+            self.answer = Some(String::from("No internet in this build, so the hub cannot hear you."));
+        } else if p.record_start(VOICE_FILE) {
+            self.rec = Some(now);
+            self.installed = None;
+            self.answer = Some(String::from("Listening. Say the app you want, then press any key."));
+        } else {
+            self.answer = Some(String::from("Could not record: no microphone in this build, or no SD card."));
+        }
+    }
+
+    /// Close the recording and send it to the hub.
+    fn end_voice(&mut self, sys: &mut Sys, p: &mut dyn Platform, now: u32) {
+        if self.rec.take().is_none() {
+            return;
+        }
+        p.record_stop();
+        let audio = p.read_file_prefix(VOICE_FILE, VOICE_MAX_BYTES).unwrap_or_default();
+        let _ = p.remove_file(VOICE_FILE);
+        if audio.len() < 64 {
+            self.answer = Some(String::from("Nothing was recorded."));
+            return;
+        }
+        self.voice = Some(audio);
+        self.excite.kick(12.0);
+        if sys.prefs.hub_key.is_empty() {
+            self.pw = Some(TextInput::new(InputMode::Lower));
+            self.answer = Some(String::from("Once only: the itel hub's password."));
+        } else {
+            self.begin(Step::Dictate, now);
+        }
+    }
+
     fn start_build(&mut self, sys: &mut Sys, now: u32) {
         if self.job.is_some() {
             sys.say("The agent is still working.");
@@ -293,6 +366,9 @@ impl Agent {
 impl Screen for Agent {
     fn tick(&mut self, sys: &mut Sys, p: &mut dyn Platform, now: u32) {
         self.link = p.net_link();
+        if self.rec.is_some_and(|t| now.wrapping_sub(t) >= VOICE_MAX_MS) {
+            self.end_voice(sys, p, now);
+        }
         let Some(job) = &mut self.job else { return };
         if !job.running {
             if (now.wrapping_sub(job.wait_until) as i32) < 0 {
@@ -333,7 +409,14 @@ impl Screen for Agent {
         }
     }
 
-    fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
+    fn long(&mut self, k: Key, _sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
+        if k == Key::Hash && self.pw.is_none() && self.job.is_none() && self.rec.is_none() {
+            self.start_voice(p, now);
+            return Nav::Stay;
+        }
+        if self.rec.is_some() {
+            return Nav::Stay;
+        }
         match &mut self.pw {
             Some(pw) => pw.long(k),
             None => self.q.long(k),
@@ -343,6 +426,10 @@ impl Screen for Agent {
 
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
         self.link = p.net_link();
+        if self.rec.is_some() {
+            self.end_voice(sys, p, now);
+            return if k == Key::End { Nav::Pop } else { Nav::Stay };
+        }
         if let Some(pw) = &mut self.pw {
             if pw.key(k, now) {
                 return Nav::Stay;
@@ -356,6 +443,7 @@ impl Screen for Agent {
                 Key::SoftR => {
                     if !pw.backspace() {
                         self.pw = None;
+                        self.voice = None;
                         self.answer = None;
                     }
                 }
@@ -366,10 +454,15 @@ impl Screen for Agent {
         }
         if self.job.is_some() {
             if matches!(k, Key::SoftR | Key::End) {
+                let voice = self.voice.take().is_some();
                 self.job = None;
                 p.http_cancel();
                 let _ = p.http_poll();
-                self.answer = Some(String::from("Stopped. A build already started finishes on the hub."));
+                self.answer = Some(String::from(if voice {
+                    "Stopped."
+                } else {
+                    "Stopped. A build already started finishes on the hub."
+                }));
                 if k == Key::End {
                     return Nav::Pop;
                 }
@@ -407,6 +500,11 @@ impl Screen for Agent {
     }
 
     fn leave(&mut self, p: &mut dyn Platform) {
+        if self.rec.take().is_some() {
+            p.record_stop();
+            let _ = p.remove_file(VOICE_FILE);
+        }
+        self.voice = None;
         if self.job.as_ref().is_some_and(|j| j.running) {
             p.http_cancel();
             let _ = p.http_poll();
@@ -417,6 +515,9 @@ impl Screen for Agent {
     fn softkeys(&self) -> (&str, &str, &str) {
         if let Some(pw) = &self.pw {
             return (if pw.text.is_empty() { "" } else { "Log in" }, "", if pw.text.is_empty() { "Back" } else { "Del" });
+        }
+        if self.rec.is_some() {
+            return ("Done", "", "");
         }
         if self.job.is_some() {
             return ("", "", "Stop");
@@ -479,6 +580,7 @@ impl Screen for Agent {
                     (_, NetLink::Connecting) | (_, NetLink::Off) => String::from("Connecting mobile data..."),
                     (Step::Login, _) => String::from("Logging in to the hub..."),
                     (Step::Build, _) => String::from("Sending your request..."),
+                    (Step::Dictate, _) => String::from("Sending your voice to the hub..."),
                     (Step::Poll(_), _) => {
                         let s = cx.now.wrapping_sub(j.started) / 1000;
                         format!("The agent is writing and testing your app... {s} s")
@@ -488,7 +590,7 @@ impl Screen for Agent {
             }
             None => self.answer.as_deref(),
         };
-        let msg = msg.unwrap_or("Say what it should do, e.g. \"a shopping list\". * opens Apps.");
+        let msg = msg.unwrap_or("Type what it should do, e.g. \"a shopping list\", or hold # and say it. * opens Apps.");
         let c = if working { P::agent() } else { P::DIM };
         text::small(|| text::wrap(Some(fb), 14, 200, 40, msg, 0, 11, c));
         true
@@ -519,6 +621,38 @@ mod tests {
         assert_eq!(slug(""), "app");
         assert_eq!(slug("A very long app name that goes on"), "a-very-long-app-name-tha");
         assert_eq!(form_escape("a b&c=d/é"), "a+b%26c%3Dd%2F%C3%A9");
+    }
+
+    #[test]
+    fn voice_records_uploads_and_fills_the_field() {
+        let (mut a, mut p, mut s) = (Agent::new(), MockPlatform::new(), sys());
+        p.net = Some(NetLink::Online);
+        s.prefs.hub_key = String::from("abc123");
+        a.tick(&mut s, &mut p, 0);
+        // No microphone: says so, nothing recorded.
+        a.long(Key::Hash, &mut s, &mut p, 0);
+        assert!(a.rec.is_none() && a.answer.as_deref().unwrap().contains("Could not record"));
+        // With one: hold #, speak, any key.
+        p.mic = Some(vec![7u8; 4000]);
+        a.long(Key::Hash, &mut s, &mut p, 10);
+        assert!(a.rec.is_some() && p.recording.is_some());
+        assert_eq!(a.softkeys().0, "Done");
+        a.key(Key::Ok, &mut s, &mut p, 2000);
+        assert!(a.rec.is_none() && p.recording.is_none());
+        a.tick(&mut s, &mut p, 2040);
+        assert_eq!(p.http_started.last().unwrap().0, "https://itel-hub.onrender.com/api/dictate?s=abc123");
+        assert_eq!(p.http_bodies.last().unwrap().len(), 4000);
+        p.http_script.push(json(200, r#"{"text": " a shopping list "}"#));
+        a.tick(&mut s, &mut p, 3000);
+        assert_eq!(a.q.text, "a shopping list");
+        assert!(a.job.is_none() && a.voice.is_none());
+        // The hub without speech-to-text says why.
+        a.long(Key::Hash, &mut s, &mut p, 4000);
+        a.tick(&mut s, &mut p, 4000 + VOICE_MAX_MS); // the 30 s limit ends it
+        assert!(a.rec.is_none());
+        p.http_script.push(json(503, r#"{"error": "Speech-to-text is not set up on the hub."}"#));
+        a.tick(&mut s, &mut p, 5000 + VOICE_MAX_MS);
+        assert!(a.answer.as_deref().unwrap().contains("not set up"));
     }
 
     #[test]

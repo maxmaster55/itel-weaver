@@ -19,12 +19,19 @@ Environment variables:
                      optional: also keep that data in a private GitHub gist,
                      so it survives free hosts that wipe their disk on sleep
   BUILD_MODEL        model for the WeaverOS app builder (default: ANTHROPIC_MODEL)
+  STT_API_KEY        key for speech-to-text (voice typing from the phone);
+                     falls back to OPENAI_API_KEY. Without one, /api/dictate
+                     says that speech-to-text is not set up.
+  STT_BASE_URL       optional: another OpenAI-compatible transcription service
+  STT_MODEL          default: whisper-1
   PORT               default: 8000
   MAX_TURNS          past exchanges sent to the AI, default: 20
 """
 
 import hashlib
 import hmac
+import subprocess
+import tempfile
 import html
 import json
 import os
@@ -227,6 +234,46 @@ def ask_ai(messages):
 
 
 BUILD_MODEL = os.environ.get("BUILD_MODEL", "").strip() or ANTHROPIC_MODEL
+
+STT_MODEL = os.environ.get("STT_MODEL", "whisper-1").strip()
+STT_MAX_BYTES = 200_000   # the phone sends at most 64 KB of AMR
+
+
+def stt_key():
+    return (os.environ.get("STT_API_KEY") or os.environ.get("OPENAI_API_KEY") or "").strip()
+
+
+def to_wav(audio):
+    """The phone's recording (AMR, or WAV) as 16 kHz mono WAV bytes."""
+    ff = ytube.ffmpeg()
+    if not ff:
+        raise RuntimeError("ffmpeg is missing on the server.")
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = os.path.join(d, "in.bin"), os.path.join(d, "out.wav")
+        with open(src, "wb") as f:
+            f.write(audio)
+        r = subprocess.run([ff, "-loglevel", "error", "-y", "-i", src, "-ar", "16000", "-ac", "1", dst],
+                           capture_output=True, timeout=60)
+        if r.returncode != 0 or not os.path.exists(dst):
+            raise RuntimeError("The recording could not be read.")
+        with open(dst, "rb") as f:
+            return f.read()
+
+
+def transcribe(audio):
+    """(text, problem). The words in a recording from the phone's microphone."""
+    key = stt_key()
+    if not key:
+        return "", "Speech-to-text is not set up on the hub. It needs STT_API_KEY or OPENAI_API_KEY."
+    try:
+        wav = to_wav(audio)
+        from openai import OpenAI
+        client = OpenAI(api_key=key, base_url=os.environ.get("STT_BASE_URL") or None)
+        resp = client.audio.transcriptions.create(model=STT_MODEL, file=("speech.wav", wav, "audio/wav"))
+        return (getattr(resp, "text", "") or "").strip(), ""
+    except Exception as e:
+        print("dictate error", type(e).__name__, e)
+        return "", f"The hub could not turn the recording into words ({type(e).__name__})."
 
 
 def ask_builder(system, messages):
@@ -887,6 +934,11 @@ class Handler(BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 n = 0
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            if ctype.startswith("audio/") or ctype == "application/octet-stream":
+                # A recording from the phone: keep the bytes, the key is in the query.
+                self.upload = self.rfile.read(max(0, min(n, STT_MAX_BYTES)))
+                return data
             raw = self.rfile.read(max(0, min(n, 100_000))).decode("utf-8", "replace")
             data.update(urllib.parse.parse_qsl(raw, keep_blank_values=True))
         return data
@@ -1112,6 +1164,16 @@ class Handler(BaseHTTPRequestHandler):
                 r = next((x for x in STATE["requests"] if x["id"] == item_id and not x.get("issue")), None)
             problem = send_request(r) if r else ""
             return self.send(requests_page(problem)) if problem else self.go("/req")
+
+        # Voice typing for the phone's Agent screen: a recording in, its words out.
+        if path == "/api/dictate" and post:
+            audio = getattr(self, "upload", b"")
+            if len(audio) < 64:
+                return self.send_json({"error": "no recording"}, 400)
+            words, problem = transcribe(audio)
+            if problem:
+                return self.send_json({"error": problem}, 503)
+            return self.send_json({"text": words})
 
         # WeaverOS app builder
         if path == "/build":
