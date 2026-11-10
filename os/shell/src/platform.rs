@@ -396,6 +396,10 @@ pub struct MockPlatform {
     pub http_started: Vec<(String, bool)>,
     /// Handed out by `http_poll`, first to last.
     pub http_script: Vec<HttpState>,
+    /// The POST body of every started request (empty for a GET).
+    pub http_bodies: Vec<Vec<u8>>,
+    /// Files written; `write_file` fails while this is `None`.
+    pub written: Option<Vec<(String, Vec<u8>)>>,
 }
 
 #[cfg(test)]
@@ -419,6 +423,8 @@ impl MockPlatform {
             net_connects: 0,
             http_started: Vec::new(),
             http_script: Vec::new(),
+            http_bodies: Vec::new(),
+            written: None,
         }
     }
 }
@@ -500,6 +506,7 @@ impl Platform for MockPlatform {
     }
     fn http_start(&mut self, req: &HttpRequest) -> bool {
         self.http_started.push((String::from(req.url), req.trust_any_cert));
+        self.http_bodies.push(req.body.map(|b| b.1.to_vec()).unwrap_or_default());
         true
     }
     fn http_poll(&mut self) -> HttpState {
@@ -518,9 +525,21 @@ impl Platform for MockPlatform {
     fn stk_respond(&mut self, _slot: u8, _r: StkResponse) -> StkPage { StkPage::End }
     fn list_dir(&self, _path: &str) -> Vec<DirEntry> { Vec::new() }
     fn read_file(&self, _path: &str) -> Option<Vec<u8>> { None }
-    fn read_file_prefix(&self, _path: &str, _limit: usize) -> Option<Vec<u8>> { None }
+    fn read_file_prefix(&self, path: &str, _limit: usize) -> Option<Vec<u8>> {
+        self.written.as_ref()?.iter().rev().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+    }
     fn create_dir(&mut self, _path: &str) -> Result<(), &'static str> { Err("") }
-    fn write_file(&mut self, _path: &str, _data: &[u8], _overwrite: bool) -> Result<(), &'static str> { Err("") }
+    fn write_file(&mut self, path: &str, data: &[u8], overwrite: bool) -> Result<(), &'static str> {
+        let exists = self.read_file_prefix(path, 1).is_some();
+        match &mut self.written {
+            None => Err("no card"),
+            Some(_) if exists && !overwrite => Err("exists"),
+            Some(w) => {
+                w.push((String::from(path), data.to_vec()));
+                Ok(())
+            }
+        }
+    }
     fn copy_file(&mut self, _from: &str, _to: &str, _move_file: bool) -> Result<(), &'static str> { Err("") }
     fn remove_file(&mut self, _path: &str) -> Result<(), &'static str> { Err("") }
     fn load_image(&self, _path: &str) -> Result<Picture, &'static str> { Err("") }

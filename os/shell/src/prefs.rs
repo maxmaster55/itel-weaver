@@ -68,6 +68,11 @@ pub struct Prefs {
     /// 4-8 digits; empty means not set.
     pub lock_pin: String,
 
+    // Agent
+    /// The itel hub's key for this phone (from its password, once); empty
+    /// until the Agent screen has logged in.
+    pub hub_key: String,
+
     // Battery
     pub saver: bool,
     /// Turn saver on automatically at this percentage; 0 = never.
@@ -136,6 +141,7 @@ impl Default for Prefs {
             auto_redial: false,
             phone_lock: false,
             lock_pin: String::new(),
+            hub_key: String::new(),
             saver: false,
             auto_saver_pct: 15,
             alarms: Vec::new(),
@@ -192,6 +198,9 @@ impl Prefs {
         kv("saver", b(self.saver) as i32);
         kv("auto_saver_pct", self.auto_saver_pct as i32);
         let _ = writeln!(s, "lock_pin={}", self.lock_pin);
+        if !self.hub_key.is_empty() {
+            let _ = writeln!(s, "hub_key={}", self.hub_key);
+        }
         for a in &self.alarms {
             let _ = writeln!(s, "alarm={:02}:{:02}:{}", a.hour, a.minute, b(a.on));
         }
@@ -205,6 +214,12 @@ impl Prefs {
             if k == "lock_pin" {
                 if v.len() <= 8 && v.bytes().all(|c| c.is_ascii_digit()) {
                     p.lock_pin = String::from(v);
+                }
+                continue;
+            }
+            if k == "hub_key" {
+                if valid_hub_key(v) {
+                    p.hub_key = String::from(v);
                 }
                 continue;
             }
@@ -288,6 +303,11 @@ impl Prefs {
     }
 }
 
+/// A hub key is short hex; anything else is ignored (it goes into URLs).
+pub fn valid_hub_key(k: &str) -> bool {
+    !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +320,7 @@ mod tests {
         p.network_mode = NetworkMode::Gsm;
         p.lock_pin = String::from("1234");
         p.phone_lock = true;
+        p.hub_key = String::from("0123abcd");
         p.alarms.push(Alarm { hour: 6, minute: 45, on: true });
         let t = p.to_text() + "future_key=9\ngarbage\n";
         assert_eq!(Prefs::from_text(&t), p);

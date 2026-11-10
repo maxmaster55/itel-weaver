@@ -1,9 +1,11 @@
 """App builder tests with a fake Claude (no network)."""
 
+import json
 import os
 import threading
 import time
 import unittest
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -111,6 +113,23 @@ class Server(unittest.TestCase):
         self.assertIn("hello.wapp", headers["Content-Disposition"])
         api, _ = self.get(f"/api/app?id={aid}")
         self.assertIn('"status": "ready"', api)
+
+    def post_raw(self, path, data):
+        req = urllib.request.Request(self.base + path, data=urllib.parse.urlencode(data).encode())
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_phone_login_and_api(self):
+        self.assertEqual(self.post_raw("/api/login", {"p": "nope"}), (401, {"error": "wrong password"}))
+        status, got = self.post_raw("/api/login", {"p": "pw"})
+        self.assertEqual((status, got["s"]), (200, self.app.token()))
+        self.assertEqual(self.post_raw("/api/build", {"t": "x", "s": "bad"})[0], 401)
+        status, got = self.post_raw("/api/build", {"t": "say hello", "s": self.app.token()})
+        self.assertEqual(status, 200)
+        self.assertIn("id", got)
 
 
 if __name__ == "__main__":
