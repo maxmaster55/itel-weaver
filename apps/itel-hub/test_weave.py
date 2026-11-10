@@ -35,7 +35,7 @@ def error_cases():
 
 class WeaveTest(unittest.TestCase):
     def test_example_apps_pass_the_checker(self):
-        paths = sorted(glob.glob(os.path.join(APPS, "*.wapp")))
+        paths = sorted(glob.glob(os.path.join(APPS, "*.wapp")) + glob.glob(os.path.join(APPS, "more", "*.wapp")))
         self.assertGreaterEqual(len(paths), 6)
         for p in paths:
             with open(p, encoding="utf-8") as f:

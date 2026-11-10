@@ -1,0 +1,96 @@
+// name: Capitals Quiz
+// Pick the capital with 1-4. Best score is saved.
+let data = [
+  ["France","Paris"],["Japan","Tokyo"],["Italy","Rome"],["Spain","Madrid"],
+  ["Canada","Ottawa"],["Egypt","Cairo"],["Kenya","Nairobi"],["Peru","Lima"],
+  ["Norway","Oslo"],["Turkey","Ankara"],["Brazil","Brasilia"],["Australia","Canberra"]
+]
+let high = load("high", 0)
+let state = "start"
+let score = 0
+let qn = 0
+let order = []
+let opts = []
+let answer = 0
+let picked = -1
+let total = 8
+
+fn newq() {
+  let cur = data[order[qn]]
+  let correct = cur[1]
+  opts = [correct]
+  while (len(opts) < 4) {
+    let c = data[rand(len(data))][1]
+    if (!contains(opts, c)) { push(opts, c) }
+  }
+  // shuffle
+  for (let i = 3; i > 0; i--) {
+    let j = rand(i + 1)
+    let t = opts[i]
+    opts[i] = opts[j]
+    opts[j] = t
+  }
+  answer = index_of(opts, correct)
+  picked = -1
+}
+
+fn begin() {
+  order = range(len(data))
+  for (let i = len(order) - 1; i > 0; i--) {
+    let j = rand(i + 1)
+    let t = order[i]
+    order[i] = order[j]
+    order[j] = t
+  }
+  score = 0
+  qn = 0
+  state = "play"
+  newq()
+}
+
+fn key(k) {
+  if (state == "start" || state == "end") {
+    if (k == "ok") { begin() }
+  } else if (picked >= 0) {
+    if (k == "ok") {
+      qn += 1
+      if (qn >= total) {
+        state = "end"
+        if (score > high) { high = score; save("high", high); toast("New high score!") }
+      } else { newq() }
+    }
+  } else {
+    if (k >= "1" && k <= "4") {
+      picked = int(k) - 1
+      if (picked == answer) { score += 1; beep("chime") } else { beep("click") }
+    }
+  }
+  return false
+}
+
+fn draw() {
+  title("Capitals Quiz")
+  if (state == "start") {
+    ctext(60, "World capitals", "ink")
+    ctext(90, "Best: " + high, "hot")
+    ctext(200, "Press OK to start", "dim")
+    softkeys("", "Start", "Back")
+  } else if (state == "end") {
+    ctext(50, "Score", "dim")
+    big(100, 70, score + "/" + total, "hot")
+    ctext(130, "Best: " + high, "ink")
+    softkeys("", "Again", "Back")
+  } else {
+    label(8, 30, "Q " + (qn + 1) + "/" + total + "  Score " + score, "dim")
+    wrap(8, 44, 224, "Capital of " + data[order[qn]][0] + "?", "ink")
+    for (let i = 0; i < 4; i++) {
+      let col = "ink"
+      if (picked >= 0) {
+        if (i == answer) { col = "ok" } else if (i == picked) { col = "danger" } else { col = "dim" }
+      }
+      panel(8, 90 + i * 40, 224, 34, "raised")
+      text(16, 98 + i * 40, (i + 1) + ". " + opts[i], col)
+    }
+    softkeys("", picked >= 0 ? "Next" : "", "Back")
+  }
+}

@@ -55,6 +55,25 @@ Set on Render:
 
 Until both are set, requests are kept on the hub and can be sent later.
 
+## Build WeaverOS apps by voice (`/build`, key #)
+
+Say or type an app ("a quiz about capitals", "a pomodoro timer") on the
+Build page. On a phone or computer browser with speech recognition
+(Chrome, Edge, Safari) a **Speak** button appears; the phone's stock
+browser can type instead. Claude writes the app in Weave (the WeaverOS app
+language, `weave_spec.md`), `weave.py` compiles and test-runs it the way
+the phone will, and errors go back to Claude to fix (up to 4 tries). A
+working app gets a **Download** link: copy the `.wapp` file into the `apps`
+folder on the phone's SD card and open Apps. "Change it" rebuilds an app
+from a new request.
+
+Uses the same `ANTHROPIC_API_KEY`; `BUILD_MODEL` picks another model for
+building (default: `ANTHROPIC_MODEL`). For a future phone with internet:
+`POST /api/build` (`t`=request, `s`=key) returns `{"id"}`, and
+`GET /api/app?id=N&s=...` returns the status and the code.
+
+Check an app by hand: `python3 weave.py some.wapp`.
+
 ## YouTube notes
 
 - Limits: videos up to 20 minutes, audio up to 90 (`YT_MAX_VIDEO_MIN`,

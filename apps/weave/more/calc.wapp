@@ -1,0 +1,66 @@
+// name: Calculator
+// Digits, up/down = + - , left/right = * /, OK = equals, * = point, # = clear.
+let entry = "0"
+let acc = nil
+let op = ""
+let fresh = true
+
+fn apply(a, o, b) {
+  if (o == "+") { return a + b }
+  if (o == "-") { return a - b }
+  if (o == "*") { return a * b }
+  if (o == "/") { if (b == 0) { return nil } return a / b }
+  return b
+}
+
+fn setop(o) {
+  let v = num(entry)
+  if (acc != nil && op != "" && !fresh) {
+    acc = apply(acc, op, v)
+    if (acc == nil) { entry = "Error"; op = ""; fresh = true; acc = nil; return }
+    entry = str(acc)
+  } else { acc = v }
+  op = o
+  fresh = true
+}
+
+fn key(k) {
+  if (entry == "Error") { entry = "0" }
+  if (k >= "0" && k <= "9") {
+    if (fresh) { entry = k; fresh = false }
+    else if (len(entry) < 12) { entry = entry == "0" ? k : entry + k }
+  } else if (k == "*") {
+    if (fresh) { entry = "0."; fresh = false }
+    else if (!contains(entry, ".")) { entry += "." }
+  } else if (k == "up") { setop("+")
+  } else if (k == "down") { setop("-")
+  } else if (k == "right") { setop("*")
+  } else if (k == "left") { setop("/")
+  } else if (k == "ok" || k == "call") {
+    if (acc != nil && op != "") {
+      let r = apply(acc, op, num(entry))
+      if (r == nil) { entry = "Error" } else { entry = str(r) }
+      acc = nil
+      op = ""
+      fresh = true
+    }
+  } else if (k == "#") {
+    entry = "0"; acc = nil; op = ""; fresh = true
+  } else if (k == "back") {
+    if (!fresh && len(entry) > 1) { entry = slice(entry, 0, len(entry) - 1); return true }
+    if (!fresh && entry != "0") { entry = "0"; return true }
+  }
+  return false
+}
+
+fn draw() {
+  title("Calculator")
+  panel(8, 34, 224, 70, "raised")
+  label(16, 40, op == "" ? "" : str(acc) + " " + op, "dim")
+  let w = len(entry) * 16
+  big(max(12, 224 - w), 62, entry, "hot")
+  text(12, 125, "Up +  Down -  Left /  Right x", "dim")
+  text(12, 145, "OK =   * point   # clear", "dim")
+  text(12, 165, "Back deletes a digit", "dim")
+  softkeys("", "=", "Del")
+}

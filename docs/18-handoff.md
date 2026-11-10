@@ -1,3 +1,15 @@
+# Latest handoff — 2026-11-10 (apps and the voice app builder)
+
+- WeaverOS now runs apps: Weave scripts (`.wapp`) from `/sdcard/apps` and
+  six built-ins, via the new Apps tile. Language, runtime and the hub's
+  voice builder (`/build`): `docs/34-weave-apps.md`; language reference
+  (also the builder's prompt): `apps/itel-hub/weave_spec.md`.
+- Phone and hub interpreters are kept equal by shared tests in
+  `apps/weave/tests/` (cargo test -p wp-shell; python3 -m unittest
+  test_weave test_builder in apps/itel-hub).
+- Installing from the phone and dictating on it wait on internet and mic
+  drivers ("Port stock drivers into WeaverOS" thread).
+
 # Latest handoff — 2026-11-10 (Glowgrid restyle)
 
 - The whole UI now follows the owner's design system, Glowgrid
