@@ -260,6 +260,8 @@ extern "C" {
         scts: *mut u8,
     ) -> i32;
     fn wos_phone_network_name(sim: u32, buf: *mut u16, cap: u32) -> u32;
+    fn wos_vibrate_set(level: u32) -> i32;
+    fn wos_keylight_set(level: u32) -> i32;
     fn wos_net_available() -> u32;
     fn wos_net_connect() -> i32;
     fn wos_net_disconnect();
@@ -283,6 +285,16 @@ extern "C" {
 // ----------------------------------------------------------------------------
 // 5b. Mobile data and HTTP(S) (net.c, docs/35)
 // ----------------------------------------------------------------------------
+
+/// Vibration motor: 0 = off, 1..=7 drive strength.
+pub fn vibrate_set(level: u32) -> bool {
+    unsafe { wos_vibrate_set(level) != 0 }
+}
+
+/// Keypad backlight: 0 = off, 1..=15.
+pub fn keylight_set(level: u32) -> bool {
+    unsafe { wos_keylight_set(level) != 0 }
+}
 
 /// Plain words for a `WOS_NET_E_*` code from net.c.
 pub fn net_error(code: u32) -> &'static str {
@@ -668,6 +680,10 @@ mod mock_ffi {
         unsafe { buf.copy_from_nonoverlapping(s.as_ptr(), 2) };
         2
     }
+    #[no_mangle]
+    pub extern "C" fn wos_vibrate_set(_l: u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_keylight_set(_l: u32) -> i32 { 0 }
     #[no_mangle]
     pub extern "C" fn wos_net_available() -> u32 { 0 }
     #[no_mangle]

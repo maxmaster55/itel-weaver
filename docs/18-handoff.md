@@ -11,6 +11,20 @@
 - Next: device test of the hosted image; mic dictation waits on a mic
   driver; "change this app" from the phone.
 
+# Latest handoff — 2026-11-10 (vibration and keypad light)
+
+- New drivers for both builds: vibration motor and keypad light, PMIC
+  registers over ADI (`os/phone/haptics.c`; hosted in `os/userimg/src/glue.c`
+  with the registers in the firmware map). `Platform::vibrate` /
+  `set_key_light`, Settings > Hardware test. Details:
+  `docs/36-vibration-keypad-light.md`. Not device-tested.
+- Cloud build of the launcher image without the stock .pac tools: the
+  pinmap (288 pairs + 64 bytes) and keymap (128 bytes) can be cut out of any
+  delivered WeaverOS-only image (they sit together in the embedded RAM image
+  and equal the stock KernelImg tables at 0xaeb9c0 / 0xaeb940); a `nix` shim
+  that runs the `-c` command with the fetched gcc-arm-embedded, xxd and make
+  on PATH is enough for `scripts/build-weaveros-launcher.sh`.
+- Next: sound output and microphone (needed for dictation on the phone).
 # Latest handoff — 2026-11-10 (mobile data and HTTPS)
 
 - The modem cannot be extracted from stock: the protocol stack is part of

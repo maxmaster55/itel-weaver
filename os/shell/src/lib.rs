@@ -35,6 +35,9 @@ use ui::Ctx;
 
 pub use platform::*;
 
+/// Keypad backlight while the screen is on (of 15).
+pub const KEY_LIGHT: u8 = 8;
+
 /// State that outlives any one screen.
 pub struct Sys {
     pub prefs: prefs::Prefs,
@@ -239,14 +242,17 @@ impl Shell {
 
     fn sleep(&mut self, p: &mut dyn Platform) {
         p.stop_sound();
+        p.vibrate(0);
         self.asleep = true;
         p.set_brightness(0);
+        p.set_key_light(0);
     }
 
     fn wake(&mut self, p: &mut dyn Platform, now: u32) {
         self.asleep = false;
         self.last_input_ms = now;
         p.set_brightness(self.sys.brightness());
+        p.set_key_light(KEY_LIGHT);
         let locked_already = self.stack.last().is_some_and(|s| s.is_lock());
         if (self.sys.prefs.auto_keylock || self.sys.prefs.phone_lock) && !locked_already {
             self.stack.push(Box::new(screens::lock::Lock::new()));
@@ -306,6 +312,9 @@ impl Shell {
     pub fn sms_arrived(&mut self, from: &str, p: &mut dyn Platform, now: u32) {
         if self.asleep {
             self.wake(p, now);
+        }
+        if self.sys.prefs.vibrate_on_ring {
+            p.vibrate(400);
         }
         let mut s = String::from("New message from ");
         s.push_str(from);

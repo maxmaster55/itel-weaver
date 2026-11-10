@@ -197,6 +197,8 @@ pub struct MocorPhone {
     pub pin_num: u32,
     /// Why the last HTTP request could not start (0 = it did).
     pub http_start_err: u32,
+    /// Tick at which the vibration motor is switched off (0 = it is off).
+    pub vibrate_until: u32,
 }
 
 impl MocorPhone {
@@ -493,6 +495,17 @@ impl Platform for MocorPhone {
     fn log(&mut self, msg: &str) {
         log(msg);
     }
+    fn vibrate(&mut self, ms: u32) -> bool {
+        if ms == 0 {
+            self.vibrate_until = 0;
+            return services::vibrate_set(0);
+        }
+        self.vibrate_until = self.now.wrapping_add(ms.min(3000)) | 1;
+        services::vibrate_set(7)
+    }
+    fn set_key_light(&mut self, level: u8) -> bool {
+        services::keylight_set(level as u32)
+    }
     fn net_link(&self) -> wp_shell::platform::NetLink {
         use wp_shell::platform::NetLink;
         if !services::net_available() {
@@ -617,6 +630,7 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             batt: None,
             pin_num: 1,
             http_start_err: 0,
+            vibrate_until: 0,
         },
     });
     log("WeaverOS UserImg: Os initialized");
@@ -657,6 +671,7 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             batt: None,
             pin_num: 1,
             http_start_err: 0,
+            vibrate_until: 0,
         },
     });
     Box::into_raw(o)
@@ -825,6 +840,11 @@ pub extern "C" fn wos_frame(os_ptr: *mut Os, now: u32) -> u32 {
     }
     let o = unsafe { &mut *os_ptr };
     o.phone.now = now;
+    // Stop the vibration motor when its time is up (ticks come every 40 ms).
+    if o.phone.vibrate_until != 0 && now.wrapping_sub(o.phone.vibrate_until) < 0x8000_0000 {
+        o.phone.vibrate_until = 0;
+        services::vibrate_set(0);
+    }
     o.phone.refresh_radio();
     let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
     (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2

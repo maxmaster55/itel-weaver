@@ -467,6 +467,35 @@ size_t wos_census_text(char* buf, size_t cap) {
     return 0;
 }
 
+/* Vibration motor and keypad light: the same two PMIC registers the stock
+ * analog driver writes (os/phone/haptics.c has the full notes). Stock has
+ * already enabled the analog module. level 0 = off. */
+int wos_vibrate_set(uint32_t level) {
+    uint32_t (*rd)(uint32_t) = (uint32_t (*)(uint32_t))FW_ADI_READ;
+    void (*wr)(uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t))FW_ADI_WRITE;
+    if (level > 7u) level = 7u;
+    if (!level) {
+        wr(FW_ANA_VIBR_CTRL, rd(FW_ANA_VIBR_CTRL) | FW_ANA_VIBR_PD);
+        return 1;
+    }
+    wr(FW_ANA_VIBR_CTRL, (rd(FW_ANA_VIBR_CTRL) & ~7u) | level);
+    wr(FW_ANA_VIBR_CTRL, rd(FW_ANA_VIBR_CTRL) & ~FW_ANA_VIBR_PD);
+    return (rd(FW_ANA_VIBR_CTRL) & (FW_ANA_VIBR_PD | 7u)) == level;
+}
+
+int wos_keylight_set(uint32_t level) {
+    uint32_t (*rd)(uint32_t) = (uint32_t (*)(uint32_t))FW_ADI_READ;
+    void (*wr)(uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t))FW_ADI_WRITE;
+    if (level > 15u) level = 15u;
+    if (!level) {
+        wr(FW_ANA_KPLED_CTRL, rd(FW_ANA_KPLED_CTRL) | FW_ANA_KPLED_PD);
+        return 1;
+    }
+    wr(FW_ANA_KPLED_CTRL, (rd(FW_ANA_KPLED_CTRL) & 0x0fffu) | level << 12);
+    wr(FW_ANA_KPLED_CTRL, rd(FW_ANA_KPLED_CTRL) & ~FW_ANA_KPLED_PD);
+    return (rd(FW_ANA_KPLED_CTRL) & (0xf000u | FW_ANA_KPLED_PD)) == level << 12;
+}
+
 /* Mobile data + HTTP (net.c, hosted build only). Builds without it link
  * these and the shell says "not in this build". */
 __attribute__((weak)) uint32_t wos_net_available(void) { return 0; }
