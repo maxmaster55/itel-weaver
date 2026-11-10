@@ -26,7 +26,7 @@ CACHE_BYTES = int(os.environ.get("YT_CACHE_MB", "400")) * 1024 * 1024
 MAX_VIDEO_SEC = int(os.environ.get("YT_MAX_VIDEO_MIN", "20")) * 60
 MAX_AUDIO_SEC = int(os.environ.get("YT_MAX_AUDIO_MIN", "90")) * 60
 KINDS = {"v": ("3gp", "video/3gpp"), "a": ("mp3", "audio/mpeg"), "o": ("mp4", "video/mp4")}
-ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+ID_RE = re.compile(r"\A[A-Za-z0-9_-]{11}\Z")
 
 JOBS = {}                  # (id, kind) -> {"state", "err", "t", "title"}
 _lock = threading.Lock()
@@ -76,6 +76,10 @@ def _opts(**kw):
 
 def _friendly(e):
     msg = str(e)
+    if "Private video" in msg:
+        return "This video is private."
+    if "age" in msg.lower() and "confirm" in msg.lower():
+        return "This video is age-restricted (needs YT_COOKIES on the server)."
     if "confirm you" in msg and "bot" in msg or "Sign in" in msg:
         return ("YouTube is blocking the server right now. Setting YT_COOKIES on the "
                 "server usually fixes it (see the README).")
@@ -125,6 +129,9 @@ def status(vid, kind):
         return "done", None
     with _lock:
         j = JOBS.get((vid, kind))
+        if j and j["state"] == "done":     # the file was trimmed since: start over
+            del JOBS[(vid, kind)]
+            j = None
     if not j:
         return None, None
     return j["state"], j.get("err")
@@ -149,15 +156,21 @@ def _set(vid, kind, **kw):
 def _run(vid, kind):
     with _work:
         _set(vid, kind, state="working", t=time.time())
-        work = tempfile.mkdtemp(prefix="yt-", dir=_ensure_cache())
+        work = None
         try:
+            work = tempfile.mkdtemp(prefix="yt-", dir=_ensure_cache())
             _make(vid, kind, work)
             _set(vid, kind, state="done")
         except Exception as e:
             _set(vid, kind, state="error", err=e.args[0] if isinstance(e, YTError) else _friendly(e))
         finally:
-            shutil.rmtree(work, ignore_errors=True)
-            _trim()
+            if work:
+                shutil.rmtree(work, ignore_errors=True)
+            _trim(keep=path(vid, kind))
+        with _lock:   # forget old finished jobs
+            for key in [k for k, j in JOBS.items()
+                        if j["state"] in ("done", "error") and time.time() - j["t"] > 3600]:
+                del JOBS[key]
 
 
 def _ensure_cache():
@@ -177,8 +190,13 @@ def _make(vid, kind, work):
             return f"Too long (limit {limit // 60} minutes)."
         return None
 
-    fmt = ("bestaudio[abr<=160]/bestaudio/18/worst" if kind == "a"
-           else "18/worst[ext=mp4][height>=144]/worst[height>=144]/worst")
+    if kind == "a":
+        fmt = "bestaudio[abr<=160]/bestaudio/18/best"
+    elif kind == "o":
+        fmt = "18/best[ext=mp4][height<=360][vcodec!=none][acodec!=none]"
+    else:
+        fmt = ("18/best[height<=360][vcodec!=none][acodec!=none]/"
+               "worst[height>=144][vcodec!=none][acodec!=none]")
     opts = _opts(format=fmt, outtmpl=os.path.join(work, "src.%(ext)s"),
                  match_filter=too_long, max_filesize=200 * 1024 * 1024)
     try:
@@ -188,18 +206,23 @@ def _make(vid, kind, work):
         raise YTError(_friendly(e))
     src = [f for f in os.listdir(work) if f.startswith("src.") and not f.endswith(".part")]
     if not src:
+        size = (i or {}).get("filesize") or (i or {}).get("filesize_approx")
+        if size and size > opts["max_filesize"]:
+            raise YTError("This video is too big to download.")
         raise YTError(too_long(i or {}) or "Could not download this video.")
     src = os.path.join(work, src[0])
     out = os.path.join(work, "out." + KINDS[kind][0])
 
     if kind == "o":
+        if not src.endswith(".mp4"):
+            raise YTError("No MP4 version of this video; use the small video instead.")
         shutil.move(src, out)
     else:
         ff = ffmpeg()
         if not ff:
             raise YTError("ffmpeg is missing on the server.")
         if kind == "v":
-            args = ["-vf", "scale='if(gte(iw/ih,4/3),min(240,iw),-2)':"
+            args = ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale='if(gte(iw/ih,4/3),min(240,iw),-2)':"
                            "'if(gte(iw/ih,4/3),-2,min(180,ih))',setsar=1,fps=15",
                     "-c:v", "mpeg4", "-q:v", "7", "-g", "45", "-bf", "0",
                     "-c:a", "aac", "-ac", "1", "-ar", "22050", "-b:a", "48k",
@@ -207,7 +230,8 @@ def _make(vid, kind, work):
         else:
             args = ["-vn", "-c:a", "libmp3lame", "-ac", "1", "-ar", "44100", "-b:a", "64k",
                     "-f", "mp3"]
-        cmd = [ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", src,
+        cmd = [ff, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "1",
+               "-i", src, "-threads", "1",
                "-t", str(limit), *args, out]
         try:
             r = subprocess.run(cmd, capture_output=True, timeout=limit * 3 + 120)
@@ -218,15 +242,25 @@ def _make(vid, kind, work):
     os.replace(out, path(vid, kind))
 
 
-def _trim():
-    """Delete the oldest files when the cache is over its size."""
+def touch(p):
+    """Mark a cache file as used (atime is not reliable on every mount)."""
+    try:
+        os.utime(p)
+    except OSError:
+        pass
+
+
+def _trim(keep=None):
+    """Delete the least recently used files when the cache is over its size."""
     try:
         files = [os.path.join(CACHE, f) for f in os.listdir(CACHE)
                  if os.path.isfile(os.path.join(CACHE, f))]
     except OSError:
         return
-    files.sort(key=lambda f: os.path.getatime(f))
-    total = sum(os.path.getsize(f) for f in files)
+    files = [f for f in files if f != keep]
+    files.sort(key=lambda f: os.path.getmtime(f))
+    total = sum(os.path.getsize(f) for f in files) + (
+        os.path.getsize(keep) if keep and os.path.exists(keep) else 0)
     while files and total > CACHE_BYTES:
         f = files.pop(0)
         total -= os.path.getsize(f)

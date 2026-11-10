@@ -531,6 +531,8 @@ def yt_video_page(vid):
         try:
             i = ytube.info(vid)
             YT_INFO[vid] = i
+            while len(YT_INFO) > 300:
+                YT_INFO.pop(next(iter(YT_INFO)))
         except ytube.YTError as e:
             return yt_search_page(note=str(e))
     meta = " ".join(x for x in (ytube.mmss(i.get("duration")), i.get("channel", "")) if x)
@@ -552,8 +554,13 @@ def yt_get_page(vid, kind):
     back = f'<br><a href="/yt/v{q(id=vid)}">Back</a>'
     if state == "done":
         ext, _ = ytube.KINDS[kind]
-        p = ytube.path(vid, kind)
-        mb = os.path.getsize(p) / 1e6
+        try:
+            mb = os.path.getsize(ytube.path(vid, kind)) / 1e6
+        except OSError:   # trimmed just now: build it again
+            with ytube._lock:
+                ytube.JOBS.pop((vid, kind), None)
+            ytube.start(vid, kind, title)
+            return yt_get_page(vid, kind)
         link = f"/yt/f/{vid}-{kind}.{ext}{q()}"
         return page("Ready", f"{head}<p><a href=\"{link}\" accesskey=\"5\">5 Play / save "
                     f"({mb:.1f} MB)</a></p><small>If it doesn't play, save it and open it "
@@ -564,7 +571,8 @@ def yt_get_page(vid, kind):
     words = {"queued": "Waiting for another download to finish...",
              "working": "Preparing your file... this page refreshes by itself."}
     return page("Preparing", f"{head}<p>{words.get(state, 'Starting...')}</p>"
-                f'<a href="/yt/get{q(id=vid, k=kind)}">Refresh</a>{back}', refresh=10)
+                f'<a href="/yt/get{q(id=vid, k=kind)}">Refresh</a>{back}',
+                refresh=f"10;url=/yt/get{q(id=vid, k=kind)}")
 
 
 # ---------------------------------------------------------------- server
@@ -586,9 +594,17 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def send_file(self, fpath, ctype):
-        size = os.path.getsize(fpath)
+        try:
+            f = open(fpath, "rb")
+        except OSError:
+            return self.send(page("Gone", err("The file is gone, open the video again.")), 404)
+        with f:
+            self._send_file(f, ctype)
+
+    def _send_file(self, f, ctype):
+        size = os.fstat(f.fileno()).st_size
         start, end = 0, size - 1
-        m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
+        m = re.fullmatch(r"bytes=(\d{0,15})-(\d{0,15})", self.headers.get("Range", "").strip())
         status = 200
         if m and (m.group(1) or m.group(2)):
             if m.group(1):
@@ -613,15 +629,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command == "HEAD":
             return
-        with open(fpath, "rb") as f:
-            f.seek(start)
-            left = end - start + 1
+        f.seek(start)
+        left = end - start + 1
+        try:
             while left > 0:
                 chunk = f.read(min(65536, left))
                 if not chunk:
                     break
                 self.wfile.write(chunk)
                 left -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def go(self, path, **kw):
         return self.send(b"", 302, path + q(**kw))
@@ -848,6 +866,9 @@ class Handler(BaseHTTPRequestHandler):
                     j = ytube.JOBS.get((vid, kind))
                     if j and j["state"] == "error":
                         del ytube.JOBS[(vid, kind)]
+                if ytube.status(vid, kind)[0] is None and ytube.available():
+                    ytube.start(vid, kind, (YT_INFO.get(vid) or {}).get("title", ""))
+                return self.go("/yt/get", id=vid, k=kind)   # so refreshes don't retry again
             if ytube.status(vid, kind)[0] is None:
                 if not ytube.available():
                     return self.send(yt_search_page(note="YouTube is not set up on the server."))
@@ -857,6 +878,7 @@ class Handler(BaseHTTPRequestHandler):
         if m and ytube.KINDS[m.group(2)][0] == m.group(3):
             fpath = ytube.path(m.group(1), m.group(2))
             if os.path.exists(fpath):
+                ytube.touch(fpath)
                 return self.send_file(fpath, ytube.KINDS[m.group(2)][1])
             return self.go("/yt/get", id=m.group(1), k=m.group(2))
 

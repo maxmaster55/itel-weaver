@@ -244,6 +244,55 @@ class YouTube(unittest.TestCase):
         self.assertIn("aac", info)
         self.assertIn("mp3", self.probe(ytube.path(vid, "a")))
 
+    def test_audio_only_source_fails_for_video(self):
+        import subprocess
+        import yt_dlp
+        aud = os.path.join(self.tmp, "a.m4a")
+        subprocess.run([ytube.ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i",
+                        "sine=duration=2", "-c:a", "aac", aud], check=True)
+        cls = yt_dlp.YoutubeDL
+
+        class AudioYDL(cls):
+            def extract_info(self, url, download=False):
+                if download:
+                    shutil.copy(aud, self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+                return {"duration": 2}
+        yt_dlp.YoutubeDL = AudioYDL
+        vid = "audioonly01"
+        ytube.start(vid, "v")
+        for _ in range(400):
+            st, msg = ytube.status(vid, "v")
+            if st in ("done", "error"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(st, "error")
+
+    def test_stale_done_and_retry_redirect(self):
+        vid = "staledone01"
+        with ytube._lock:
+            ytube.JOBS[(vid, "a")] = {"state": "done", "t": time.time()}
+        self.assertEqual(ytube.status(vid, "a"), (None, None))
+        self.assertFalse(ytube.ID_RE.match("abcdefghijk\n"))
+        srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with ytube._lock:
+                ytube.JOBS[(vid, "a")] = {"state": "error", "t": time.time(), "err": "x"}
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+            try:
+                op.open(f"{base}/yt/get?s={app.token()}&id={vid}&k=a&retry=1")
+                self.fail("expected a redirect")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 302)
+                self.assertNotIn("retry", e.headers["Location"])
+        finally:
+            srv.shutdown()
+
     def test_file_route_and_range(self):
         os.makedirs(ytube.CACHE, exist_ok=True)
         with open(ytube.path("zzzzzzzzzzz", "a"), "wb") as f:
