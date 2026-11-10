@@ -31,6 +31,9 @@
   `wos_dbg_port_stats` (host.c). Rust log lines and panics land in the ring.
 - Tested end to end against a register model of the controller only; the
   first phone run decides whether soft-disconnect and FIFO PIO work here.
+- The compiled hosted blob's USB code also runs under unicorn against the
+  model (`src/re/usbdbg_emu.py host.elf`): all commands pass at both speeds,
+  no unaligned or stray accesses, one poll ~22k instructions.
 
 # Latest handoff — 2026-11-10 (second hosted device result: glitching)
 

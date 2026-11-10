@@ -205,6 +205,7 @@ uint32_t wos_dbg_port_now(WosDbg *d) { (void)d; return M.now; }
 /* ------------------------------------------------------------- PC side */
 
 static int vbus = 1;
+static void (*poll_hook)(uint32_t now, int vbus);
 static int devctl_dead; /* 1: DEVCTL never shows VBUS (unverified on the phone) */
 void sim_devctl_dead(int v) { devctl_dead = v; }
 
@@ -213,8 +214,13 @@ void sim_tick(uint32_t ms) {
     M.now += ms;
     /* AUTO: the driver finds the cable in DEVCTL, as on the phone */
     M.misc[0x60] = (vbus && !devctl_dead) ? 0x18 : 0x00;
-    wos_usb_poll(&D, M.now, WOS_USB_VBUS_AUTO);
+    if (poll_hook) poll_hook(M.now, WOS_USB_VBUS_AUTO);
+    else wos_usb_poll(&D, M.now, WOS_USB_VBUS_AUTO);
 }
+
+/* src/re/usbdbg_emu.py: run the phone's compiled ARM code (under unicorn)
+ * instead of the natively built driver; this model stays the hardware. */
+void sim_set_poll_hook(void (*f)(uint32_t, int)) { poll_hook = f; }
 
 void sim_set_vbus(int v) { vbus = v; }
 
@@ -272,7 +278,7 @@ int sim_control(const uint8_t *setup, uint8_t *in, int cap) {
 }
 
 int sim_bulk_out(const uint8_t *p, int n) {
-    uint32_t maxp = D.usb.maxp ? D.usb.maxp : 64;
+    uint32_t maxp = M.hs ? 512u : 64u; /* what the device picks after the bus reset */
     int off = 0;
     do {
         Pkt *q = &M.outq[M.outq_w % MAXQ];
@@ -290,7 +296,7 @@ int sim_bulk_out(const uint8_t *p, int n) {
 
 /* Read one IN transfer: packets until a short one. -2 on timeout. */
 int sim_bulk_in(uint8_t *buf, int cap, int max_ms) {
-    uint32_t maxp = D.usb.maxp;
+    uint32_t maxp = M.hs ? 512u : 64u;
     int n = 0;
     for (int t = 0; t < max_ms; t++) {
         while (M.inq_r != M.inq_w) {

@@ -78,6 +78,14 @@ enumeration at both speeds, every command, log ring wrap, ZLP, a steal, cable
 out and back. The model catches the SET_ADDRESS ordering bug a review found
 (INTRTX bit 0 latches on SETUP; the driver now clears it first).
 
+`python3 src/re/usbdbg_emu.py <host.elf>` (needs unicorn) runs the same
+checks against the **compiled hosted blob**: the ARM Thumb-2 code clang made
+for the phone, polled from its real `wos_usb_poll` entry, with the register
+model behind the USB page. It also fails on any unaligned access (SCTLR.A),
+any access outside blob/RAM/USB, and any call into stock code except
+GET_TICK, and prints the cost of one poll. Result for the 5131ad4f code:
+all pass, longest 10 ms poll 21.6k instructions at high speed (~0.1 ms).
+
 ## First device result (2026-11-10)
 
 Hosted image `cd98d39e`, cable in: strip `... U0`, the PC found nothing. U0
