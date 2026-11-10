@@ -124,6 +124,36 @@ Strip line 2 is now `C<charger> D<DEVCTL> P<polls> S<steals>R<reason>
 G<gave up> Q<requests>`. Reason bits: 1 interrupts re-enabled, 2 dropped off
 the bus, 4 endpoint re-programmed, 8 DMA re-enabled.
 
+## If the phone itself resets on plug-in (offline reading, 2026-11-10)
+
+"Disconnects" can mean two things, and the next run should say which: the
+PC sees the device come and go (the tug of war above, fixed by #35/#36), or
+the phone reboots (boot logo again). Ways our takeover could crash stock's
+plug-in path, most likely first:
+
+1. **Stock's own DMA left waiting.** Stock's mass-storage service runs bulk
+   transfers on the Unisoc USB DMA (0x20201be0 + ch*32). `take()` clears
+   DMAREQENAB, so a channel stock started never completes; if stock waits on
+   it with a timeout that asserts, the phone resets. The 4 s settle makes it
+   unlikely that this happens mid-transfer on plug-in, but a PC that mounts
+   the stock drive keeps transferring. Check: `usb.steals`/strip R in a run
+   where the PC has no stock driver bound.
+2. **Register access while the controller is in reset or unclocked.** On
+   plug-in stock powers the PHY and may reset the core; an AHB read in that
+   window can stall the bus until the watchdog fires. The cable check reads
+   DEVCTL/FADDR/POWER every 10 ms. Not seen without a cable (the force image
+   ran for minutes), so only the plug-in window is suspect.
+3. **Stock's USB state machine asserting.** Reading INTRUSB/INTRTX/INTRRX
+   clears events stock was about to handle (reset, connect); a stock driver
+   that asserts on an impossible state would reset. Taking the port only
+   after 4 s and backing off on steals keeps us out of that window.
+
+What to send back if it resets: does it reach the WeaverOS screen again,
+the strip line 2 values just before the plug-in (`D`, `S`, `R`, `G`), and
+whether the PC had mounted the stock drive. If (1) or (2) turn out real,
+the fix is to stay passive (never touch the core) until the PC has stopped
+talking to stock for a few seconds, which `usb.steals` reason bits can tell.
+
 ## Unknowns (need the phone)
 
 - Whether `POWER.SOFTCONN` really disconnects on this chip. If the PC still
