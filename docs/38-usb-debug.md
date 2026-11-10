@@ -88,6 +88,26 @@ port regardless of the charger bit and draws a second strip line:
 `C<charger register hex> V<cable> P<polls> S<steals> Q<requests>`. P rising
 means the timer runs; C with and without the cable gives the real bit.
 
+## Second device result (2026-11-10)
+
+Force image `7516409a`: "the phone disconnects every time I connect the USB
+cable". Best reading: a tug of war. On plug-in the stock USB service sets the
+controller up again, our 500 ms check saw it as a steal and took the port
+back (300 ms off the bus), stock reacted again, and so on. The link no longer fights:
+
+- cable detection comes from the controller (DEVCTL VBUS level, or stock
+  already has an address) when the charger bit says no;
+- after the cable goes in we wait 4 s, so stock's plug-in handling finishes
+  first;
+- a steal backs off 2, 4, 8 s; after 4 steals the port is left to stock
+  until the cable is re-plugged (`usb.gave_up`, strip `G1`);
+- every take, steal (with the reason bits), bus reset and configuration is a
+  line in the log ring, so `itel-debug log` shows the story.
+
+Strip line 2 is now `C<charger> D<DEVCTL> P<polls> S<steals>R<reason>
+G<gave up> Q<requests>`. Reason bits: 1 interrupts re-enabled, 2 dropped off
+the bus, 4 endpoint re-programmed, 8 DMA re-enabled.
+
 ## Unknowns (need the phone)
 
 - Whether `POWER.SOFTCONN` really disconnects on this chip. If the PC still

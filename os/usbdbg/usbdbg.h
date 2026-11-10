@@ -70,7 +70,15 @@ typedef struct {
     /* counters (STATS "usb.*") */
     uint32_t takes, steals, resets, setups, stalls, rx_pkts, tx_pkts, reqs, bad_reqs,
              ep0_timeouts, tx_timeouts, polls;
-    uint8_t power0, intrusbe0, faddr0, pad0; /* controller state found at the first take */
+    uint8_t power0, intrusbe0, faddr0, devctl0; /* controller state found at the first take */
+    /* cable and backing off (device result 2026-11-10: plugging the cable
+     * in disconnected the phone over and over) */
+    uint32_t t_cable;        /* cable seen continuously since; 0 = not seen */
+    uint32_t t_retry;        /* after a steal: hands off until this tick */
+    uint32_t steals_now;     /* steals since this cable went in */
+    uint32_t gave_up;        /* 1 = left the port to stock until the cable is re-plugged */
+    uint32_t last_reason;    /* why the last steal: 1 irq enables, 2 off the bus, 4 endpoint, 8 DMA */
+    uint32_t devctl;         /* DEVCTL, read every poll (bits 4:3 = VBUS level) */
     uint16_t intrtxe0, intrrxe0;
     /* request being received */
     uint32_t rx_n;
@@ -85,7 +93,7 @@ typedef struct {
     uint32_t enabled;
     /* log ring: head counts every byte ever written; the ring keeps the last
      * WOS_DBG_RING of them. */
-    volatile uint32_t head;
+    uint32_t head;           /* written with __atomic_fetch_add */
     uint32_t dropped;
     char ring[WOS_DBG_RING];
     /* keys from the PC for the UI task (wos_dbg_key_take) */
@@ -103,6 +111,7 @@ void wos_dbg_init(WosDbg *d);
 void wos_dbg_write(WosDbg *d, uint32_t now, const char *s, size_t n);
 /* printf subset: %d %u %x %X %p %s %c %%, with width and 0 flag (%08x). */
 void wos_dbg_vprintf(WosDbg *d, uint32_t now, const char *fmt, va_list ap);
+void wos_dbg_printf_raw(WosDbg *d, uint32_t now, const char *fmt, ...);
 size_t wos_dbg_vformat(char *buf, size_t cap, const char *fmt, va_list ap);
 size_t wos_dbg_format(char *buf, size_t cap, const char *fmt, ...);
 /* Decode one complete request (header + payload) and build the answer into
@@ -116,7 +125,10 @@ char *wos_dbg_puthex(char *o, const char *end, const char *name, uint32_t v);
 
 /* ---- USB layer (usbdbg_musb.c) ---- */
 /* Call every few ms (hosted: a 10 ms stock timer; WeaverOS-only: every pass
- * of the main loop). vbus = cable present. Never blocks for more than ~2 ms. */
+ * of the main loop). vbus: 0 no cable, 1 cable, WOS_USB_VBUS_AUTO = decide
+ * from the controller (DEVCTL VBUS level, or stock already enumerated).
+ * Never blocks for more than ~2 ms. */
+#define WOS_USB_VBUS_AUTO 2
 void wos_usb_poll(WosDbg *d, uint32_t now, int vbus);
 /* Drop off the bus (hand-back, shutdown). */
 void wos_usb_stop(WosDbg *d);

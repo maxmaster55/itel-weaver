@@ -104,21 +104,19 @@ char *wos_dbg_puthex(char *o, const char *end, const char *name, uint32_t v) {
 
 /* ------------------------------------------------------------- log ring */
 
-static void ring_put(WosDbg *d, const char *s, size_t n) {
-    uint32_t h = d->head;
-    for (size_t i = 0; i < n; i++) d->ring[(h + i) & (WOS_DBG_RING - 1u)] = s[i];
-    __asm__ volatile("" ::: "memory"); /* bytes before head */
-    d->head = h + (uint32_t)n;
-}
-
+/* Lines come from the UI task and from the USB poll (timer context, which
+ * can preempt the UI task): each line is built first, then its place in the
+ * ring is reserved with one atomic add, so two writers never share bytes. */
 void wos_dbg_write(WosDbg *d, uint32_t now, const char *s, size_t n) {
     if (!d || d->magic != WOS_DBG_MAGIC || !s) return;
     if (n > 512u) { n = 512u; d->dropped++; }
-    char stamp[16];
-    size_t k = wos_dbg_format(stamp, sizeof stamp, "%u.%03u ", now / 1000u, now % 1000u);
-    ring_put(d, stamp, k);
-    ring_put(d, s, n);
-    ring_put(d, "\n", 1);
+    char line[16 + 512 + 1];
+    size_t k = wos_dbg_format(line, 16, "%u.%03u ", now / 1000u, now % 1000u);
+    for (size_t i = 0; i < n; i++) line[k + i] = s[i];
+    k += n;
+    line[k++] = '\n';
+    uint32_t h = __atomic_fetch_add(&d->head, (uint32_t)k, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < k; i++) d->ring[(h + i) & (WOS_DBG_RING - 1u)] = line[i];
 }
 
 void wos_dbg_vprintf(WosDbg *d, uint32_t now, const char *fmt, va_list ap) {
@@ -126,6 +124,13 @@ void wos_dbg_vprintf(WosDbg *d, uint32_t now, const char *fmt, va_list ap) {
     char line[200];
     size_t n = wos_dbg_vformat(line, sizeof line, fmt, ap);
     wos_dbg_write(d, now, line, n);
+}
+
+void wos_dbg_printf_raw(WosDbg *d, uint32_t now, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    wos_dbg_vprintf(d, now, fmt, ap);
+    va_end(ap);
 }
 
 /* ------------------------------------------------------------- requests */
@@ -216,7 +221,7 @@ size_t wos_dbg_handle(WosDbg *d, const uint8_t *req, size_t n, uint8_t *out, siz
     }
     case WOS_DBG_LOG: {
         if (len < 4u) return answer(out, cmd, seq, WOS_DBG_EARGS, 0);
-        uint32_t head = d->head;
+        uint32_t head = __atomic_load_n(&d->head, __ATOMIC_RELAXED);
         uint32_t from = get32(p);
         /* Leave out the oldest 1 KB: a line being written (at most ~530
          * bytes, wos_dbg_write) may be overwriting it right now. */

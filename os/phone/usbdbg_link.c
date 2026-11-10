@@ -35,7 +35,7 @@ void wos_dbg_service(void) {
 	int down;
 	if (!vbus_t || now - vbus_t >= 250) {
 		vbus_t = now ? now : 1;
-		vbus = wos_charger_present() ? 1 : 0;
+		vbus = wos_charger_present() ? 1 : WOS_USB_VBUS_AUTO;
 	}
 	wos_usb_poll(&dbg, now, (int)vbus);
 	while (wos_dbg_key_take(&dbg, &code, &down)) {
@@ -51,7 +51,7 @@ void wos_dbg_halt(void) {
 		uint32_t now = sys_timer_ms();
 		if (!vbus_t || now - vbus_t >= 250) {
 			vbus_t = now ? now : 1;
-			vbus = wos_charger_present() ? 1 : 0;
+			vbus = wos_charger_present() ? 1 : WOS_USB_VBUS_AUTO;
 		}
 		wos_usb_poll(&dbg, now, (int)vbus);
 	}

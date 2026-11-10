@@ -229,13 +229,16 @@ static void diag_strip(Host *h, uint16_t *px) {
     for (int y = 0; y < 14; y++)
         for (int x = 0; x < w; x++) px[y * FW_LCD_W + x] = 0;
     wos_draw_text(px, 2, 2, (const uint8_t *)b, n, 2, 0xffe0);
-    /* Line 2, USB debug link: C charger status register (hex), V cable seen,
-     * P link polls (timer alive?), S steals, Q requests answered. */
+    /* Line 2, USB debug link: C charger status register (hex), D DEVCTL
+     * (hex, 18 = cable), P link polls (timer alive?), S steals (R why, G 1 =
+     * gave the port back to stock), Q requests answered. */
     o = b;
     o = put_str(o, end, "C"); o = put_hex(o, end, h->chgr_raw, 4);
-    o = put_str(o, end, " V"); o = put_dec(o, end, h->vbus);
+    o = put_str(o, end, " D"); o = put_hex(o, end, h->dbg.usb.devctl, 2);
     o = put_str(o, end, " P"); o = put_dec(o, end, h->dbg.usb.polls);
     o = put_str(o, end, " S"); o = put_dec(o, end, h->dbg.usb.steals);
+    o = put_str(o, end, "R"); o = put_hex(o, end, h->dbg.usb.last_reason, 1);
+    o = put_str(o, end, " G"); o = put_dec(o, end, h->dbg.usb.gave_up);
     o = put_str(o, end, " Q"); o = put_dec(o, end, h->dbg.usb.reqs);
     n = (int)(o - b); w = n * 8 + 4;
     if (w > FW_LCD_W) w = FW_LCD_W;
@@ -541,15 +544,12 @@ static void usb_vbus(Host *h, uint32_t now) {
     if (h->vbus_checked && now - h->vbus_checked < 250u) return;
     h->vbus_checked = now ? now : 1;
     h->chgr_raw = ADI_RD(FW_ADI_CHGR_STATUS);
-#ifdef WOS_USB_FORCE
-    /* Device result 2026-11-10: with the cable in, the strip showed U0, so
-     * the charger bit (docs/30, never verified) does not see the cable under
-     * stock. Force: take the port anyway. Boot with the cable in, so stock
-     * has the USB controller powered when we touch it. */
-    h->vbus = 1u;
-#else
-    h->vbus = (h->chgr_raw & FW_ADI_CHGR_PRESENT) ? 1u : 0u;
-#endif
+    /* Device result 2026-11-10: with the cable in, the strip showed U0: the
+     * charger bit (docs/30, never verified) does not see the cable under
+     * stock. Without it, the USB layer asks the controller itself (DEVCTL
+     * VBUS level, or stock already enumerated). WOS_USB_FORCE is kept as a
+     * no-op so older build lines still work. */
+    h->vbus = (h->chgr_raw & FW_ADI_CHGR_PRESENT) ? 1u : WOS_USB_VBUS_AUTO;
 }
 
 /* UI task: keys the PC sent (`itel-debug key ok`). */
