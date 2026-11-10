@@ -14,6 +14,9 @@ around (0 always goes Home).
 6. Converter: units (km mi kg lb C F feddan ...) and currencies (USD EGP ...)
 7. Weather for any city (4 days)
 8. News from RSS feeds (BBC, Al Jazeera, BBC Arabic, Hacker News; add your own)
+9. YouTube: search, then get a small video (3GP, 240 px wide) or MP3 that the
+   phone's own player can play. The server converts it; a few-minute clip is
+   ready in about a minute or two on the free plan (the page refreshes itself).
 
 It replaces the older itel-chat server (same chat, same settings).
 
@@ -37,6 +40,19 @@ bookmarks and feeds:
 
 If the phone can't open the `https://` address, deploy on Fly.io with
 `force_https = false` instead (see the old itel-chat README).
+
+## YouTube notes
+
+- Limits: videos up to 20 minutes, audio up to 90 (`YT_MAX_VIDEO_MIN`,
+  `YT_MAX_AUDIO_MIN`). Files are kept in a 400 MB cache (`YT_CACHE_MB`).
+- YouTube sometimes blocks cloud servers ("confirm you're not a bot"). Then
+  export your YouTube cookies from a logged-in browser as `cookies.txt`
+  (e.g. the "Get cookies.txt LOCALLY" extension) and paste the whole file
+  into a `YT_COOKIES` environment variable on Render. Use a spare Google
+  account for this.
+- If YouTube changes something and search stops working, redeploy on Render
+  (Manual Deploy > Clear build cache & deploy) to get the newest yt-dlp.
+- Saving YouTube videos is against YouTube's terms; keep it to personal use.
 
 ## Put it in the stock menu
 

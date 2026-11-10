@@ -62,7 +62,10 @@ One small site, no JavaScript, made for the stock browser and also usable
 from Cloud Phone: AI chat, a web launcher that fetches and simplifies
 modern pages server side (numbered links, search forms, 3.5 KB pages,
 bookmarks), notes, to-do, calculator, unit and currency converter, weather
-(Open-Meteo) and news (RSS/Atom). Deploy with the root `render.yaml`.
+(Open-Meteo), news (RSS/Atom) and YouTube (yt-dlp + bundled ffmpeg; output
+3GP MPEG-4 part 2 at most 240x180 15 fps + AAC mono, or MP3; the stock
+firmware has mpeg4/H.263, H.264 and AAC decoders: `mpeg4_dec.c`,
+`h264_dec.c`, `aac_dec.c`). Deploy with the root `render.yaml`.
 See `apps/itel-hub/README.md`.
 
 Open risks: the stock browser's HTTPS support with modern certificates is

@@ -16,6 +16,10 @@ import json  # noqa: E402
 import time  # noqa: E402
 
 import app  # noqa: E402
+import shutil  # noqa: E402
+import ytube  # noqa: E402
+
+ytube_ok = ytube.available()
 app.time_sleep_real = time.sleep
 import tools  # noqa: E402
 import web  # noqa: E402
@@ -180,6 +184,84 @@ class Tools(unittest.TestCase):
             self.assertEqual(tools.feed("https://x/atom"), [("B", "https://n.example/b", "S")])
         finally:
             tools.get = old
+
+
+@unittest.skipUnless(ytube_ok, "yt-dlp / imageio-ffmpeg not installed")
+class YouTube(unittest.TestCase):
+    """Runs the conversion on a generated clip, with yt-dlp's download faked."""
+
+    def setUp(self):
+        import subprocess
+        self.tmp = tempfile.mkdtemp()
+        ytube.CACHE = os.path.join(self.tmp, "cache")
+        self.src = os.path.join(self.tmp, "clip.mp4")
+        subprocess.run([ytube.ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc=size=640x360:rate=30:duration=3", "-f", "lavfi", "-i",
+                        "sine=frequency=440:duration=3", "-c:v", "libx264", "-pix_fmt",
+                        "yuv420p", "-c:a", "aac", "-shortest", self.src], check=True)
+        src = self.src
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                if download:
+                    shutil.copy(src, self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+                return {"duration": 3, "title": "Test"}
+        import yt_dlp
+        self._old = yt_dlp.YoutubeDL
+        yt_dlp.YoutubeDL = FakeYDL
+
+    def tearDown(self):
+        import yt_dlp
+        yt_dlp.YoutubeDL = self._old
+
+    def probe(self, f):
+        import subprocess
+        r = subprocess.run([ytube.ffmpeg(), "-hide_banner", "-i", f], capture_output=True)
+        return r.stderr.decode()
+
+    def test_video_and_audio(self):
+        vid = "abcdefghijk"
+        for kind in ("v", "a", "o"):
+            ytube.start(vid, kind, "Test")
+            for _ in range(600):
+                st, msg = ytube.status(vid, kind)
+                if st in ("done", "error"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st, "done", msg)
+        info = self.probe(ytube.path(vid, "v"))
+        self.assertIn("mpeg4", info)
+        self.assertRegex(info, r"240x13[56]")
+        self.assertIn("aac", info)
+        self.assertIn("mp3", self.probe(ytube.path(vid, "a")))
+
+    def test_file_route_and_range(self):
+        os.makedirs(ytube.CACHE, exist_ok=True)
+        with open(ytube.path("zzzzzzzzzzz", "a"), "wb") as f:
+            f.write(b"0123456789")
+        srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/yt/f/zzzzzzzzzzz-a.mp3?s={app.token()}"
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with op.open(url) as r:
+                self.assertEqual(r.read(), b"0123456789")
+                self.assertEqual(r.headers["Content-Type"], "audio/mpeg")
+            req = urllib.request.Request(url, headers={"Range": "bytes=2-4"})
+            with op.open(req) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(r.read(), b"234")
+        finally:
+            srv.shutdown()
 
 
 class Gist(unittest.TestCase):

@@ -33,6 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import tools
 import web
+import ytube
 
 PASSWORD = os.environ.get("APP_PASSWORD", "")
 PROVIDER = os.environ.get("PROVIDER", "anthropic").strip().lower()
@@ -235,11 +236,12 @@ def q(**kw):
     return "?" + urllib.parse.urlencode(kw)
 
 
-def page(title, body, home=True):
+def page(title, body, home=True, refresh=None):
     nav = f'<a href="/{q()}" accesskey="0">0 Home</a><hr>' if home else ""
+    meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     return (
         '<html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
-        '<meta name="viewport" content="width=device-width">'
+        f'<meta name="viewport" content="width=device-width">{meta}'
         f"<title>{E(title)}</title></head>"
         '<body style="font-family:sans-serif;margin:4px;word-wrap:break-word">'
         f"{nav}{body}</body></html>"
@@ -263,7 +265,8 @@ def login_page(error=""):
 
 MENU = [("1", "/chat", "AI chat"), ("2", "/web", "Web"), ("3", "/notes", "Notes"),
         ("4", "/todo", "To-do"), ("5", "/calc", "Calculator"),
-        ("6", "/conv", "Converter"), ("7", "/weather", "Weather"), ("8", "/news", "News")]
+        ("6", "/conv", "Converter"), ("7", "/weather", "Weather"), ("8", "/news", "News"),
+        ("9", "/yt", "YouTube")]
 
 
 def home_page():
@@ -488,6 +491,82 @@ def feed_page(i):
     return page(name, "".join(out))
 
 
+# ---------------------------------------------------------------- YouTube
+
+YT_INFO = {}          # id -> info dict (small cache for titles)
+
+
+def yt_search_page(query="", note=""):
+    body = [f"<form method=get action=/yt>{hidden()}"
+            f'<input name=q value="{E(query)}" size=16> <input type=submit value=Search></form>',
+            err(note)]
+    if not ytube.available():
+        body.append(err("YouTube needs yt-dlp and imageio-ffmpeg on the server "
+                        "(pip install -r requirements.txt)."))
+    elif query and not note:
+        try:
+            results = ytube.search(query)
+        except ytube.YTError as e:
+            body.append(err(str(e)))
+        else:
+            for r in results:
+                YT_INFO.setdefault(r["id"], r)
+                meta = " ".join(x for x in (ytube.mmss(r["duration"]), r["channel"][:30]) if x)
+                body.append(f'<p><a href="/yt/v{q(id=r["id"])}">{E(r["title"])}</a>'
+                            f"<br><small>{E(meta)}</small></p>")
+            if not results:
+                body.append("<small>Nothing found.</small>")
+            while len(YT_INFO) > 300:
+                YT_INFO.pop(next(iter(YT_INFO)))
+    else:
+        body.append("<small>Search, pick a video, then choose small video or audio. "
+                    "The server makes a file your phone can play; short clips are "
+                    "ready in a minute or two.</small>")
+    return page("YouTube", "".join(body))
+
+
+def yt_video_page(vid):
+    i = YT_INFO.get(vid)
+    if not i or "description" not in i:
+        try:
+            i = ytube.info(vid)
+            YT_INFO[vid] = i
+        except ytube.YTError as e:
+            return yt_search_page(note=str(e))
+    meta = " ".join(x for x in (ytube.mmss(i.get("duration")), i.get("channel", "")) if x)
+    opts = [("1", "v", "Video (small, best for the phone)"),
+            ("2", "a", "Audio only (MP3)"),
+            ("3", "o", "Original 360p MP4 (bigger, may not play)")]
+    links = "".join(f'<a href="/yt/get{q(id=vid, k=k)}" accesskey="{n}">{n} {E(t)}</a><br>'
+                    for n, k, t in opts)
+    desc = E(i.get("description", "")).replace("\n", "<br>")
+    return page(i["title"][:40], f"<b>{E(i['title'])}</b><br><small>{E(meta)}</small><br><br>"
+                f"{links}<br><small>{desc}</small><br>"
+                f'<a href="/yt{q()}">Back to search</a>')
+
+
+def yt_get_page(vid, kind):
+    state, msg = ytube.status(vid, kind)
+    title = (YT_INFO.get(vid) or {}).get("title", vid)
+    head = f"<b>{E(title)}</b><br>"
+    back = f'<br><a href="/yt/v{q(id=vid)}">Back</a>'
+    if state == "done":
+        ext, _ = ytube.KINDS[kind]
+        p = ytube.path(vid, kind)
+        mb = os.path.getsize(p) / 1e6
+        link = f"/yt/f/{vid}-{kind}.{ext}{q()}"
+        return page("Ready", f"{head}<p><a href=\"{link}\" accesskey=\"5\">5 Play / save "
+                    f"({mb:.1f} MB)</a></p><small>If it doesn't play, save it and open it "
+                    f"from the file manager.</small>{back}")
+    if state == "error":
+        return page("Error", f"{head}{err(msg)}"
+                    f'<a href="/yt/get{q(id=vid, k=kind, retry=1)}">Try again</a>{back}')
+    words = {"queued": "Waiting for another download to finish...",
+             "working": "Preparing your file... this page refreshes by itself."}
+    return page("Preparing", f"{head}<p>{words.get(state, 'Starting...')}</p>"
+                f'<a href="/yt/get{q(id=vid, k=kind)}">Refresh</a>{back}', refresh=10)
+
+
 # ---------------------------------------------------------------- server
 
 class Handler(BaseHTTPRequestHandler):
@@ -503,7 +582,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_file(self, fpath, ctype):
+        size = os.path.getsize(fpath)
+        start, end = 0, size - 1
+        m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
+        status = 200
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1))
+                if m.group(2):
+                    end = min(int(m.group(2)), size - 1)
+            else:
+                start = max(0, size - int(m.group(2)))
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            status = 206
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(fpath, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
 
     def go(self, path, **kw):
         return self.send(b"", 302, path + q(**kw))
@@ -527,6 +645,9 @@ class Handler(BaseHTTPRequestHandler):
         self.route()
 
     def do_POST(self):
+        self.route()
+
+    def do_HEAD(self):
         self.route()
 
     def route(self):
@@ -709,6 +830,35 @@ class Handler(BaseHTTPRequestHandler):
                     del STATE["feeds"][i]
                     save()
             return self.go("/news")
+
+        # YouTube
+        if path == "/yt":
+            return self.send(yt_search_page(p.get("q", "").strip()[:100]))
+        vid = p.get("id", "")
+        if path in ("/yt/v", "/yt/get") and not ytube.ID_RE.match(vid):
+            return self.go("/yt")
+        if path == "/yt/v":
+            return self.send(yt_video_page(vid))
+        if path == "/yt/get":
+            kind = p.get("k", "v")
+            if kind not in ytube.KINDS:
+                return self.go("/yt")
+            if p.get("retry") == "1":
+                with ytube._lock:
+                    j = ytube.JOBS.get((vid, kind))
+                    if j and j["state"] == "error":
+                        del ytube.JOBS[(vid, kind)]
+            if ytube.status(vid, kind)[0] is None:
+                if not ytube.available():
+                    return self.send(yt_search_page(note="YouTube is not set up on the server."))
+                ytube.start(vid, kind, (YT_INFO.get(vid) or {}).get("title", ""))
+            return self.send(yt_get_page(vid, kind))
+        m = re.match(r"^/yt/f/([A-Za-z0-9_-]{11})-([vao])\.(3gp|mp3|mp4)$", path)
+        if m and ytube.KINDS[m.group(2)][0] == m.group(3):
+            fpath = ytube.path(m.group(1), m.group(2))
+            if os.path.exists(fpath):
+                return self.send_file(fpath, ytube.KINDS[m.group(2)][1])
+            return self.go("/yt/get", id=m.group(1), k=m.group(2))
 
         return self.send(page("Not found", "Not found."), 404)
 
