@@ -48,6 +48,8 @@
 #define FW_ADI_WRITE            0x8102f9e3u
 #define FW_ADI_BL_REG           0x40608480u /* backlight enable, bit 12 */
 #define FW_ADI_BL_BIT           0x1000u
+#define FW_ADI_CHGR_STATUS      0x40608e14u /* SC2720 charger status (docs/30) */
+#define FW_ADI_CHGR_PRESENT     0x8u        /* bit 3: charger / USB cable present */
 #define FW_BL_SET_BRIGHTNESS    0x8105ae79u /* (percent) */
 
 /* ---- UserImg: stock MMI the hooks wrap ----------------------------- */

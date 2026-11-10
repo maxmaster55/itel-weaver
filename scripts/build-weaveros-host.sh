@@ -21,11 +21,14 @@ nix develop .#kernel -c arm-none-eabi-gcc -c -mcpu=cortex-a7 -mthumb os/userimg/
 # selects another build's addresses for both C files; the default is the phone.
 python3 src/re/fw_map_check.py >/dev/null
 cc -DWOS_DIAG ${FW_CFLAGS:-} os/userimg/src/glue.c -o "$out/glue.o"
-cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/host.c -o "$out/host.o"
+# USB debug link (os/usbdbg, docs/38); HOST_CFLAGS=-DWOS_NO_USBDBG leaves it off.
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} -Ios/usbdbg os/userimg/src/host.c -o "$out/host.o"
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/usbdbg/usbdbg_proto.c -o "$out/usbdbg_proto.o"
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/usbdbg/usbdbg_musb.c -o "$out/usbdbg_musb.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/lcd_own.c -o "$out/lcd_own.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/net.c -o "$out/net.o"
 nix develop .#kernel -c arm-none-eabi-ld -T os/userimg/userimg.ld \
-  "$out/entry.o" "$out/host.o" "$out/lcd_own.o" "$out/net.o" "$out/glue.o" \
+  "$out/entry.o" "$out/host.o" "$out/lcd_own.o" "$out/net.o" "$out/glue.o" "$out/usbdbg_proto.o" "$out/usbdbg_musb.o" \
   os/userimg/target/armv7-linux-androideabi/release/libwos_userimg.a -o "$out/host.elf"
 nix develop .#kernel -c arm-none-eabi-objcopy -O binary "$out/host.elf" "$out/host.bin"
 nix develop .#kernel -c python3 src/re/userimg_fp_check.py "$out/host.elf"

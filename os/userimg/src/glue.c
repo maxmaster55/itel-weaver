@@ -825,6 +825,7 @@ size_t* wos_text_size_slot(void) {
 }
 #endif
 
+__attribute__((weak)) /* host.c overrides: lines go to the USB debug ring */
 void wos_c_log(const uint8_t* p, size_t n) {
     (void)p;
     (void)n;

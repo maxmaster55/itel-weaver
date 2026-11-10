@@ -23,7 +23,7 @@
  || !defined(FW_APP_POOL_MAGIC) || !defined(FW_RAM_LO) || !defined(FW_RAM_HI) \
  || !defined(FW_LCD_GET_MAIN_BUFFER) || !defined(FW_LCD_RAW_SLOT) || !defined(FW_LCD_INVALIDATE_RECT) \
  || !defined(FW_LCD_W) || !defined(FW_LCD_H) || !defined(FW_ADI_READ) || !defined(FW_ADI_WRITE) \
- || !defined(FW_ADI_BL_REG) || !defined(FW_ADI_BL_BIT) || !defined(FW_BL_SET_BRIGHTNESS) \
+ || !defined(FW_ADI_BL_REG) || !defined(FW_ADI_BL_BIT) || !defined(FW_ADI_CHGR_STATUS) || !defined(FW_ADI_CHGR_PRESENT) || !defined(FW_BL_SET_BRIGHTNESS) \
  || !defined(FW_STOCK_EXT_DISPATCH) || !defined(FW_STOCK_MMI_UPDATE) || !defined(FW_STOCK_GUILCD_FLUSH) \
  || !defined(FW_STOCK_LAYER_BLEND) \
  || !defined(FW_STOCK_LCD_WAKE) || !defined(FW_STOCK_LCD_KEEP_AWAKE) || !defined(FW_STOCK_LCD_IS_ON) \

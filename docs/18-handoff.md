@@ -1,3 +1,14 @@
+# Latest handoff — 2026-11-10 (USB debug link)
+
+- New: a live debug channel over the phone's USB cable, in both builds.
+  Phone side `os/usbdbg/` (polled MUSB, PIO, no interrupts, no DMA), PC side
+  `src/dumper/itel_debug.py` (`itel-debug watch/log/peek/poke/screenshot/key`).
+  Details and unknowns: `docs/38-usb-debug.md`.
+- Hosted C logs with `wos_log(fmt, ...)`; counters go in
+  `wos_dbg_port_stats` (host.c). Rust log lines and panics land in the ring.
+- Tested end to end against a register model of the controller only; the
+  first phone run decides whether soft-disconnect and FIFO PIO work here.
+
 # Latest handoff — 2026-11-10 (second hosted device result: glitching)
 
 - With PR #30 the phone no longer froze, but the owner saw glitching and the
