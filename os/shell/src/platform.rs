@@ -170,6 +170,65 @@ pub enum CallPhase {
     Incoming,
 }
 
+/// The mobile data link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NetLink {
+    /// This build has no data path at all.
+    Unavailable,
+    Off,
+    Connecting,
+    Online,
+    /// The last attempt failed; the words say why.
+    Failed(&'static str),
+}
+
+/// One finished HTTP(S) answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpAnswer {
+    /// HTTP status code; 0 when the build could not read it.
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// The body was longer than `HttpRequest::max_body` and was cut.
+    pub truncated: bool,
+    /// https, and the phone could not verify the server's certificate
+    /// (only possible when the request allowed that).
+    pub untrusted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HttpState {
+    /// No request in flight and nothing to collect.
+    Idle,
+    /// Still working; bytes of the answer received so far.
+    Busy(u32),
+    Done(HttpAnswer),
+    /// Plain words for the user.
+    Failed(String),
+}
+
+/// A GET, or with `body` a POST. Custom request headers are not supported
+/// yet: put tokens in the URL or the body.
+#[derive(Clone, Debug)]
+pub struct HttpRequest<'a> {
+    pub url: &'a str,
+    /// (content type, bytes) makes it a POST.
+    pub body: Option<(&'a str, &'a [u8])>,
+    /// Go on when the phone cannot verify an https certificate. Off by
+    /// default: ask the user first.
+    pub trust_any_cert: bool,
+    /// Most answer bytes to keep.
+    pub max_body: u32,
+}
+
+impl<'a> HttpRequest<'a> {
+    pub fn get(url: &'a str) -> Self {
+        HttpRequest { url, body: None, trust_any_cert: false, max_body: 32 * 1024 }
+    }
+    pub fn post(url: &'a str, content_type: &'a str, body: &'a [u8]) -> Self {
+        HttpRequest { url, body: Some((content_type, body)), trust_any_cert: false, max_body: 32 * 1024 }
+    }
+}
+
 pub trait Platform {
     fn wall(&self) -> WallTime;
     fn battery(&self) -> Battery;
@@ -281,6 +340,20 @@ pub trait Platform {
 
     fn log(&mut self, msg: &str);
 
+    /// Mobile data link. `Unavailable` where the build has no modem.
+    fn net_link(&self) -> NetLink { NetLink::Unavailable }
+    /// Bring the data link up; the result shows in `net_link`. False when
+    /// it could not even start.
+    fn net_connect(&mut self) -> bool { false }
+    fn net_disconnect(&mut self) {}
+    /// Start one request (one at a time; the link must be `Online`).
+    /// False when it could not start; `http_poll` then says why.
+    fn http_start(&mut self, _req: &HttpRequest) -> bool { false }
+    /// Progress of the request. `Done` and `Failed` are handed out once,
+    /// then it is `Idle` again.
+    fn http_poll(&mut self) -> HttpState { HttpState::Idle }
+    fn http_cancel(&mut self) {}
+
     /// Diagnostic text: counts of the stock signals this build has seen
     /// (docs/27). None where the build has no stock OS underneath.
     fn signal_census(&self) -> Option<String> { None }
@@ -314,6 +387,15 @@ pub struct MockPlatform {
     pub phase: Option<CallPhase>,
     pub fm_power: bool,
     pub fm_muted: bool,
+    /// None = no data path in this build.
+    pub net: Option<NetLink>,
+    /// What `net_connect` turns the link into.
+    pub net_after_connect: Option<NetLink>,
+    pub net_connects: usize,
+    /// (url, trust_any_cert) of every started request.
+    pub http_started: Vec<(String, bool)>,
+    /// Handed out by `http_poll`, first to last.
+    pub http_script: Vec<HttpState>,
 }
 
 #[cfg(test)]
@@ -332,6 +414,11 @@ impl MockPlatform {
             phase: None,
             fm_power: false,
             fm_muted: false,
+            net: None,
+            net_after_connect: None,
+            net_connects: 0,
+            http_started: Vec::new(),
+            http_script: Vec::new(),
         }
     }
 }
@@ -395,6 +482,28 @@ impl Platform for MockPlatform {
         } else {
             false
         }
+    }
+    fn net_link(&self) -> NetLink {
+        self.net.unwrap_or(NetLink::Unavailable)
+    }
+    fn net_connect(&mut self) -> bool {
+        self.net_connects += 1;
+        if self.net.is_some() {
+            self.net = self.net_after_connect.or(self.net);
+        }
+        self.net.is_some()
+    }
+    fn net_disconnect(&mut self) {
+        if self.net.is_some() {
+            self.net = Some(NetLink::Off);
+        }
+    }
+    fn http_start(&mut self, req: &HttpRequest) -> bool {
+        self.http_started.push((String::from(req.url), req.trust_any_cert));
+        true
+    }
+    fn http_poll(&mut self) -> HttpState {
+        if self.http_script.is_empty() { HttpState::Idle } else { self.http_script.remove(0) }
     }
     fn send_sms(&mut self, _number: &str, _text: &str) -> bool { false }
     fn call_log(&self) -> Vec<CallEntry> { Vec::new() }

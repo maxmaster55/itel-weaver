@@ -44,6 +44,9 @@ FUNCS = {
     "FW_SMS_DECODE": "u", "FW_BCD_TO_ASCII": "u",
     "FW_PHONE_PS_OFF": "u", "FW_PHONE_SAVE_OFF_TIME": "u", "FW_MMI_PRE_SHUTDOWN": "u",
     "FW_MMI_PRE_SHUTDOWN2": "u",
+    "FW_PDP_ACTIVE": "u", "FW_PDP_DEACTIVE": "u", "FW_PDP_LINK_SETTING": "u",
+    "FW_HTTP_INIT": "u", "FW_HTTP_GET": "u", "FW_HTTP_POST": "u", "FW_HTTP_HEADER_RSP": "u",
+    "FW_HTTP_SSL_CERT_RSP": "u", "FW_HTTP_CLOSE": "u",
 }
 # Entries checked by hand that legitimately start without PUSH {lr}:
 # leaf functions or wrappers that tail-call. Only add one after reading its

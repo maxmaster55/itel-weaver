@@ -256,6 +256,11 @@ impl Settings {
                 item("Sound", "ringtone, volumes, vibration", Kind::Open(|| Box::new(sound()))),
                 item("Date & time", "auto time, zone, format", Kind::Open(|| Box::new(date_time()))),
                 item("Network", "airplane, data, Wi-Fi, BT", Kind::Open(|| Box::new(network()))),
+                item(
+                    "Internet",
+                    "mobile data link, connection test",
+                    Kind::Open(|| Box::new(crate::screens::internet::Internet::new()))
+                ),
                 item("Calls", "waiting, caller ID", Kind::Open(|| Box::new(calls()))),
                 item("Security", "phone lock, PIN", Kind::Open(|| Box::new(security()))),
                 item("Battery", "saver, auto saver", Kind::Open(|| Box::new(battery()))),

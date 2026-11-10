@@ -467,6 +467,22 @@ size_t wos_census_text(char* buf, size_t cap) {
     return 0;
 }
 
+/* Mobile data + HTTP (net.c, hosted build only). Builds without it link
+ * these and the shell says "not in this build". */
+__attribute__((weak)) uint32_t wos_net_available(void) { return 0; }
+__attribute__((weak)) int wos_net_connect(void) { return 2; }
+__attribute__((weak)) void wos_net_disconnect(void) {}
+__attribute__((weak)) void wos_net_status(uint32_t *out) { if (out) for (int i = 0; i < 5; i++) out[i] = 0; }
+__attribute__((weak)) uint32_t wos_net_apn(char *dst, uint32_t cap) { if (dst && cap) dst[0] = 0; return 0; }
+__attribute__((weak)) int wos_http_start(const char *url, uint32_t url_len, const char *ctype, uint32_t ctype_len,
+                                         const uint8_t *body, uint32_t body_len, uint32_t opt, uint32_t max_body) {
+    (void)url; (void)url_len; (void)ctype; (void)ctype_len; (void)body; (void)body_len; (void)opt; (void)max_body;
+    return 6;
+}
+__attribute__((weak)) void wos_http_status(uint32_t *out) { if (out) for (int i = 0; i < 6; i++) out[i] = 0; }
+__attribute__((weak)) uint32_t wos_http_take(uint8_t *dst, uint32_t cap) { (void)dst; (void)cap; return 0; }
+__attribute__((weak)) void wos_http_cancel(void) {}
+
 #ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
 /*

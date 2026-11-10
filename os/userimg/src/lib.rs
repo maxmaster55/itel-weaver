@@ -195,6 +195,8 @@ pub struct MocorPhone {
     pub batt: Option<(u8, bool)>,
     /// pin_num from the SIM's last PIN request (0xA10D +0x10).
     pub pin_num: u32,
+    /// Why the last HTTP request could not start (0 = it did).
+    pub http_start_err: u32,
 }
 
 impl MocorPhone {
@@ -491,6 +493,62 @@ impl Platform for MocorPhone {
     fn log(&mut self, msg: &str) {
         log(msg);
     }
+    fn net_link(&self) -> wp_shell::platform::NetLink {
+        use wp_shell::platform::NetLink;
+        if !services::net_available() {
+            return NetLink::Unavailable;
+        }
+        match services::net_status() {
+            (1, _, _) => NetLink::Connecting,
+            (2, _, _) => NetLink::Online,
+            (3, e, _) => NetLink::Failed(services::net_error(e)),
+            _ => NetLink::Off,
+        }
+    }
+    fn net_connect(&mut self) -> bool {
+        services::net_available() && services::net_connect()
+    }
+    fn net_disconnect(&mut self) {
+        services::net_disconnect()
+    }
+    fn http_start(&mut self, req: &wp_shell::platform::HttpRequest) -> bool {
+        self.http_start_err = services::http_start(req.url, req.body, req.trust_any_cert, req.max_body);
+        self.http_start_err == 0
+    }
+    fn http_poll(&mut self) -> wp_shell::platform::HttpState {
+        use wp_shell::platform::{HttpAnswer, HttpState};
+        // A request that never started: say why once.
+        if self.http_start_err != 0 {
+            let e = core::mem::take(&mut self.http_start_err);
+            return HttpState::Failed(String::from(services::net_error(e)));
+        }
+        let st = services::http_status();
+        match st[0] {
+            1 => HttpState::Busy(st[2]),
+            2 => {
+                let body = services::http_take(st[2]);
+                HttpState::Done(HttpAnswer {
+                    status: st[1].min(999) as u16,
+                    body,
+                    truncated: st[5] & 2 != 0,
+                    untrusted: st[5] & 1 != 0,
+                })
+            }
+            3 => {
+                let _ = services::http_take(0);
+                let mut msg = String::from(services::net_error(st[3]));
+                if st[4] != 0 {
+                    use core::fmt::Write;
+                    let _ = write!(msg, " (code {})", st[4]);
+                }
+                HttpState::Failed(msg)
+            }
+            _ => HttpState::Idle,
+        }
+    }
+    fn http_cancel(&mut self) {
+        services::http_cancel()
+    }
     fn signal_census(&self) -> Option<String> {
         let mut buf: Vec<u8> = alloc::vec![0u8; 4096];
         let n = unsafe { wos_census_text(buf.as_mut_ptr(), buf.len()) };
@@ -558,6 +616,7 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             sms_ref: 0,
             batt: None,
             pin_num: 1,
+            http_start_err: 0,
         },
     });
     log("WeaverOS UserImg: Os initialized");
@@ -597,6 +656,7 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             sms_ref: 0,
             batt: None,
             pin_num: 1,
+            http_start_err: 0,
         },
     });
     Box::into_raw(o)

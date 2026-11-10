@@ -116,6 +116,7 @@ impl Harness {
                     active_call: None,
                     call_at: 0,
                     fm_khz: None,
+                    net: crate::net::Net::from_env(),
                     fm_on: false,
                 },
                 light,
