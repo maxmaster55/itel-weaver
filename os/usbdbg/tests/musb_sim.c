@@ -209,7 +209,9 @@ static int vbus = 1;
 void sim_tick(uint32_t ms) {
     status_step(1);
     M.now += ms;
-    wos_usb_poll(&D, M.now, vbus);
+    /* AUTO: the driver finds the cable in DEVCTL, as on the phone */
+    M.misc[0x60] = vbus ? 0x18 : 0x00;
+    wos_usb_poll(&D, M.now, WOS_USB_VBUS_AUTO);
 }
 
 void sim_set_vbus(int v) { vbus = v; }
@@ -223,6 +225,7 @@ uint32_t sim_steals(void) { return D.usb.steals; }
 uint32_t sim_takes(void) { return D.usb.takes; }
 uint32_t sim_intr_enables(void) { return M.intrusbe | M.intrtxe | M.intrrxe; }
 uint32_t sim_maxp(void) { return D.usb.maxp; }
+uint32_t sim_gave_up(void) { return D.usb.gave_up; }
 
 void sim_init(int hs) {
     memset(&M, 0, sizeof M);

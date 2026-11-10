@@ -35,7 +35,7 @@ def build_sim() -> ctypes.CDLL:
     lib.sim_bulk_out.argtypes = [ctypes.c_char_p, ctypes.c_int]
     lib.sim_bulk_in.argtypes = [ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
     lib.sim_log.argtypes = [ctypes.c_char_p]
-    for f in ("sim_test_mem", "sim_state", "sim_faddr", "sim_steals", "sim_intr_enables", "sim_bad_access"):
+    for f in ("sim_gave_up", "sim_takes", "sim_test_mem", "sim_state", "sim_faddr", "sim_steals", "sim_intr_enables", "sim_bad_access"):
         getattr(lib, f).restype = ctypes.c_uint32
     lib.sim_test_mem_ptr.restype = ctypes.POINTER(ctypes.c_uint8)
     return lib
@@ -59,7 +59,7 @@ class SimLink:
         return n if n < 0 else buf.raw[:n]
 
     def enumerate(self):
-        for _ in range(400):            # phone takes the port, waits 300 ms off the bus
+        for _ in range(4400):           # cable settles 4 s, then 300 ms off the bus
             self.lib.sim_tick(1)
         assert self.lib.sim_state() == 2, self.lib.sim_state()
         self.lib.sim_bus_reset()
@@ -182,13 +182,47 @@ class TestDebugLink(unittest.TestCase):
     def test_steal_and_retake(self):
         lk = self.link()
         LIB.sim_steal()
-        for _ in range(900):
+        for _ in range(3000):
             LIB.sim_tick(1)
         self.assertGreaterEqual(LIB.sim_steals(), 1)
         self.assertEqual(LIB.sim_intr_enables(), 0)
         lk2 = SimLinkKeep(LIB)
         lk2.enumerate()
         self.assertIn("usb.steals 1", self.run_tool(lk2, "stats"))
+
+    def test_backs_off_then_gives_up(self):
+        self.link()
+        for i in range(6):                     # stock keeps re-arming its interrupts
+            n = LIB.sim_steals()
+            LIB.sim_steal()
+            for _ in range(2000):
+                LIB.sim_tick(1)
+                if LIB.sim_steals() > n:
+                    break
+            for _ in range(20000):
+                LIB.sim_tick(1)
+                if LIB.sim_state() == 2 or LIB.sim_gave_up():
+                    break
+            if LIB.sim_gave_up():
+                break
+        self.assertEqual(LIB.sim_gave_up(), 1)
+        self.assertEqual(LIB.sim_steals(), 4)
+        takes = LIB.sim_takes()
+        for _ in range(30000):
+            LIB.sim_tick(1)
+        self.assertEqual(LIB.sim_takes(), takes, "no more fighting after giving up")
+        LIB.sim_set_vbus(0)                    # re-plug: try again
+        LIB.sim_tick(5)
+        LIB.sim_set_vbus(1)
+        SimLinkKeep(LIB).enumerate()
+        self.assertEqual(LIB.sim_gave_up(), 0)
+
+    def test_log_records_link_events(self):
+        lk = self.link()
+        out = self.run_tool(lk, "log")
+        self.assertIn("usb: cable in", out)
+        self.assertIn("usb: take 1", out)
+        self.assertIn("usb: configured by the PC", out)
 
     def test_cable_out_and_back(self):
         lk = self.link()
