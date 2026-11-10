@@ -42,6 +42,7 @@
 #define FW_LCD_GET_MAIN_BUFFER  0x81010609u /* allocates while RAW_SLOT is 0 */
 #define FW_LCD_RAW_SLOT         0x81c20038u /* main buffer pointer, 0 until set up */
 #define FW_LCD_INVALIDATE_RECT  0x80eaa149u /* (lcd, l, t, r, b) */
+#define FW_KERNEL_LAYER_BLEND   0x80fb83cdu /* kernel blend + flush; stock import veneer 0x8838bb94 (5 args) */
 #define FW_LCD_W                240
 #define FW_LCD_H                320
 #define FW_ADI_READ             0x8102f9b9u

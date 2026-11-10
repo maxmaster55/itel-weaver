@@ -316,15 +316,32 @@ int wos_lcd_own_init(WosLcd *l) {
 
 /* Still our set-up? (stock ESD check / wake may have re-programmed it) */
 static int intact(WosLcd *l) {
-    if (LCDC->cap.base_addr != (SPI_BASE >> 2)) return 0;
-    if (!(SPI->ctl7 & 1u << 14)) return 0;
-    if (l->marker_ok && LCDC->bg_color != LCD_MARKER) return 0;
-    return 1;
+    uint32_t why = 0;
+    if (LCDC->cap.base_addr != (SPI_BASE >> 2)) why = 1;
+    else if (!(SPI->ctl7 & 1u << 14)) why = 2;
+    else if (l->marker_ok && LCDC->bg_color != LCD_MARKER) why = 3;
+    if (!why) return 1;
+    l->fail_why = why;
+    l->fail_cap_base = LCDC->cap.base_addr;
+    l->fail_ctl7 = SPI->ctl7;
+    l->fail_bg = LCDC->bg_color;
+    return 0;
+}
+
+/* Is the LCDC in WeaverOS's set-up right now? Reads two registers only, so
+ * (after checking the LCDC clock gate), so any thread may ask (the blend gate does, for stock tasks other than the
+ * UI task, which cannot reach the Host block). */
+int wos_lcd_own_marked(void) {
+    /* Never touch the LCDC while its bus clock is gated (bit 11 of the AHB
+     * enable register, the bit lcdc_init sets through the +0x1000 alias). */
+    if (!(AHB_CR(0) & 0x800u)) return 0;
+    return LCDC->bg_color == LCD_MARKER && LCDC->cap.base_addr == (SPI_BASE >> 2);
 }
 
 uint16_t *wos_lcd_own_begin(WosLcd *l) {
     if (!l->ready || !l->dma) return NULL;
     wait_frame(l);
+    if (l->stuck) l->fail_why = 4;
     if (l->stuck || !intact(l)) {
         l->stuck = 0;
         l->repairs++;

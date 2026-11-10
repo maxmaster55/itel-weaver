@@ -55,7 +55,30 @@ hook_layer_gate:
     nop
     nop
 
+    // Entry 4: +0x40 (0x88cdb040) blend_gate (reached through the stock
+    // import veneer 0x8838bb94, see userimg_patch_plan.py VENEERS)
     .org 0x40
+    .globl hook_blend_gate
+    .thumb_func
+hook_blend_gate:
+    b.w wos_entry_blend_gate
+    nop
+    nop
+    nop
+    nop
+    nop
+    nop
+
+    .org 0x50
+
+    // Builds without their own blend gate pass straight through to the
+    // kernel blend. Tail jump keeps r0..r3 and the stack argument.
+    .weak wos_entry_blend_gate
+    .thumb_func
+wos_entry_blend_gate:
+    ldr.w pc, 1f
+    .p2align 2
+1:  .word 0x80fb83cd
 
     // Builds without their own layer gate (diag, stable, launch, animation)
     // pass straight through to stock: FW_STOCK_LAYER_BLEND, ui_layer.c

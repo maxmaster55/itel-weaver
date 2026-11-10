@@ -1,3 +1,26 @@
+# Latest handoff — 2026-11-10 (third hosted device result: mangled; blend gate)
+
+- PR #31 image: picture mangled with no pattern, strip unreadable. So stock
+  still reaches the screen hardware while WeaverOS drives it.
+- Found: the kernel blend 0x80fb83cd (programs LCDC + SPI, starts a
+  transfer) is imported through ONE veneer, 0x8838bb94, with six stock
+  callers. Only the GUILCD core and the ui_layer wrapper 0x88af6ba4 were
+  gated; ui_layer.c 0x88af67ce / 0x88af67f4 / 0x88af6840 call the veneer
+  directly. host() also returns NULL off the UI task, so any other task's
+  blend passed too.
+- Fix: `userimg_patch_plan.py` VENEERS re-points that veneer's address word
+  to blob entry 4 `blend_gate` (entry.s; weak pass-through for the other
+  builds). Own path live: drop (UI task via Host, other tasks via the LCDC
+  marker, read only when the LCDC clock gate bit is set). Stock flush builds
+  (`-DWOS_STOCK_FLUSH`): refill the main buffer, then pass.
+- Strip now ends `B<n> U<n>` (blends handled, USB link state). The debug
+  link shows `lcd.fail_*` and logs one line per panel repair.
+- Two images delivered: A own path, B stock flush path (README-complete.md).
+- Other kernel LCD imports not gated (seen in the veneer list): 0x80eaa0b7
+  LCD_InvalidateRect (1 caller, 0x882dcc32, sleep/wake code), 0x80eaa455 and
+  0x80eaa4f5 (sleep/wake module 0x882dccxx), 0x80ea8073 (24 callers, not a
+  draw call by its body). Look here next if B still shows stock.
+
 # Latest handoff — 2026-11-10 (USB debug link)
 
 - New: a live debug channel over the phone's USB cable, in both builds.

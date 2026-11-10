@@ -117,7 +117,7 @@ typedef struct {
     void *dma_raw;
     WosLcd lcd;
     /* Device-test counters, shown in the top-left corner (diag strip). */
-    uint32_t wakes, keys, esd_stops, esd_held;
+    uint32_t wakes, keys, esd_stops, esd_held, blends_dropped;
     uint32_t fault;                  /* tick of a Rust panic shown on our panel; 0 = none */
     /* Signal census (docs/27): counts only, never changes routing. */
     struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
@@ -207,7 +207,8 @@ static char *put_str(char *o, const char *end, const char *s);
 
 /* One tiny line at the top-left of every own-path frame, for device photos:
  * F frames, T timeouts/frame timeouts, I inits, R repairs (stock had
- * re-programmed the panel path), W stock wakes, E ESD timer stops, K keys. */
+ * re-programmed the panel path), W stock wakes, E ESD timer stops, K keys,
+ * B stock blends dropped at the veneer gate. */
 static void diag_strip(Host *h, uint16_t *px) {
     char b[80]; char *o = b; const char *end = b + sizeof b;
     o = put_str(o, end, "F"); o = put_dec(o, end, h->lcd.frames);
@@ -218,6 +219,7 @@ static void diag_strip(Host *h, uint16_t *px) {
     o = put_str(o, end, " W"); o = put_dec(o, end, h->wakes);
     o = put_str(o, end, " E"); o = put_dec(o, end, h->esd_stops);
     o = put_str(o, end, " K"); o = put_dec(o, end, h->keys);
+    o = put_str(o, end, " B"); o = put_dec(o, end, h->blends_dropped);
     o = put_str(o, end, " U"); o = put_dec(o, end, h->dbg.usb.state);
     /* Double size: the single-size strip could not be read on the phone. */
     int n = (int)(o - b), w = n * 8 + 4;
@@ -259,7 +261,11 @@ static void present(Host *h, uint32_t now) {
     const uint16_t *src = wos_fb_pixels(h->os);
     if (h->own) {
         if (!src) return;
+        uint32_t repairs = h->lcd.repairs;
         uint16_t *dst = wos_lcd_own_begin(&h->lcd);
+        if (h->lcd.repairs != repairs)
+            wos_log("lcd repair %u: why %u cap_base %08x ctl7 %08x bg %08x late %u", h->lcd.repairs,
+                    h->lcd.fail_why, h->lcd.fail_cap_base, h->lcd.fail_ctl7, h->lcd.fail_bg, h->lcd.frame_timeouts);
         if (!dst) return;
         for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) dst[i] = src[i];
         diag_strip(h, dst);
@@ -496,6 +502,11 @@ size_t wos_dbg_port_stats(WosDbg *d, char *buf, size_t cap) {
     o = wos_dbg_put(o, end, "lcd.busy", h->lcd.busy);
     o = wos_dbg_put(o, end, "lcd.ready", h->lcd.ready);
     o = wos_dbg_put(o, end, "lcd.marker_ok", h->lcd.marker_ok);
+    o = wos_dbg_put(o, end, "lcd.fail_why", h->lcd.fail_why);
+    o = wos_dbg_put(o, end, "lcd.fail_cap_base", h->lcd.fail_cap_base);
+    o = wos_dbg_put(o, end, "lcd.fail_ctl7", h->lcd.fail_ctl7);
+    o = wos_dbg_put(o, end, "lcd.fail_bg", h->lcd.fail_bg);
+    o = wos_dbg_put(o, end, "host.blends_dropped", h->blends_dropped);
     o = wos_dbg_put(o, end, "census.total", h->census_total);
     o = wos_dbg_put(o, end, "census.kinds", h->census_n);
     *o = 0;
@@ -634,6 +645,37 @@ int wos_entry_layer_gate(int a, int b, int c, int d, int e) {
     /* WOS_LAYER_PASS: plain pass-through, the display path of the
      * device-proven image edc9189b (stock blits reach the panel). */
     return STOCK_LAYER_BLEND(a, b, c, d, e);
+}
+
+/* Every stock call of the kernel blend (which programs the LCDC and the SPI
+ * and starts a transfer) comes through one import veneer, re-pointed here.
+ * While our own panel path is live, none may run: the two BL gates above
+ * missed three ui_layer.c callers, and on the phone stock's transfers fought
+ * ours (mangled picture, panel re-inits; 2026-11-10). */
+#define KERNEL_BLEND ((int (*)(int, int, int, int, int))FW_KERNEL_LAYER_BLEND)
+int wos_entry_blend_gate(int a, int b, int c, int d, int e) {
+    Host *h = host();
+    if (h) {
+        if (!h->to_stock && h->step >= ST_LIVE && h->own) {
+            h->blends_dropped++;
+            return 0;
+        }
+        /* Stock flush path (WOS_STOCK_FLUSH builds): the blend carries the
+         * main buffer to the panel, so it must run, but with our frame in
+         * the main buffer, for every caller and not only the two BL sites. */
+        if (!h->to_stock && h->step >= ST_LIVE && h->os) {
+            uint16_t *px = GET_BUFFER();
+            const uint16_t *src = wos_fb_pixels(h->os);
+            if (px && src)
+                for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = src[i];
+            h->blends_dropped++;
+        }
+        return KERNEL_BLEND(a, b, c, d, e);
+    }
+    /* Not the UI task, or before WeaverOS claimed it: the Host block is out
+     * of reach, so ask the hardware whether our set-up is in place. */
+    if (wos_lcd_own_marked()) return 0;
+    return KERNEL_BLEND(a, b, c, d, e);
 }
 
 int wos_entry_mmi_update(int argument) {

@@ -37,6 +37,17 @@ ENTRIES = [
     ("mmi_update", 0x882CE7FA, "MMI screen update after every message (no args)"),
     ("lcd_gate",   0x882BAA14, "GUILCD invalidate core (r0..r3 + stack args)"),
     ("layer_gate", 0x88AF6BA4, "ui_layer.c blend+flush wrapper (r0..r3 + 1 stack arg)"),
+    ("blend_gate", 0x80FB83CC, "kernel layer blend + LCD flush, behind the stock import veneer (5 args)"),
+]
+
+# Import veneers re-pointed to a blob entry: (file offset of the address word
+# after `ldr pc, [pc, #-4]`, original bytes, entry name, why). One veneer is
+# the single door for every stock caller of that kernel function.
+VENEERS = [
+    # Device runs 2026-11-10: with only the two BL sites above gated, stock
+    # still reached the panel (ui_layer.c 0x88af67ce / 0x88af67f4 / 0x88af6840
+    # call the blend directly) and fought WeaverOS's own panel path.
+    (0x38BB98, "cd83fb80", "blend_gate", "import veneer 0x8838bb94 of the kernel blend 0x80fb83cd (6 stock callers)"),
 ]
 
 # Patch sites: (file offset, original bytes, entry name, why)
@@ -153,6 +164,14 @@ def main(argv):
         assert bl_decode(new, va) == entry_va[name]
         patches.append({"off": hex(off), "orig": orig, "new": new.hex(),
                         "why": f"{why}; BL {stock_of[name]:#x} -> blob {name} {entry_va[name]:#x}"})
+
+    for off, orig, name, why in VENEERS:
+        if img[off:off + 4].hex() != orig or img[off - 4:off].hex() != "04f01fe5":
+            raise SystemExit(f"{off:#x}: not the expected import veneer")
+        if struct.unpack_from("<I", img, off)[0] != (stock_of[name] | 1):
+            raise SystemExit(f"{off:#x}: veneer target != {stock_of[name]:#x}")
+        patches.append({"off": hex(off), "orig": orig, "new": struct.pack("<I", entry_va[name] | 1).hex(),
+                        "why": f"{why}; -> blob {name} {entry_va[name]:#x}"})
 
     blob = passthrough_blob()
     blob_path = os.path.join(outdir, "passthrough.bin")
