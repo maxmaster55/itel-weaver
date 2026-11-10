@@ -54,6 +54,8 @@ def build(path, size, hard, extra, line_h):
     for code in range(32, 127):
         ch = chr(code)
         adv = int(round(font.getlength(ch))) + extra
+        if ch == " ":
+            adv = max(adv, size // 3)  # Pixelify's 3 px space reads as no space
         pad = size
         im = Image.new("L", (adv + 2 * pad, lh + 2 * pad), 0)
         ImageDraw.Draw(im).text((pad, pad + top + ascent), ch, font=font, fill=255, anchor="ls")

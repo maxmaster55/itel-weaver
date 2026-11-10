@@ -206,8 +206,8 @@ impl Screen for InCall {
 
         // Contact name or number
         if let Some(ref name) = self.name {
-            text::centred(fb, W as i32 / 2, 54, name, P::INK);
-            text::centred(fb, W as i32 / 2, 70, &self.number, P::DIM);
+            text::centred(fb, W as i32 / 2, 54, &text::fit(name, W as i32 - 16), P::INK);
+            text::centred(fb, W as i32 / 2, 55 + text::line(), &self.number, P::DIM);
         } else {
             text::centred(fb, W as i32 / 2, 60, &self.number, P::INK);
         }
@@ -354,10 +354,10 @@ impl Screen for IncomingCall {
             if p > 0.5 { self.pulse.to(0.0); } else { self.pulse.to(1.0); }
         }
         let title = if self.gone { "Missed call" } else { "Incoming Call" };
-        ui::title(fb, ui::BODY_Y + 6, title, if self.gone { P::DIM } else { P::ok() });
+        ui::title(fb, ui::BODY_Y + 6, title, if self.gone { P::DIM } else { P::decide() });
 
         let display_name = self.name.as_deref().unwrap_or(&self.number);
-        text::centred(fb, W as i32 / 2, 75, display_name, P::INK);
+        text::centred(fb, W as i32 / 2, 75, &text::fit(display_name, W as i32 - 16), P::INK);
         if self.name.is_some() {
             text::centred(fb, W as i32 / 2, 95, &self.number, P::DIM);
         }

@@ -119,6 +119,7 @@ impl Screen for Home {
         // The scene first, so the clock and text always sit on top of it.
         let charging = cx.battery.charging;
         if !matches!(&self.scene, Some((_, c)) if *c == charging) {
+            self.scene = None; // free the old 150 KB buffer first
             self.scene = Some((Scene::new(home_layout(charging)), charging));
         }
         if let Some((sc, _)) = &mut self.scene {

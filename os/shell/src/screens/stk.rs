@@ -171,11 +171,13 @@ impl Screen for Stk {
             }
             Some(StkPage::Text { text: t }) => {
                 ui::title(fb, ui::BODY_Y + 6, "SIM", SIM);
-                text::wrap(Some(fb), 14 + dx, 70, 35, t, 0, 14, P::INK);
+                let max = ((ui::BODY_Y + ui::BODY_H - 74) / text::line()).max(1) as usize;
+                text::wrap(Some(fb), 14 + dx, 70, (212 / text::adv()) as usize, t, 0, max, P::INK);
             }
             Some(StkPage::Input { prompt, digits_only, max, .. }) => {
                 ui::title(fb, ui::BODY_Y + 6, "SIM", SIM);
-                text::wrap(Some(fb), 14 + dx, 70, 35, prompt, 0, 6, P::INK);
+                let lines = ((156 - 70) / text::line()).max(1) as usize;
+                text::wrap(Some(fb), 14 + dx, 70, (212 / text::adv()) as usize, prompt, 0, lines, P::INK);
                 ui::field(fb, 12, 170, 216, &self.input, cx.now, SIM);
                 let mut s = String::new();
                 if !digits_only {

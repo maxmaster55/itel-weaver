@@ -89,7 +89,13 @@ const REC: usize = 8;
 fn glyph(f: &'static [u8], ch: char) -> Glyph {
     let first = f[6] as u32;
     let count = f[7] as u32;
-    let mut i = ch as u32;
+    let mut i = match ch {
+        '\t' => ' ' as u32,
+        // Other control characters (a stray '\r' from "\r\n") draw as
+        // nothing rather than '?'.
+        c if (c as u32) < 32 => return Glyph { adv: 0, x: 0, y: 0, w: 0, h: 0, bits: &[] },
+        c => c as u32,
+    };
     if i < first || i >= first + count {
         i = '?' as u32;
     }
@@ -244,6 +250,9 @@ pub fn fit(s: &str, px: i32) -> alloc::borrow::Cow<'_, str> {
     if width(s) <= px {
         return alloc::borrow::Cow::Borrowed(s);
     }
+    if px < width("...") {
+        return alloc::borrow::Cow::Borrowed("");
+    }
     let f = data(Face::Body);
     let room = px - width("...");
     let mut w = 0;
@@ -337,6 +346,8 @@ mod tests {
     fn non_ascii_is_question_mark() {
         let f = data(Face::Label);
         assert_eq!(glyph(f, 'é').adv, glyph(f, '?').adv);
+        assert_eq!(width_of(Face::Body, "a\r"), width_of(Face::Body, "a"));
+        assert_eq!(width_of(Face::Body, "\t"), width_of(Face::Body, " "));
     }
 
     #[test]
@@ -353,5 +364,6 @@ mod tests {
         assert_eq!(fit("hi", 100), "hi");
         let s = fit("a very long line of text that will not fit", 60);
         assert!(s.ends_with("...") && width(&s) <= 60);
+        assert_eq!(fit("long enough to cut", 2), "");
     }
 }

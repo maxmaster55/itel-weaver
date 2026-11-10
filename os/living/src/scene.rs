@@ -264,21 +264,19 @@ impl Scene {
             self.bake();
         }
         fb.px.copy_from_slice(&self.bg);
-        let step = if still { 0 } else { now / 83 };
+        // Time folds over a period that is a whole number of 12 fps steps
+        // (about 78 s), so the f32 maths below stays exact however long
+        // the phone has been up, and the u32 wrap is seamless enough.
+        const PERIOD_MS: u32 = 83 * 936;
+        let step = if still { 0 } else { (now % PERIOD_MS) / 83 };
         let t = step as f32 * 83.0 / 1000.0;
         let th = P::theme();
         let l = self.layout;
         // The focal pulse: halo 80..120 % on a 3.9 s sine, one highlight
         // pixel winks off every 0.25 s.
         if let Some((fx, fy)) = l.focal {
-            let pulse = libm::sinf(t * 6.283 / 3.9) * 0.2;
-            if pulse > 0.0 {
-                halo(fb, fx * PX + 2, fy * PX + 2, 14 * PX / 2, th.accent, 0.10 * pulse / 0.2);
-            } else {
-                // Dim a little below the baked level.
-                let r = 10 * PX / 2;
-                fb.dim(fx * PX + 2 - r / 2, fy * PX + 2 - r / 2, r, r, (256.0 * (1.0 + pulse * 0.25)) as u32);
-            }
+            let pulse = libm::sinf(t * 6.283 / 3.9) * 0.5 + 0.5;
+            halo(fb, fx * PX + 2, fy * PX + 2, 14 * PX / 2, th.accent, 0.10 * pulse);
             if !still && !self.highlights.is_empty() {
                 let k = (now / 250) as usize % (self.highlights.len() + 2);
                 if let Some(&(hx, hy)) = self.highlights.get(k) {
@@ -295,7 +293,7 @@ impl Scene {
             let y = l.pool_y - 1 - travel as i32;
             let wob = libm::sinf(t * 6.283 / 4.8 + s.phase);
             let x = (s.x + if wob > 0.5 { 1.0 } else if wob < -0.5 { -1.0 } else { 0.0 }) as i32;
-            let flick = unit((step / 2) ^ (i as u32 * 7919)) ;
+            let flick = unit((step / 2) ^ (i as u32 * 7919));
             let c = if s.cool { th.glow3 } else { th.accent };
             let c = if flick < 0.25 { scale(c, 0.45) } else { c };
             let fade = ((y - top) as f32 / 10.0).clamp(0.0, 1.0);

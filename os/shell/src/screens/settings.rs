@@ -729,11 +729,13 @@ fn dialog(fb: &mut Framebuffer, cx: &Ctx, grow: &mut Anim, accent: [u8; 3], body
     let g = grow.at(cx.now, cx.policy);
     let h = (150.0 * g) as i32;
     let y = 170 - h / 2;
-    fb.rect(14, y, W as i32 - 28, h, ui::SURFACE);
-    fb.rect(14, y, W as i32 - 28, 2, accent);
+    ui::panel(fb, 14, y, W as i32 - 28, h, ui::SURFACE, 3);
+    fb.rect(15, y, W as i32 - 30, 2, accent);
     if g > 0.8 {
-        text::wrap(Some(fb), 24, y + 16, 32, body, 0, 4, P::INK);
-        text::wrap(Some(fb), 24, y + 70, 32, note, 0, 3, P::DIM);
+        let cols = ((W as i32 - 28 - 20) / text::adv()) as usize;
+        let n = text::wrap(Some(fb), 24, y + 14, cols, body, 0, 4, P::INK).min(4) as i32;
+        let ny = (y + 18 + n * text::line()).max(y + 70);
+        text::wrap(Some(fb), 24, ny, cols, note, 0, ((y + h - ny - 4) / text::line()).max(0) as usize, P::DIM);
     }
     grow.active()
 }
@@ -1094,8 +1096,7 @@ impl Screen for UsbScreen {
             }
         });
         let a = self.list.draw(fb, cx, ui::BODY_Y + 24, 4 * 32, &rows);
-        text::draw(fb, 10, 200, "HID modes stay on only until you", P::DIM);
-        text::draw(fb, 10, 212, "pick another mode or unplug.", P::DIM);
+        text::wrap(Some(fb), 10, 196, (220 / text::adv()) as usize, "HID modes stay on only until you pick another mode or unplug.", 0, 4, P::DIM);
         a
     }
 }
@@ -1389,9 +1390,12 @@ impl Screen for About {
             }
         }
         for (n, (k, v)) in lines.iter().enumerate() {
-            let y = 104 + n as i32 * 15;
-            text::draw(fb, 12, y, k, P::DIM);
-            text::right(fb, W as i32 - 12, y, v, P::INK);
+            let y = 104 + n as i32 * (text::line() + 2);
+            if y + text::line() > 266 {
+                break;
+            }
+            let kw = text::draw(fb, 12, y, k, P::DIM);
+            text::right(fb, W as i32 - 12, y, &text::fit(v, W as i32 - 12 - kw - 8), P::INK);
         }
         text::centred(fb, W as i32 / 2, 270, "Living Pixels UI - weave-core", ui::SEAM);
         cx.policy == Policy::Full

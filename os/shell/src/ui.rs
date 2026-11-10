@@ -167,8 +167,19 @@ fn softkeys_small(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
     let y = H as i32 - SOFT_H;
     fb.rect(0, y, W as i32, SOFT_H, P::BG);
     fb.rect(0, y, W as i32, 1, SEAM);
-    let f = text::Face::LabelBig;
-    let ty = y + 1;
+    // Silkscreen 16 px; if the three labels would collide (e.g. "Unmute
+    // Speaker End"), the whole bar drops to the 8 px face.
+    let big = text::Face::LabelBig;
+    let cw = if c.is_empty() { 0 } else { text::label_width_in(big, c) + 12 };
+    let lw = text::label_width_in(big, l);
+    let rw = text::label_width_in(big, r);
+    let fits = if cw > 0 {
+        5 + lw + 4 <= (W as i32 - cw) / 2 && (W as i32 + cw) / 2 + 4 <= W as i32 - 5 - rw
+    } else {
+        5 + lw + 8 <= W as i32 - 5 - rw
+    };
+    let f = if fits { big } else { text::Face::Label };
+    let ty = if fits { y + 1 } else { y + 3 };
     text::label_in(fb, f, 5, ty, l, P::INK);
     if !c.is_empty() {
         // The OK key is a Glowgrid button: accent fill, dark label, hard
@@ -176,7 +187,7 @@ fn softkeys_small(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
         let w = text::label_width_in(f, c) + 12;
         let x = (W as i32 - w) / 2;
         panel(fb, x, y + 2, w, 14, P::accent(), 2);
-        text::label_in(fb, f, x + 6, y + 1, c, P::BG);
+        text::label_in(fb, f, x + 6, ty, c, P::BG);
     }
     text::label_in(fb, f, W as i32 - 5 - text::label_width_in(f, r), ty, r, P::INK);
 }
@@ -531,6 +542,23 @@ pub fn title(fb: &mut Framebuffer, y: i32, s: &str, c: [u8; 3]) {
     let neutral = c == P::DIM || c == P::INK || c == P::accent();
     let tc = if neutral { P::accent_hot() } else { c };
     let mc = if neutral { P::accent() } else { c };
+    // Long titles (file names, SIM menus) are cut to fit the screen.
+    let mut s = s;
+    let mut cut = alloc::string::String::new();
+    if text::width_of(text::Face::Display, s) > W as i32 - 24 {
+        let room = W as i32 - 24 - text::width_of(text::Face::Display, "...");
+        let mut w = 0;
+        for ch in s.chars() {
+            let mut b = [0u8; 4];
+            w += text::width_of(text::Face::Display, ch.encode_utf8(&mut b));
+            if w > room {
+                break;
+            }
+            cut.push(ch);
+        }
+        cut.push_str("...");
+        s = &cut;
+    }
     let tw = text::width_of(text::Face::Display, s);
     let x = (W as i32 - tw + 8) / 2;
     marker(fb, x - 10, y + 5, mc);

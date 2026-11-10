@@ -153,16 +153,17 @@ impl Screen for Compose {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         ui::title(fb, ui::BODY_Y + 6, "Message", P::DIM);
-        text::draw(fb, 12, 50, "To", P::DIM);
-        ui::field(fb, 12, 64, 216, &self.to, cx.now, if self.on_body { ui::SEAM } else { P::accent() });
+        text::draw(fb, 12, 46, "To", P::DIM);
+        ui::field(fb, 12, 48 + text::line(), 216, &self.to, cx.now, if self.on_body { ui::SEAM } else { P::accent() });
         // The body box grows with the text.
-        let y = 100;
-        let h = 150;
+        let y = 56 + 2 * text::line() + 8;
+        let h = 254 - y;
+        let shown = ((h - 12) / text::line()).max(1) as usize;
         fb.rect(12, y, 216, h, ui::SURFACE);
         fb.rect(12, y + h - 1, 216, 1, if self.on_body { P::accent() } else { ui::SEAM });
-        let lines = text::wrap(None, 0, 0, 34, &self.body.text, 0, 999, P::INK);
-        let skip = lines.saturating_sub(11);
-        text::wrap(Some(fb), 18, y + 6, 34, &self.body.text, skip, 11, P::INK);
+        let lines = text::wrap(None, 18, 0, (204 / text::adv()) as usize, &self.body.text, 0, 999, P::INK);
+        let skip = lines.saturating_sub(shown);
+        text::wrap(Some(fb), 18, y + 6, (204 / text::adv()) as usize, &self.body.text, skip, shown, P::INK);
         let mut n = alloc::string::String::new();
         let _ = core::fmt::write(&mut n, format_args!("{}/160  {}", self.body.text.len(), self.body.mode_label()));
         text::right(fb, W as i32 - 12, y + h + 4, &n, P::DIM);

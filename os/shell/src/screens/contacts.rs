@@ -236,12 +236,15 @@ impl Screen for NewContact {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         ui::title(fb, ui::BODY_Y + 6, "New contact", P::DIM);
-        text::draw(fb, 12, 62, "Name", P::DIM);
-        ui::field(fb, 12, 76, 216, &self.name, cx.now, if self.on_number { ui::SEAM } else { P::accent() });
-        text::draw(fb, 12, 112, "Number", P::DIM);
-        ui::field(fb, 12, 126, 216, &self.number, cx.now, if self.on_number { P::accent() } else { ui::SEAM });
-        text::draw(fb, 12, 170, "Up/Down: switch field", P::DIM);
-        text::draw(fb, 12, 184, "#: abc / ABC / 123", P::DIM);
+        let lh = text::line();
+        text::draw(fb, 12, 54, "Name", P::DIM);
+        ui::field(fb, 12, 56 + lh, 216, &self.name, cx.now, if self.on_number { ui::SEAM } else { P::accent() });
+        let y2 = 56 + 2 * lh + 18;
+        text::draw(fb, 12, y2, "Number", P::DIM);
+        ui::field(fb, 12, y2 + 2 + lh, 216, &self.number, cx.now, if self.on_number { P::accent() } else { ui::SEAM });
+        let y3 = y2 + 2 * lh + 22;
+        text::draw(fb, 12, y3, "Up/Down: switch field", P::DIM);
+        text::draw(fb, 12, y3 + lh, "#: abc / ABC / 123", P::DIM);
         true
     }
 }

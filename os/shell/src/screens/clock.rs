@@ -101,7 +101,8 @@ impl Screen for ClockApp {
                 right: if a.on { "on" } else { "off" },
             })
             .collect();
-        self.list.draw(fb, cx, 142, 130, &rows);
+        let ly = (126 + text::line() + 2).max(142);
+        self.list.draw(fb, cx, ly, 272 - ly, &rows);
         true
     }
 }
@@ -173,7 +174,8 @@ impl Screen for AlarmEdit {
         glyph::text(fb, hx, row + if self.on_min { 0 } else { b }, 2, &hs, hc);
         glyph::text(fb, 19, row, 2, ":", P::DIM);
         glyph::text(fb, mx, row + if self.on_min { b } else { 0 }, 2, &ms, mc);
-        text::centred(fb, W as i32 / 2, 180, "Up/Down change, Left/Right switch", P::DIM);
+        text::centred(fb, W as i32 / 2, 180, "Up/Down: change", P::DIM);
+        text::centred(fb, W as i32 / 2, 181 + text::line(), "Left/Right: hour or minute", P::DIM);
         self.bump.active()
     }
 }

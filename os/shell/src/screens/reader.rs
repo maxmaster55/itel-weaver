@@ -91,7 +91,10 @@ impl Screen for Reader {
             let ln = &self.body[a as usize..b as usize];
             text::draw(fb, 8, TOP - frac + i as i32 * lh, ln, P::PAPER_INK);
         }
-        // Clip what slid outside the page.
+        // Clip what slid outside the page: the margins stay paper, the
+        // rest is the dark ground.
+        fb.rect(0, TOP - 4, W as i32, 4, paper);
+        fb.rect(0, TOP + lines as i32 * lh, W as i32, 4, paper);
         fb.rect(0, ui::BODY_Y, W as i32, TOP - 4 - ui::BODY_Y, P::BG);
         let bottom = TOP + lines as i32 * lh + 4;
         fb.rect(0, bottom, W as i32, ui::BODY_Y + ui::BODY_H - bottom, P::BG);

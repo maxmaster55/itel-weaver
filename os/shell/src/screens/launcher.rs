@@ -106,7 +106,8 @@ impl Screen for Launcher {
             }
             ui::draw_icon(fb, ix, iy, cs, a.icon, c);
             let lc = if focused { P::INK } else { P::DIM };
-            text::centred(fb, x + TILE_W / 2, y + TILE_H - 17, a.name, lc);
+            // Fixed-size label so the bottom row never reaches the softkeys.
+            text::small(|| text::centred(fb, x + TILE_W / 2, y + TILE_H - 18, a.name, lc));
         }
         let _ = W;
         self.fx.active() || self.fy.active() || self.pop.active()
