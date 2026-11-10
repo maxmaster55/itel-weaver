@@ -264,6 +264,10 @@ extern "C" {
     fn wos_keylight_set(level: u32) -> i32;
     fn wos_torch_set(on: u32) -> i32;
     fn wos_torch_get() -> i32;
+    fn wos_tone(hz: u32, ms: u32, volume: u32) -> i32;
+    fn wos_tone_stop();
+    fn wos_rec_start(name: *const u16, chars: u32) -> u32;
+    fn wos_rec_stop(handle: u32);
     fn wos_fs_list(
         pattern: *const u16,
         cb: extern "C" fn(*mut core::ffi::c_void, *const u16, u32, u32),
@@ -301,6 +305,27 @@ extern "C" {
 /// Vibration motor: 0 = off, 1..=7 drive strength.
 pub fn vibrate_set(level: u32) -> bool {
     unsafe { wos_vibrate_set(level) != 0 }
+}
+
+/// One plain tone through the stock audio service; it ends by itself.
+pub fn tone(hz: u32, ms: u32, volume: u32) -> bool {
+    unsafe { wos_tone(hz, ms, volume) != 0 }
+}
+
+pub fn tone_stop() {
+    unsafe { wos_tone_stop() }
+}
+
+/// Record the microphone to `name` (UTF-16, NUL-terminated). 0 = refused.
+pub fn rec_start(name: &[u16]) -> u32 {
+    match name.split_last() {
+        Some((0, body)) if !body.is_empty() => unsafe { wos_rec_start(name.as_ptr(), body.len() as u32) },
+        _ => 0,
+    }
+}
+
+pub fn rec_stop(handle: u32) {
+    unsafe { wos_rec_stop(handle) }
 }
 
 /// Keypad backlight: 0 = off, 1..=15.
@@ -753,6 +778,14 @@ mod mock_ffi {
     pub extern "C" fn wos_torch_set(_on: u32) -> i32 { 0 }
     #[no_mangle]
     pub extern "C" fn wos_torch_get() -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_tone(_hz: u32, _ms: u32, _v: u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_tone_stop() {}
+    #[no_mangle]
+    pub extern "C" fn wos_rec_start(_n: *const u16, _c: u32) -> u32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_rec_stop(_h: u32) {}
     #[no_mangle]
     pub extern "C" fn wos_fs_list(
         _p: *const u16, _cb: extern "C" fn(*mut core::ffi::c_void, *const u16, u32, u32), _d: *mut core::ffi::c_void,

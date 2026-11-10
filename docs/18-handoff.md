@@ -1,3 +1,17 @@
+# Latest handoff — 2026-11-10 night (sound and microphone, hosted)
+
+- New: sound and microphone in the hosted build through the stock audio
+  service, `docs/39-hosted-sound-and-microphone.md`. Tones (one per melody
+  note) for ringtones, message tones, alarm, key clicks; AMR recording to the
+  SD card. Untested on a phone.
+- Sound is off after boot until Settings > Hardware test > Sound is tried
+  once (`sound_armed` in os/userimg/src/lib.rs). Remove that once proven.
+- Corrected: ring-buffer format 8 is AMR, not WAV (the TTS data is `#!AMR`).
+- Screen: the other kernel LCD imports in module 0x882dccxx belong to
+  autotest_device.c (factory test), not to normal running. Nothing to gate.
+- Next: device result for images A/B; voice typing needs speech-to-text on
+  the hub (provider and key are the owner's choice).
+
 # Latest handoff — 2026-11-10 (third hosted device result: mangled; blend gate)
 
 - PR #31 image: picture mangled with no pattern, strip unreadable. So stock

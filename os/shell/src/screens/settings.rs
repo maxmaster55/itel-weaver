@@ -272,7 +272,7 @@ impl Settings {
                 ),
                 item("Power", "power off, restart", Kind::Open(|| Box::new(power()))),
                 item("About phone", "version, IMEI, storage", Kind::Open(|| Box::new(About::new()))),
-                item("Hardware test", "vibration, key light", Kind::Open(|| Box::new(hardware_test()))),
+                item("Hardware test", "sound, microphone, vibration", Kind::Open(|| Box::new(hardware_test()))),
                 item("Signal census", "stock signals seen (debug)", Kind::Open(|| Box::new(Census::new()))),
                 item(
                     "Reset settings",
@@ -288,6 +288,8 @@ impl Settings {
         )
     }
 }
+
+const MIC_TEST_FILE: &str = "/sdcard/mic-test.amr";
 
 /// Try each piece of hardware by hand. Every row says so when the build
 /// cannot drive it.
@@ -305,6 +307,51 @@ pub fn hardware_test() -> Page {
                     |s, p| {
                         if !p.vibrate(500) {
                             s.say("Not in this build.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+            item(
+                "Sound",
+                "plays a ringtone",
+                Kind::Act(
+                    |s, p| {
+                        let snd = crate::sound::Sound { kind: crate::sound::SoundKind::Ringtone, tone: 0, volume: 5 };
+                        if !p.sound_test(snd) {
+                            s.say("No sound in this build.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+            item(
+                "Microphone: record",
+                "speak, then press Stop below",
+                Kind::Act(
+                    |s, p| {
+                        if p.record_start(MIC_TEST_FILE) {
+                            s.say("Recording. Speak now.");
+                        } else {
+                            s.say("Could not record: no microphone in this build, or no SD card.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+            item(
+                "Microphone: stop",
+                "saves /sdcard/mic-test.amr",
+                Kind::Act(
+                    |s, p| {
+                        p.record_stop();
+                        match p.read_file_prefix(MIC_TEST_FILE, 6) {
+                            Some(head) if head.starts_with(b"#!AMR") => s.say("Saved mic-test.amr (AMR sound file)."),
+                            Some(head) if !head.is_empty() => s.say("Saved mic-test.amr, but not in AMR format."),
+                            _ => s.say("Nothing was recorded."),
                         }
                         Nav::Stay
                     },
