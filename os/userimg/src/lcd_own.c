@@ -229,8 +229,7 @@ static void lcdc_init(WosLcd *l) {
     LCDC->cap.ctrl = (LCDC->cap.ctrl & ~(3u << 6)) | 0u << 6;  /* to SPI */
     LCDC->ctrl &= ~(7u << 5);
     LCDC->cap.base_addr = (SPI_BASE + 0) >> 2;                  /* SPI TXD */
-    if (l->irq_en) LCDC->irq.en |= 1u;
-    else LCDC->irq.en &= ~1u;   /* poll raw; never hand the stock ISR an IRQ */
+    LCDC->irq.en &= ~1u;        /* poll raw; never hand the stock ISR an IRQ */
     {
         uint32_t a = LCDC->img.ctrl;
         a &= ~2u;                               /* no colour key */
@@ -252,12 +251,14 @@ static void wait_frame(WosLcd *l) {
         if (frame_waited_out(l, t0)) { late = 1; break; }
     LCDC->irq.clr |= 1u;
     l->busy = 0;
-    /* fpdoom enables the LCDC interrupt bit and polls raw. We start with it
-     * off so the stock ISR (if the kernel has one attached) never sees our
-     * frames. If raw never latches that way, every frame would run out the
-     * clock: after 3 late frames in a row, switch to fpdoom's way. */
+    /* Never enable the LCDC interrupt here: the stock kernel is alive and
+     * its handler would take an interrupt it did not start. On the phone
+     * that froze everything right after three late frames in a row
+     * (strip "F66 T0/10 I2 R1", 2026-11-10). The raw bit latches with the
+     * interrupt masked, so polling is enough. Three late frames in a row
+     * mean the controller is stuck: set the panel path up again instead. */
     if (late) {
-        if (++l->late_run >= 3 && !l->irq_en) { l->irq_en = 1; LCDC->irq.en |= 1u; }
+        if (++l->late_run >= 3) { l->late_run = 0; l->stuck = 1; }
     } else {
         l->late_run = 0;
     }
@@ -316,7 +317,8 @@ static int intact(WosLcd *l) {
 uint16_t *wos_lcd_own_begin(WosLcd *l) {
     if (!l->ready || !l->dma) return NULL;
     wait_frame(l);
-    if (!intact(l)) {
+    if (l->stuck || !intact(l)) {
+        l->stuck = 0;
         l->repairs++;
         (void)wos_lcd_own_init(l);
     }
