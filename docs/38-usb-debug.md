@@ -78,6 +78,16 @@ enumeration at both speeds, every command, log ring wrap, ZLP, a steal, cable
 out and back. The model catches the SET_ADDRESS ordering bug a review found
 (INTRTX bit 0 latches on SETUP; the driver now clears it first).
 
+## First device result (2026-11-10)
+
+Hosted image `cd98d39e`, cable in: strip `... U0`, the PC found nothing. U0
+means the link never left OFF: either the charger bit (`0x40608e14` bit 3,
+docs/30, never verified on the phone) does not see the cable under stock, or
+the poll timer never ran. Next image (`HOST_CFLAGS=-DWOS_USB_FORCE`) takes the
+port regardless of the charger bit and draws a second strip line:
+`C<charger register hex> V<cable> P<polls> S<steals> Q<requests>`. P rising
+means the timer runs; C with and without the cable gives the real bit.
+
 ## Unknowns (need the phone)
 
 - Whether `POWER.SOFTCONN` really disconnects on this chip. If the PC still

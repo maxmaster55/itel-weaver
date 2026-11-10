@@ -127,6 +127,7 @@ typedef struct {
      * and used by the 10 ms poll timer, which also answers the PC. */
     volatile uint32_t vbus;
     uint32_t vbus_checked;
+    uint32_t chgr_raw;               /* last charger status register read (strip line 2) */
     const uint16_t *fb_last;         /* WeaverOS frame last presented (stock path) */
     WosDbg dbg;
 } Host;
@@ -204,6 +205,7 @@ static void backlight_off(Host *h) {
 
 static char *put_dec(char *o, const char *end, uint32_t v);
 static char *put_str(char *o, const char *end, const char *s);
+static char *put_hex(char *o, const char *end, uint32_t v, int digits);
 
 /* One tiny line at the top-left of every own-path frame, for device photos:
  * F frames, T timeouts/frame timeouts, I inits, R repairs (stock had
@@ -227,6 +229,19 @@ static void diag_strip(Host *h, uint16_t *px) {
     for (int y = 0; y < 14; y++)
         for (int x = 0; x < w; x++) px[y * FW_LCD_W + x] = 0;
     wos_draw_text(px, 2, 2, (const uint8_t *)b, n, 2, 0xffe0);
+    /* Line 2, USB debug link: C charger status register (hex), V cable seen,
+     * P link polls (timer alive?), S steals, Q requests answered. */
+    o = b;
+    o = put_str(o, end, "C"); o = put_hex(o, end, h->chgr_raw, 4);
+    o = put_str(o, end, " V"); o = put_dec(o, end, h->vbus);
+    o = put_str(o, end, " P"); o = put_dec(o, end, h->dbg.usb.polls);
+    o = put_str(o, end, " S"); o = put_dec(o, end, h->dbg.usb.steals);
+    o = put_str(o, end, " Q"); o = put_dec(o, end, h->dbg.usb.reqs);
+    n = (int)(o - b); w = n * 8 + 4;
+    if (w > FW_LCD_W) w = FW_LCD_W;
+    for (int y = 14; y < 28; y++)
+        for (int x = 0; x < w; x++) px[y * FW_LCD_W + x] = 0;
+    wos_draw_text(px, 2, 16, (const uint8_t *)b, n, 2, 0x07ff);
 }
 
 static void *esd_timer(void) {
@@ -491,6 +506,7 @@ size_t wos_dbg_port_stats(WosDbg *d, char *buf, size_t cap) {
     o = wos_dbg_put(o, end, "host.last_present", h->last_present);
     o = wos_dbg_put(o, end, "host.tick_pending", h->tick_pending);
     o = wos_dbg_put(o, end, "host.vbus", h->vbus);
+    o = wos_dbg_puthex(o, end, "host.chgr_raw", h->chgr_raw);
     o = wos_dbg_put(o, end, "heap.free", heap_free());
     o = wos_dbg_put(o, end, "lcd.frames", h->lcd.frames);
     o = wos_dbg_put(o, end, "lcd.timeouts", h->lcd.timeouts);
@@ -524,7 +540,16 @@ static void usb_cb(uint32_t param) {
 static void usb_vbus(Host *h, uint32_t now) {
     if (h->vbus_checked && now - h->vbus_checked < 250u) return;
     h->vbus_checked = now ? now : 1;
-    h->vbus = (ADI_RD(FW_ADI_CHGR_STATUS) & FW_ADI_CHGR_PRESENT) ? 1u : 0u;
+    h->chgr_raw = ADI_RD(FW_ADI_CHGR_STATUS);
+#ifdef WOS_USB_FORCE
+    /* Device result 2026-11-10: with the cable in, the strip showed U0, so
+     * the charger bit (docs/30, never verified) does not see the cable under
+     * stock. Force: take the port anyway. Boot with the cable in, so stock
+     * has the USB controller powered when we touch it. */
+    h->vbus = 1u;
+#else
+    h->vbus = (h->chgr_raw & FW_ADI_CHGR_PRESENT) ? 1u : 0u;
+#endif
 }
 
 /* UI task: keys the PC sent (`itel-debug key ok`). */
