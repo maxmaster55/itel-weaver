@@ -56,8 +56,32 @@ extern "C" {
 
 struct CAlloc;
 
+/// Bytes currently allocated through Rust (apps are limited by this).
+static HEAP_USED: AtomicU32 = AtomicU32::new(0);
+
+fn heap_used() -> usize {
+    HEAP_USED.load(Ordering::Relaxed) as usize
+}
+
 unsafe impl GlobalAlloc for CAlloc {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let p = self.alloc_inner(l);
+        if !p.is_null() {
+            // Plain load/store, not fetch_add: one thread, and exclusive
+            // loads/stores are not safe on every memory type here.
+            HEAP_USED.store(HEAP_USED.load(Ordering::Relaxed).wrapping_add(l.size() as u32), Ordering::Relaxed);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        HEAP_USED.store(HEAP_USED.load(Ordering::Relaxed).wrapping_sub(l.size() as u32), Ordering::Relaxed);
+        self.dealloc_inner(p, l)
+    }
+}
+
+impl CAlloc {
+    unsafe fn alloc_inner(&self, l: Layout) -> *mut u8 {
         if l.align() <= 8 {
             return malloc(l.size().max(1));
         }
@@ -71,7 +95,7 @@ unsafe impl GlobalAlloc for CAlloc {
         p
     }
 
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+    unsafe fn dealloc_inner(&self, p: *mut u8, l: Layout) {
         if l.align() <= 8 {
             free(p)
         } else {
@@ -585,6 +609,7 @@ fn fat_time(w: WallTime) -> u32 {
 /// Set everything up; returns the 240x320 RGB565 framebuffer to show.
 #[no_mangle]
 pub extern "C" fn wos_init(now: u32) -> *mut u16 {
+    wp_shell::script::set_mem_probe(heap_used);
     // The PMIC RTC keeps running across reboots; the build time is only a
     // fallback when it is unreadable or was never set.
     let rtc = rtc_now();

@@ -240,6 +240,8 @@ struct Io {
     start: u32,
     now: u32,
     wall: WallTime,
+    /// Pixels drawn in this frame (see `MAX_PIXELS`).
+    pixels: u32,
 }
 
 impl Io {
@@ -255,6 +257,7 @@ impl Io {
             start: now,
             now,
             wall,
+            pixels: 0,
         }
     }
 }
@@ -272,7 +275,7 @@ pub fn colour(v: &Value) -> Result<[u8; 3], String> {
     match v {
         Value::Num(n) => {
             let c = *n as i64;
-            if !(0..=0xFF_FFFF).contains(&c) {
+            if !n.is_finite() || !(0..=0xFF_FFFF).contains(&c) {
                 return Err(String::from("colour numbers go from 0x000000 to 0xFFFFFF"));
             }
             Ok([(c >> 16) as u8, (c >> 8) as u8, c as u8])
@@ -323,16 +326,37 @@ fn n(v: &Value, what: &str) -> Result<i32, String> {
     }
 }
 
+/// Pixels one frame may draw (about 40 full screens). Bounds the time a
+/// frame can take however the app's loops are arranged.
+pub const MAX_PIXELS: u32 = 3_000_000;
+
+/// The part of a rectangle inside the app area, in app coordinates.
+fn clip(x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32, i32, i32)> {
+    let (x0, y0) = (x.max(0), y.max(0));
+    let (x1, y1) = ((x.saturating_add(w)).min(W as i32), (y.saturating_add(h)).min(AREA_H));
+    (x1 > x0 && y1 > y0).then_some((x0, y0, x1 - x0, y1 - y0))
+}
+
+fn area(x: i32, y: i32, w: i32, h: i32) -> u32 {
+    clip(x, y, w, h).map(|(_, _, w, h)| (w * h) as u32).unwrap_or(0)
+}
+
 /// A filled rectangle clipped to the app area.
 fn rect_in(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
-    let (x0, y0) = (x.max(0), (y + AREA_Y).max(AREA_Y));
-    let (x1, y1) = ((x + w).min(W as i32), (y + h + AREA_Y).min(AREA_Y + AREA_H));
-    if x1 > x0 && y1 > y0 {
-        fb.rect(x0, y0, x1 - x0, y1 - y0, c);
+    if let Some((x, y, w, h)) = clip(x, y, w, h) {
+        fb.rect(x, y + AREA_Y, w, h, c);
     }
 }
 
 impl Cx<'_> {
+    fn spend(&mut self, n: u32) -> Result<(), String> {
+        self.io.pixels = self.io.pixels.saturating_add(n);
+        if self.io.pixels > MAX_PIXELS {
+            return Err(String::from("draws too much in one frame"));
+        }
+        Ok(())
+    }
+
     fn fb(&mut self, f: &str) -> Result<&mut Framebuffer, String> {
         self.fb.as_deref_mut().ok_or_else(|| format!("{f}() draws, so call it from draw()"))
     }
@@ -346,6 +370,8 @@ impl Host for Cx<'_> {
         Ok(match f {
             "clear" => {
                 let c = a.first().map(colour).unwrap_or(Ok(P::BG))?;
+                self.fb(f)?;
+                self.spend(area(0, 0, W as i32, AREA_H))?;
                 let fb = self.fb(f)?;
                 fb.rect(0, AREA_Y, W as i32, AREA_H, c);
                 Value::Nil
@@ -353,6 +379,12 @@ impl Host for Cx<'_> {
             "rect" | "frame" => {
                 let (x, y, w, h) = (n(&a[0], f)?, n(&a[1], f)?, n(&a[2], f)?, n(&a[3], f)?);
                 let c = col(4)?;
+                self.fb(f)?;
+                self.spend(if f == "rect" {
+                    area(x, y, w, h)
+                } else {
+                    area(x, y, w, 1) + area(x, y + h - 1, w, 1) + area(x, y, 1, h) + area(x + w - 1, y, 1, h)
+                })?;
                 let fb = self.fb(f)?;
                 if f == "rect" {
                     rect_in(fb, x, y, w, h, c);
@@ -367,9 +399,12 @@ impl Host for Cx<'_> {
             "circle" => {
                 let (cx, cy, r) = (n(&a[0], f)?, n(&a[1], f)?, n(&a[2], f)?.clamp(0, 400));
                 let c = col(3)?;
+                self.fb(f)?;
+                let half = |dy: i32| libm::sqrt((r * r - dy * dy) as f64) as i32;
+                self.spend((-r..=r).map(|dy| area(cx - half(dy), cy + dy, 2 * half(dy) + 1, 1)).sum())?;
                 let fb = self.fb(f)?;
                 for dy in -r..=r {
-                    let dx = libm::sqrtf((r * r - dy * dy) as f32) as i32;
+                    let dx = half(dy);
                     rect_in(fb, cx - dx, cy + dy, 2 * dx + 1, 1, c);
                 }
                 Value::Nil
@@ -377,17 +412,21 @@ impl Host for Cx<'_> {
             "pixel" => {
                 let (x, y) = (n(&a[0], f)?, n(&a[1], f)?);
                 let c = col(2)?;
+                self.fb(f)?;
+                self.spend(1)?;
                 rect_in(self.fb(f)?, x, y, 1, 1, c);
                 Value::Nil
             }
             "line" => {
                 let (mut x0, mut y0, x1, y1) = (n(&a[0], f)?, n(&a[1], f)?, n(&a[2], f)?, n(&a[3], f)?);
                 let c = col(4)?;
-                let fb = self.fb(f)?;
+                self.fb(f)?;
                 let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+                self.spend(dx.max(-dy) as u32 + 1)?;
+                let fb = self.fb(f)?;
                 let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
                 let mut err = dx + dy;
-                for _ in 0..2000 {
+                loop {
                     rect_in(fb, x0, y0, 1, 1, c);
                     if x0 == x1 && y0 == y1 {
                         break;
@@ -443,6 +482,8 @@ impl Host for Cx<'_> {
             "panel" => {
                 let (x, y, w, h) = (n(&a[0], f)?, n(&a[1], f)?, n(&a[2], f)?, n(&a[3], f)?);
                 let c = a.get(4).map(colour).unwrap_or(Ok(ui::SURFACE))?;
+                self.fb(f)?;
+                self.spend(2 * area(x, y, w, h))?;
                 ui::panel(self.fb(f)?, x, y + AREA_Y, w, h, c, 2);
                 Value::Nil
             }
@@ -453,7 +494,11 @@ impl Host for Cx<'_> {
                     Some(v) => n(v, f)?.clamp(0, 255) as u32,
                     None => 40,
                 };
-                self.fb(f)?.add(x, y + AREA_Y, w, h, c, k);
+                self.fb(f)?;
+                self.spend(area(x, y, w, h))?;
+                if let Some((x, y, w, h)) = clip(x, y, w, h) {
+                    self.fb(f)?.add(x, y + AREA_Y, w, h, c, k);
+                }
                 Value::Nil
             }
             "menu" => {
@@ -494,7 +539,7 @@ impl Host for Cx<'_> {
                 Value::Nil
             }
             "prompt" => {
-                let init = if a.len() > 2 { txt(2) } else { String::new() };
+                let init: String = if a.len() > 2 { txt(2).chars().take(500).collect() } else { String::new() };
                 self.io.prompt = Some((txt(0), a[1].clone(), init));
                 Value::Nil
             }
@@ -513,6 +558,9 @@ impl Host for Cx<'_> {
                 ])
             }
             "save" => {
+                if script::to_json(&a[1]).is_none() {
+                    return Err(String::from("saved data is too big (200 KB at most)"));
+                }
                 let key = txt(0);
                 if let Value::Map(m) = &self.io.data {
                     if m.borrow().len() >= 500 && !m.borrow().iter().any(|(k, _)| **k == *key) {
@@ -652,6 +700,17 @@ impl AppRun {
 
     /// Act on what the app asked for: sounds, messages, text entry, saving.
     fn effects(&mut self, sys: &mut Sys, p: &mut dyn Platform, now: u32, force_save: bool) -> Nav {
+        self.effects_keep_exit(sys, p, now, force_save);
+        if self.io.exit {
+            self.io.exit = false;
+            return Nav::Pop;
+        }
+        Nav::Stay
+    }
+
+    /// Like `effects`, but an exit request stays pending (for `tick`, which
+    /// cannot close the screen; the shell asks `wants_close` instead).
+    fn effects_keep_exit(&mut self, sys: &mut Sys, p: &mut dyn Platform, now: u32, force_save: bool) {
         for (kind, tone) in core::mem::take(&mut self.io.beeps) {
             if let Some(s) = Sound::for_prefs(kind, tone, &sys.prefs) {
                 p.play_sound(s);
@@ -671,17 +730,15 @@ impl AppRun {
         if let Some(e) = self.unlogged.take() {
             p.log(&format!("app {}: {}", self.name, e));
         }
-        if self.io.exit {
-            self.io.exit = false;
-            return Nav::Pop;
-        }
-        Nav::Stay
     }
 
     fn save(&mut self, p: &mut dyn Platform, now: u32) {
         self.io.dirty = false;
         self.last_save = now;
-        let json = script::to_json(&self.io.data);
+        let Some(json) = script::to_json(&self.io.data) else {
+            self.io.toast = Some(String::from("App data too big to save (200 KB at most)"));
+            return;
+        };
         let dir = p.apps_dir();
         let _ = p.create_dir(dir);
         let _ = p.create_dir(&format!("{dir}/.data"));
@@ -722,12 +779,8 @@ impl Screen for AppRun {
             self.call("tick", &[Value::Num(dt as f64)]);
         }
         self.last_tick = now;
-        // An exit from tick takes effect on the next key (screens cannot
-        // pop themselves from tick); the app stops ticking meanwhile.
-        if self.io.exit {
-            self.has_tick = false;
-        }
-        let _ = self.effects(sys, p, now, false);
+        // An exit from tick closes the app on the next frame (wants_close).
+        self.effects_keep_exit(sys, p, now, false);
     }
 
     fn key(&mut self, k: Key, sys: &mut Sys, p: &mut dyn Platform, now: u32) -> Nav {
@@ -752,6 +805,10 @@ impl Screen for AppRun {
             return Nav::Pop;
         }
         Nav::Stay
+    }
+
+    fn wants_close(&self) -> bool {
+        self.io.exit
     }
 
     fn long(&mut self, k: Key, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) -> Nav {
@@ -780,6 +837,7 @@ impl Screen for AppRun {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         self.io.now = cx.now;
+        self.io.pixels = 0;
         if self.error.is_none() {
             if let Some(vm) = self.vm.as_mut() {
                 if vm.has("draw") {

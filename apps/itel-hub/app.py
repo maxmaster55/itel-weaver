@@ -244,7 +244,7 @@ def ask_builder(system, messages):
         _anthropic_client = anthropic.Anthropic()
     resp = _anthropic_client.beta.messages.create(
         model=BUILD_MODEL,
-        max_tokens=32000,
+        max_tokens=16000,
         system=system,
         messages=messages,
         output_config={"effort": "medium"},
@@ -741,7 +741,14 @@ def start_build(request, previous=None, parent=None):
             _builds["running"] -= 1
             save()
 
-    threading.Thread(target=run, daemon=True).start()
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError as e:   # cannot start a thread: undo the booking
+        with LOCK:
+            _builds["running"] -= 1
+            a.update(status="failed", problem=f"Could not start the build ({e}).")
+            save()
+        return None, "The server is busy. Try again in a minute."
     return a, ""
 
 
@@ -1114,6 +1121,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.go("/build")
             if not text:
                 return self.send(app_page(old, "Say or type what to change."))
+            if old["status"] == "building":
+                return self.go("/build/app", id=old["id"])
             if old.get("code"):
                 a, problem = start_build(text, previous=old["code"], parent=old["id"])
             else:   # nothing usable yet: build again with both requests

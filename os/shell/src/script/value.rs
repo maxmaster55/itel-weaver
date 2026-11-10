@@ -23,6 +23,36 @@ pub enum Value {
     Map(Map),
 }
 
+/// Dropping a deeply nested list (`l = [l]` in a loop) would recurse once
+/// per level and overflow the phone's stack. Take the children out and
+/// drop them from a loop instead.
+impl Drop for Value {
+    fn drop(&mut self) {
+        let mut stack: Vec<Value> = Vec::new();
+        take_children(self, &mut stack);
+        while let Some(mut v) = stack.pop() {
+            take_children(&mut v, &mut stack);
+            // `v` now has no children left that only it owned.
+        }
+    }
+}
+
+fn take_children(v: &mut Value, stack: &mut Vec<Value>) {
+    match v {
+        Value::List(l) if Rc::strong_count(l) == 1 => {
+            if let Ok(mut b) = l.try_borrow_mut() {
+                stack.append(&mut b);
+            }
+        }
+        Value::Map(m) if Rc::strong_count(m) == 1 => {
+            if let Ok(mut b) = m.try_borrow_mut() {
+                stack.extend(b.drain(..).map(|(_, x)| x));
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Value {
     pub fn str(s: &str) -> Value {
         Value::Str(Rc::from(s))
@@ -77,6 +107,11 @@ impl Value {
     }
 
     fn write_text(&self, out: &mut String, depth: u32) {
+        // Shared or cyclic lists could print exponentially much; stop at
+        // the text limit.
+        if out.len() > super::builtins::MAX_TEXT {
+            return;
+        }
         match self {
             Value::Nil => out.push_str("nil"),
             Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -117,13 +152,17 @@ impl Value {
 
     /// Content equality (numbers by value, lists and maps item by item).
     pub fn equals(&self, other: &Value) -> bool {
-        self.eq_depth(other, 0)
+        let mut budget = 100_000u32;
+        self.eq_depth(other, 0, &mut budget)
     }
 
-    fn eq_depth(&self, other: &Value, depth: u32) -> bool {
-        if depth > 16 {
+    /// Visits at most `budget` values (shared lists could fan out
+    /// exponentially); past that the values count as different.
+    fn eq_depth(&self, other: &Value, depth: u32, budget: &mut u32) -> bool {
+        if depth > 16 || *budget == 0 {
             return false;
         }
+        *budget -= 1;
         match (self, other) {
             (Value::Nil, Value::Nil) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -134,7 +173,7 @@ impl Value {
                     return true;
                 }
                 let (a, b) = (a.borrow(), b.borrow());
-                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.eq_depth(y, depth + 1))
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| x.eq_depth(y, depth + 1, budget))
             }
             (Value::Map(a), Value::Map(b)) => {
                 if Rc::ptr_eq(a, b) {
@@ -142,7 +181,7 @@ impl Value {
                 }
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len()
-                    && a.iter().all(|(k, v)| b.iter().any(|(k2, v2)| k == k2 && v.eq_depth(v2, depth + 1)))
+                    && a.iter().all(|(k, v)| b.iter().any(|(k2, v2)| k == k2 && v.eq_depth(v2, depth + 1, budget)))
             }
             _ => false,
         }
@@ -232,4 +271,15 @@ pub fn parse_num(s: &str) -> Option<f64> {
         return None;
     }
     t.parse().ok()
+}
+
+/// Rough work size of a value, for charging steps: items in a list or map,
+/// or 16 bytes of text per unit.
+pub fn size(v: &Value) -> u32 {
+    match v {
+        Value::Str(s) => (s.len() / 16) as u32,
+        Value::List(l) => l.try_borrow().map(|b| b.len() as u32).unwrap_or(0),
+        Value::Map(m) => m.try_borrow().map(|b| b.len() as u32).unwrap_or(0),
+        _ => 0,
+    }
 }

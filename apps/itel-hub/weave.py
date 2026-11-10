@@ -11,14 +11,19 @@ Keep it in step with the Rust one: both test suites run apps/weave/*.wapp.
 import math
 import re
 import sys
+import time
 
 MAX_SOURCE = 64 * 1024
-MAX_NEST = 60
-MAX_DEPTH = 32
+MAX_NEST = 40
+MAX_DEPTH = 24
 MAX_LIST = 20_000
 MAX_TEXT = 100_000
 SETUP_STEPS = 2_000_000
 CALL_STEPS = 400_000
+INT_MAX = 2147483647
+MAX_JSON = 200 * 1024
+MAX_PIXELS = 3_000_000
+CHECK_SECONDS = 10
 
 PURE_FNS = {
     "len": (1, 1), "str": (1, 1), "num": (1, 1), "int": (1, 1), "floor": (1, 1), "ceil": (1, 1),
@@ -108,44 +113,113 @@ def fmt_num(n):
     return "0" if s == "-0" else s
 
 
-def to_text(v, depth=0):
+def to_text(v):
+    out = []
+    _write_text(v, out, 0, [0])
+    return "".join(out)
+
+
+def _write_text(v, out, depth, used):
+    # Stop at the text limit, like the phone (shared lists could print
+    # exponentially much). `used` counts bytes written so far.
+    if used[0] > MAX_TEXT:
+        return
+
+    def put(t):
+        out.append(t)
+        used[0] += len(t.encode("utf-8")) if not t.isascii() else len(t)
+
     if v is None:
-        return "nil"
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, float):
-        return fmt_num(v)
-    if isinstance(v, str):
-        return v
-    if isinstance(v, list):
+        put("nil")
+    elif isinstance(v, bool):
+        put("true" if v else "false")
+    elif isinstance(v, float):
+        put(fmt_num(v))
+    elif isinstance(v, str):
+        put(v)
+    elif isinstance(v, list):
         if depth > 8:
-            return "[...]"
-        return "[" + ", ".join(to_text(x, depth + 1) for x in v) + "]"
-    if depth > 8:
-        return "{...}"
-    return "{" + ", ".join(f"{k}: {to_text(x, depth + 1)}" for k, x in v.items()) + "}"
+            put("[...]")
+            return
+        put("[")
+        for i, x in enumerate(v):
+            if i:
+                put(", ")
+            _write_text(x, out, depth + 1, used)
+        put("]")
+    else:
+        if depth > 8:
+            put("{...}")
+            return
+        put("{")
+        for i, (k, x) in enumerate(v.items()):
+            if i:
+                put(", ")
+            put(k)
+            put(": ")
+            _write_text(x, out, depth + 1, used)
+        put("}")
 
 
-def equals(a, b, depth=0):
-    if depth > 16:
+def equals(a, b, depth=0, budget=None):
+    # Visits at most 100 000 values; past that they count as different.
+    if budget is None:
+        budget = [100_000]
+    if depth > 16 or budget[0] == 0:
         return False
+    budget[0] -= 1
     if type_name(a) != type_name(b):
         return False
     if isinstance(a, list):
-        return a is b or (len(a) == len(b) and all(equals(x, y, depth + 1) for x, y in zip(a, b)))
+        return a is b or (len(a) == len(b) and all(equals(x, y, depth + 1, budget) for x, y in zip(a, b)))
     if isinstance(a, Map):
-        return a is b or (len(a) == len(b) and all(k in b and equals(v, b[k], depth + 1) for k, v in a.items()))
+        return a is b or (len(a) == len(b) and all(k in b and equals(v, b[k], depth + 1, budget)
+                                                   for k, v in a.items()))
     return a == b
 
 
-_NUM_RE = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
-
-
 def parse_num(s):
+    """Same strict syntax as the phone: sign, digits, fraction, exponent."""
     t = s.strip(" \t\n\r\x0b\x0c")
-    if not _NUM_RE.fullmatch(t):
+    n, i = len(t), 0
+    if i < n and t[i] in "+-":
+        i += 1
+    ds = i
+    while i < n and "0" <= t[i] <= "9":
+        i += 1
+    digits = i - ds
+    if i < n and t[i] == ".":
+        i += 1
+        fs = i
+        while i < n and "0" <= t[i] <= "9":
+            i += 1
+        digits += i - fs
+    if digits == 0:
         return None
-    return float(t)
+    if i < n and t[i] in "eE":
+        i += 1
+        if i < n and t[i] in "+-":
+            i += 1
+        es = i
+        while i < n and "0" <= t[i] <= "9":
+            i += 1
+        if i == es:
+            return None
+    if i != n:
+        return None
+    try:
+        return float(t)
+    except (ValueError, OverflowError):
+        return None
+
+
+def size(v):
+    """Rough work size, for charging steps (same as the phone)."""
+    if isinstance(v, str):
+        return (len(v) if v.isascii() else len(v.encode("utf-8"))) // 16
+    if isinstance(v, (list, Map)):
+        return len(v)
+    return 0
 
 
 # ---------------------------------------------------------------- lexer
@@ -187,7 +261,10 @@ def lex(src):
                     j += 1
                 if j == i + 2:
                     raise WeaveError(line, "bad hex number")
-                out.append(("num", float(int(src[i + 2:j], 16)), line))
+                hv = int(src[i + 2:j], 16)
+                if hv > 0xFFFF_FFFF_FFFF_FFFF:
+                    raise WeaveError(line, "hex number too big")
+                out.append(("num", float(hv), line))
                 i = j
                 continue
             m = re.compile(r"\d*(\.\d+)?([eE][+-]?\d+)?").match(src, i)
@@ -479,20 +556,29 @@ class Parser:
         self.nest -= 1
         return c
 
+    # Each operator in a chain counts as one level of nesting (as on the
+    # phone), so `1+1+1+...` cannot build a tree deeper than MAX_NEST.
     def or_(self):
         l = self.and_()
+        n0 = self.nest
         while self.eat_p("||") or self.eat_id("or"):
+            self.enter()
             l = ("or", l, self.and_())
+        self.nest = n0
         return l
 
     def and_(self):
         l = self.equality()
+        n0 = self.nest
         while self.eat_p("&&") or self.eat_id("and"):
+            self.enter()
             l = ("and", l, self.equality())
+        self.nest = n0
         return l
 
     def equality(self):
         l = self.compare()
+        n0 = self.nest
         while True:
             if self.eat_p("=="):
                 self.eat_p("=")
@@ -501,14 +587,19 @@ class Parser:
                 self.eat_p("=")
                 op = "!="
             else:
+                self.nest = n0
                 return l
+            self.enter()
             l = ("bin", op, l, self.compare())
 
     def binary(self, ops, sub):
         l = sub()
+        n0 = self.nest
         while self.peek()[0] == "p" and self.peek()[1] in ops:
             op = self.next()[1]
+            self.enter()
             l = ("bin", op, l, sub())
+        self.nest = n0
         return l
 
     def compare(self):
@@ -527,7 +618,10 @@ class Parser:
             self.nest -= 1
             return ("num", -e[1]) if e[0] == "num" else ("neg", e)
         if self.eat_p("+"):
-            return self.unary()
+            self.enter()
+            e = self.unary()
+            self.nest -= 1
+            return e
         if self.eat_p("!") or self.eat_id("not"):
             self.enter()
             e = self.unary()
@@ -537,7 +631,10 @@ class Parser:
 
     def postfix(self):
         e = self.primary()
+        n0 = self.nest
         while True:
+            if self.is_p("[") or self.is_p("."):
+                self.enter()
             if self.eat_p("["):
                 i = self.expr()
                 self.expect_p("]")
@@ -553,6 +650,7 @@ class Parser:
                 else:
                     e = ("field", e, t[1])
             else:
+                self.nest = n0
                 return e
 
     def args(self, out):
@@ -599,6 +697,8 @@ class Parser:
                         items[j] = (key, val)
                         break
                 else:
+                    if len(items) >= 1000:
+                        raise WeaveError(line, "a map written out in the code can have 1000 keys at most")
                     items.append((key, val))
                 if not self.eat_p(","):
                     break
@@ -811,6 +911,8 @@ def need_int(v, f):
     n = need_num(v, f)
     if not math.isfinite(n) or n != math.trunc(n):
         raise Fail(f"{f} needs a whole number, not {fmt_num(n)}")
+    if not -INT_MAX <= n <= INT_MAX:
+        raise Fail(f"{f} needs a number between -2147483647 and 2147483647")
     return int(n)
 
 
@@ -1026,7 +1128,14 @@ def call_pure(f, a, rng):
         if not isinstance(a[0], list):
             raise Fail(f"join needs a list, not {type_name(a[0])}")
         sep = need_text(a[1], f) if len(a) > 1 else ""
-        return check_text(sep.join(to_text(x) for x in a[0]))
+        out, used = [], 0
+        for i, x in enumerate(a[0]):
+            t = (sep if i else "") + to_text(x)
+            out.append(t)
+            used += len(t.encode("utf-8"))
+            if used > MAX_TEXT:
+                raise Fail("text too long")
+        return "".join(out)
     if f == "upper":
         return need_text(a[0], f).upper()
     if f == "lower":
@@ -1038,7 +1147,12 @@ def call_pure(f, a, rng):
         frm = to_text(a[1])
         if frm == "":
             raise Fail("replace needs something to look for")
-        return check_text(s.replace(frm, to_text(a[2])))
+        to = to_text(a[2])
+        b, fb, tb = (len(x.encode("utf-8")) for x in (s, frm, to))
+        hits = s.count(frm)
+        if b - hits * fb + hits * tb > MAX_TEXT:
+            raise Fail("text too long")
+        return s.replace(frm, to)
     if f == "starts_with":
         return need_text(a[0], f).startswith(to_text(a[1]))
     if f == "ends_with":
@@ -1166,15 +1280,26 @@ class Vm:
         self.depth = 0
         self.line = 0
         self.rng = Rng(seed)
+        self.since = 0
+        self.deadline = None
         self.funcs = {f["name"]: i for i, f in enumerate(prog["funcs"])}
 
     def has(self, name):
         return name in self.funcs
 
     def tick(self):
-        if self.steps == 0:
+        self.charge(1)
+
+    def charge(self, n):
+        if self.steps < n:
+            self.steps = 0
             raise WeaveError(self.line, "the app took too long (is a loop endless?)")
-        self.steps -= 1
+        self.steps -= n
+        self.since += n
+        if self.since >= 4096:
+            self.since = 0
+            if self.deadline is not None and time.monotonic() > self.deadline:
+                raise WeaveError(self.line, f"the app is too slow to check (over {CHECK_SECONDS} s in total)")
 
     def run_top(self, budget=SETUP_STEPS):
         self.steps, self.depth = budget, 0
@@ -1343,6 +1468,7 @@ class Vm:
     def eval(self, e, loc):
         k = e[0]
         line = self.line
+        self.tick()
         if k == "num" or k == "str" or k == "bool":
             return e[1]
         if k == "nil":
@@ -1359,21 +1485,24 @@ class Vm:
         if k == "index":
             o = self.eval(e[1], loc)
             i = self.eval(e[2], loc)
+            self.charge(size(o) if isinstance(o, str) else size(o) // 8)
             return self.wrap(index, o, i)
         if k == "field":
             o = self.eval(e[1], loc)
             return self.wrap(field, o, e[2])
         if k == "call":
             vals = [self.eval(a, loc) for a in e[2]]
-            self.tick()
             kind, ref = e[3]
             if kind == "user":
                 try:
                     return self.call_user(ref, vals)
                 finally:
                     self.line = line
+            self.charge(sum(size(v) for v in vals) // 8)
             if kind == "pure":
-                return self.wrap(call_pure, ref, vals, self.rng)
+                v = self.wrap(call_pure, ref, vals, self.rng)
+                self.charge(size(v) // 8)
+                return v
             return self.wrap(self.host.call, ref, vals)
         if k == "neg":
             v = self.eval(e[1], loc)
@@ -1385,7 +1514,9 @@ class Vm:
         if k == "bin":
             a = self.eval(e[2], loc)
             b = self.eval(e[3], loc)
-            return self.wrap(binop, e[1], a, b)
+            v = self.wrap(binop, e[1], a, b)
+            self.charge(size(v) // 8)
+            return v
         if k == "and":
             a = self.eval(e[1], loc)
             return self.eval(e[2], loc) if truthy(a) else a
@@ -1437,7 +1568,7 @@ def colour(v):
     if isinstance(v, bool):
         raise Fail("a colour is a name or 0xRRGGBB, not bool")
     if isinstance(v, float):
-        if not 0 <= int(v) <= 0xFFFFFF:
+        if not (math.isfinite(v) and 0 <= int(v) <= 0xFFFFFF):
             raise Fail("colour numbers go from 0x000000 to 0xFFFFFF")
         return
     if isinstance(v, str):
@@ -1454,6 +1585,48 @@ def coord(v, f):
         raise Fail(f"{f} needs a number, not {type_name(v)}")
 
 
+def json_len(v, depth=0, used=None):
+    """Length of the phone's JSON for v (stops counting past MAX_JSON)."""
+    if used is None:
+        used = [0]
+    if used[0] > MAX_JSON:
+        return used[0]
+    if depth > 32 or v is None:
+        used[0] += 4
+    elif isinstance(v, bool):
+        used[0] += 4 if v else 5
+    elif isinstance(v, float):
+        used[0] += len(fmt_num(v)) if math.isfinite(v) and v == math.trunc(v) and abs(v) < 1e15 else \
+            (len(repr(v)) if math.isfinite(v) else 4)
+    elif isinstance(v, str):
+        used[0] += len(v.encode("utf-8")) + 2
+    elif isinstance(v, list):
+        used[0] += 2 + max(0, len(v) - 1)
+        for x in v:
+            json_len(x, depth + 1, used)
+            if used[0] > MAX_JSON:
+                break
+    else:
+        used[0] += 2 + max(0, len(v) - 1)
+        for k, x in v.items():
+            used[0] += len(k.encode("utf-8")) + 3
+            json_len(x, depth + 1, used)
+            if used[0] > MAX_JSON:
+                break
+    return used[0]
+
+
+def clip_area(x, y, w, h):
+    """Pixels of a rectangle inside the 240x286 app area (as the phone)."""
+    x0, y0 = max(x, 0), max(y, 0)
+    x1, y1 = min(x + w, 240), min(y + h, 286)
+    return (x1 - x0) * (y1 - y0) if x1 > x0 and y1 > y0 else 0
+
+
+def ipart(v):
+    return int(max(-100000.0, min(100000.0, v)))
+
+
 class TestHost:
     """Stands in for the phone: checks arguments, counts drawing."""
 
@@ -1466,6 +1639,36 @@ class TestHost:
         self.exited = False
         self.now = 0
         self.soft = ["", "", "Back"]
+        self.pixels = 0
+
+    @staticmethod
+    def cost(f, a):
+        """Pixels a drawing call touches, counted the way the phone does."""
+        c = [ipart(v) if isinstance(v, float) else 0 for v in a[:4]]
+        if f == "clear":
+            return 240 * 286
+        if f == "rect":
+            return clip_area(*c)
+        if f == "frame":
+            x, y, w, h = c
+            return clip_area(x, y, w, 1) + clip_area(x, y + h - 1, w, 1) + clip_area(x, y, 1, h) + \
+                clip_area(x + w - 1, y, 1, h)
+        if f == "circle":
+            cx, cy, r = c[0], c[1], max(0, min(400, c[2]))
+            total = 0
+            for dy in range(-r, r + 1):
+                dx = int(math.sqrt(r * r - dy * dy))
+                total += clip_area(cx - dx, cy + dy, 2 * dx + 1, 1)
+            return total
+        if f == "pixel":
+            return 1
+        if f == "line":
+            return max(abs(c[2] - c[0]), abs(c[3] - c[1])) + 1
+        if f == "panel":
+            return 2 * clip_area(*c)
+        if f == "glow":
+            return clip_area(*c)
+        return 0
 
     def call(self, f, a):
         if f in DRAW_FNS and not self.drawing:
@@ -1480,7 +1683,10 @@ class TestHost:
             colour(a[col[f]])
         if f in DRAW_FNS:
             self.draws += 1
-        if f in ("text", "label", "mono", "big", "ctext", "wrap", "title"):
+            self.pixels += self.cost(f, a)
+            if self.pixels > MAX_PIXELS:
+                raise Fail("draws too much in one frame")
+        if f in ("text", "label", "mono", "big", "ctext", "wrap", "title") and len(self.texts) < 200:
             self.texts.append(to_text(a[{"ctext": 1, "wrap": 3, "title": 0}.get(f, 2)]))
         if f in ("text", "label", "mono", "big"):
             return float(len(to_text(a[2])) * 7)
@@ -1511,6 +1717,8 @@ class TestHost:
         if f == "now":
             return Map(year=2026.0, month=11.0, day=10.0, hour=18.0, minute=30.0, second=0.0, weekday=1.0)
         if f == "save":
+            if json_len(a[1]) > MAX_JSON:
+                raise Fail("saved data is too big (200 KB at most)")
             key = to_text(a[0])
             if len(self.data) >= 500 and key not in self.data:
                 raise Fail("too many saved keys (500 at most)")
@@ -1532,13 +1740,17 @@ def check(src, keys=None):
         prog = compile_app(src)
     except WeaveError as e:
         return str(e), info
+    except (RecursionError, MemoryError):
+        return "the app is nested too deeply", info
     host = TestHost()
     vm = Vm(prog, host, seed=12345)
+    vm.deadline = time.monotonic() + CHECK_SECONDS
     if not vm.has("draw"):
         return "the app has no draw() function, so it would show an empty screen", info
 
     def frame():
         host.drawing = True
+        host.pixels = 0
         try:
             vm.call("draw", [])
         finally:
@@ -1569,6 +1781,10 @@ def check(src, keys=None):
         return str(e), info
     except RecursionError:
         return "too many calls inside each other", info
+    except MemoryError:
+        return "the app uses too much memory", info
+    except Exception as e:   # a checker bug must not stop the builder
+        return f"the checker could not run the app ({type(e).__name__})", info
     info["draws"] = host.draws
     if host.draws == 0:
         return "draw() never drew anything", info
@@ -1576,6 +1792,13 @@ def check(src, keys=None):
 
 
 def main(argv):
+    if argv[1:] == ["--json"]:
+        # Used by builder.py in a child process with memory/time limits.
+        import json
+        src = sys.stdin.buffer.read().decode("utf-8", "replace")
+        problem, info = check(src)
+        print(json.dumps({"problem": problem, "info": info}))
+        return 0
     bad = 0
     for path in argv[1:]:
         with open(path, encoding="utf-8") as f:

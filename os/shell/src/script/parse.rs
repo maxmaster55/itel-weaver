@@ -13,7 +13,7 @@ use super::Error;
 
 /// Deepest nesting of expressions/blocks the parser accepts (keeps the
 /// interpreter's recursion on the phone's stack bounded).
-const MAX_NEST: u32 = 60;
+const MAX_NEST: u32 = 40;
 
 #[derive(Clone, Debug)]
 pub enum Name {
@@ -439,24 +439,31 @@ impl Parser {
 
     fn or(&mut self) -> Result<Expr, Error> {
         let mut l = self.and()?;
+        let n0 = self.nest;
         while self.eat_p("||") || self.eat_ident("or") {
+            self.enter()?;
             let r = self.and()?;
             l = Expr::Or(Box::new(l), Box::new(r));
         }
+        self.nest = n0;
         Ok(l)
     }
 
     fn and(&mut self) -> Result<Expr, Error> {
         let mut l = self.equality()?;
+        let n0 = self.nest;
         while self.eat_p("&&") || self.eat_ident("and") {
+            self.enter()?;
             let r = self.equality()?;
             l = Expr::And(Box::new(l), Box::new(r));
         }
+        self.nest = n0;
         Ok(l)
     }
 
     fn equality(&mut self) -> Result<Expr, Error> {
         let mut l = self.compare()?;
+        let n0 = self.nest;
         loop {
             let op = if self.eat_p("==") {
                 // Accept JavaScript's === too.
@@ -468,14 +475,17 @@ impl Parser {
             } else {
                 break;
             };
+            self.enter()?;
             let r = self.compare()?;
             l = Expr::Bin(op, Box::new(l), Box::new(r));
         }
+        self.nest = n0;
         Ok(l)
     }
 
     fn compare(&mut self) -> Result<Expr, Error> {
         let mut l = self.sum()?;
+        let n0 = self.nest;
         loop {
             let op = match self.peek() {
                 Tok::P("<") => BinOp::Lt,
@@ -485,14 +495,17 @@ impl Parser {
                 _ => break,
             };
             self.next();
+            self.enter()?;
             let r = self.sum()?;
             l = Expr::Bin(op, Box::new(l), Box::new(r));
         }
+        self.nest = n0;
         Ok(l)
     }
 
     fn sum(&mut self) -> Result<Expr, Error> {
         let mut l = self.product()?;
+        let n0 = self.nest;
         loop {
             let op = match self.peek() {
                 Tok::P("+") => BinOp::Add,
@@ -500,14 +513,17 @@ impl Parser {
                 _ => break,
             };
             self.next();
+            self.enter()?;
             let r = self.product()?;
             l = Expr::Bin(op, Box::new(l), Box::new(r));
         }
+        self.nest = n0;
         Ok(l)
     }
 
     fn product(&mut self) -> Result<Expr, Error> {
         let mut l = self.unary()?;
+        let n0 = self.nest;
         loop {
             let op = match self.peek() {
                 Tok::P("*") => BinOp::Mul,
@@ -516,9 +532,11 @@ impl Parser {
                 _ => break,
             };
             self.next();
+            self.enter()?;
             let r = self.unary()?;
             l = Expr::Bin(op, Box::new(l), Box::new(r));
         }
+        self.nest = n0;
         Ok(l)
     }
 
@@ -533,7 +551,10 @@ impl Parser {
             });
         }
         if self.eat_p("+") {
-            return self.unary();
+            self.enter()?;
+            let e = self.unary()?;
+            self.nest -= 1;
+            return Ok(e);
         }
         if self.eat_p("!") || self.eat_ident("not") {
             self.enter()?;
@@ -546,7 +567,11 @@ impl Parser {
 
     fn postfix(&mut self) -> Result<Expr, Error> {
         let mut e = self.primary()?;
+        let n0 = self.nest;
         loop {
+            if self.is_p("[") || self.is_p(".") {
+                self.enter()?;
+            }
             if self.eat_p("[") {
                 let i = self.expr()?;
                 self.expect_p("]")?;
@@ -568,6 +593,7 @@ impl Parser {
                 break;
             }
         }
+        self.nest = n0;
         Ok(e)
     }
 
@@ -616,6 +642,9 @@ impl Parser {
                     if let Some(slot) = items.iter_mut().find(|(k, _)| *k == key) {
                         slot.1 = v;
                     } else {
+                        if items.len() >= 1000 {
+                            return Err(Error::new(line, "a map written out in the code can have 1000 keys at most"));
+                        }
                         items.push((key, v));
                     }
                     if !self.eat_p(",") {

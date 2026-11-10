@@ -7,13 +7,20 @@ use core::fmt::Write;
 
 use super::value::{fmt_num, Value};
 
-pub fn to_json(v: &Value) -> String {
+/// Largest saved-data file.
+pub const MAX_JSON: usize = 200 * 1024;
+
+/// JSON text, or None when it would be longer than `MAX_JSON`.
+pub fn to_json(v: &Value) -> Option<String> {
     let mut s = String::new();
     write(v, &mut s, 0);
-    s
+    (s.len() <= MAX_JSON).then_some(s)
 }
 
 fn write(v: &Value, out: &mut String, depth: u32) {
+    if out.len() > MAX_JSON {
+        return;
+    }
     if depth > 32 {
         out.push_str("null");
         return;
@@ -23,7 +30,12 @@ fn write(v: &Value, out: &mut String, depth: u32) {
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Num(n) => {
             if n.is_finite() {
-                out.push_str(&fmt_num(*n))
+                // Shortest text that reads back exactly (str() rounds).
+                if *n == libm::trunc(*n) && libm::fabs(*n) < 1e15 {
+                    out.push_str(&fmt_num(*n))
+                } else {
+                    let _ = write!(out, "{}", n);
+                }
             } else {
                 out.push_str("null")
             }

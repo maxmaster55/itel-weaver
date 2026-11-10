@@ -23,10 +23,10 @@ mod value;
 mod vm;
 
 pub use builtins::{HOST_FNS, PURE_FNS};
-pub use json::{from_json, to_json};
+pub use json::{from_json, to_json, MAX_JSON};
 pub use parse::Program;
 pub use value::{map_get, map_set, Value};
-pub use vm::{Host, Vm};
+pub use vm::{set_mem_probe, Host, Vm};
 
 use alloc::string::String;
 

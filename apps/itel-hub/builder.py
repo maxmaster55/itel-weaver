@@ -8,8 +8,11 @@ app that passes is offered for download.
 `build()` takes the AI as a function, so tests can use a fake one.
 """
 
+import json
 import os
 import re
+import subprocess
+import sys
 
 import weave
 
@@ -47,7 +50,36 @@ def fallback_name(request):
     return " ".join(words).capitalize() or "My app"
 
 
-def build(request, ai, previous=None, max_tries=MAX_TRIES, log=None):
+CHECK_MEMORY = 300 * 1024 * 1024
+CHECK_TIMEOUT = 30
+
+
+def _limit_memory():
+    try:
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (CHECK_MEMORY, CHECK_MEMORY))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+def check_isolated(code):
+    """weave.check() in a child process with a memory cap and a timeout, so
+    an app built to hang or eat memory cannot take the hub down."""
+    try:
+        r = subprocess.run([sys.executable, "-I", os.path.join(HERE, "weave.py"), "--json"],
+                           input=code.encode("utf-8"), capture_output=True, timeout=CHECK_TIMEOUT,
+                           preexec_fn=_limit_memory if os.name == "posix" else None)
+    except subprocess.TimeoutExpired:
+        return "the app is too slow to check", {"name": weave.header(code, "name")}
+    try:
+        out = json.loads(r.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+        return out["problem"], out["info"]
+    except (ValueError, IndexError, KeyError):
+        why = "it used too much memory" if r.returncode != 0 else "no result"
+        return f"the checker could not run the app ({why})", {"name": weave.header(code, "name")}
+
+
+def build(request, ai, previous=None, max_tries=MAX_TRIES, log=None, check=check_isolated):
     """Make an app. `ai(system, messages)` returns Claude's reply text.
 
     With `previous` (an app's source) the request is a change to that app.
@@ -66,7 +98,7 @@ def build(request, ai, previous=None, max_tries=MAX_TRIES, log=None):
         code = extract(reply)
         if weave.header(code, "name") is None:
             code = f"// name: {fallback_name(request)}\n" + code
-        problem, info = weave.check(code)
+        problem, info = check(code)
         if log:
             log(f"attempt {attempt}: {problem or 'ok'}")
         if problem is None:

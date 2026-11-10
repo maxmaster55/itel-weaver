@@ -103,10 +103,17 @@ fn num(v: &Value, f: &str) -> Result<f64, String> {
     v.as_num().ok_or_else(|| format!("{f} needs a number, not {}", v.type_name()))
 }
 
+/// Whole numbers for built-ins are kept within 32 bits, so no arithmetic
+/// on them can overflow.
+const INT_MAX: f64 = 2147483647.0;
+
 fn int(v: &Value, f: &str) -> Result<i64, String> {
     let n = num(v, f)?;
     if n != libm::trunc(n) || !n.is_finite() {
         return Err(format!("{f} needs a whole number, not {}", fmt_num(n)));
+    }
+    if !(-INT_MAX..=INT_MAX).contains(&n) {
+        return Err(format!("{f} needs a number between -2147483647 and 2147483647"));
     }
     Ok(n as i64)
 }
@@ -393,7 +400,12 @@ pub fn call_pure(id: usize, a: &[Value], rng: &mut u32) -> R {
             if from.is_empty() {
                 return Err(String::from("replace needs something to look for"));
             }
-            check_text(s.replace(from.as_str(), &to))?
+            // Size the result before building it.
+            let hits = s.matches(from.as_str()).count();
+            if s.len() - hits * from.len() + hits * to.len() > MAX_TEXT {
+                return Err(String::from("text too long"));
+            }
+            Value::string(s.replace(from.as_str(), &to))
         }
         "starts_with" => Value::Bool(text(&a[0], f)?.starts_with(a[1].to_text().as_str())),
         "ends_with" => Value::Bool(text(&a[0], f)?.ends_with(a[1].to_text().as_str())),

@@ -7,12 +7,29 @@ use alloc::vec::Vec;
 
 use super::builtins::{call_pure, compare, norm_index, MAX_LIST, MAX_TEXT};
 use super::parse::{BinOp, Block, Callee, Expr, Name, Program, Stmt};
-use super::value::{map_get, map_set, Value};
+use super::value::{map_get, map_set, size, Value};
 use super::Error;
 
 /// Deepest chain of app function calls (recursion). Small on purpose: the
 /// hosted build runs the shell on a stock task with a modest stack.
-pub const MAX_DEPTH: u32 = 32;
+pub const MAX_DEPTH: u32 = 24;
+
+/// How much heap the whole OS is using, if the platform can tell
+/// (`set_mem_probe`). Apps are stopped when they grow it too far.
+static mut MEM_PROBE: Option<fn() -> usize> = None;
+
+/// Let the interpreter watch memory. The phone calls this at start.
+pub fn set_mem_probe(f: fn() -> usize) {
+    // Single-threaded: set once at start-up, read during app calls.
+    unsafe { MEM_PROBE = Some(f) }
+}
+
+fn mem_used() -> Option<usize> {
+    unsafe { MEM_PROBE.map(|f| f()) }
+}
+
+/// How far an app may grow the heap beyond what was in use when it opened.
+pub const MEM_ALLOWANCE: usize = 12 * 1024 * 1024;
 
 /// What the app may ask of the phone (drawing, sound, storage...).
 pub trait Host {
@@ -34,12 +51,25 @@ pub struct Vm {
     depth: u32,
     line: u32,
     pub rng: u32,
+    /// Heap use above which the app is stopped (see `set_mem_probe`).
+    mem_limit: Option<usize>,
+    since_mem: u32,
 }
 
 impl Vm {
     pub fn new(prog: Program, seed: u32) -> Self {
         let n = prog.globals.len();
-        Vm { prog: Rc::new(prog), globals: alloc::vec![Value::Nil; n], steps: 0, depth: 0, line: 0, rng: seed | 1 }
+        let mem_limit = mem_used().map(|u| u + MEM_ALLOWANCE);
+        Vm {
+            prog: Rc::new(prog),
+            globals: alloc::vec![Value::Nil; n],
+            steps: 0,
+            depth: 0,
+            line: 0,
+            rng: seed | 1,
+            mem_limit,
+            since_mem: 0,
+        }
     }
 
     pub fn has(&self, name: &str) -> bool {
@@ -75,10 +105,27 @@ impl Vm {
     }
 
     fn tick(&mut self) -> Result<(), Error> {
-        if self.steps == 0 {
+        self.charge(1)
+    }
+
+    /// Use `n` steps of the budget. Work that grows with the size of a
+    /// value (copying a list, searching text) costs extra steps, so the
+    /// budget bounds time, not just statements.
+    fn charge(&mut self, n: u32) -> Result<(), Error> {
+        if self.steps < n {
+            self.steps = 0;
             return Err(Error::new(self.line, "the app took too long (is a loop endless?)"));
         }
-        self.steps -= 1;
+        self.steps -= n;
+        self.since_mem += n;
+        if self.since_mem >= 1024 {
+            self.since_mem = 0;
+            if let (Some(limit), Some(used)) = (self.mem_limit, mem_used()) {
+                if used > limit {
+                    return Err(Error::new(self.line, "the app uses too much memory"));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -175,7 +222,7 @@ impl Vm {
                 }
             }
             Stmt::ForIn(n, e, b) => {
-                let items: Vec<Value> = match self.eval(prog, host, loc, e)? {
+                let items: Vec<Value> = match &self.eval(prog, host, loc, e)? {
                     Value::List(l) => l.borrow().clone(),
                     Value::Map(m) => m.borrow().iter().map(|(k, _)| Value::Str(k.clone())).collect(),
                     Value::Str(s) => s.chars().map(|c| Value::string(String::from(c))).collect(),
@@ -268,8 +315,8 @@ impl Vm {
                     }
                 }
             }
-            Expr::Field(obj, name) => match self.eval(prog, host, loc, obj)? {
-                Value::Map(m) => map_set(&m, name, v),
+            Expr::Field(obj, name) => match &self.eval(prog, host, loc, obj)? {
+                Value::Map(m) => map_set(m, name, v),
                 other => return Err(Error::new(line, format!("cannot set .{name} on {}", other.type_name()))),
             },
             _ => return Err(Error::new(line, "cannot assign to that")),
@@ -279,6 +326,7 @@ impl Vm {
 
     fn eval(&mut self, prog: &Program, host: &mut dyn Host, loc: &mut [Value], e: &Expr) -> Result<Value, Error> {
         let line = self.line;
+        self.tick()?;
         Ok(match e {
             Expr::Nil => Value::Nil,
             Expr::Bool(b) => Value::Bool(*b),
@@ -302,6 +350,11 @@ impl Vm {
             Expr::Index(obj, idx) => {
                 let o = self.eval(prog, host, loc, obj)?;
                 let i = self.eval(prog, host, loc, idx)?;
+                // Text is indexed by character (a scan); maps by a scan.
+                self.charge(match &o {
+                    Value::Str(_) => size(&o),
+                    _ => size(&o) / 8,
+                })?;
                 index(&o, &i).map_err(|m| Error::new(line, m))?
             }
             Expr::Field(obj, name) => {
@@ -313,15 +366,23 @@ impl Vm {
                 for a in args {
                     vals.push(self.eval(prog, host, loc, a)?);
                 }
-                self.tick()?;
+                let arg_size: u32 = vals.iter().map(size).fold(0, u32::saturating_add);
                 match *callee {
                     Callee::User(i) => {
                         let r = self.call_user(prog, host, i as usize, vals);
                         self.line = line;
                         r?
                     }
-                    Callee::Pure(i) => call_pure(i as usize, &vals, &mut self.rng).map_err(|m| Error::new(line, m))?,
-                    Callee::Host(i) => host.call(i as usize, &vals).map_err(|m| Error::new(line, m))?,
+                    Callee::Pure(i) => {
+                        self.charge(arg_size / 8)?;
+                        let v = call_pure(i as usize, &vals, &mut self.rng).map_err(|m| Error::new(line, m))?;
+                        self.charge(size(&v) / 8)?;
+                        v
+                    }
+                    Callee::Host(i) => {
+                        self.charge(arg_size / 8)?;
+                        host.call(i as usize, &vals).map_err(|m| Error::new(line, m))?
+                    }
                     Callee::Unresolved => return Err(Error::new(line, format!("unknown function {name}"))),
                 }
             }
@@ -333,7 +394,9 @@ impl Vm {
             Expr::Bin(op, a, b) => {
                 let x = self.eval(prog, host, loc, a)?;
                 let y = self.eval(prog, host, loc, b)?;
-                binop(*op, &x, &y).map_err(|m| Error::new(line, m))?
+                let v = binop(*op, &x, &y).map_err(|m| Error::new(line, m))?;
+                self.charge(size(&v) / 8)?;
+                v
             }
             Expr::And(a, b) => {
                 let x = self.eval(prog, host, loc, a)?;

@@ -69,7 +69,7 @@ fn endless_loop_is_stopped() {
 #[test]
 fn json_round_trip() {
     let v = from_json(r#"{"a":[1,2.5,"x\né"],"b":null,"c":true}"#).unwrap();
-    assert_eq!(to_json(&v), r#"{"a":[1,2.5,"x\né"],"b":null,"c":true}"#);
+    assert_eq!(to_json(&v).unwrap(), r#"{"a":[1,2.5,"x\né"],"b":null,"c":true}"#);
     assert!(from_json("{bad").is_none());
 }
 
@@ -89,4 +89,17 @@ fn conformance_matches_python() {
         assert_eq!(g, w, "line {}", i + 1);
     }
     assert_eq!(got.len(), want.len());
+}
+
+#[test]
+fn deep_nesting_drops_without_recursion() {
+    // 50 000 levels of [[[...]]]: dropping recursively would need megabytes of stack.
+    let out = run("let l = []\nfor (let i = 0; i < 50000; i++) { l = [l] }\nl = nil\nfn draw() { text(0, 0, \"ok\") }");
+    assert_eq!(out.unwrap(), ["text 0 0 ok"]);
+}
+
+#[test]
+fn json_keeps_full_precision() {
+    let v = from_json("[0.1, 1e-7, 0.333333333333333]").unwrap();
+    assert_eq!(to_json(&v).unwrap(), "[0.1,0.0000001,0.333333333333333]");
 }

@@ -55,3 +55,26 @@ let c = a b
 fn draw() { let x = draw }
 === line 1: sort needs a list of only numbers or only text
 fn draw() { sort([1, "a"]) }
+=== line 1: nested too deeply
+let x = 1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1
+fn draw() { }
+=== line 2: nested too deeply
+let m = {a: 1}
+fn draw() { let v = m.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a }
+=== line 1: rand needs a number between -2147483647 and 2147483647
+fn draw() { let r = rand(0, 1e10) }
+=== line 1: text too long
+fn draw() { let s = replace(repeat("a", 100000), "a", "bb") }
+=== line 1: draws too much in one frame
+fn draw() { for (let i = 0; i < 100; i++) { clear() } }
+=== line 3: saved data is too big (200 KB at most)
+let s = repeat("x", 100000)
+fn draw() { }
+save("a", [s, s, s])
+=== line 3: text too long
+let a = []
+for (let i = 0; i < 12; i++) { push(a, a) }
+let s = str(a)
+fn draw() { }
+=== line 1: the app took too long (is a loop endless?)
+fn draw() { let l = range(20000); for (let i = 0; i < 2000; i++) { let k = index_of(l, -1) } }
