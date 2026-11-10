@@ -31,6 +31,8 @@ extern "C" {
     fn sys_brightness(v: u32);
     fn weaver_torch_set(on: i32) -> i32;
     fn weaver_torch_get() -> i32;
+    fn weaver_vibrate_set(level: i32) -> i32;
+    fn weaver_keylight_set(level: i32) -> i32;
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_c_fatal_show();
     fn wos_storage_list(path: *const core::ffi::c_char, callback: extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_char, u32, u32), data: *mut core::ffi::c_void) -> i32;
@@ -325,6 +327,21 @@ struct RamPhone {
     rtc_epoch: Option<i64>,
     /// Last battery reading: (timer ms, smoothed mV or -1, charger present).
     batt: Cell<(u32, i32, bool)>,
+    /// Timer ms at which the vibration motor is switched off (0 = it is off).
+    vibrate_until: u32,
+}
+
+/// The motor never runs longer than this in one go.
+const VIBRATE_MAX_MS: u32 = 3000;
+
+impl RamPhone {
+    /// Called every frame: stop the motor when its time is up.
+    fn vibrate_poll(&mut self) {
+        if self.vibrate_until != 0 && self.now.wrapping_sub(self.vibrate_until) < 0x8000_0000 {
+            self.vibrate_until = 0;
+            unsafe { weaver_vibrate_set(0) };
+        }
+    }
 }
 
 impl Platform for RamPhone {
@@ -367,6 +384,18 @@ impl Platform for RamPhone {
         let ok = unsafe { weaver_torch_set(on as i32) != 0 };
         log(if ok { if on { "WeaverOS: flashlight ON" } else { "WeaverOS: flashlight OFF" } } else { "WeaverOS: flashlight readback failed" });
         ok
+    }
+    fn vibrate(&mut self, ms: u32) -> bool {
+        if ms == 0 {
+            self.vibrate_until = 0;
+            return unsafe { weaver_vibrate_set(0) } != 0;
+        }
+        // Strongest step, as stock uses for its alerts; bounded in time.
+        self.vibrate_until = self.now.wrapping_add(ms.min(VIBRATE_MAX_MS)) | 1;
+        unsafe { weaver_vibrate_set(7) != 0 }
+    }
+    fn set_key_light(&mut self, level: u8) -> bool {
+        unsafe { weaver_keylight_set(level.min(15) as i32) != 0 }
     }
     fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
         // The RAM system layer does not initialise the audio hardware.
@@ -629,6 +658,7 @@ pub extern "C" fn wos_init(now: u32) -> *mut u16 {
             last_list_result: Cell::new(0),
             rtc_epoch: rtc.map(|(_, e)| e),
             batt: Cell::new((0, -1, false)),
+            vibrate_until: 0,
         },
     });
     let p = o.fb.px.as_mut_ptr();
@@ -688,9 +718,12 @@ pub extern "C" fn wos_key_up(code: u32) {
 pub extern "C" fn wos_frame(now: u32) -> u32 {
     let o = os();
     o.phone.now = now;
+    o.phone.vibrate_poll();
     update_fat_time(o.phone.wall());
     let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
-    (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2
+    // While the motor runs, keep the frame rate so it stops on time.
+    let ticking = f.animating || o.phone.vibrate_until != 0;
+    (f.changed as u32) | (ticking as u32) << 1 | (o.shell.is_asleep() as u32) << 2
 }
 
 #[no_mangle]

@@ -272,6 +272,7 @@ impl Settings {
                 ),
                 item("Power", "power off, restart", Kind::Open(|| Box::new(power()))),
                 item("About phone", "version, IMEI, storage", Kind::Open(|| Box::new(About::new()))),
+                item("Hardware test", "vibration, key light", Kind::Open(|| Box::new(hardware_test()))),
                 item("Signal census", "stock signals seen (debug)", Kind::Open(|| Box::new(Census::new()))),
                 item(
                     "Reset settings",
@@ -286,6 +287,71 @@ impl Settings {
             ],
         )
     }
+}
+
+/// Try each piece of hardware by hand. Every row says so when the build
+/// cannot drive it.
+pub fn hardware_test() -> Page {
+    fn none(_: &Sys, _: &Ctx) -> String {
+        String::new()
+    }
+    Page::new(
+        "Hardware test",
+        alloc::vec![
+            item(
+                "Vibrate",
+                "half a second",
+                Kind::Act(
+                    |s, p| {
+                        if !p.vibrate(500) {
+                            s.say("Not in this build.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+            item(
+                "Key light on",
+                "full brightness",
+                Kind::Act(
+                    |s, p| {
+                        if !p.set_key_light(15) {
+                            s.say("Not in this build.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+            item(
+                "Key light dim",
+                "lowest step",
+                Kind::Act(
+                    |s, p| {
+                        if !p.set_key_light(1) {
+                            s.say("Not in this build.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+            item(
+                "Key light off",
+                "",
+                Kind::Act(
+                    |s, p| {
+                        if !p.set_key_light(0) {
+                            s.say("Not in this build.");
+                        }
+                        Nav::Stay
+                    },
+                    none,
+                ),
+            ),
+        ],
+    )
 }
 
 /// Power off / restart. Also opened by holding the red key.

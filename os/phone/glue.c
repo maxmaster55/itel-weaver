@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include "syscode.h"
 #include "torch.h"
+#include "haptics.h"
 
 uint16_t *wos_init(uint32_t now);
 void wos_key(uint32_t code, uint32_t now);
@@ -193,6 +194,8 @@ int main(int argc, char **argv) {
 	vectors_on();
 #endif
 	weaver_torch_set(0);
+	weaver_vibrate_set(0);
+	weaver_keylight_set(8);
 	wos_storage_init();
 	printf("WeaverOS: display %ux%u\n", disp->w2, disp->h2);
 	if (disp->w2 != 240 || disp->h2 != 320) {
@@ -278,5 +281,7 @@ int main(int argc, char **argv) {
 	}
 out:
 	weaver_torch_set(0);
+	weaver_vibrate_set(0);
+	weaver_keylight_set(0);
 	return 0;
 }
