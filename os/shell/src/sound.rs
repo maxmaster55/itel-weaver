@@ -99,6 +99,24 @@ impl Sound {
         (v * self.volume.min(7) as i32 / 28) as i16
     }
 
+    /// The lead note sounding `at_ms` into the phrase: (Hz, ms left of it).
+    /// For platforms that can only play one plain tone at a time. None once
+    /// the notes are over.
+    pub fn lead_note(self, at_ms: u32) -> Option<(u32, u32)> {
+        if self.kind == SoundKind::Keypad {
+            return (at_ms < 42).then(|| (HZ[12 + self.tone as usize % 12], 42 - at_ms));
+        }
+        let tone = self.tone as usize % 5;
+        let message = self.kind == SoundKind::Message;
+        let step = if message { 110 } else { STEPS_MS[tone] };
+        let idx = (at_ms / step) as usize;
+        if idx >= if message { 3 } else { 8 } {
+            return None;
+        }
+        let pitch = if message { MESSAGE_NOTES[tone][idx] } else { RING_NOTES[tone][idx] };
+        Some((HZ[pitch], step - at_ms % step))
+    }
+
     fn phrase(self, at: u32, tone: usize) -> i32 {
         let message = self.kind == SoundKind::Message;
         let step = ms(if message { 110 } else { STEPS_MS[tone] });
@@ -152,6 +170,24 @@ fn note(t: u32, len: u32, hz: u32, timbre: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lead_notes_cover_the_phrase_and_then_end() {
+        for kind in [SoundKind::Ringtone, SoundKind::Message, SoundKind::Alarm, SoundKind::Keypad] {
+            for tone in 0..5 {
+                let s = Sound { kind, tone, volume: 7 };
+                let mut t = 0;
+                let mut notes = 0;
+                while let Some((hz, left)) = s.lead_note(t) {
+                    assert!((262..=1976).contains(&hz) && left > 0);
+                    t += left;
+                    notes += 1;
+                }
+                assert_eq!(notes, match kind { SoundKind::Keypad => 1, SoundKind::Message => 3, _ => 8 });
+                assert!(t <= s.duration_ms());
+            }
+        }
+    }
 
     #[test]
     fn silent_and_zero_volume_mute_everything_except_alarms() {

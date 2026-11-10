@@ -259,6 +259,17 @@ pub trait Platform {
     fn play_sound(&mut self, sound: crate::sound::Sound) -> bool;
     /// Stop the current preview/alert. Short keypad clicks may finish.
     fn stop_sound(&mut self);
+    /// Hardware test: play a sound even where the platform keeps sound off
+    /// until it has been tried once by hand.
+    fn sound_test(&mut self, sound: crate::sound::Sound) -> bool {
+        self.play_sound(sound)
+    }
+    /// Start recording the microphone into a new file (the platform picks
+    /// the format; AMR on the phone). False when this build has no
+    /// microphone path or the recorder would not start.
+    fn record_start(&mut self, _path: &str) -> bool { false }
+    /// Stop recording. The file is complete after this.
+    fn record_stop(&mut self) {}
 
     /// Start a call; false when calling is not available in this build.
     fn dial(&mut self, number: &str) -> bool;

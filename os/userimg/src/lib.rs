@@ -227,6 +227,16 @@ pub struct MocorPhone {
     pub http_start_err: u32,
     /// Tick at which the vibration motor is switched off (0 = it is off).
     pub vibrate_until: u32,
+    /// Sound is new on the phone: nothing plays until Settings > Hardware
+    /// test > Sound has been tried in this boot, so an audio fault cannot
+    /// hit every key press or an incoming call.
+    pub sound_armed: bool,
+    /// The sound being played as a run of plain tones: (sound, start tick,
+    /// ms into it at which the next note starts).
+    pub tune: Option<(wp_shell::sound::Sound, u32, u32)>,
+    /// Microphone recording in progress: the service handle and the file
+    /// name it was given (kept alive until the recording stops).
+    pub recording: Option<(u32, Vec<u16>)>,
     /// Result of the last SD folder listing (entries, or -1).
     pub last_list_result: core::cell::Cell<i32>,
 }
@@ -234,6 +244,32 @@ pub struct MocorPhone {
 impl MocorPhone {
     /// Read the stock phone app's radio state (cheap getters) once a second,
     /// and the operator name (a heavier stock call) every 5 s.
+    /// Play the next note of the current sound when it is due. Called on
+    /// every tick (40 ms). False when the audio service refused the note.
+    fn tune_poll(&mut self) -> bool {
+        use wp_shell::sound::SoundKind;
+        let Some((sound, start, next)) = self.tune else { return true };
+        let t = self.now.wrapping_sub(start);
+        if t < next {
+            return true;
+        }
+        match sound.lead_note(t) {
+            Some((hz, left)) => {
+                self.tune = Some((sound, start, t + left));
+                services::tone(hz, left, sound.volume as u32)
+            }
+            None if t < sound.duration_ms() => true, // the pause after the notes
+            None if sound.kind == SoundKind::Alarm => {
+                self.tune = Some((sound, self.now, 0)); // alarms repeat until stopped
+                true
+            }
+            None => {
+                self.tune = None;
+                true
+            }
+        }
+    }
+
     fn refresh_radio(&mut self) {
         if self.radio_at != 0 && self.now.wrapping_sub(self.radio_at) < 1000 {
             return;
@@ -316,10 +352,53 @@ impl Platform for MocorPhone {
     fn set_flashlight(&mut self, on: bool) -> bool {
         services::torch_set(on)
     }
-    fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
-        false
+    fn play_sound(&mut self, sound: wp_shell::sound::Sound) -> bool {
+        use wp_shell::sound::SoundKind;
+        // The recorder holds the audio path; a tone would end the recording.
+        if !self.sound_armed || self.recording.is_some() {
+            return false;
+        }
+        if sound.kind == SoundKind::Keypad {
+            // A key click never interrupts a ringtone or an alarm.
+            return self.tune.is_some()
+                || sound.lead_note(0).is_some_and(|(hz, ms)| services::tone(hz, ms, sound.volume as u32));
+        }
+        self.tune = Some((sound, self.now, 0));
+        if !self.tune_poll() {
+            self.tune = None;
+            return false;
+        }
+        true
     }
-    fn stop_sound(&mut self) {}
+    fn sound_test(&mut self, sound: wp_shell::sound::Sound) -> bool {
+        self.sound_armed = true;
+        self.play_sound(sound)
+    }
+    fn stop_sound(&mut self) {
+        if self.tune.take().is_some() {
+            services::tone_stop();
+        }
+    }
+    fn record_start(&mut self, path: &str) -> bool {
+        let Some(name) = sd_path(path) else { return false };
+        if self.recording.is_some() {
+            return false;
+        }
+        self.stop_sound();
+        let _ = services::fs_remove(&name); // the recorder wants a new file
+        match services::rec_start(&name) {
+            0 => false,
+            h => {
+                self.recording = Some((h, name));
+                true
+            }
+        }
+    }
+    fn record_stop(&mut self) {
+        if let Some((h, _name)) = self.recording.take() {
+            services::rec_stop(h);
+        }
+    }
     fn dial(&mut self, number: &str) -> bool {
         if services::make_call(0, number) {
             self.active_call_number = Some(String::from(number));
@@ -698,6 +777,9 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             pin_num: 1,
             http_start_err: 0,
             vibrate_until: 0,
+            sound_armed: false,
+            tune: None,
+            recording: None,
             last_list_result: core::cell::Cell::new(0),
         },
     });
@@ -740,6 +822,9 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             pin_num: 1,
             http_start_err: 0,
             vibrate_until: 0,
+            sound_armed: false,
+            tune: None,
+            recording: None,
             last_list_result: core::cell::Cell::new(0),
         },
     });
@@ -909,6 +994,7 @@ pub extern "C" fn wos_frame(os_ptr: *mut Os, now: u32) -> u32 {
     }
     let o = unsafe { &mut *os_ptr };
     o.phone.now = now;
+    o.phone.tune_poll();
     // Stop the vibration motor when its time is up (ticks come every 40 ms).
     if o.phone.vibrate_until != 0 && now.wrapping_sub(o.phone.vibrate_until) < 0x8000_0000 {
         o.phone.vibrate_until = 0;
@@ -917,6 +1003,18 @@ pub extern "C" fn wos_frame(os_ptr: *mut Os, now: u32) -> u32 {
     o.phone.refresh_radio();
     let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
     (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2
+}
+
+/// Hand-back to stock: end our tone and close a running recording, since
+/// nothing polls them afterwards.
+#[no_mangle]
+pub extern "C" fn wos_audio_off(os_ptr: *mut Os) {
+    if os_ptr.is_null() {
+        return;
+    }
+    let o = unsafe { &mut *os_ptr };
+    o.phone.stop_sound();
+    o.phone.record_stop();
 }
 
 #[no_mangle]

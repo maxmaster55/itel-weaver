@@ -191,4 +191,24 @@
 #define FW_SFS_MODE_WRITE_NEW     0x12u
 #define FW_SFS_MODE_WRITE_ALWAYS  0x22u
 
+/* Stock audio service (mmisrvaud in the UserImg), docs/39. Call on the UI
+ * task only. The request block is 0x14 bytes (+0 u16 priority, +0x10 notify
+ * fn), the type block 0xe8 bytes (+0 type, +0xca u16 route, +0xcc volume,
+ * +0xe0 u16 = 1). Record file type 4: +4 format, +8 source, +0x14 name
+ * (UTF-16), +0x18 name length (stock 0x88ad0f84 and 0x88ad12ee). */
+#define FW_AUD_REQUEST          0x882df047u /* ("audio service", req*, type*) -> handle, 0 = refused */
+#define FW_AUD_FREE             0x882df0f1u /* (handle) */
+#define FW_AUD_PLAY             0x88a8eb77u /* (handle, 0) -> 1 started */
+#define FW_AUD_STOP             0x88a8ebc9u /* (handle) */
+#define FW_AUD_SET_VOLUME       0x88a8ef3du /* (handle, 0..7) */
+#define FW_AUD_TONE_REQUEST     0x88a8f219u /* (priority, type, id, ms, hz, 0) -> handle; frees itself at the end */
+#define FW_AUD_TONE_STOP        0x88a8f3f1u /* (type): frees the "TONE SRV" handle */
+#define FW_AUD_PRI_NORMAL       0x12cu      /* stock tones and TTS */
+#define FW_AUD_PRI_RECORD       0x136u      /* stock recorder */
+#define FW_AUD_TYPE_TONE_CUSTOM 9u          /* 7 DTMF key, 8 generic tone id, 9 frequency */
+#define FW_AUD_TYPE_RECORD_FILE 4u
+#define FW_AUD_REC_FMT_AMR      1u          /* 0 ADPCM .wav, 1 .amr, 2 .mp3 (stock 0x88ad0d42) */
+#define FW_AUD_REC_ROUTE        0x1au       /* stock recorder, source 0 = microphone */
+#define FW_AUD_REC_VOLUME       9u
+
 #endif

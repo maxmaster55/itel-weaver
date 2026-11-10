@@ -51,6 +51,8 @@ FUNCS = {
     "FW_SFS_DELETE_DIR": "u", "FW_SFS_CLOSE_FILE": "u", "FW_SFS_READ_FILE": "u",
     "FW_SFS_WRITE_FILE": "u", "FW_SFS_GET_FILE_SIZE": "u", "FW_SFS_FIND_FIRST": "u",
     "FW_SFS_FIND_NEXT": "u", "FW_SFS_FIND_CLOSE": "u",
+    "FW_AUD_REQUEST": "u", "FW_AUD_FREE": "u", "FW_AUD_PLAY": "u", "FW_AUD_STOP": "u",
+    "FW_AUD_SET_VOLUME": "u", "FW_AUD_TONE_REQUEST": "u", "FW_AUD_TONE_STOP": "u",
 }
 # Entries checked by hand that legitimately start without PUSH {lr}:
 # leaf functions or wrappers that tail-call. Only add one after reading its

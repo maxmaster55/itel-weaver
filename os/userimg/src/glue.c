@@ -597,6 +597,62 @@ int wos_torch_set(uint32_t on) {
     return wos_torch_get() == (on != 0);
 }
 
+/* Sound and microphone through the stock audio service (docs/39). The
+ * stock kernel owns the codec and the audio DSP, so WeaverOS asks the same
+ * service the stock ringer, TTS and recorder use. UI task only.
+ *
+ * A tone is one frequency for a time; the service ends and frees it by
+ * itself, and a new tone replaces the one playing. */
+int wos_tone(uint32_t hz, uint32_t ms, uint32_t volume) {
+    if (!hz || !ms) return 0;
+    void *h = ((void *(*)(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t))FW_AUD_TONE_REQUEST)(
+        FW_AUD_PRI_NORMAL, FW_AUD_TYPE_TONE_CUSTOM, 0, ms, hz, 0);
+    if (!h) return 0;
+    ((void (*)(void *, uint32_t))FW_AUD_SET_VOLUME)(h, volume > 7u ? 7u : volume);
+    return ((int (*)(void *, uint32_t))FW_AUD_PLAY)(h, 0) == 1;
+}
+
+void wos_tone_stop(void) {
+    ((void (*)(uint32_t))FW_AUD_TONE_STOP)(FW_AUD_TYPE_TONE_CUSTOM);
+}
+
+static int rec_notify(void *handle, void *param) {
+    (void)handle; (void)param;
+    return 1;
+}
+
+/* Record the microphone into a new file (AMR). Returns the handle, 0 when
+ * the service refused or could not start. Stop with wos_rec_stop: the file
+ * is complete only after that. */
+uint32_t wos_rec_start(const uint16_t *name, uint32_t chars) {
+    volatile uint32_t req[0x14 / 4], ty[0xe8 / 4];
+    if (!name || !chars) return 0;
+    for (unsigned i = 0; i < sizeof req / 4; i++) req[i] = 0;
+    for (unsigned i = 0; i < sizeof ty / 4; i++) ty[i] = 0;
+    *(volatile uint16_t *)&req[0] = FW_AUD_PRI_RECORD;
+    req[4] = (uint32_t)(uintptr_t)rec_notify;
+    ty[0] = FW_AUD_TYPE_RECORD_FILE;
+    ty[1] = FW_AUD_REC_FMT_AMR;
+    ty[5] = (uint32_t)(uintptr_t)name;
+    ty[6] = chars;
+    *(volatile uint16_t *)((volatile uint8_t *)ty + 0xca) = FW_AUD_REC_ROUTE;
+    ty[0xcc / 4] = FW_AUD_REC_VOLUME;
+    *(volatile uint16_t *)((volatile uint8_t *)ty + 0xe0) = 1;
+    void *h = ((void *(*)(const char *, void *, void *))FW_AUD_REQUEST)("audio service", (void *)req, (void *)ty);
+    if (!h) return 0;
+    if (((int (*)(void *, uint32_t))FW_AUD_PLAY)(h, 0) != 1) {
+        ((void (*)(void *))FW_AUD_FREE)(h);
+        return 0;
+    }
+    return (uint32_t)(uintptr_t)h;
+}
+
+void wos_rec_stop(uint32_t handle) {
+    if (!handle) return;
+    ((void (*)(void *))FW_AUD_STOP)((void *)(uintptr_t)handle);
+    ((void (*)(void *))FW_AUD_FREE)((void *)(uintptr_t)handle);
+}
+
 /* Mobile data + HTTP (net.c, hosted build only). Builds without it link
  * these and the shell says "not in this build". */
 __attribute__((weak)) uint32_t wos_net_available(void) { return 0; }
