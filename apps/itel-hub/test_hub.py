@@ -16,6 +16,10 @@ import json  # noqa: E402
 import time  # noqa: E402
 
 import app  # noqa: E402
+import shutil  # noqa: E402
+import ytube  # noqa: E402
+
+ytube_ok = ytube.available()
 app.time_sleep_real = time.sleep
 import tools  # noqa: E402
 import web  # noqa: E402
@@ -180,6 +184,164 @@ class Tools(unittest.TestCase):
             self.assertEqual(tools.feed("https://x/atom"), [("B", "https://n.example/b", "S")])
         finally:
             tools.get = old
+
+
+@unittest.skipUnless(ytube_ok, "yt-dlp / imageio-ffmpeg not installed")
+class YouTube(unittest.TestCase):
+    """Runs the conversion on a generated clip, with yt-dlp's download faked."""
+
+    def setUp(self):
+        import subprocess
+        self.tmp = tempfile.mkdtemp()
+        ytube.CACHE = os.path.join(self.tmp, "cache")
+        self.src = os.path.join(self.tmp, "clip.mp4")
+        subprocess.run([ytube.ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i",
+                        "testsrc=size=640x360:rate=30:duration=3", "-f", "lavfi", "-i",
+                        "sine=frequency=440:duration=3", "-c:v", "libx264", "-pix_fmt",
+                        "yuv420p", "-c:a", "aac", "-shortest", self.src], check=True)
+        src = self.src
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def extract_info(self, url, download=False):
+                if download:
+                    shutil.copy(src, self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+                return {"duration": 3, "title": "Test"}
+        import yt_dlp
+        self._old = yt_dlp.YoutubeDL
+        yt_dlp.YoutubeDL = FakeYDL
+
+    def tearDown(self):
+        import yt_dlp
+        yt_dlp.YoutubeDL = self._old
+
+    def probe(self, f):
+        import subprocess
+        r = subprocess.run([ytube.ffmpeg(), "-hide_banner", "-i", f], capture_output=True)
+        return r.stderr.decode()
+
+    def test_video_and_audio(self):
+        vid = "abcdefghijk"
+        for kind in ("v", "a", "o"):
+            ytube.start(vid, kind, "Test")
+            for _ in range(600):
+                st, msg = ytube.status(vid, kind)
+                if st in ("done", "error"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(st, "done", msg)
+        info = self.probe(ytube.path(vid, "v"))
+        self.assertIn("mpeg4", info)
+        self.assertRegex(info, r"240x13[56]")
+        self.assertIn("aac", info)
+        self.assertIn("mp3", self.probe(ytube.path(vid, "a")))
+
+    def test_audio_only_source_fails_for_video(self):
+        import subprocess
+        import yt_dlp
+        aud = os.path.join(self.tmp, "a.m4a")
+        subprocess.run([ytube.ffmpeg(), "-loglevel", "error", "-f", "lavfi", "-i",
+                        "sine=duration=2", "-c:a", "aac", aud], check=True)
+        cls = yt_dlp.YoutubeDL
+
+        class AudioYDL(cls):
+            def extract_info(self, url, download=False):
+                if download:
+                    shutil.copy(aud, self.opts["outtmpl"].replace("%(ext)s", "mp4"))
+                return {"duration": 2}
+        yt_dlp.YoutubeDL = AudioYDL
+        vid = "audioonly01"
+        ytube.start(vid, "v")
+        for _ in range(400):
+            st, msg = ytube.status(vid, "v")
+            if st in ("done", "error"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(st, "error")
+
+    def test_stale_done_and_retry_redirect(self):
+        vid = "staledone01"
+        with ytube._lock:
+            ytube.JOBS[(vid, "a")] = {"state": "done", "t": time.time()}
+        self.assertEqual(ytube.status(vid, "a"), (None, None))
+        self.assertFalse(ytube.ID_RE.match("abcdefghijk\n"))
+        srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            with ytube._lock:
+                ytube.JOBS[(vid, "a")] = {"state": "error", "t": time.time(), "err": "x"}
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *a, **k):
+                    return None
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+            try:
+                op.open(f"{base}/yt/get?s={app.token()}&id={vid}&k=a&retry=1")
+                self.fail("expected a redirect")
+            except urllib.error.HTTPError as e:
+                self.assertEqual(e.code, 302)
+                self.assertNotIn("retry", e.headers["Location"])
+        finally:
+            srv.shutdown()
+
+    def test_file_route_and_range(self):
+        os.makedirs(ytube.CACHE, exist_ok=True)
+        with open(ytube.path("zzzzzzzzzzz", "a"), "wb") as f:
+            f.write(b"0123456789")
+        srv = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/yt/f/zzzzzzzzzzz-a.mp3?s={app.token()}"
+            op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with op.open(url) as r:
+                self.assertEqual(r.read(), b"0123456789")
+                self.assertEqual(r.headers["Content-Type"], "audio/mpeg")
+            req = urllib.request.Request(url, headers={"Range": "bytes=2-4"})
+            with op.open(req) as r:
+                self.assertEqual(r.status, 206)
+                self.assertEqual(r.read(), b"234")
+        finally:
+            srv.shutdown()
+
+
+class Requests(unittest.TestCase):
+    def test_request_becomes_issue(self):
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append((method, path, body))
+            if method == "POST":
+                return {"number": 42, "html_url": "https://github.com/o/r/issues/42"}
+            return [{"number": 42, "state": "closed", "comments": 1}]
+        old = (app._github, app.GITHUB_TOKEN, app.FEATURE_REPO)
+        app._github, app.GITHUB_TOKEN, app.FEATURE_REPO = fake, "t", "o/r"
+        app._req_sync["t"] = 0
+        try:
+            with app.LOCK:
+                r = {"id": app.new_id(), "t": time.time(), "text": "Add a radio\nwith presets"}
+                app.STATE["requests"].append(r)
+            self.assertEqual(app.send_request(r), "")
+            m, path, body = calls[0]
+            self.assertEqual((m, path), ("POST", "/repos/o/r/issues"))
+            self.assertEqual(body["title"], "Add a radio")
+            self.assertEqual(body["labels"], ["phone-request"])
+            html_out = app.requests_page().decode()
+            self.assertIn("#42 done, 1 reply", html_out)
+        finally:
+            app._github, app.GITHUB_TOKEN, app.FEATURE_REPO = old
+
+    def test_not_configured(self):
+        r = {"id": 1, "t": time.time(), "text": "x"}
+        self.assertIn("Not sent", app.send_request(r))
 
 
 class Gist(unittest.TestCase):
