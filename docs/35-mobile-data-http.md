@@ -112,6 +112,6 @@ from our hook, name lookup, TCP, TLS. That is the device test.
 
 - Device test (README-internet.md).
 - Custom headers (`extern_header` in the request block, offsets not mapped).
-- The Agent screen is the voice-agents thread's; it can use this API as is.
+- The Agent screen uses this API to build and install apps (docs/34).
 - Audio out, microphone, vibrator, keypad light bare-metal in WeaverOS-only:
   first notes in project memory (VBC `0x40020000`, SC2720 codec over ADI).

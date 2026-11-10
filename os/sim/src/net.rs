@@ -2,6 +2,7 @@
 //! through the host's `curl`, so screens that use the internet can be tried
 //! on the desktop. Off by default, so scripted sessions stay deterministic
 //! and the simulator says "not in this build" like a phone without a modem.
+//! `WOS_SIM_HUB` swaps the itel hub's address for a local one.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -43,7 +44,13 @@ impl Net {
             return false;
         }
         let (tx, rx) = channel();
-        let url = req.url.to_string();
+        let mut url = req.url.to_string();
+        // `WOS_SIM_HUB=http://127.0.0.1:8000` points the Agent at a local hub.
+        if let Ok(hub) = std::env::var("WOS_SIM_HUB") {
+            if let Some(rest) = url.strip_prefix(wp_shell::screens::agent::HUB) {
+                url = format!("{}{rest}", hub.trim_end_matches('/'));
+            }
+        }
         let body = req.body.map(|(ct, b)| (ct.to_string(), b.to_vec()));
         let (trust, max) = (req.trust_any_cert, req.max_body as usize);
         std::thread::spawn(move || {

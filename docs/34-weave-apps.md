@@ -44,16 +44,25 @@ want and an agent builds and installs it. This is the first working form.
   line number and are logged.
 - Saved data: `<apps dir>/.data/<file name>.json`, written at most every
   2 s and when leaving the app.
-- Agent screen: says plainly there is no internet in this build and where
-  to build apps; `*` opens Apps.
+- Agent screen (`screens/agent.rs`): type the app you want, Build. With a
+  data link (hosted build, docs/35) it asks the hub's password once
+  (`POST /api/login`, the key it gets back is kept as `hub_key` in
+  settings), sends the request (`POST /api/build`), asks every 4 s
+  (`GET /api/app`), and writes the finished app to the apps folder as
+  `<slug>.wapp` (`-2`, `-3` ... next to an app of the same name; nothing is
+  overwritten). OK then opens it. A 401 asks for the password again; a
+  certificate the phone cannot check needs a second OK ("Trust"). Without
+  a data link it says so and points to the hub's web page and the SD card.
+  `*` opens Apps.
+- Simulator: `WOS_SIM_NET=1 WOS_SIM_HUB=http://127.0.0.1:PORT` points the
+  Agent at a local hub.
 
 ## What is missing
 
-- **Install from the phone itself** needs internet in WeaverOS. The thread
-  "Port stock drivers into WeaverOS" is working on radio/data drivers.
-  When `Platform` gains an HTTP call, the Agent screen can POST the typed
-  request to `/api/build`, poll `/api/app`, and write the code to
-  `/sdcard/apps` (the hub API is ready).
+- **Install from the phone itself** works only in the hosted build (stock
+  kernel kept as radio firmware, docs/35). WeaverOS-only has no data link.
+  Not device-tested yet. "Change it" for an installed app is not on the
+  phone yet (the hub has it at `/build`).
 - **Dictation on the phone** needs a microphone driver (same thread) and
   then speech-to-text on the server (the hub would accept audio and use a
   speech API). Until then, dictate on any browser with a mic.

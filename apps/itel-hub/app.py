@@ -915,7 +915,17 @@ class Handler(BaseHTTPRequestHandler):
                 time.sleep(1)
                 return self.send(login_page("Wrong password."))
             return self.go("/")
+        if path == "/api/login" and self.command == "POST":
+            # The phone's Agent screen: the password once, a key back to keep.
+            if not PASSWORD:
+                return self.send_json({"error": "APP_PASSWORD is not set on the server."}, 503)
+            if not hmac.compare_digest(p.get("p", "").encode(), PASSWORD.encode()):
+                time.sleep(1)
+                return self.send_json({"error": "wrong password"}, 401)
+            return self.send_json({"s": token()})
         if not self.authed(p):
+            if path.startswith("/api/"):
+                return self.send_json({"error": "login needed"}, 401)
             return self.send(login_page())
         try:
             return self.app(path, p)

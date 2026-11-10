@@ -1,3 +1,16 @@
+# Latest handoff — 2026-11-10 (the phone builds and installs apps)
+
+- Agent screen: type an app, Build. With mobile data (hosted build) the
+  phone logs in to the itel hub once (password -> `hub_key` in settings),
+  has the hub build the app, downloads it into the apps folder and opens
+  it. Hub side: `POST /api/login`, JSON 401 on `/api/*`. Details in
+  `docs/34-weave-apps.md`. Tests: `cargo test -p wp-shell agent`,
+  `python3 -m unittest test_builder` in apps/itel-hub.
+- Checked end to end in the simulator against a local hub with a fake AI
+  (`WOS_SIM_NET=1 WOS_SIM_HUB=...`). Not device-tested.
+- Next: device test of the hosted image; mic dictation waits on a mic
+  driver; "change this app" from the phone.
+
 # Latest handoff — 2026-11-10 (vibration and keypad light)
 
 - New drivers for both builds: vibration motor and keypad light, PMIC

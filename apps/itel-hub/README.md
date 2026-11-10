@@ -68,9 +68,11 @@ folder on the phone's SD card and open Apps. "Change it" rebuilds an app
 from a new request.
 
 Uses the same `ANTHROPIC_API_KEY`; `BUILD_MODEL` picks another model for
-building (default: `ANTHROPIC_MODEL`). For a future phone with internet:
-`POST /api/build` (`t`=request, `s`=key) returns `{"id"}`, and
-`GET /api/app?id=N&s=...` returns the status and the code.
+building (default: `ANTHROPIC_MODEL`). The phone's Agent screen (hosted
+build, with mobile data) uses the API: `POST /api/login` (`p`=password)
+returns `{"s"}`, the key it keeps; `POST /api/build` (`t`=request, `s`=key)
+returns `{"id"}`; `GET /api/app?id=N&s=...` returns the status and the
+code. A missing or wrong key gets 401 with JSON.
 
 Check an app by hand: `python3 weave.py some.wapp`.
 
