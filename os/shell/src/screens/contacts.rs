@@ -9,7 +9,7 @@ use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::Anim;
 use crate::platform::{Contact, Key, Platform};
-use crate::screens::{dialer, messages, GREEN};
+use crate::screens::{dialer, messages};
 use crate::ui::{self, Ctx, InputMode, List, Row, TextInput};
 use crate::{Nav, Screen, Sys};
 
@@ -95,7 +95,7 @@ impl Screen for Contacts {
         }
         let rows: Vec<Row> = all
             .iter()
-            .map(|c| Row { title: &c.name, sub: &c.number, accent: GREEN, right: if c.is_sim { "SIM" } else { "" } })
+            .map(|c| Row { title: &c.name, sub: &c.number, accent: P::ok(), right: if c.is_sim { "SIM" } else { "" } })
             .collect();
         self.list.draw(fb, cx, ui::BODY_Y + 24, ui::BODY_H - 26, &rows)
     }
@@ -153,7 +153,7 @@ impl Screen for Detail {
         let (bx, by) = (14, 7 + dy / 6);
         for cy in by..by + 9 {
             for cxl in bx..bx + 12 {
-                fb.rect(cxl * 6, cy * 6, 5, 5, P::scale(GREEN, 0.28));
+                fb.rect(cxl * 6, cy * 6, 5, 5, P::scale(P::ok(), 0.28));
             }
         }
         let iw = glyph::advance(1, &initials);
@@ -161,7 +161,7 @@ impl Screen for Detail {
         text::centred(fb, W as i32 / 2, 130 + dy, &self.c.name, P::INK);
         text::centred(fb, W as i32 / 2, 148 + dy, &self.c.number, P::DIM);
         if self.c.is_sim {
-            text::centred(fb, W as i32 / 2, 166 + dy, "SIM contact", P::COLD);
+            text::centred(fb, W as i32 / 2, 166 + dy, "SIM contact", P::accent());
         }
         text::centred(fb, W as i32 / 2, 200 + dy, "Call key: call", P::DIM);
         text::centred(fb, W as i32 / 2, 216 + dy, "Right: message", P::DIM);
@@ -237,9 +237,9 @@ impl Screen for NewContact {
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         ui::title(fb, ui::BODY_Y + 6, "New contact", P::DIM);
         text::draw(fb, 12, 62, "Name", P::DIM);
-        ui::field(fb, 12, 76, 216, &self.name, cx.now, if self.on_number { ui::SEAM } else { P::COLD });
+        ui::field(fb, 12, 76, 216, &self.name, cx.now, if self.on_number { ui::SEAM } else { P::accent() });
         text::draw(fb, 12, 112, "Number", P::DIM);
-        ui::field(fb, 12, 126, 216, &self.number, cx.now, if self.on_number { P::COLD } else { ui::SEAM });
+        ui::field(fb, 12, 126, 216, &self.number, cx.now, if self.on_number { P::accent() } else { ui::SEAM });
         text::draw(fb, 12, 170, "Up/Down: switch field", P::DIM);
         text::draw(fb, 12, 184, "#: abc / ABC / 123", P::DIM);
         true
@@ -254,8 +254,8 @@ mod tests {
     fn contacts_sim_badge() {
         let sim_c = Contact { name: "SIM Person".into(), number: "123".into(), is_sim: true };
         let phone_c = Contact { name: "Phone Person".into(), number: "456".into(), is_sim: false };
-        let row_sim = Row { title: &sim_c.name, sub: &sim_c.number, accent: GREEN, right: if sim_c.is_sim { "SIM" } else { "" } };
-        let row_phone = Row { title: &phone_c.name, sub: &phone_c.number, accent: GREEN, right: if phone_c.is_sim { "SIM" } else { "" } };
+        let row_sim = Row { title: &sim_c.name, sub: &sim_c.number, accent: P::ok(), right: if sim_c.is_sim { "SIM" } else { "" } };
+        let row_phone = Row { title: &phone_c.name, sub: &phone_c.number, accent: P::ok(), right: if phone_c.is_sim { "SIM" } else { "" } };
         assert_eq!(row_sim.right, "SIM");
         assert_eq!(row_phone.right, "");
     }

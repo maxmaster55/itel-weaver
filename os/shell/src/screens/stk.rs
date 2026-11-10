@@ -13,8 +13,7 @@ use crate::platform::{Key, Platform, StkPage, StkResponse};
 use crate::ui::{self, Ctx, InputMode, List, Row, TextInput};
 use crate::{Nav, Screen, Sys};
 
-/// SIM-card gold, so carrier screens never look like ours.
-const SIM: [u8; 3] = [214, 186, 92];
+use crate::screens::SIM_GOLD as SIM;
 
 pub struct Stk {
     slot: u8,

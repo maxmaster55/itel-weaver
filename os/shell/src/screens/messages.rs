@@ -90,7 +90,7 @@ impl Screen for Inbox {
         let rows: Vec<Row> = msgs
             .iter()
             .enumerate()
-            .map(|(i, _)| Row { title: &titles[i], sub: &subs[i], accent: P::COLD, right: "" })
+            .map(|(i, _)| Row { title: &titles[i], sub: &subs[i], accent: P::accent(), right: "" })
             .collect();
         self.list.draw(fb, cx, ui::BODY_Y + 24, ui::BODY_H - 26, &rows)
     }
@@ -154,12 +154,12 @@ impl Screen for Compose {
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         ui::title(fb, ui::BODY_Y + 6, "Message", P::DIM);
         text::draw(fb, 12, 50, "To", P::DIM);
-        ui::field(fb, 12, 64, 216, &self.to, cx.now, if self.on_body { ui::SEAM } else { P::COLD });
+        ui::field(fb, 12, 64, 216, &self.to, cx.now, if self.on_body { ui::SEAM } else { P::accent() });
         // The body box grows with the text.
         let y = 100;
         let h = 150;
         fb.rect(12, y, 216, h, ui::SURFACE);
-        fb.rect(12, y + h - 1, 216, 1, if self.on_body { P::COLD } else { ui::SEAM });
+        fb.rect(12, y + h - 1, 216, 1, if self.on_body { P::accent() } else { ui::SEAM });
         let lines = text::wrap(None, 0, 0, 34, &self.body.text, 0, 999, P::INK);
         let skip = lines.saturating_sub(11);
         text::wrap(Some(fb), 18, y + 6, 34, &self.body.text, skip, 11, P::INK);

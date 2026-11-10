@@ -30,9 +30,9 @@ pub struct Ctx {
     pub airplane: bool,
 }
 
-pub const SURFACE: [u8; 3] = [14, 18, 26];
-pub const RAISED: [u8; 3] = [24, 31, 44];
-pub const SEAM: [u8; 3] = [32, 40, 56];
+pub const SURFACE: [u8; 3] = P::SURFACE;
+pub const RAISED: [u8; 3] = P::RAISED;
+pub const SEAM: [u8; 3] = P::STONE;
 
 /// "21:47", or "9:47" in 12-hour mode (see [`am_pm`]).
 pub fn hhmm(w: &WallTime, h24: bool) -> String {
@@ -78,6 +78,7 @@ pub fn status_bar(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
 }
 
 fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
+    // Glowgrid labels: Silkscreen caps on the dark ground, a stone seam.
     fb.rect(0, 0, W as i32, STATUS_H, P::BG);
     fb.rect(0, STATUS_H - 1, W as i32, 1, SEAM);
     let mut t = hhmm(&cx.wall, cx.clock_24h);
@@ -85,7 +86,7 @@ fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
         t.push(' ');
         t.push_str(am_pm(&cx.wall));
     }
-    text::draw(fb, 4, 2, &t, P::INK);
+    text::label(fb, 5, LABEL_Y, &t, P::INK);
 
     let mut x = W as i32 - 4;
     // Battery: 18x9 outline with a nub, fill by level.
@@ -94,14 +95,14 @@ fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
     if let (Some(p), true) = (cx.battery.pct, cx.show_pct) {
         let mut s = String::new();
         let _ = write!(s, "{}%", p);
-        x -= text::width(&s) + 3;
-        text::draw(fb, x, 2, &s, P::DIM);
+        x -= text::label_width(&s) + 4;
+        text::label(fb, x, LABEL_Y, &s, P::DIM);
     }
     // Signal: four bars, or a dim cross when this build has no modem.
     x -= 16;
     match cx.signal {
         _ if cx.airplane => {
-            text::draw(fb, x - 4, 2, "AIR", P::AMBER);
+            text::label(fb, x - 4, LABEL_Y, "AIR", P::decide());
         }
         Some(n) => {
             for i in 0..4 {
@@ -111,7 +112,7 @@ fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
             }
         }
         None => {
-            text::draw(fb, x, 2, "--", SEAM);
+            text::label(fb, x, LABEL_Y, "--", SEAM);
         }
     }
     let badge = match cx.usb {
@@ -120,17 +121,19 @@ fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
         _ => None,
     };
     if let Some(b) = badge {
-        x -= text::width(b) + 6;
-        text::draw(fb, x, 2, b, P::AMBER);
+        x -= text::label_width(b) + 6;
+        text::label(fb, x, LABEL_Y, b, P::decide());
     }
     if saver {
-        x -= text::width("ECO") + 6;
-        text::draw(fb, x, 2, "ECO", [120, 200, 120]);
+        x -= text::label_width("ECO") + 6;
+        text::label(fb, x, LABEL_Y, "ECO", P::ok());
     }
 }
 
 pub fn battery_icon(fb: &mut Framebuffer, x: i32, y: i32, b: Battery, now: u32) {
-    fb.rect(x, y, 17, 9, P::DIM);
+    // Stepped corners: the outline skips its four corner pixels.
+    fb.rect(x + 1, y, 15, 9, P::DIM);
+    fb.rect(x, y + 1, 17, 7, P::DIM);
     fb.rect(x + 1, y + 1, 15, 7, P::BG);
     fb.rect(x + 17, y + 3, 2, 3, P::DIM);
     let pct = b.pct.unwrap_or(0) as i32;
@@ -138,20 +141,20 @@ pub fn battery_icon(fb: &mut Framebuffer, x: i32, y: i32, b: Battery, now: u32) 
     let c = if b.charging {
         // A warm pulse runs along the fill while charging.
         let t = (now / 40) as i32 % 26;
-        fb.rect(x + 2, y + 2, w, 5, P::EMBER);
+        fb.rect(x + 2, y + 2, w, 5, P::ember());
         if t < w {
-            fb.rect(x + 2 + t, y + 2, 2.min(w - t), 5, P::AMBER);
+            fb.rect(x + 2 + t, y + 2, 2.min(w - t), 5, P::decide());
         }
         return;
     } else if pct <= 15 {
-        P::AMBER
+        P::decide()
     } else {
-        P::COLD
+        P::ok()
     };
     if b.pct.is_some() {
         fb.rect(x + 2, y + 2, w, 5, c);
     } else {
-        text::draw(fb, x + 6, y - 2, "?", P::DIM);
+        text::label(fb, x + 6, y, "?", P::DIM);
     }
 }
 
@@ -164,14 +167,47 @@ fn softkeys_small(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
     let y = H as i32 - SOFT_H;
     fb.rect(0, y, W as i32, SOFT_H, P::BG);
     fb.rect(0, y, W as i32, 1, SEAM);
-    text::draw(fb, 5, y + 4, l, P::INK);
+    let f = text::Face::LabelBig;
+    let ty = y + 1;
+    text::label_in(fb, f, 5, ty, l, P::INK);
     if !c.is_empty() {
-        let w = text::width(c) + 12;
+        // The OK key is a Glowgrid button: accent fill, dark label, hard
+        // black shadow, stepped corners.
+        let w = text::label_width_in(f, c) + 12;
         let x = (W as i32 - w) / 2;
-        fb.rect(x, y + 3, w, 13, RAISED);
-        text::draw(fb, x + 6, y + 4, c, P::COLD);
+        panel(fb, x, y + 2, w, 14, P::accent(), 2);
+        text::label_in(fb, f, x + 6, y + 1, c, P::BG);
     }
-    text::right(fb, W as i32 - 5, y + 4, r, P::INK);
+    text::label_in(fb, f, W as i32 - 5 - text::label_width_in(f, r), ty, r, P::INK);
+}
+
+/// Where Silkscreen sits in the 16 px status bar.
+const LABEL_Y: i32 = 3;
+
+/// A Glowgrid panel: `fill` with stepped (pixel) corners and a hard black
+/// offset shadow of `shadow` px. No rounded corners, no soft shadows.
+pub fn panel(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, fill: [u8; 3], shadow: i32) {
+    if shadow > 0 {
+        step_rect(fb, x + shadow, y + shadow, w, h, P::SHADOW);
+    }
+    step_rect(fb, x, y, w, h, fill);
+}
+
+/// A rectangle with its four corner pixels cut (a one-step pixel corner).
+pub fn step_rect(fb: &mut Framebuffer, x: i32, y: i32, w: i32, h: i32, c: [u8; 3]) {
+    if w < 3 || h < 3 {
+        fb.rect(x, y, w, h, c);
+        return;
+    }
+    fb.rect(x + 1, y, w - 2, h, c);
+    fb.rect(x, y + 1, 1, h - 2, c);
+    fb.rect(x + w - 1, y + 1, 1, h - 2, c);
+}
+
+/// Glowgrid's sub-head marker: a two-step accent square with a hard shadow.
+pub fn marker(fb: &mut Framebuffer, x: i32, y: i32, c: [u8; 3]) {
+    fb.rect(x + 1, y + 1, 4, 4, P::SHADOW);
+    fb.rect(x, y, 4, 4, c);
 }
 
 /// 7x7 cell icons. Bit 6 is the left column.
@@ -251,7 +287,7 @@ impl List {
         self.clamp(n);
         // Rows grow with the text size so titles and subtitles never touch.
         let lh = text::line();
-        let need = if rows.iter().any(|r| !r.sub.is_empty()) { 2 * lh + 4 } else { lh + 10 };
+        let need = if rows.iter().any(|r| !r.sub.is_empty()) { 2 * lh + 6 } else { lh + 10 };
         let rh = self.row_h.max(need);
         let visible = (h / rh).max(1) as usize;
         // Keep the selection a row away from the edges when possible.
@@ -265,12 +301,26 @@ impl List {
         let sc = self.scroll.at(cx.now, cx.policy);
         let by = self.bar.at(cx.now, cx.policy);
 
-        // Selection bar first, rows on top.
+        // Selection bar first, rows on top: a raised panel with a hard
+        // shadow, clipped to the list, and the row's light as a marker.
         let bar_y = y0 + (by - sc) as i32;
-        fb.rect(0, bar_y.max(y0), W as i32, (rh - 1).min(y0 + h - bar_y.max(y0)), RAISED);
-        if let Some(r) = rows.get(self.sel) {
-            fb.rect(0, bar_y.max(y0), 3, (rh - 1).min(y0 + h - bar_y.max(y0)), r.accent);
+        let (top_y, bot_y) = (bar_y.max(y0), (bar_y + rh - 1).min(y0 + h));
+        if bot_y > top_y {
+            fb.rect(4, top_y + 2, W as i32 - 8, bot_y - top_y, P::SHADOW);
+            if bar_y >= y0 && bar_y + rh - 1 <= y0 + h {
+                step_rect(fb, 2, bar_y, W as i32 - 8, rh - 2, RAISED);
+            } else {
+                fb.rect(2, top_y, W as i32 - 8, bot_y - top_y - 1, RAISED);
+            }
+            if let Some(r) = rows.get(self.sel) {
+                let my = bar_y + (rh - 4) / 2 - 1;
+                if my >= y0 && my + 5 <= y0 + h {
+                    marker(fb, 6, my, r.accent);
+                }
+            }
         }
+        // Keep the shadow inside the list area.
+        fb.rect(0, y0 + h, W as i32, 2.min(H as i32 - y0 - h).max(0), P::BG);
 
         for (i, r) in rows.iter().enumerate() {
             let y = y0 + i as i32 * rh - sc as i32;
@@ -278,17 +328,22 @@ impl List {
                 continue;
             }
             let selected = i == self.sel;
-            let tc = if selected { P::INK } else { P::mix(P::INK, P::DIM, 0.35) };
+            let tc = if selected { P::INK } else { P::mix(P::INK, P::DIM, 0.45) };
+            let rw = if r.right.is_empty() { 0 } else { text::width(r.right) + 8 };
+            let room = W as i32 - 16 - 14 - rw;
             if r.sub.is_empty() {
-                text::draw(fb, 10, y + (rh - lh) / 2, r.title, tc);
+                text::draw(fb, 16, y + (rh - lh) / 2 - 1, &text::fit(r.title, room), tc);
             } else {
-                text::draw(fb, 10, y + 2, r.title, tc);
-                text::draw(fb, 10, y + 2 + lh, r.sub, P::DIM);
+                text::draw(fb, 16, y + 1, &text::fit(r.title, room), tc);
+                text::draw(fb, 16, y + 1 + lh, &text::fit(r.sub, room), P::DIM);
             }
             if !r.right.is_empty() {
-                text::right(fb, W as i32 - 8, y + (rh - lh) / 2, r.right, P::DIM);
+                let rc = if selected { P::accent() } else { P::DIM };
+                text::right(fb, W as i32 - 12, y + (rh - lh) / 2 - 1, r.right, rc);
             }
-            fb.rect(10, y + rh - 1, W as i32 - 20, 1, SURFACE);
+            if !selected && i + 1 != self.sel {
+                fb.rect(16, y + rh - 1, W as i32 - 32, 1, SURFACE);
+            }
         }
         // Clip anything drawn above the list area by the status bar later.
         if n > visible {
@@ -296,7 +351,8 @@ impl List {
             let track = h - 4;
             let len = (track * visible as i32 / n as i32).max(8);
             let pos = (track - len) * top / (n - visible) as i32;
-            fb.rect(W as i32 - 3, y0 + 2 + pos, 2, len, P::WIRE_REST);
+            fb.rect(W as i32 - 3, y0 + 2, 2, track, SURFACE);
+            fb.rect(W as i32 - 3, y0 + 2 + pos, 2, len, P::STONE_LIT);
         }
         self.bar.active() || self.scroll.active()
     }
@@ -438,28 +494,47 @@ impl TextInput {
 
 /// A text field box with a blinking caret.
 pub fn field(fb: &mut Framebuffer, x: i32, y: i32, w: i32, inp: &TextInput, now: u32, focus: [u8; 3]) {
-    let (adv, lh) = (text::adv(), text::line());
+    let lh = text::line();
     let h = lh + 8;
-    fb.rect(x, y, w, h, SURFACE);
-    fb.rect(x, y + h - 1, w, 1, focus);
-    let cols = ((w - 8) / adv) as usize;
-    let n = inp.text.chars().count();
-    let skip = n.saturating_sub(cols.saturating_sub(1));
-    let shown: String = inp.text.chars().skip(skip).collect();
-    let end = text::draw(fb, x + 4, y + 4, &shown, P::INK);
-    if inp.composing(now) {
-        fb.rect(end - adv, y + 4 + lh, adv - 1, 1, P::AMBER);
-    } else if (now / 500) % 2 == 0 {
-        fb.rect(end, y + 4, 1, lh, focus);
+    step_rect(fb, x, y, w, h, SURFACE);
+    fb.rect(x + 1, y + h - 2, w - 2, 2, focus);
+    // Show the end of the text: drop characters from the front until it
+    // fits with room for the caret.
+    let room = w - 14;
+    let mut shown: &str = &inp.text;
+    while text::width(shown) > room {
+        let mut it = shown.chars();
+        it.next();
+        shown = it.as_str();
     }
-    text::small(|| text::right(fb, x + w - 3, y - 12, inp.mode_label(), P::DIM));
+    let end = text::draw(fb, x + 5, y + 4, shown, P::INK);
+    if inp.composing(now) {
+        let last = shown.chars().last().map(|c| {
+            let mut b = [0u8; 4];
+            text::width(c.encode_utf8(&mut b))
+        });
+        let lw = last.unwrap_or(4).max(2);
+        fb.rect(end - lw, y + 4 + lh - 1, lw, 2, P::decide());
+    } else if (now / 500) % 2 == 0 {
+        // Glowgrid terminal caret: a block, blinking at 1 Hz.
+        fb.rect(end + 1, y + 4, 2, lh - 2, focus);
+    }
+    let ml = inp.mode_label();
+    text::label(fb, x + w - 2 - text::label_width(ml), y - 10, ml, P::DIM);
 }
 
-/// A centred title in cell type with a thin wire underline.
+/// A centred screen title: Pixelify Sans in the hot accent with a hard
+/// one-step shadow, led by an accent marker. Neutral colours (ink, dim,
+/// the accent) become the hot accent; a meaningful light (the agent, a
+/// decision, the SIM) is kept.
 pub fn title(fb: &mut Framebuffer, y: i32, s: &str, c: [u8; 3]) {
-    text::centred(fb, W as i32 / 2, y, s, c);
-    let w = text::width(s);
-    fb.rect(W as i32 / 2 - w / 2, y + 13, w, 1, P::WIRE_REST);
+    let neutral = c == P::DIM || c == P::INK || c == P::accent();
+    let tc = if neutral { P::accent_hot() } else { c };
+    let mc = if neutral { P::accent() } else { c };
+    let tw = text::width_of(text::Face::Display, s);
+    let x = (W as i32 - tw + 8) / 2;
+    marker(fb, x - 10, y + 5, mc);
+    text::display(fb, x, y - 2, s, tc, P::title_shadow());
 }
 
 pub fn format_duration(secs: u32) -> String {

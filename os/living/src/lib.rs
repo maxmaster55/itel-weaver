@@ -24,6 +24,8 @@ pub mod cells;
 pub mod fb;
 pub mod glyph;
 pub mod palette;
+pub mod scene;
+pub mod style;
 pub mod text;
 
 pub use fb::{Framebuffer, H, W};

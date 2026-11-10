@@ -26,8 +26,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use wp_living::cells::{COLS, CS, ROWS};
-use wp_living::{palette as P, text, unit, Framebuffer, H, W};
+use wp_living::{palette as P, text, Framebuffer, H, W};
 
 use motion::{Anim, Policy};
 use sound::{Sound, SoundKind};
@@ -551,6 +550,7 @@ impl Shell {
         }
 
         text::set_size(self.sys.prefs.text_size as usize);
+        P::set_theme(self.sys.prefs.theme as usize);
         let cx = Ctx {
             now,
             policy: self.sys.policy(),
@@ -626,31 +626,21 @@ impl Shell {
             self.trans = None;
             return true;
         }
-        // Each cell switches from the old frame to the new one when the
-        // wave reaches it; the wave front glows. The order is distance
-        // from the centre plus per-cell jitter, so it reads as cells
-        // waking up, not as a wipe.
-        let (mx, my) = (COLS as f32 / 2.0, ROWS as f32 / 2.0);
-        let maxd = libm::sqrtf(mx * mx + my * my);
-        for cy in 0..=ROWS {
-            for cxl in 0..COLS {
-                let dx = cxl as f32 + 0.5 - mx;
-                let dy = cy as f32 + 0.5 - my;
-                let d = libm::sqrtf(dx * dx + dy * dy) / maxd;
-                let order = if t.forward { d } else { 1.0 - d };
-                let th = order * 0.8 + unit((cy * COLS + cxl) as u32) * 0.2;
-                let x = cxl * CS;
-                let y = cy * CS;
-                if th > p {
-                    // Not reached yet: still the old screen.
-                    for yy in y..(y + CS).min(H as i32) {
-                        let o = yy as usize * W + x as usize;
-                        let e = (o + CS as usize).min((yy as usize + 1) * W);
-                        fb.px[o..e].copy_from_slice(&t.from[o..e]);
-                    }
-                } else if p - th < 0.07 {
-                    let a = ((0.07 - (p - th)) / 0.07 * 150.0) as u32;
-                    fb.add(x, y, CS - 1, CS - 1, P::COLD, a);
+        // Glowgrid page transition: an ordered-dither dissolve in 8 hard
+        // steps, on 3 px blocks so it reads as pixels, not a fade. Back
+        // navigation runs the dither in the opposite order.
+        let k = ((p * 8.0) as u32).min(8) * 2;
+        const B: usize = 3;
+        for y in 0..H {
+            let by = (y / B) & 3;
+            let row = y * W;
+            for bx in 0..W.div_ceil(B) {
+                let th = P::BAYER[by][bx & 3] as u32;
+                let th = if t.forward { th } else { 15 - th };
+                if th >= k {
+                    let o = row + bx * B;
+                    let e = (o + B).min(row + W);
+                    fb.px[o..e].copy_from_slice(&t.from[o..e]);
                 }
             }
         }
@@ -671,12 +661,14 @@ impl Shell {
             self.toast = None;
             return false;
         }
-        let lines = text::wrap(None, 20, 0, 34, msg, 0, 4, P::INK).min(4) as i32;
+        let lines = text::wrap(None, 26, 0, ((W as i32 - 44) / text::adv()) as usize, msg, 0, 4, P::INK).min(4) as i32;
         let h = lines * text::line() + 12;
         let y = H as i32 - ui::SOFT_H - (v * (h + 8) as f32) as i32;
-        fb.rect(12, y, W as i32 - 24, h, ui::RAISED);
-        fb.rect(12, y, 2, h, P::COLD);
-        text::wrap(Some(fb), 20, y + 6, 34, msg, 0, 4, P::INK);
+        // A raised Glowgrid card: hard black shadow, pixel corners, accent
+        // marker.
+        ui::panel(fb, 10, y, W as i32 - 24, h, ui::RAISED, 3);
+        ui::marker(fb, 16, y + 6 + text::line() / 2 - 3, P::accent());
+        text::wrap(Some(fb), 26, y + 6, ((W as i32 - 44) / text::adv()) as usize, msg, 0, 4, P::INK);
         true
     }
 

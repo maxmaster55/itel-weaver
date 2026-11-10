@@ -143,9 +143,9 @@ impl Screen for ContactCards {
         ("Import", "", "Back")
     }
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Contact cards", P::COLD);
+        ui::title(fb, ui::BODY_Y + 6, "Contact cards", P::accent());
         let rows: Vec<Row> =
-            self.cards.iter().map(|c| Row { title: &c.name, sub: &c.number, right: "", accent: P::COLD }).collect();
+            self.cards.iter().map(|c| Row { title: &c.name, sub: &c.number, right: "", accent: P::accent() }).collect();
         self.list.draw(fb, cx, ui::BODY_Y + 30, ui::BODY_H - 34, &rows)
     }
 }
@@ -333,7 +333,7 @@ impl Screen for Player {
                 }
             }
         } else {
-            text::centred(fb, 120, 132, if self.video { "VIDEO" } else { "MUSIC" }, P::COLD);
+            text::centred(fb, 120, 132, if self.video { "VIDEO" } else { "MUSIC" }, P::accent());
             text::centred(
                 fb,
                 120,
@@ -352,7 +352,7 @@ impl Screen for Player {
         let stamp = |t: u32| format!("{}:{:02}", t / 60000, t / 1000 % 60);
         text::draw(fb, 12, 250, &format!("{} / {}", stamp(self.position), stamp(duration)), P::INK);
         fb.rect(12, 273, 216, 3, ui::SEAM);
-        fb.rect(12, 273, (216u64 * self.position.min(duration) as u64 / duration.max(1) as u64) as i32, 3, P::COLD);
+        fb.rect(12, 273, (216u64 * self.position.min(duration) as u64 / duration.max(1) as u64) as i32, 3, P::accent());
         text::small(|| {
             text::draw(
                 fb,

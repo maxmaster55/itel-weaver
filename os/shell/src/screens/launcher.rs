@@ -83,7 +83,7 @@ impl Screen for Launcher {
         // Focus frame, drawn under the icons.
         let (bx, by) = (fx as i32 + 3, y0 + fy as i32 + 2);
         fb.rect(bx, by, TILE_W - 6, TILE_H - 4, ui::SURFACE);
-        let accent = APPS[self.sel].accent;
+        let accent = (APPS[self.sel].accent)();
         let corner = |fb: &mut Framebuffer, x: i32, y: i32| fb.rect(x, y, 4, 4, accent);
         corner(fb, bx, by);
         corner(fb, bx + TILE_W - 10, by);
@@ -98,10 +98,11 @@ impl Screen for Launcher {
             let size = cs * 7;
             let ix = x + (TILE_W - size) / 2;
             let iy = y + 7 + (42 - size) / 2;
-            let c = if focused { a.accent } else { P::mix(a.accent, P::DORMANT, 0.55) };
+            let light = (a.accent)();
+            let c = if focused { light } else { P::mix(light, P::DORMANT, 0.55) };
             if focused {
                 // Soft halo, growing with the pop.
-                fb.add(ix - 4, iy - 4, size + 8, size + 8, a.accent, (18.0 + pop * 14.0) as u32);
+                fb.add(ix - 4, iy - 4, size + 8, size + 8, light, (18.0 + pop * 14.0) as u32);
             }
             ui::draw_icon(fb, ix, iy, cs, a.icon, c);
             let lc = if focused { P::INK } else { P::DIM };
