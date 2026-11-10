@@ -17,6 +17,7 @@ pub mod file;
 pub mod motion;
 pub mod platform;
 pub mod prefs;
+pub mod script;
 pub mod screens;
 pub mod sound;
 pub mod ui;

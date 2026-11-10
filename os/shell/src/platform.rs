@@ -252,6 +252,9 @@ pub trait Platform {
     /// Answer the page the SIM last showed; returns what it shows next.
     fn stk_respond(&mut self, slot: u8, r: StkResponse) -> StkPage;
 
+    /// Folder that holds installed Weave apps (`.wapp` files) and, under
+    /// `.data/`, their saved data.
+    fn apps_dir(&self) -> &'static str { "/sdcard/apps" }
     fn list_dir(&self, path: &str) -> Vec<DirEntry>;
     fn storage_error(&self, _path: &str) -> Option<String> { None }
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;

@@ -1,0 +1,37 @@
+// name: Notes
+// OK adds a note, Up/Down pick one, # deletes it. Notes are saved.
+
+let notes = load("notes", [])
+let sel = 0
+
+fn key(k) {
+  if (k == "up" && sel > 0) { sel -= 1 }
+  if (k == "down" && sel < len(notes) - 1) { sel += 1 }
+  if (k == "ok" || k == "menu") { prompt("New note", "add") }
+  if (k == "#" && len(notes) > 0) {
+    remove(notes, sel)
+    sel = max(0, min(sel, len(notes) - 1))
+    save("notes", notes)
+    toast("Note deleted")
+  }
+  return false
+}
+
+fn on_text(id, t) {
+  if (id == "add" && trim(t) != "") {
+    insert(notes, 0, trim(t))
+    sel = 0
+    save("notes", notes)
+  }
+}
+
+fn draw() {
+  title("Notes")
+  if (len(notes) == 0) {
+    ctext(110, "No notes yet", "dim")
+    ctext(132, "Press OK to write one", "dim")
+  } else {
+    menu(30, notes, sel)
+  }
+  softkeys("New", "Add", "Back")
+}
