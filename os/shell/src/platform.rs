@@ -245,6 +245,14 @@ pub trait Platform {
     fn flashlight(&self) -> Option<bool> { None }
     fn set_flashlight(&mut self, _on: bool) -> bool { false }
 
+    /// Run the vibration motor for `ms` milliseconds (0 stops it now). The
+    /// platform switches it off itself. False when there is no motor
+    /// control in this build.
+    fn vibrate(&mut self, _ms: u32) -> bool { false }
+    /// Keypad backlight, 0 = off .. 15 = brightest. False when this build
+    /// cannot control it.
+    fn set_key_light(&mut self, _level: u8) -> bool { false }
+
     /// Start a synthesized sound asynchronously; false without audio.
     /// Keypad sounds may mix with the current preview/alert. Other sounds
     /// replace it. Only alarms repeat (until stopped).
@@ -396,6 +404,10 @@ pub struct MockPlatform {
     pub http_started: Vec<(String, bool)>,
     /// Handed out by `http_poll`, first to last.
     pub http_script: Vec<HttpState>,
+    /// Every `vibrate(ms)` call.
+    pub vibrations: Vec<u32>,
+    /// Every `set_key_light(level)` call.
+    pub key_lights: Vec<u8>,
 }
 
 #[cfg(test)]
@@ -419,6 +431,8 @@ impl MockPlatform {
             net_connects: 0,
             http_started: Vec::new(),
             http_script: Vec::new(),
+            vibrations: Vec::new(),
+            key_lights: Vec::new(),
         }
     }
 }
@@ -482,6 +496,14 @@ impl Platform for MockPlatform {
         } else {
             false
         }
+    }
+    fn vibrate(&mut self, ms: u32) -> bool {
+        self.vibrations.push(ms);
+        true
+    }
+    fn set_key_light(&mut self, level: u8) -> bool {
+        self.key_lights.push(level);
+        true
     }
     fn net_link(&self) -> NetLink {
         self.net.unwrap_or(NetLink::Unavailable)

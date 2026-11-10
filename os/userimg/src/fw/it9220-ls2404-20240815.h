@@ -151,6 +151,14 @@
 #define FW_HTTP_SIG_REQUEST_ID  0xad2bu
 #define FW_HTTP_SIG_SSL_UNTRUST 0xad2cu
 
+/* ---- PMIC drivers reached over ADI: vibration motor, keypad light ----
+ * Hardware registers (SC2720), from the stock kernel's analog_phy.c
+ * (0x80f46f50 keypad light, 0x80f46f98 vibrator; docs/36). */
+#define FW_ANA_KPLED_CTRL       0x40608df8u /* [15:12] current step, bit 11 power down */
+#define FW_ANA_KPLED_PD         0x0800u
+#define FW_ANA_VIBR_CTRL        0x40608e00u /* [2:0] level, bits 8 and 9 power down */
+#define FW_ANA_VIBR_PD          0x0300u
+
 /* ---- Signals and keys ---------------------------------------------- */
 #define FW_SIG_KEY_DOWN         0x201u
 #define FW_SIG_KEY_UP           0x202u
