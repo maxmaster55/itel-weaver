@@ -190,11 +190,12 @@ static void diag_strip(Host *h, uint16_t *px) {
     o = put_str(o, end, " W"); o = put_dec(o, end, h->wakes);
     o = put_str(o, end, " E"); o = put_dec(o, end, h->esd_stops);
     o = put_str(o, end, " K"); o = put_dec(o, end, h->keys);
-    int n = (int)(o - b), w = n * 4 + 2;
+    /* Double size: the single-size strip could not be read on the phone. */
+    int n = (int)(o - b), w = n * 8 + 4;
     if (w > FW_LCD_W) w = FW_LCD_W;
-    for (int y = 0; y < 7; y++)
+    for (int y = 0; y < 14; y++)
         for (int x = 0; x < w; x++) px[y * FW_LCD_W + x] = 0;
-    wos_draw_text(px, 1, 1, (const uint8_t *)b, n, 1, 0xffe0);
+    wos_draw_text(px, 2, 2, (const uint8_t *)b, n, 2, 0xffe0);
 }
 
 static void *esd_timer(void) {
