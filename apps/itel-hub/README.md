@@ -18,6 +18,10 @@ around (0 always goes Home).
    phone's own player can play. The server converts it; a few-minute clip is
    ready in about a minute or two on the free plan (the page refreshes itself).
 
+\* Request a feature: type what you want; it becomes a GitHub issue
+   (label `phone-request`) that Claude can pick up. The page shows whether
+   each request is open, answered or done.
+
 It replaces the older itel-chat server (same chat, same settings).
 
 ## Put it online (free, Render)
@@ -40,6 +44,16 @@ bookmarks and feeds:
 
 If the phone can't open the `https://` address, deploy on Fly.io with
 `force_https = false` instead (see the old itel-chat README).
+
+## Feature requests from the phone
+
+Set on Render:
+- `FEATURE_REPO` = `maxmaster55/itel-weaver`
+- `GITHUB_TOKEN` = a fine-grained token (https://github.com/settings/tokens?type=beta)
+  with access to that repository and **Issues: Read and write** (add
+  **Gists: Read and write** too if you use `GIST_ID`).
+
+Until both are set, requests are kept on the hub and can be sent later.
 
 ## YouTube notes
 

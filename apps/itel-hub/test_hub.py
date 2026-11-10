@@ -313,6 +313,37 @@ class YouTube(unittest.TestCase):
             srv.shutdown()
 
 
+class Requests(unittest.TestCase):
+    def test_request_becomes_issue(self):
+        calls = []
+
+        def fake(method, path, body=None):
+            calls.append((method, path, body))
+            if method == "POST":
+                return {"number": 42, "html_url": "https://github.com/o/r/issues/42"}
+            return [{"number": 42, "state": "closed", "comments": 1}]
+        old = (app._github, app.GITHUB_TOKEN, app.FEATURE_REPO)
+        app._github, app.GITHUB_TOKEN, app.FEATURE_REPO = fake, "t", "o/r"
+        app._req_sync["t"] = 0
+        try:
+            with app.LOCK:
+                r = {"id": app.new_id(), "t": time.time(), "text": "Add a radio\nwith presets"}
+                app.STATE["requests"].append(r)
+            self.assertEqual(app.send_request(r), "")
+            m, path, body = calls[0]
+            self.assertEqual((m, path), ("POST", "/repos/o/r/issues"))
+            self.assertEqual(body["title"], "Add a radio")
+            self.assertEqual(body["labels"], ["phone-request"])
+            html_out = app.requests_page().decode()
+            self.assertIn("#42 done, 1 reply", html_out)
+        finally:
+            app._github, app.GITHUB_TOKEN, app.FEATURE_REPO = old
+
+    def test_not_configured(self):
+        r = {"id": 1, "t": time.time(), "text": "x"}
+        self.assertIn("Not sent", app.send_request(r))
+
+
 class Gist(unittest.TestCase):
     def test_no_overwrite_before_read(self):
         calls = []

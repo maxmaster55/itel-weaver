@@ -13,6 +13,8 @@ Environment variables:
   OPENAI_MODEL       default: gpt-5
   DATA_DIR           where notes, to-dos, bookmarks and feeds are saved
                      (default: ./data)
+  FEATURE_REPO       owner/name of the GitHub repo where "Request a feature"
+                     opens issues (needs GITHUB_TOKEN with Issues: read and write)
   GIST_ID, GITHUB_TOKEN
                      optional: also keep that data in a private GitHub gist,
                      so it survives free hosts that wipe their disk on sleep
@@ -63,12 +65,13 @@ def token():
 # ---------------------------------------------------------------- storage
 
 STATE = {"chat": [], "notes": [], "todos": [], "bookmarks": [], "feeds": None,
-         "city": "", "next_id": 1}
+         "city": "", "requests": [], "next_id": 1}
 WEB_CACHE = {}        # url -> (time, simplified doc); small LRU
 
 
 GIST_ID = os.environ.get("GIST_ID", "").strip()
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+FEATURE_REPO = os.environ.get("FEATURE_REPO", "").strip()
 _gist_dirty = threading.Event()
 _gist_ok = threading.Event()      # set once the gist was read (or found empty)
 
@@ -132,7 +135,7 @@ def merge(data, keep_newer=False):
         elif not keep_newer or not STATE[k]:
             STATE[k] = v
     STATE["next_id"] = max([STATE["next_id"]] + [
-        x.get("id", 0) + 1 for k in ("notes", "todos", "bookmarks") for x in STATE[k]
+        x.get("id", 0) + 1 for k in ("notes", "todos", "bookmarks", "requests") for x in STATE[k]
         if isinstance(x, dict)])
 
 
@@ -271,6 +274,7 @@ MENU = [("1", "/chat", "AI chat"), ("2", "/web", "Web"), ("3", "/notes", "Notes"
 
 def home_page():
     items = "".join(f'<a href="{p}{q()}" accesskey="{k}">{k} {E(n)}</a><br>' for k, p, n in MENU)
+    items += f'<a href="/req{q()}" accesskey="*">* Request a feature</a><br>'
     tip = ("<p><small>Press the number keys to jump. Bookmark this page to skip "
            "the password next time.</small></p>")
     return page("itel hub", f"<b>itel hub</b><br>{items}{tip}", home=False)
@@ -575,6 +579,89 @@ def yt_get_page(vid, kind):
                 refresh=f"10;url=/yt/get{q(id=vid, k=kind)}")
 
 
+# ---------------------------------------------------------------- feature requests
+
+_req_sync = {"t": 0}
+
+
+def _github(method, path, body=None):
+    import urllib.request
+    req = urllib.request.Request(
+        f"https://api.github.com{path}", method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": f"Bearer {GITHUB_TOKEN}", "User-Agent": "itel-hub",
+                 "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read() or b"null")
+
+
+def requests_on():
+    return bool(GITHUB_TOKEN and re.fullmatch(r"[\w.-]+/[\w.-]+", FEATURE_REPO))
+
+
+def send_request(r):
+    """Open a GitHub issue for request r (a dict in STATE["requests"]). Returns error text or ""."""
+    if not requests_on():
+        return "Not sent: FEATURE_REPO and GITHUB_TOKEN are not set on the server."
+    first = r["text"].strip().splitlines()[0]
+    title = first[:70] + ("..." if len(first) > 70 else "")
+    when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(r["t"]))
+    body = (f"{r['text']}\n\n---\nSent from the phone (itel hub, request #{r['id']}) at {when}.")
+    try:
+        issue = _github("POST", f"/repos/{FEATURE_REPO}/issues",
+                        {"title": title, "body": body, "labels": ["phone-request"]})
+    except Exception as e:
+        return f"Not sent yet ({type(e).__name__}). Try again later."
+    with LOCK:
+        r.update(issue=issue.get("number"), url=issue.get("html_url"), state="open")
+        save()
+    return ""
+
+
+def sync_requests():
+    """Refresh open/closed state and the latest comment, at most every 5 minutes."""
+    if not requests_on() or time.time() - _req_sync["t"] < 300:
+        return
+    _req_sync["t"] = time.time()
+    try:
+        issues = _github("GET", f"/repos/{FEATURE_REPO}/issues?labels=phone-request&state=all&per_page=50")
+    except Exception as e:
+        print("could not read requests:", type(e).__name__)
+        return
+    by_no = {i["number"]: i for i in issues or []}
+    with LOCK:
+        for r in STATE["requests"]:
+            i = by_no.get(r.get("issue"))
+            if i:
+                r["state"] = i.get("state", r.get("state"))
+                r["comments"] = i.get("comments", 0)
+        save()
+
+
+def requests_page(note=""):
+    sync_requests()
+    with LOCK:
+        items = list(reversed(STATE["requests"]))
+    out = [err(note), "<b>Request a feature</b><br><small>Describe what you want the hub or "
+           "the phone to do. It goes to Claude as a GitHub issue.</small>",
+           f"<form method=post action=/req/add>{hidden()}"
+           '<textarea name=t rows=4 cols=20 style="width:98%"></textarea><br>'
+           "<input type=submit value=Send></form>"]
+    if not requests_on():
+        out.append(err("Sending is not set up on the server yet (FEATURE_REPO, GITHUB_TOKEN). "
+                       "Requests are kept here until it is."))
+    for r in items:
+        when = time.strftime("%d %b", time.gmtime(r["t"]))
+        if r.get("issue"):
+            st = "done" if r.get("state") == "closed" else "open"
+            c = r.get("comments") or 0
+            status = f"#{r['issue']} {st}" + (f", {c} repl{'y' if c == 1 else 'ies'}" if c else "")
+        else:
+            status = f'not sent <a href="/req/send{q(id=r["id"])}">send</a>'
+        out.append(f"<p><small>{when} {status}</small><br>{E(r['text'][:300])}</p>")
+    return page("Requests", "".join(out))
+
+
 # ---------------------------------------------------------------- server
 
 class Handler(BaseHTTPRequestHandler):
@@ -848,6 +935,25 @@ class Handler(BaseHTTPRequestHandler):
                     del STATE["feeds"][i]
                     save()
             return self.go("/news")
+
+        # feature requests
+        if path == "/req":
+            return self.send(requests_page())
+        if path == "/req/add" and post:
+            if not text:
+                return self.go("/req")
+            with LOCK:
+                r = {"id": new_id(), "t": time.time(), "text": text[:4000]}
+                STATE["requests"].append(r)
+                STATE["requests"] = STATE["requests"][-100:]
+                save()
+            problem = send_request(r)
+            return self.send(requests_page(problem)) if problem else self.go("/req")
+        if path == "/req/send":
+            with LOCK:
+                r = next((x for x in STATE["requests"] if x["id"] == item_id and not x.get("issue")), None)
+            problem = send_request(r) if r else ""
+            return self.send(requests_page(problem)) if problem else self.go("/req")
 
         # YouTube
         if path == "/yt":
