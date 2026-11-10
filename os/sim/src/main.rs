@@ -221,6 +221,7 @@ impl Platform for SimPhone {
         self.contacts.push(c.clone());
         true
     }
+    fn apps_dir(&self) -> &'static str { "/apps" }
     fn list_dir(&self, path: &str) -> Vec<DirEntry> {
         let Some(p) = self.file_path(path) else { return Vec::new() };
         let Ok(rd) = std::fs::read_dir(p) else { return Vec::new() };

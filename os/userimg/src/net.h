@@ -1,4 +1,4 @@
-/* Mobile data and HTTP(S) for the hosted build (net.c, docs/34). */
+/* Mobile data and HTTP(S) for the hosted build (net.c, docs/35). */
 #ifndef WOS_NET_H
 #define WOS_NET_H
 #include <stdint.h>

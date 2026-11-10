@@ -1,0 +1,92 @@
+// name: Breakout
+// Left/Right move the paddle (or 4/6). OK launches.
+let px = 100
+let pw = 44
+let bx = 120
+let by = 240
+let vx = 0
+let vy = 0
+let launched = false
+let bricks = []
+let score = 0
+let lives = 3
+let high = load("high", 0)
+let over = false
+
+fn build() {
+  bricks = []
+  for (let r = 0; r < 5; r++) {
+    for (let c = 0; c < 8; c++) {
+      push(bricks, {x: 8 + c * 28, y: 40 + r * 14, alive: true, r: r})
+    }
+  }
+}
+build()
+
+fn reset_ball() {
+  launched = false
+  bx = px + pw / 2
+  by = 258
+}
+
+fn key(k) {
+  if (k == "left" || k == "4") { px = max(0, px - 14) }
+  if (k == "right" || k == "6") { px = min(WIDTH - pw, px + 14) }
+  if (k == "ok") {
+    if (over) { over = false; score = 0; lives = 3; build(); reset_ball() }
+    else if (!launched) { launched = true; vx = 2.5; vy = -3.5 }
+  }
+  if (!launched) { bx = px + pw / 2 }
+  return false
+}
+
+fn tick(dt) {
+  if (!launched || over) { return }
+  let s = dt / 33
+  bx += vx * s
+  by += vy * s
+  if (bx < 4) { bx = 4; vx = abs(vx) }
+  if (bx > WIDTH - 4) { bx = WIDTH - 4; vx = -abs(vx) }
+  if (by < 30) { by = 30; vy = abs(vy) }
+  if (vy > 0 && by > 262 && by < 274 && bx > px - 4 && bx < px + pw + 4) {
+    vy = -abs(vy)
+    vx = (bx - (px + pw / 2)) / 8
+    by = 262
+    beep("click")
+  }
+  for (b in bricks) {
+    if (b.alive && bx > b.x && bx < b.x + 26 && by > b.y && by < b.y + 12) {
+      b.alive = false
+      vy = -vy
+      score += 10
+      beep("pixel")
+      if (score > high) { high = score; save("high", high) }
+    }
+  }
+  if (by > HEIGHT) {
+    lives -= 1
+    if (lives <= 0) { over = true } else { reset_ball() }
+  }
+  let left = 0
+  for (b in bricks) { if (b.alive) { left += 1 } }
+  if (left == 0) { build(); reset_ball() }
+}
+
+fn draw() {
+  label(6, 8, "SCORE " + score, "ink")
+  label(100, 8, "BEST " + high, "dim")
+  label(190, 8, "LIVES " + lives, "hot")
+  let cols = ["danger", "ember", "hot", "ok", "cold"]
+  for (b in bricks) {
+    if (b.alive) { rect(b.x, b.y, 26, 12, cols[b.r]) }
+  }
+  rect(px, 270, pw, 6, "accent")
+  circle(bx, by, 4, "white")
+  if (over) {
+    ctext(130, "GAME OVER", "danger")
+    ctext(155, "OK to retry", "dim")
+  } else if (!launched) {
+    ctext(180, "OK launch  < > move", "dim")
+  }
+  softkeys("", "Launch", "Back")
+}

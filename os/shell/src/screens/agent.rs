@@ -1,8 +1,10 @@
 //! The agent. Violet is the agent's colour and only the agent's.
 //!
 //! A core of violet cells orbits while it listens. The question is typed
-//! with multi-tap; sending goes through the relay once the build has a
-//! network link, and this screen says so plainly until then.
+//! with multi-tap; sending needs a network link, which this build does not
+//! have yet, and the screen says so plainly. Apps are built by the agent
+//! on the itel hub (`/build`, by voice) and installed from the SD card;
+//! `*` here opens Apps.
 
 use alloc::string::String;
 
@@ -39,6 +41,9 @@ impl Screen for Agent {
     }
 
     fn key(&mut self, k: Key, sys: &mut Sys, _p: &mut dyn Platform, now: u32) -> Nav {
+        if k == Key::Star && self.q.text.is_empty() {
+            return Nav::Push(alloc::boxed::Box::new(super::apps::AppList::new()));
+        }
         if self.q.key(k, now) {
             self.excite.kick(3.0);
             return Nav::Stay;
@@ -50,7 +55,9 @@ impl Screen for Agent {
                 } else {
                     self.excite.kick(12.0);
                     self.answer = Some(String::from(
-                        "No agent link in this build yet. It will go through the WeaverOS relay on your tailnet.",
+                        "No internet in this build yet. To have the agent build an app, say it at \
+                         itel-hub.onrender.com/build, then put the file in the SD card's apps folder. \
+                         Press * for Apps.",
                     ));
                 }
             }

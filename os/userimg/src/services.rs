@@ -281,7 +281,7 @@ extern "C" {
 }
 
 // ----------------------------------------------------------------------------
-// 5b. Mobile data and HTTP(S) (net.c, docs/34)
+// 5b. Mobile data and HTTP(S) (net.c, docs/35)
 // ----------------------------------------------------------------------------
 
 /// Plain words for a `WOS_NET_E_*` code from net.c.

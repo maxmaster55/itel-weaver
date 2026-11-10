@@ -27,7 +27,7 @@
  * watchdog. Holding * and # for 3 s hands back to stock as well.
  *
  * Mobile data and HTTP(S) go through the stock PDP manager and HTTP client
- * (net.c, docs/34); their answer signals are taken here before stock.
+ * (net.c, docs/35); their answer signals are taken here before stock.
  *
  * Modem/system signals are shown to WeaverOS first (wos_signal: calls, SMS,
  * network, battery) and then forwarded to stock, which keeps the radio state.

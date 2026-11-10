@@ -18,6 +18,7 @@ Environment variables:
   GIST_ID, GITHUB_TOKEN
                      optional: also keep that data in a private GitHub gist,
                      so it survives free hosts that wipe their disk on sleep
+  BUILD_MODEL        model for the WeaverOS app builder (default: ANTHROPIC_MODEL)
   PORT               default: 8000
   MAX_TURNS          past exchanges sent to the AI, default: 20
 """
@@ -33,6 +34,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import builder
 import tools
 import web
 import ytube
@@ -65,7 +67,7 @@ def token():
 # ---------------------------------------------------------------- storage
 
 STATE = {"chat": [], "notes": [], "todos": [], "bookmarks": [], "feeds": None,
-         "city": "", "requests": [], "next_id": 1}
+         "city": "", "requests": [], "apps": [], "next_id": 1}
 WEB_CACHE = {}        # url -> (time, simplified doc); small LRU
 
 
@@ -135,7 +137,7 @@ def merge(data, keep_newer=False):
         elif not keep_newer or not STATE[k]:
             STATE[k] = v
     STATE["next_id"] = max([STATE["next_id"]] + [
-        x.get("id", 0) + 1 for k in ("notes", "todos", "bookmarks", "requests") for x in STATE[k]
+        x.get("id", 0) + 1 for k in ("notes", "todos", "bookmarks", "requests", "apps") for x in STATE[k]
         if isinstance(x, dict)])
 
 
@@ -160,6 +162,9 @@ def load():
         merge(data)
     if STATE["feeds"] is None:
         STATE["feeds"] = [list(x) for x in tools.DEFAULT_FEEDS]
+    for a in STATE["apps"]:
+        if a.get("status") == "building":   # the server restarted mid-build
+            a.update(status="failed", problem="The server restarted while building. Try again.")
 
 
 def save():
@@ -221,6 +226,36 @@ def ask_ai(messages):
     return text or "(empty reply)"
 
 
+BUILD_MODEL = os.environ.get("BUILD_MODEL", "").strip() or ANTHROPIC_MODEL
+
+
+def ask_builder(system, messages):
+    """One turn of the app builder (more effort than chat: it writes code)."""
+    global _anthropic_client, _openai_client
+    if PROVIDER == "openai":
+        if _openai_client is None:
+            from openai import OpenAI
+            _openai_client = OpenAI()
+        resp = _openai_client.chat.completions.create(
+            model=OPENAI_MODEL, messages=[{"role": "system", "content": system}] + messages)
+        return resp.choices[0].message.content or ""
+    if _anthropic_client is None:
+        import anthropic
+        _anthropic_client = anthropic.Anthropic()
+    resp = _anthropic_client.beta.messages.create(
+        model=BUILD_MODEL,
+        max_tokens=16000,
+        system=system,
+        messages=messages,
+        output_config={"effort": "medium"},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+    )
+    if resp.stop_reason == "refusal":
+        raise RuntimeError("Claude declined to build that app.")
+    return "".join(b.text for b in resp.content if b.type == "text")
+
+
 def plain(text):
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
     text = re.sub(r"^#{1,6}\s*", "", text, flags=re.M)
@@ -275,6 +310,7 @@ MENU = [("1", "/chat", "AI chat"), ("2", "/web", "Web"), ("3", "/notes", "Notes"
 def home_page():
     items = "".join(f'<a href="{p}{q()}" accesskey="{k}">{k} {E(n)}</a><br>' for k, p, n in MENU)
     items += f'<a href="/req{q()}" accesskey="*">* Request a feature</a><br>'
+    items += f'<a href="/build{q()}" accesskey="#"># Build a WeaverOS app</a><br>'
     tip = ("<p><small>Press the number keys to jump. Bookmark this page to skip "
            "the password next time.</small></p>")
     return page("itel hub", f"<b>itel hub</b><br>{items}{tip}", home=False)
@@ -662,6 +698,108 @@ def requests_page(note=""):
     return page("Requests", "".join(out))
 
 
+# ---------------------------------------------------------------- WeaverOS app builder
+
+MIC_SCRIPT = """<script>
+(function(){var R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)return;
+var b=document.getElementById('mic'),t=document.getElementById('t');b.style.display='inline';
+b.onclick=function(){var r=new R(),base=t.value?t.value+' ':'';r.lang=navigator.language||'en-US';
+r.interimResults=true;r.continuous=true;r.onresult=function(e){var s='';for(var i=0;i<e.results.length;i++)
+s+=e.results[i][0].transcript;t.value=base+s;};r.onend=function(){b.value='Speak';};
+r.onerror=function(e){b.value='Speak ('+e.error+')';};b.value='Listening... tap Build when done';r.start();};})();
+</script>"""
+
+_builds = {"running": 0}
+
+
+def app_record(item_id):
+    return next((a for a in STATE["apps"] if a["id"] == item_id), None)
+
+
+def start_build(request, previous=None, parent=None):
+    """Queue a build in the background. Returns (record, problem)."""
+    with LOCK:
+        if _builds["running"] >= 2:
+            return None, "Two apps are already being built. Wait a minute and try again."
+        _builds["running"] += 1
+        a = {"id": new_id(), "t": time.time(), "request": request[:2000], "status": "building",
+             "name": None, "code": "", "problem": None, "parent": parent}
+        STATE["apps"].append(a)
+        STATE["apps"] = STATE["apps"][-40:]
+        save()
+
+    def run():
+        try:
+            r = builder.build(request, ask_builder, previous=previous,
+                              log=lambda m: print(f"build #{a['id']}: {m}"))
+            update = {"status": "ready" if r["ok"] else "failed", "code": r["code"],
+                      "name": r["name"], "problem": r["problem"], "tries": r["tries"]}
+        except Exception as e:
+            update = {"status": "failed", "problem": f"{type(e).__name__}: {e}"[:300]}
+        with LOCK:
+            a.update(update)
+            _builds["running"] -= 1
+            save()
+
+    try:
+        threading.Thread(target=run, daemon=True).start()
+    except RuntimeError as e:   # cannot start a thread: undo the booking
+        with LOCK:
+            _builds["running"] -= 1
+            a.update(status="failed", problem=f"Could not start the build ({e}).")
+            save()
+        return None, "The server is busy. Try again in a minute."
+    return a, ""
+
+
+def build_page(note=""):
+    with LOCK:
+        items = list(reversed(STATE["apps"]))
+    out = [err(note), "<b>Build an app</b><br><small>Say or type the app you want for WeaverOS. "
+           "Claude writes it, the phone's checker test-runs it, and you get a file for the "
+           "phone's SD card.</small>",
+           f"<form method=post action=/build/new>{hidden()}"
+           '<textarea name=t id=t rows=4 cols=20 style="width:98%" '
+           'placeholder="e.g. a quiz about world capitals with a high score"></textarea><br>'
+           '<input type=submit value=Build> '
+           '<input type=button id=mic value=Speak style="display:none"></form>', MIC_SCRIPT]
+    for a in items:
+        when = time.strftime("%d %b %H:%M", time.gmtime(a["t"]))
+        name = a.get("name") or a["request"][:40]
+        out.append(f'<p><a href="/build/app{q(id=a["id"])}">{E(name)}</a><br>'
+                   f'<small>{a["status"]}, {when}</small></p>')
+    return page("Build an app", "".join(out))
+
+
+def app_page(a, note=""):
+    name = a.get("name") or "New app"
+    out = [err(note), f"<b>{E(name)}</b><br><small>You asked: {E(a['request'][:300])}</small>"]
+    if a["status"] == "building":
+        out.append("<p>Building... Claude is writing the app and the checker is testing it. "
+                   "This page refreshes by itself (about a minute).</p>")
+        return page(name, "".join(out), refresh=5)
+    if a["status"] == "failed":
+        out.append(err("Could not build a working app: " + (a.get("problem") or "unknown problem")))
+    if a["status"] == "ready":
+        fname = builder.slug(name) + ".wapp"
+        out.append(f'<p><a href="/build/file{q(id=a["id"])}">Download {E(fname)}</a> '
+                   f'({len(a["code"].encode())} bytes, passed the checker'
+                   f'{"" if a.get("tries", 1) == 1 else " after " + str(a["tries"]) + " tries"})</p>'
+                   "<p><small>Install: copy it into the <b>apps</b> folder on the phone's SD card, "
+                   "then open Apps on the phone (press * there to refresh).</small></p>")
+    out.append(f"<form method=post action=/build/change>{hidden()}"
+               f'<input type=hidden name=id value="{a["id"]}">Change it:<br>'
+               '<textarea name=t id=t rows=3 cols=20 style="width:98%"></textarea><br>'
+               '<input type=submit value="Rebuild"> '
+               '<input type=button id=mic value=Speak style="display:none"></form>' + MIC_SCRIPT)
+    if a.get("code"):
+        out.append(f'<details><summary>Code</summary><pre style="font-size:11px;white-space:pre-wrap">'
+                   f'{E(a["code"])}</pre></details>')
+    out.append(f'<p><small><a href="/build{q()}">All apps</a> | '
+               f'<a href="/build/del{q(id=a["id"])}">Delete</a></small></p>')
+    return page(name, "".join(out))
+
+
 # ---------------------------------------------------------------- server
 
 class Handler(BaseHTTPRequestHandler):
@@ -727,6 +865,16 @@ class Handler(BaseHTTPRequestHandler):
                 left -= len(chunk)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def go(self, path, **kw):
         return self.send(b"", 302, path + q(**kw))
@@ -954,6 +1102,61 @@ class Handler(BaseHTTPRequestHandler):
                 r = next((x for x in STATE["requests"] if x["id"] == item_id and not x.get("issue")), None)
             problem = send_request(r) if r else ""
             return self.send(requests_page(problem)) if problem else self.go("/req")
+
+        # WeaverOS app builder
+        if path == "/build":
+            return self.send(build_page())
+        if path in ("/build/new", "/api/build") and post:
+            if not text:
+                return self.send_json({"error": "empty request"}, 400) if path.startswith("/api") \
+                    else self.send(build_page("Say or type what the app should do."))
+            a, problem = start_build(text)
+            if path.startswith("/api"):
+                return self.send_json({"error": problem}, 429) if problem else self.send_json({"id": a["id"]})
+            return self.send(build_page(problem)) if problem else self.go("/build/app", id=a["id"])
+        if path == "/build/change" and post:
+            with LOCK:
+                old = app_record(item_id)
+            if not old:
+                return self.go("/build")
+            if not text:
+                return self.send(app_page(old, "Say or type what to change."))
+            if old["status"] == "building":
+                return self.go("/build/app", id=old["id"])
+            if old.get("code"):
+                a, problem = start_build(text, previous=old["code"], parent=old["id"])
+            else:   # nothing usable yet: build again with both requests
+                a, problem = start_build(old["request"] + ". " + text, parent=old["id"])
+            if not a:
+                return self.send(app_page(old, problem))
+            return self.go("/build/app", id=a["id"])
+        if path in ("/build/app", "/build/file", "/build/del", "/api/app"):
+            with LOCK:
+                a = app_record(item_id)
+                if a and path == "/build/del":
+                    STATE["apps"].remove(a)
+                    save()
+                a = dict(a) if a else None
+            if path == "/api/app":
+                if not a:
+                    return self.send_json({"error": "no such app"}, 404)
+                return self.send_json({k: a.get(k) for k in ("id", "status", "name", "code", "problem")})
+            if not a or path == "/build/del":
+                return self.go("/build")
+            if path == "/build/app":
+                return self.send(app_page(a))
+            if a["status"] != "ready":
+                return self.go("/build/app", id=a["id"])
+            body = a["code"].encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{builder.slug(a.get("name"))}.wapp"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return None
 
         # YouTube
         if path == "/yt":

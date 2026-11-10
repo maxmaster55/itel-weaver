@@ -1,0 +1,47 @@
+6.5
+1
+2
+-0.5
+2.5
+0.333333
+0.3
+2031
+100000000000000000000
+0
+123456789012345
+2.35 0.00 5
+3 -2 -2 2 -3
+42.5 nil 1000 0.5 5
+true false true
+21
+1028
+11 HÉLLO WÖRLD é d nil
+éll|wörld|[1, 2]
+6 2 -1
+[a,  b, , c] [a, b, c] [a, b, c]
+1-x-nil-true bbbbbb ababab
+007x..|t|
+true false true true
+65 a map nil number text list
+[3, 1, 2, 4] 3
+[1, 2, 3] [3, 1, 2] [3, 2, 1] [C, a, b]
+[0, 1, 2] [2, 3, 4] [5, 3, 1] []
+[0, 3, 1, 2, 8, 9] 9 3 [0, 1, 2, 8]
+[z, 1, 2, 8, END, 1]
+{b: 2, a: 1, x y: [1, {z: true}]} [b, a, x y] [2, 1, [1, {z: true}]] 1 true nil 3
+{b: 2, a: 10, x y: [1, {z: true}], c: 3} true 2 {a: 10, x y: [1, {z: true}], c: 3}
+true
+true
+false
+true
+fftft
+dflt 0 y
+13
+-1
+a.b.c.pq
+3628800 nil
+240x286 3.1416
+true
+true
+3 3 6
+true

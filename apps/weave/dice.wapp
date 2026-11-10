@@ -1,0 +1,54 @@
+// name: Dice
+// OK rolls. Left/Right change how many dice (1 to 4).
+
+let count = 2
+let dice = [1, 1]
+let shake = 0
+
+fn roll() {
+  dice = []
+  for (let i = 0; i < count; i++) { push(dice, rand(1, 6)) }
+  shake = 300
+  beep("pixel")
+}
+
+fn key(k) {
+  if (k == "ok" || k == "5") { roll() }
+  if (k == "left" && count > 1) { count -= 1; roll() }
+  if (k == "right" && count < 4) { count += 1; roll() }
+  return false
+}
+
+fn tick(dt) {
+  if (shake > 0) { shake = max(0, shake - dt) }
+}
+
+// Pips for a face drawn in a 50x50 box.
+fn face(x, y, v) {
+  panel(x, y, 50, 50, "raised")
+  let spots = {
+    "1": [[25, 25]],
+    "2": [[13, 13], [37, 37]],
+    "3": [[13, 13], [25, 25], [37, 37]],
+    "4": [[13, 13], [37, 13], [13, 37], [37, 37]],
+    "5": [[13, 13], [37, 13], [25, 25], [13, 37], [37, 37]],
+    "6": [[13, 11], [37, 11], [13, 25], [37, 25], [13, 39], [37, 39]]
+  }
+  for (s in spots[str(v)]) { circle(x + s[0], y + s[1], 4, "ink") }
+}
+
+fn draw() {
+  title("Dice")
+  let total = 0
+  let gap = 58
+  let x0 = 120 - (count * gap - 8) / 2
+  for (let i = 0; i < count; i++) {
+    let jig = shake > 0 ? rand(-3, 3) : 0
+    face(x0 + i * gap, 70 + jig, dice[i])
+    total += dice[i]
+  }
+  label(100, 150, "Total", "dim")
+  big(108, 160, str(total), "hot")
+  ctext(230, "< > dice   OK roll", "dim")
+  softkeys("", "Roll", "Back")
+}

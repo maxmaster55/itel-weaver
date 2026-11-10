@@ -1,4 +1,4 @@
-/* Mobile data and HTTP(S) for WeaverOS on the stock kernel (docs/34).
+/* Mobile data and HTTP(S) for WeaverOS on the stock kernel (docs/35).
  *
  * The 2G/3G/4G stack, TCP/IP and TLS all live in the stock images and need
  * the stock kernel running (docs/29). This file drives them the way stock's

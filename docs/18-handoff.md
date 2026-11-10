@@ -1,16 +1,35 @@
 # Latest handoff — 2026-11-10 (mobile data and HTTPS)
 
 - The modem cannot be extracted from stock: the protocol stack is part of
-  the stock KernelImg (docs/29, docs/34). Internet is therefore in the hosted
+  the stock KernelImg (docs/29, docs/35). Internet is therefore in the hosted
   build: `os/userimg/src/net.c` drives the stock PDP manager and HTTP client,
   `Platform::net_*` / `http_*` expose it, Settings > Internet tests it.
-  Details: `docs/34-mobile-data-http.md`.
+  Details: `docs/35-mobile-data-http.md`.
 - Checked offline against the real stock code with
   `src/re/userimg_net_emu.py` (33 checks pass). Not device-tested. Image and
   test list in project files weaveros-builds/ (README-internet.md).
 - Simulator: `WOS_SIM_NET=1` gives it a real network through curl.
 - Next: device result; then audio/mic/vibrator/keypad light bare-metal for
   WeaverOS-only; custom HTTP headers.
+# Latest handoff — 2026-11-10 (apps and the voice app builder)
+
+- WeaverOS now runs apps: Weave scripts (`.wapp`) from `/sdcard/apps` and
+  six built-ins, via the new Apps tile. Language, runtime and the hub's
+  voice builder (`/build`): `docs/34-weave-apps.md`; language reference
+  (also the builder's prompt): `apps/itel-hub/weave_spec.md`.
+- Phone and hub interpreters are kept equal by shared tests in
+  `apps/weave/tests/` (cargo test -p wp-shell; python3 -m unittest
+  test_weave test_builder in apps/itel-hub).
+- Installing from the phone and dictating on it wait on internet and mic
+  drivers ("Port stock drivers into WeaverOS" thread).
+- Image `user-weaveros-apps-f61bcb76.bin` + `README-apps.md` +
+  `sdcard-apps.zip` in project files weaveros-builds/ (built from the
+  Glowgrid line; stock region byte-identical). Not device-tested yet.
+- Cloud build that worked (no full nix shell): worktree, stock .pac from
+  the androiddatahost zip, user.bin from uploads/hearth, gcc pack_reloc,
+  `nix build --inputs-from path:<tree> nixpkgs#gcc-arm-embedded nixpkgs#xxd
+  nixpkgs#gnumake`, maps via `unpac` + `fphelper_t117 unpack`, a `nix`
+  shim that runs the `-c` command, then scripts/build-weaveros-launcher.sh.
 
 # Latest handoff — 2026-11-10 (Glowgrid restyle)
 

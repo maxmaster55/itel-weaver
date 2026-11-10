@@ -1,0 +1,43 @@
+// name: Tasks
+// OK adds, 5 ticks, # deletes, up/down select.
+let tasks = load("tasks", [])
+let sel = 0
+
+fn key(k) {
+  if (k == "up" && sel > 0) { sel -= 1 }
+  if (k == "down" && sel < len(tasks) - 1) { sel += 1 }
+  if (k == "ok" || k == "menu") { prompt("New task", "add") }
+  if (k == "5" && len(tasks) > 0) {
+    tasks[sel].done = !tasks[sel].done
+    save("tasks", tasks)
+  }
+  if (k == "#" && len(tasks) > 0) {
+    remove(tasks, sel)
+    sel = max(0, min(sel, len(tasks) - 1))
+    save("tasks", tasks)
+    toast("Deleted")
+  }
+  return false
+}
+
+fn on_text(id, t) {
+  if (id == "add" && trim(t) != "") {
+    push(tasks, {text: trim(t), done: false})
+    sel = len(tasks) - 1
+    save("tasks", tasks)
+  }
+}
+
+fn draw() {
+  title("Tasks")
+  if (len(tasks) == 0) {
+    ctext(110, "No tasks yet", "dim")
+    ctext(132, "Press OK to add one", "dim")
+  } else {
+    let items = []
+    for (t in tasks) { push(items, (t.done ? "[x] " : "[ ] ") + t.text) }
+    menu(30, items, sel)
+    ctext(262, "5 tick   # delete", "dim")
+  }
+  softkeys("Add", "Add", "Back")
+}

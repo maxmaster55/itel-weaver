@@ -110,7 +110,7 @@
 #define FW_TM_SET_DATE          0x88604cb8u /* veneer: (date by value: r0, r1) -> 0 ok */
 #define FW_TM_SET_TIME          0x88604cc0u /* veneer: (time by value: r0) -> 0 ok */
 
-/* ---- Mobile data and HTTP(S) (docs/34, not device-verified) ----------
+/* ---- Mobile data and HTTP(S) (docs/35, not device-verified) ----------
  * The stock PDP manager and the DAPS HTTP client (http2, does https itself).
  * Templates in this image: the sales client 0x882f0f3e / 0x882f1f6e (PDP,
  * POST) and the TF upgrade client 0x8835fc20 (GET). All run in T_P_APP. */

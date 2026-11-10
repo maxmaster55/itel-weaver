@@ -8,6 +8,7 @@ use crate::ui::icon;
 use crate::Screen;
 
 pub mod agent;
+pub mod apps;
 pub mod boot;
 pub mod calls;
 pub mod clock;
@@ -34,6 +35,7 @@ pub enum App {
     Contacts,
     Messages,
     Agent,
+    Apps,
     Files,
     Reader,
     Clock,
@@ -74,7 +76,7 @@ pub const APPS: [AppInfo; 12] = [
     AppInfo { app: App::Files, name: "Files", icon: &icon::FILES, accent: P::accent_hot },
     AppInfo { app: App::Reader, name: "Reader", icon: &icon::READER, accent: P::accent_hot },
     AppInfo { app: App::Clock, name: "Clock", icon: &icon::CLOCK, accent: ink },
-    AppInfo { app: App::Battery, name: "Battery", icon: &icon::BATTERY, accent: P::ok },
+    AppInfo { app: App::Apps, name: "Apps", icon: &icon::APPS, accent: P::accent_hot },
     AppInfo { app: App::Settings, name: "Settings", icon: &icon::SETTINGS, accent: dim },
     AppInfo { app: App::Radio, name: "Radio", icon: &icon::RADIO, accent: P::accent },
     AppInfo { app: App::Sim, name: "SIM", icon: &icon::SIM, accent: sim_gold },
@@ -87,6 +89,7 @@ pub fn open(app: App) -> Box<dyn Screen> {
         App::Contacts => Box::new(contacts::Contacts::new()),
         App::Messages => Box::new(messages::Inbox::new()),
         App::Agent => Box::new(agent::Agent::new()),
+        App::Apps => Box::new(apps::AppList::new()),
         App::Files => Box::new(files::Files::new("/")),
         App::Reader => Box::new(files::Files::new("/books")),
         App::Clock => Box::new(clock::ClockApp::new()),
