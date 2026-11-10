@@ -1,3 +1,20 @@
+# Latest handoff — 2026-11-10 (complete test image)
+
+- The hosted build now also has the SD card (stock file system, drive E:)
+  and the flashlight, so one image carries everything merged so far:
+  Glowgrid, apps, Agent app building, calls/SMS, mobile data, vibration, key
+  light. `docs/37-hosted-sd-card-and-flashlight.md`. Not device-tested.
+- Image and the single test list: project files weaveros-builds/
+  `README-complete.md`.
+- Found but not used yet (for sound and the mic in the hosted build): the
+  stock audio service. `MMISRVMGR_Request("audio service", req, type)`
+  0x882df046, `MMISRVAUD_Play(handle, 0)` 0x88a8eb76, `MMISRVAUD_Stop`
+  0x88a8ebc8, `MMISRVMGR_Free` 0x882df0f0. Worked examples: stock TTS plays a
+  WAV buffer at 0x883a40e4 (type 2, fmt 8, data, len); the recorder records
+  to a file at 0x88ad1222 / 0x88ad0f84 (type 4, fmt, source, name at +0x14,
+  name_len at +0x18; volume at +0xcc, route mask at +0xca).
+- Next: device result; sound and mic through that audio service.
+
 # Latest handoff — 2026-11-10 (the phone builds and installs apps)
 
 - Agent screen: type an app, Build. With mobile data (hosted build) the

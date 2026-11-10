@@ -496,6 +496,107 @@ int wos_keylight_set(uint32_t level) {
     return (rd(FW_ANA_KPLED_CTRL) & (0xf000u | FW_ANA_KPLED_PD)) == level << 12;
 }
 
+/* SD card through the stock file system (docs/37). Paths arrive as
+ * NUL-terminated UTF-16 with the stock drive letter ("E:\apps\x.wapp").
+ * Every call blocks in the caller (P_APP), the way stock's own apps use it. */
+typedef struct {
+    uint8_t  dates[0x14];
+    uint16_t attr;
+    uint16_t pad;
+    uint32_t length;
+    uint16_t name[256];
+    uint8_t  short_name[16];
+} WosFindData;
+_Static_assert(sizeof(WosFindData) == 0x22c, "SFS_FIND_DATA_T");
+
+typedef uint32_t (*SfsCreate)(const uint16_t *, uint32_t, uint32_t, uint32_t);
+typedef uint32_t (*SfsRw)(uint32_t, void *, uint32_t, uint32_t *, void *);
+
+static uint32_t sfs_open(const uint16_t *path, uint32_t mode) {
+    return ((SfsCreate)FW_SFS_CREATE_FILE)(path, mode, 0, 0);
+}
+static void sfs_close(uint32_t h) { ((uint32_t (*)(uint32_t))FW_SFS_CLOSE_FILE)(h); }
+
+typedef void (*WosFsEntry)(void *, const uint16_t *, uint32_t, uint32_t);
+/* pattern = folder + "\*". Returns the entry count, or -1 when the folder
+ * cannot be opened (no card, no such folder) or is empty. */
+int wos_fs_list(const uint16_t *pattern, WosFsEntry cb, void *data) {
+    WosFindData fd;
+    uint32_t h;
+    int count = 0;
+    if (!pattern || !cb) return -1;
+    for (uint32_t i = 0; i < sizeof fd; i++) ((uint8_t *)&fd)[i] = 0;
+    h = ((uint32_t (*)(const uint16_t *, WosFindData *))FW_SFS_FIND_FIRST)(pattern, &fd);
+    if (!h) return -1;
+    do {
+        fd.name[255] = 0;
+        cb(data, fd.name, (fd.attr & 0x10u) != 0, fd.length);
+        count++;
+    } while (count < 4096 && ((uint32_t (*)(uint32_t, WosFindData *))FW_SFS_FIND_NEXT)(h, &fd) == 0);
+    ((uint32_t (*)(uint32_t))FW_SFS_FIND_CLOSE)(h);
+    return count;
+}
+
+int wos_fs_size(const uint16_t *path) {
+    uint32_t size = 0, h, r;
+    if (!path || !(h = sfs_open(path, FW_SFS_MODE_READ_EXISTING))) return -1;
+    r = ((uint32_t (*)(uint32_t, uint32_t *))FW_SFS_GET_FILE_SIZE)(h, &size);
+    sfs_close(h);
+    return (r == 0 && size <= 0x7fffffffu) ? (int)size : -1;
+}
+
+int wos_fs_read(const uint16_t *path, uint8_t *buf, uint32_t cap) {
+    uint32_t done = 0, h, r;
+    if (!path || (!buf && cap) || cap > 0x7fffffffu) return -1;
+    if (!(h = sfs_open(path, FW_SFS_MODE_READ_EXISTING))) return -1;
+    r = cap ? ((SfsRw)FW_SFS_READ_FILE)(h, buf, cap, &done, 0) : 0;
+    sfs_close(h);
+    return (r == 0 && done <= cap) ? (int)done : -1;
+}
+
+/* 0 = written, 8 = the name exists and overwrite is off, 1 = failed. */
+int wos_fs_write(const uint16_t *path, const uint8_t *data, uint32_t len, uint32_t overwrite) {
+    uint32_t done = 0, h, r = 0;
+    if (!path || (!data && len)) return 1;
+    if (!overwrite && (h = sfs_open(path, FW_SFS_MODE_READ_EXISTING))) {
+        sfs_close(h);
+        return 8;
+    }
+    h = sfs_open(path, overwrite ? FW_SFS_MODE_WRITE_ALWAYS : FW_SFS_MODE_WRITE_NEW);
+    if (!h) return 1;
+    if (len) r = ((SfsRw)FW_SFS_WRITE_FILE)(h, (void *)(uintptr_t)data, len, &done, 0);
+    sfs_close(h);
+    if (r == 0 && done == len) return 0;
+    ((uint32_t (*)(const uint16_t *, void *))FW_SFS_DELETE_FILE)(path, 0); /* no half files */
+    return 1;
+}
+
+int wos_fs_mkdir(const uint16_t *path) {
+    return path && ((uint32_t (*)(const uint16_t *))FW_SFS_CREATE_DIR)(path) == 0 ? 0 : 1;
+}
+
+/* A file, or an empty folder. */
+int wos_fs_remove(const uint16_t *path) {
+    if (!path) return 1;
+    if (((uint32_t (*)(const uint16_t *, void *))FW_SFS_DELETE_FILE)(path, 0) == 0) return 0;
+    return ((uint32_t (*)(const uint16_t *))FW_SFS_DELETE_DIR)(path) == 0 ? 0 : 1;
+}
+
+/* Flashlight: the same PMIC register os/phone/torch.c drives (docs/10).
+ * Stock has already enabled the LED module and its clock. */
+int wos_torch_get(void) {
+    uint32_t (*rd)(uint32_t) = (uint32_t (*)(uint32_t))FW_ADI_READ;
+    return (rd(FW_ANA_FLASH_CTRL) & FW_ANA_FLASH_ENABLE) != 0;
+}
+
+int wos_torch_set(uint32_t on) {
+    uint32_t (*rd)(uint32_t) = (uint32_t (*)(uint32_t))FW_ADI_READ;
+    void (*wr)(uint32_t, uint32_t) = (void (*)(uint32_t, uint32_t))FW_ADI_WRITE;
+    uint32_t v = rd(FW_ANA_FLASH_CTRL);
+    wr(FW_ANA_FLASH_CTRL, on ? ((v & ~0x800fu) | FW_ANA_FLASH_ENABLE | 7u) : (v & ~FW_ANA_FLASH_ENABLE));
+    return wos_torch_get() == (on != 0);
+}
+
 /* Mobile data + HTTP (net.c, hosted build only). Builds without it link
  * these and the shell says "not in this build". */
 __attribute__((weak)) uint32_t wos_net_available(void) { return 0; }

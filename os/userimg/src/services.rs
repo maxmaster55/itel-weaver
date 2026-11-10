@@ -262,6 +262,18 @@ extern "C" {
     fn wos_phone_network_name(sim: u32, buf: *mut u16, cap: u32) -> u32;
     fn wos_vibrate_set(level: u32) -> i32;
     fn wos_keylight_set(level: u32) -> i32;
+    fn wos_torch_set(on: u32) -> i32;
+    fn wos_torch_get() -> i32;
+    fn wos_fs_list(
+        pattern: *const u16,
+        cb: extern "C" fn(*mut core::ffi::c_void, *const u16, u32, u32),
+        data: *mut core::ffi::c_void,
+    ) -> i32;
+    fn wos_fs_size(path: *const u16) -> i32;
+    fn wos_fs_read(path: *const u16, buf: *mut u8, cap: u32) -> i32;
+    fn wos_fs_write(path: *const u16, data: *const u8, len: u32, overwrite: u32) -> i32;
+    fn wos_fs_mkdir(path: *const u16) -> i32;
+    fn wos_fs_remove(path: *const u16) -> i32;
     fn wos_net_available() -> u32;
     fn wos_net_connect() -> i32;
     fn wos_net_disconnect();
@@ -292,6 +304,59 @@ pub fn vibrate_set(level: u32) -> bool {
 }
 
 /// Keypad backlight: 0 = off, 1..=15.
+extern "C" fn fs_entry(ctx: *mut core::ffi::c_void, name: *const u16, dir: u32, size: u32) {
+    // Safety: ctx is the Vec passed by fs_list; name is a NUL-terminated
+    // UTF-16 string of at most 256 units inside the caller's find record.
+    unsafe {
+        let entries = &mut *(ctx as *mut alloc::vec::Vec<wp_shell::DirEntry>);
+        let mut n = 0;
+        while n < 256 && name.add(n).read_unaligned() != 0 {
+            n += 1;
+        }
+        let units: alloc::vec::Vec<u16> = (0..n).map(|i| name.add(i).read_unaligned()).collect();
+        let name = alloc::string::String::from_utf16_lossy(&units);
+        if name != "." && name != ".." {
+            entries.push(wp_shell::DirEntry { name, dir: dir != 0, size });
+        }
+    }
+}
+
+/// `pattern` and every `path` below: NUL-terminated UTF-16 ("E:\\apps\\*").
+pub fn fs_list(pattern: &[u16], out: &mut alloc::vec::Vec<wp_shell::DirEntry>) -> i32 {
+    debug_assert_eq!(pattern.last(), Some(&0));
+    unsafe { wos_fs_list(pattern.as_ptr(), fs_entry, out as *mut _ as *mut core::ffi::c_void) }
+}
+
+pub fn fs_size(path: &[u16]) -> Option<usize> {
+    let n = unsafe { wos_fs_size(path.as_ptr()) };
+    (n >= 0).then_some(n as usize)
+}
+
+pub fn fs_read(path: &[u16], buf: &mut [u8]) -> Option<usize> {
+    let n = unsafe { wos_fs_read(path.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    (n >= 0).then_some(n as usize)
+}
+
+pub fn fs_write(path: &[u16], data: &[u8], overwrite: bool) -> i32 {
+    unsafe { wos_fs_write(path.as_ptr(), data.as_ptr(), data.len() as u32, overwrite as u32) }
+}
+
+pub fn fs_mkdir(path: &[u16]) -> i32 {
+    unsafe { wos_fs_mkdir(path.as_ptr()) }
+}
+
+pub fn fs_remove(path: &[u16]) -> i32 {
+    unsafe { wos_fs_remove(path.as_ptr()) }
+}
+
+pub fn torch_set(on: bool) -> bool {
+    unsafe { wos_torch_set(on as u32) != 0 }
+}
+
+pub fn torch_get() -> bool {
+    unsafe { wos_torch_get() != 0 }
+}
+
 pub fn keylight_set(level: u32) -> bool {
     unsafe { wos_keylight_set(level) != 0 }
 }
@@ -684,6 +749,24 @@ mod mock_ffi {
     pub extern "C" fn wos_vibrate_set(_l: u32) -> i32 { 0 }
     #[no_mangle]
     pub extern "C" fn wos_keylight_set(_l: u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_torch_set(_on: u32) -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_torch_get() -> i32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_fs_list(
+        _p: *const u16, _cb: extern "C" fn(*mut core::ffi::c_void, *const u16, u32, u32), _d: *mut core::ffi::c_void,
+    ) -> i32 { -1 }
+    #[no_mangle]
+    pub extern "C" fn wos_fs_size(_p: *const u16) -> i32 { -1 }
+    #[no_mangle]
+    pub extern "C" fn wos_fs_read(_p: *const u16, _b: *mut u8, _c: u32) -> i32 { -1 }
+    #[no_mangle]
+    pub extern "C" fn wos_fs_write(_p: *const u16, _d: *const u8, _l: u32, _o: u32) -> i32 { 1 }
+    #[no_mangle]
+    pub extern "C" fn wos_fs_mkdir(_p: *const u16) -> i32 { 1 }
+    #[no_mangle]
+    pub extern "C" fn wos_fs_remove(_p: *const u16) -> i32 { 1 }
     #[no_mangle]
     pub extern "C" fn wos_net_available() -> u32 { 0 }
     #[no_mangle]

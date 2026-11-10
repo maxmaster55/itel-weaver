@@ -82,6 +82,7 @@
 extern void wos_draw_text(uint16_t *px, int x, int y, const uint8_t *s, int n, int sc, uint16_t color);
 
 extern int wos_vibrate_set(uint32_t level);
+extern int wos_torch_set(uint32_t on);
 extern void *wos_init_own(uint32_t now);
 extern uint32_t wos_frame(void *os, uint32_t now); /* bit0 changed, bit1 animating, bit2 asleep */
 extern const uint16_t *wos_fb_pixels(void *os);
@@ -284,6 +285,7 @@ static void hand_back(Host *h) {
     h->to_stock = 1;
     wos_net_stop(&h->net);
     (void)wos_vibrate_set(0); /* nothing of ours switches the motor off after this */
+    (void)wos_torch_set(0);
     esd_release(h);  /* stock's ESD check also re-inits the panel the stock way */
     WAKE(); /* stock repaints and the screen is on */
 }
@@ -305,6 +307,7 @@ static int fault_show(Host *h, const uint8_t *p, size_t n) {
     h->fault = now ? now : 1;
     wos_net_stop(&h->net);
     (void)wos_vibrate_set(0); /* nothing of ours switches the motor off after this */
+    (void)wos_torch_set(0);
     return 1;
 }
 
