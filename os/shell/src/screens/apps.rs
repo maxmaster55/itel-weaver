@@ -242,6 +242,23 @@ struct Io {
     wall: WallTime,
 }
 
+impl Io {
+    fn new(data: Value, now: u32, wall: WallTime) -> Self {
+        Io {
+            soft: [String::new(), String::new(), String::from("Back")],
+            toast: None,
+            beeps: Vec::new(),
+            exit: false,
+            prompt: None,
+            data,
+            dirty: false,
+            start: now,
+            now,
+            wall,
+        }
+    }
+}
+
 struct Cx<'a> {
     io: &'a mut Io,
     fb: Option<&'a mut Framebuffer>,
@@ -583,18 +600,7 @@ impl AppRun {
             vm: None,
             error: None,
             unlogged: None,
-            io: Io {
-                soft: [String::new(), String::new(), String::from("Back")],
-                toast: None,
-                beeps: Vec::new(),
-                exit: false,
-                prompt: None,
-                data,
-                dirty: false,
-                start: now,
-                now,
-                wall: p.wall(),
-            },
+            io: Io::new(data, now, p.wall()),
             input: None,
             last_tick: now,
             last_save: now,
@@ -802,5 +808,75 @@ impl Screen for AppRun {
             return true;
         }
         self.has_tick
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// The same test run as `check()` in apps/itel-hub/weave.py.
+    fn check(src: &str) -> Option<String> {
+        let prog = match script::compile(src) {
+            Ok(p) => p,
+            Err(e) => return Some(e.to_string()),
+        };
+        let mut vm = Vm::new(prog, 12345);
+        if !vm.has("draw") {
+            return Some(String::from("the app has no draw() function, so it would show an empty screen"));
+        }
+        let mut io = Io::new(Value::map(Vec::new()), 0, WallTime::default());
+        let mut fb = Framebuffer::new();
+        let r: Result<(), script::Error> = (|| {
+            vm.run_top(&mut Cx { io: &mut io, fb: None }, SETUP_STEPS)?;
+            vm.call(&mut Cx { io: &mut io, fb: Some(&mut fb) }, "draw", &[], CALL_STEPS)?;
+            let keys = ["ok", "down", "up", "right", "left", "5", "1", "2", "*", "#", "menu", "ok", "down", "down", "ok", "3", "back"];
+            for k in keys {
+                if io.exit {
+                    break;
+                }
+                if let Some((_, id, _)) = io.prompt.take() {
+                    vm.call(&mut Cx { io: &mut io, fb: None }, "on_text", &[id, Value::str("Test 12")], CALL_STEPS)?;
+                } else {
+                    vm.call(&mut Cx { io: &mut io, fb: None }, "key", &[Value::str(k)], CALL_STEPS)?;
+                }
+                vm.call(&mut Cx { io: &mut io, fb: Some(&mut fb) }, "draw", &[], CALL_STEPS)?;
+                if vm.has("tick") {
+                    for _ in 0..15 {
+                        io.now += 33;
+                        vm.call(&mut Cx { io: &mut io, fb: None }, "tick", &[Value::Num(33.0)], CALL_STEPS)?;
+                    }
+                    vm.call(&mut Cx { io: &mut io, fb: Some(&mut fb) }, "draw", &[], CALL_STEPS)?;
+                }
+                io.now += 400;
+            }
+            Ok(())
+        })();
+        r.err().map(|e| e.to_string())
+    }
+
+    #[test]
+    fn builtin_apps_pass() {
+        for (id, src) in BUILTIN {
+            assert_eq!(check(src), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn shared_error_cases() {
+        let text = include_str!("../../../../apps/weave/tests/errors.txt");
+        let mut cases: Vec<(String, String)> = vec![];
+        for line in text.split_inclusive('\n') {
+            if let Some(h) = line.strip_prefix("=== ") {
+                cases.push((String::from(h.trim()), String::new()));
+            } else if let Some(c) = cases.last_mut() {
+                c.1.push_str(line);
+            }
+        }
+        assert!(cases.len() >= 20);
+        for (want, src) in cases {
+            assert_eq!(check(&src).as_deref(), Some(want.as_str()), "{src}");
+        }
     }
 }

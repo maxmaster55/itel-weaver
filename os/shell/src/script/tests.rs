@@ -78,3 +78,15 @@ fn header_line() {
     assert_eq!(header("// name: Tip calc\n// by agent\nlet x = 1", "name").as_deref(), Some("Tip calc"));
     assert_eq!(header("let x = 1\n// name: no", "name"), None);
 }
+
+#[test]
+fn conformance_matches_python() {
+    let src = include_str!("../../../../apps/weave/tests/conformance.wapp");
+    let want: Vec<&str> = include_str!("../../../../apps/weave/tests/conformance.txt").lines().collect();
+    let got = run(src).unwrap();
+    let got: Vec<String> = got.iter().map(|s| String::from(s.strip_prefix("text 0 0 ").unwrap_or(s))).collect();
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        assert_eq!(g, w, "line {}", i + 1);
+    }
+    assert_eq!(got.len(), want.len());
+}

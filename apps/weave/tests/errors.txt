@@ -1,0 +1,57 @@
+# Each case: a line starting with three = signs and the expected error,
+# then the app. Both implementations must report exactly this error.
+=== line 3: unknown variable b (declare it with let)
+let a = 1
+fn f() {
+  b = 2
+}
+=== line 1: unknown function nope
+fn draw() { nope(1) }
+=== line 2: division by zero
+fn draw() {
+  let y = 1 / 0
+}
+=== line 1: the app took too long (is a loop endless?)
+fn draw() { while (true) { } }
+=== line 1: too many calls inside each other (in f)
+fn f(n) { return f(n + 1) }
+fn draw() { f(0) }
+=== line 2: expected ')' but found '{'
+fn draw() {
+  if (1 { }
+}
+=== line 1: text is not closed before the end of the line
+let s = "abc
+=== line 2: cannot add number and nil
+let x
+fn draw() { let y = 1 + x }
+=== line 1: cannot index nil (is a variable not set yet?)
+fn draw() { let a = nil; let b = a[0] }
+=== line 3: index 5 is outside the list (length 1)
+let a = [1]
+fn draw() {
+  a[5] = 2
+}
+=== line 1: len takes 1 arguments but got 2
+fn draw() { len(1, 2) }
+=== line 2: f takes 1 argument but got 2
+fn f(a) { }
+fn draw() { f(1, 2) }
+=== line 1: rect() draws, so call it from draw()
+rect(0, 0, 1, 1)
+fn draw() { }
+=== line 1: unknown colour "pink" (see the list in the docs)
+fn draw() { rect(0, 0, 1, 1, "pink") }
+=== line 1: unknown sound "boom" (use one of: click, spark, ping, orbit, pixel, chime)
+fn draw() { beep("boom") }
+=== line 1: cannot compare text with number
+fn draw() { let x = "a" < 1 }
+=== line 1: return is only allowed inside a function
+return 5
+=== line 2: expected ';' or a new line but found 'b'
+let a = 1
+let c = a b
+=== line 1: unknown variable draw (it is a function: call it with ())
+fn draw() { let x = draw }
+=== line 1: sort needs a list of only numbers or only text
+fn draw() { sort([1, "a"]) }
