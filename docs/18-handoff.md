@@ -1,3 +1,17 @@
+# Latest handoff — 2026-11-10 (mobile data and HTTPS)
+
+- The modem cannot be extracted from stock: the protocol stack is part of
+  the stock KernelImg (docs/29, docs/34). Internet is therefore in the hosted
+  build: `os/userimg/src/net.c` drives the stock PDP manager and HTTP client,
+  `Platform::net_*` / `http_*` expose it, Settings > Internet tests it.
+  Details: `docs/34-mobile-data-http.md`.
+- Checked offline against the real stock code with
+  `src/re/userimg_net_emu.py` (33 checks pass). Not device-tested. Image and
+  test list in project files weaveros-builds/ (README-internet.md).
+- Simulator: `WOS_SIM_NET=1` gives it a real network through curl.
+- Next: device result; then audio/mic/vibrator/keypad light bare-metal for
+  WeaverOS-only; custom HTTP headers.
+
 # Latest handoff — 2026-11-10 (Glowgrid restyle)
 
 - The whole UI now follows the owner's design system, Glowgrid

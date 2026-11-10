@@ -260,6 +260,106 @@ extern "C" {
         scts: *mut u8,
     ) -> i32;
     fn wos_phone_network_name(sim: u32, buf: *mut u16, cap: u32) -> u32;
+    fn wos_net_available() -> u32;
+    fn wos_net_connect() -> i32;
+    fn wos_net_disconnect();
+    fn wos_net_status(out: *mut u32);
+    fn wos_net_apn(dst: *mut u8, cap: u32) -> u32;
+    fn wos_http_start(
+        url: *const u8,
+        url_len: u32,
+        ctype: *const u8,
+        ctype_len: u32,
+        body: *const u8,
+        body_len: u32,
+        opt: u32,
+        max_body: u32,
+    ) -> i32;
+    fn wos_http_status(out: *mut u32);
+    fn wos_http_take(dst: *mut u8, cap: u32) -> u32;
+    fn wos_http_cancel();
+}
+
+// ----------------------------------------------------------------------------
+// 5b. Mobile data and HTTP(S) (net.c, docs/34)
+// ----------------------------------------------------------------------------
+
+/// Plain words for a `WOS_NET_E_*` code from net.c.
+pub fn net_error(code: u32) -> &'static str {
+    match code {
+        1 => "No usable SIM.",
+        2 => "The phone would not start mobile data.",
+        3 => "The network refused mobile data. Check the APN and your balance.",
+        4 => "Mobile data did not come up in time.",
+        5 => "Not enough memory.",
+        6 => "The request could not be started.",
+        7 => "The HTTP service did not start.",
+        8 => "The connection failed.",
+        9 => "No answer in time.",
+        10 => "The server's certificate is not trusted by this phone.",
+        11 => "The server asks for a login.",
+        12 => "Mobile data is not connected.",
+        13 => "Cancelled.",
+        14 => "Still finishing the last request. Try again in a moment.",
+        _ => "Unknown error.",
+    }
+}
+
+pub fn net_available() -> bool {
+    unsafe { wos_net_available() != 0 }
+}
+
+/// (state 0 off / 1 connecting / 2 on / 3 failed, error, stock detail).
+pub fn net_status() -> (u32, u32, u32) {
+    let mut o = [0u32; 5];
+    unsafe { wos_net_status(o.as_mut_ptr()) };
+    (o[0], o[1], o[2])
+}
+
+pub fn net_connect() -> bool {
+    unsafe { wos_net_connect() == 0 }
+}
+
+pub fn net_disconnect() {
+    unsafe { wos_net_disconnect() }
+}
+
+/// The APN the last connect used ("" = the network's default).
+pub fn net_apn() -> String {
+    let mut b = [0u8; 40];
+    let n = unsafe { wos_net_apn(b.as_mut_ptr(), b.len() as u32) } as usize;
+    String::from(core::str::from_utf8(&b[..n.min(b.len())]).unwrap_or(""))
+}
+
+/// 0 when the request started, else a `WOS_NET_E_*` code.
+pub fn http_start(url: &str, body: Option<(&str, &[u8])>, trust_any: bool, max_body: u32) -> u32 {
+    let (ct, ctl, bp, bl) = match body {
+        Some((ct, b)) => (ct.as_ptr(), ct.len() as u32, b.as_ptr(), b.len() as u32),
+        None => (core::ptr::null(), 0, core::ptr::null(), 0),
+    };
+    // An empty POST body still needs a non-null pointer to count as a POST.
+    let bp = if body.is_some() && bl == 0 { url.as_ptr() } else { bp };
+    unsafe { wos_http_start(url.as_ptr(), url.len() as u32, ct, ctl, bp, bl, trust_any as u32, max_body) as u32 }
+}
+
+/// [state 0 idle / 1 busy / 2 done / 3 failed, HTTP status, bytes, error,
+/// stock detail, flags (1 untrusted, 2 truncated, 4 redirected)].
+pub fn http_status() -> [u32; 6] {
+    let mut o = [0u32; 6];
+    unsafe { wos_http_status(o.as_mut_ptr()) };
+    o
+}
+
+/// Collect the finished answer (also clears a failure) and go idle.
+pub fn http_take(len: u32) -> alloc::vec::Vec<u8> {
+    let mut v = alloc::vec![0u8; len as usize];
+    let n = unsafe { wos_http_take(v.as_mut_ptr(), len) } as usize;
+    v.truncate(n);
+    v
+}
+
+pub fn http_cancel() {
+    unsafe { wos_http_cancel() }
 }
 
 /// What the stock phone app knows about the network (stock getters).
@@ -568,6 +668,26 @@ mod mock_ffi {
         unsafe { buf.copy_from_nonoverlapping(s.as_ptr(), 2) };
         2
     }
+    #[no_mangle]
+    pub extern "C" fn wos_net_available() -> u32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_net_connect() -> i32 { 2 }
+    #[no_mangle]
+    pub extern "C" fn wos_net_disconnect() {}
+    #[no_mangle]
+    pub extern "C" fn wos_net_status(_o: *mut u32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_net_apn(_d: *mut u8, _c: u32) -> u32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_http_start(
+        _u: *const u8, _ul: u32, _c: *const u8, _cl: u32, _b: *const u8, _bl: u32, _o: u32, _m: u32,
+    ) -> i32 { 6 }
+    #[no_mangle]
+    pub extern "C" fn wos_http_status(_o: *mut u32) {}
+    #[no_mangle]
+    pub extern "C" fn wos_http_take(_d: *mut u8, _c: u32) -> u32 { 0 }
+    #[no_mangle]
+    pub extern "C" fn wos_http_cancel() {}
     #[no_mangle]
     pub extern "C" fn wos_mmi_make_call(_dual_sys: u32, _number_str: *const u8, _number_len: u32) {}
     #[no_mangle]

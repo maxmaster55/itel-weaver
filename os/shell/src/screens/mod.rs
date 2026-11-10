@@ -17,6 +17,7 @@ pub mod files;
 pub mod fm;
 pub mod home;
 pub mod incall;
+pub mod internet;
 pub mod launcher;
 pub mod lock;
 pub mod messages;

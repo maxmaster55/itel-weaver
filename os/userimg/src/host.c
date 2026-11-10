@@ -26,6 +26,9 @@
  * (long-jumps out of the Rust call) instead of spinning into the 180 s task
  * watchdog. Holding * and # for 3 s hands back to stock as well.
  *
+ * Mobile data and HTTP(S) go through the stock PDP manager and HTTP client
+ * (net.c, docs/34); their answer signals are taken here before stock.
+ *
  * Modem/system signals are shown to WeaverOS first (wos_signal: calls, SMS,
  * network, battery) and then forwarded to stock, which keeps the radio state.
  * Built with glue.c -DWOS_DIAG.
@@ -35,6 +38,7 @@
 #include "host_controls.h"
 #include "fw.h"
 #include "lcd_own.h"
+#include "net.h"
 
 #define STOCK_DISPATCH ((void *(*)(void **))FW_STOCK_EXT_DISPATCH)
 #define STOCK_UPDATE   ((int (*)(int))FW_STOCK_MMI_UPDATE)
@@ -113,6 +117,7 @@ typedef struct {
     /* Signal census (docs/27): counts only, never changes routing. */
     struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
     uint32_t census_n, census_lost, census_total;
+    WosNet net;                      /* mobile data + HTTP (net.c) */
 } Host;
 
 static uint32_t *app_thread(void) {
@@ -131,6 +136,11 @@ static Host *host(void) {
     if (a >= FW_RAM_LO && a <= FW_RAM_HI - sizeof(Host) && !(a & 3u) && h->magic == HOST_MAGIC)
         return h;
     return NULL;
+}
+
+WosNet *wos_net(void) {
+    Host *h = host();
+    return h ? &h->net : NULL;
 }
 
 size_t *wos_text_size_slot(void) {
@@ -271,6 +281,7 @@ static void hand_back(Host *h) {
     }
     h->own = 0;
     h->to_stock = 1;
+    wos_net_stop(&h->net);
     esd_release(h);  /* stock's ESD check also re-inits the panel the stock way */
     WAKE(); /* stock repaints and the screen is on */
 }
@@ -290,6 +301,7 @@ static int fault_show(Host *h, const uint8_t *p, size_t n) {
     backlight_on(h, 0);
     uint32_t now = GET_TICK();
     h->fault = now ? now : 1;
+    wos_net_stop(&h->net);
     return 1;
 }
 
@@ -412,6 +424,12 @@ void *wos_entry_ext_signal(void **signal) {
     uint16_t code = *(uint16_t *)(sig + 0);
     uint32_t sender = *(uint32_t *)(sig + 12);
     census_note(h, code, sender);
+    /* Answers of the stock HTTP client to our requests (net.c): ours alone,
+     * stock's MMI has no handler for them. */
+    if (wos_net_signal(&h->net, sig, GET_TICK())) {
+        census_swallowed(h, code, sender);
+        return NULL;
+    }
     if (h->to_stock) return STOCK_DISPATCH(signal);
     if (h->step < ST_LIVE || !h->os) return STOCK_DISPATCH(signal);
     if (h->fault) {
@@ -536,6 +554,8 @@ int wos_entry_mmi_update(int argument) {
         return result;
     }
     if (h->own) esd_hold(h);
+    wos_net_tick(&h->net, now);
+    if (h->net.changed) { h->net.changed = 0; h->frame_due = 1; }
     /* Check on timer-driven updates too: holding keys need not emit repeats. */
     if (wos_escape_due(h->star_down, h->hash_down, now)) {
         hand_back(h);

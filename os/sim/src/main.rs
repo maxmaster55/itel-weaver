@@ -10,6 +10,7 @@
 mod audio;
 mod gif;
 mod media;
+mod net;
 mod png;
 mod storage;
 
@@ -44,6 +45,7 @@ struct SimPhone {
     call_at: u32,
     fm_khz: Option<u32>,
     fm_on: bool,
+    net: net::Net,
 }
 
 fn menu(title: &str, items: &[&str]) -> StkPage {
@@ -391,6 +393,24 @@ impl Platform for SimPhone {
     fn log(&mut self, msg: &str) {
         eprintln!("shell: {msg}");
     }
+    fn net_link(&self) -> wp_shell::NetLink {
+        self.net.link()
+    }
+    fn net_connect(&mut self) -> bool {
+        self.net.connect()
+    }
+    fn net_disconnect(&mut self) {
+        self.net.disconnect()
+    }
+    fn http_start(&mut self, req: &wp_shell::HttpRequest) -> bool {
+        self.net.start(req)
+    }
+    fn http_poll(&mut self) -> wp_shell::HttpState {
+        self.net.poll()
+    }
+    fn http_cancel(&mut self) {
+        self.net.cancel()
+    }
 }
 
 fn key_of(s: &str) -> Option<Key> {
@@ -461,6 +481,7 @@ fn main() {
         active_call: None,
         call_at: 0,
         fm_khz: None,
+        net: net::Net::from_env(),
         fm_on: false,
     };
     let mut shell = Shell::new();
@@ -557,6 +578,7 @@ mod sim_phone_tests {
             active_call: None,
             call_at: 0,
             fm_khz: None,
+            net: net::Net::from_env(),
             fm_on: false,
         }
     }

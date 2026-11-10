@@ -110,6 +110,47 @@
 #define FW_TM_SET_DATE          0x88604cb8u /* veneer: (date by value: r0, r1) -> 0 ok */
 #define FW_TM_SET_TIME          0x88604cc0u /* veneer: (time by value: r0) -> 0 ok */
 
+/* ---- Mobile data and HTTP(S) (docs/34, not device-verified) ----------
+ * The stock PDP manager and the DAPS HTTP client (http2, does https itself).
+ * Templates in this image: the sales client 0x882f0f3e / 0x882f1f6e (PDP,
+ * POST) and the TF upgrade client 0x8835fc20 (GET). All run in T_P_APP. */
+#define FW_PDP_ACTIVE           0x88aba3c1u /* MMIAPIPDP_Active(info 0x6c *) -> nonzero when started */
+#define FW_PDP_DEACTIVE         0x88aba59du /* MMIAPIPDP_Deactive(app_handler) */
+#define FW_PDP_LINK_SETTING     0x88393dbdu /* (sim, index) -> link setting or NULL */
+#define FW_PDP_LINK_APN_OFF     0xd7u       /* APN string in the link setting */
+#define FW_PDP_LINK_APN_SET     0xf6u       /* byte: nonzero when the APN is set */
+#define FW_PDP_INFO_SIZE        0x6cu       /* +0 app_handler +4 apn +8 user +0xc pass +0x10 sim
+                                               +0x54 = 3 +0x5c callback +0x60 0 (1 = Wi-Fi) +0x64 = 2 */
+#define FW_PDP_MSG_ACTIVE_CNF   2u          /* callback msg: +4 net_id, +0xc id, +0x14 result (0 ok) */
+#define FW_PDP_MSG_DEACTIVE_CNF 4u
+#define FW_PDP_MSG_DEACTIVE_IND 5u
+#define FW_HTTP_INIT            0x88123275u /* HTTP_InitRequest(module_id, app_param, init 0x44c *) -> 0 ok */
+#define FW_HTTP_GET             0x881232ffu /* HTTP_GetRequest(context, param 0x458 *, app_instance) -> 0 ok */
+#define FW_HTTP_POST            0x88123481u /* HTTP_PostRequest(context, param 0x664 *, app_instance) -> 0 ok */
+#define FW_HTTP_HEADER_RSP      0x8812397fu /* (context, app_instance, request_id, style 1 = buffer, 0, 0) */
+#define FW_HTTP_SSL_CERT_RSP    0x88123bc3u /* (context, app_instance, request_id, trust) */
+#define FW_HTTP_CLOSE           0x8812389bu /* HTTP_CloseRequest(context) */
+#define FW_HTTP_INIT_SIZE       0x44cu      /* +0x18 net_id */
+#define FW_HTTP_GET_SIZE        0x458u      /* +0 uri +4 accept +8 charset +0xc language +0x10 = 2
+                                               +0x14 user agent +0x40 = 1 (to buffer) +0x44c byte 1 */
+#define FW_HTTP_POST_SIZE       0x664u      /* same header fields; +0x44c content type +0x450 body
+                                               +0x454 length +0x458 byte 1 */
+/* Signals the HTTP task sends back to the task that called it. Common
+ * layout: +0x10 context, +0x14 request_id, +0x18 app_instance. */
+#define FW_HTTP_SIG_FIRST       0xad0fu
+#define FW_HTTP_SIG_LAST        0xad3fu
+#define FW_HTTP_SIG_INIT_CNF    0xad12u     /* +0x10 context +0x14 module_id +0x18 app_param +0x1c result */
+#define FW_HTTP_SIG_CLOSE_CNF   0xad13u
+#define FW_HTTP_SIG_GET_CNF     0xad15u
+#define FW_HTTP_SIG_ERROR_IND   0xad1au     /* +0x1c result */
+#define FW_HTTP_SIG_NEED_AUTH   0xad1bu
+#define FW_HTTP_SIG_HEADER_IND  0xad1du     /* +0x1c response code */
+#define FW_HTTP_SIG_DATA_IND    0xad1fu     /* +0x1c data (inside the signal) +0x20 length */
+#define FW_HTTP_SIG_POST_CNF    0xad25u
+#define FW_HTTP_SIG_REDIRECT    0xad29u
+#define FW_HTTP_SIG_REQUEST_ID  0xad2bu
+#define FW_HTTP_SIG_SSL_UNTRUST 0xad2cu
+
 /* ---- Signals and keys ---------------------------------------------- */
 #define FW_SIG_KEY_DOWN         0x201u
 #define FW_SIG_KEY_UP           0x202u

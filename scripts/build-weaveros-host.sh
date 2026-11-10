@@ -23,8 +23,9 @@ python3 src/re/fw_map_check.py >/dev/null
 cc -DWOS_DIAG ${FW_CFLAGS:-} os/userimg/src/glue.c -o "$out/glue.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/host.c -o "$out/host.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/lcd_own.c -o "$out/lcd_own.o"
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/net.c -o "$out/net.o"
 nix develop .#kernel -c arm-none-eabi-ld -T os/userimg/userimg.ld \
-  "$out/entry.o" "$out/host.o" "$out/lcd_own.o" "$out/glue.o" \
+  "$out/entry.o" "$out/host.o" "$out/lcd_own.o" "$out/net.o" "$out/glue.o" \
   os/userimg/target/armv7-linux-androideabi/release/libwos_userimg.a -o "$out/host.elf"
 nix develop .#kernel -c arm-none-eabi-objcopy -O binary "$out/host.elf" "$out/host.bin"
 nix develop .#kernel -c python3 src/re/userimg_fp_check.py "$out/host.elf"
