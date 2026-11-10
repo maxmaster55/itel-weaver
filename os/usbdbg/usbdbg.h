@@ -79,6 +79,9 @@ typedef struct {
     uint32_t gave_up;        /* 1 = left the port to stock until the cable is re-plugged */
     uint32_t last_reason;    /* why the last steal: 1 irq enables, 2 off the bus, 4 endpoint, 8 DMA */
     uint32_t devctl;         /* DEVCTL, read every poll (bits 4:3 = VBUS level) */
+    uint32_t vbus_seen;      /* DEVCTL has shown VBUS valid: it can be trusted for cable-out */
+    uint32_t t_nocable;      /* no cable seen since (debounce, 1 s) */
+    uint8_t save_power, save_usbe; uint16_t save_txe, save_rxe; /* stock's, at the last take */
     uint16_t intrtxe0, intrrxe0;
     /* request being received */
     uint32_t rx_n;
@@ -93,7 +96,7 @@ typedef struct {
     uint32_t enabled;
     /* log ring: head counts every byte ever written; the ring keeps the last
      * WOS_DBG_RING of them. */
-    uint32_t head;           /* written with __atomic_fetch_add */
+    volatile uint32_t head;  /* reserved with IRQs masked (ring_reserve) */
     uint32_t dropped;
     char ring[WOS_DBG_RING];
     /* keys from the PC for the UI task (wos_dbg_key_take) */

@@ -102,7 +102,15 @@ back (300 ms off the bus), stock reacted again, and so on. The link no longer fi
 - a steal backs off 2, 4, 8 s; after 4 steals the port is left to stock
   until the cable is re-plugged (`usb.gave_up`, strip `G1`);
 - every take, steal (with the reason bits), bus reset and configuration is a
-  line in the log ring, so `itel-debug log` shows the story.
+  line in the log ring, so `itel-debug log` shows the story;
+- (review, PR #36) giving up or a cable-out hands the port back: stock's
+  interrupt enables and connect bits from the last take are restored (only if
+  stock has not set them up itself), so stock enumerates again;
+- cable-out needs 1 s without VBUS, and is only believed from DEVCTL once
+  DEVCTL has shown VBUS at all; if it never does on this core, the link keeps
+  the port rather than flap;
+- log lines reserve ring space with IRQs masked for a few instructions (not
+  ldrex/strex), and long text is split into 200-byte lines (timer stack).
 
 Strip line 2 is now `C<charger> D<DEVCTL> P<polls> S<steals>R<reason>
 G<gave up> Q<requests>`. Reason bits: 1 interrupts re-enabled, 2 dropped off

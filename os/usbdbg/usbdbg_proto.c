@@ -104,19 +104,43 @@ char *wos_dbg_puthex(char *o, const char *end, const char *name, uint32_t v) {
 
 /* ------------------------------------------------------------- log ring */
 
-/* Lines come from the UI task and from the USB poll (timer context, which
- * can preempt the UI task): each line is built first, then its place in the
- * ring is reserved with one atomic add, so two writers never share bytes. */
+/* Reserve n bytes of the ring. Lines come from the UI task and from the USB
+ * poll (timer context, which can preempt it), so the reservation runs with
+ * IRQs masked for a few instructions. Not ldrex/strex: the exclusive monitor
+ * is not guaranteed on every memory type this runs on (WeaverOS-only build).
+ * In user mode cpsid is ignored; then a rare race garbles one line. */
+static uint32_t ring_reserve(WosDbg *d, uint32_t n) {
+#if defined(__arm__)
+    uint32_t psr;
+    __asm__ volatile("mrs %0, cpsr\n\tcpsid i" : "=r"(psr) :: "memory");
+    uint32_t h = d->head;
+    d->head = h + n;
+    __asm__ volatile("msr cpsr_c, %0" :: "r"(psr) : "memory");
+    return h;
+#else
+    uint32_t h = d->head;
+    d->head = h + n;
+    return h;
+#endif
+}
+
+#define LINE_MAX 200u /* per ring line; longer text is split (small timer stack) */
+
 void wos_dbg_write(WosDbg *d, uint32_t now, const char *s, size_t n) {
     if (!d || d->magic != WOS_DBG_MAGIC || !s) return;
-    if (n > 512u) { n = 512u; d->dropped++; }
-    char line[16 + 512 + 1];
-    size_t k = wos_dbg_format(line, 16, "%u.%03u ", now / 1000u, now % 1000u);
-    for (size_t i = 0; i < n; i++) line[k + i] = s[i];
-    k += n;
-    line[k++] = '\n';
-    uint32_t h = __atomic_fetch_add(&d->head, (uint32_t)k, __ATOMIC_RELAXED);
-    for (size_t i = 0; i < k; i++) d->ring[(h + i) & (WOS_DBG_RING - 1u)] = line[i];
+    if (n > 2048u) { n = 2048u; d->dropped++; }
+    do {
+        size_t part = n > LINE_MAX ? LINE_MAX : n;
+        char line[16 + LINE_MAX + 1];
+        size_t k = wos_dbg_format(line, 16, "%u.%03u ", now / 1000u, now % 1000u);
+        for (size_t i = 0; i < part; i++) line[k + i] = s[i];
+        k += part;
+        line[k++] = '\n';
+        uint32_t h = ring_reserve(d, (uint32_t)k);
+        for (size_t i = 0; i < k; i++) d->ring[(h + i) & (WOS_DBG_RING - 1u)] = line[i];
+        s += part;
+        n -= part;
+    } while (n);
 }
 
 void wos_dbg_vprintf(WosDbg *d, uint32_t now, const char *fmt, va_list ap) {
@@ -221,7 +245,7 @@ size_t wos_dbg_handle(WosDbg *d, const uint8_t *req, size_t n, uint8_t *out, siz
     }
     case WOS_DBG_LOG: {
         if (len < 4u) return answer(out, cmd, seq, WOS_DBG_EARGS, 0);
-        uint32_t head = __atomic_load_n(&d->head, __ATOMIC_RELAXED);
+        uint32_t head = d->head;
         uint32_t from = get32(p);
         /* Leave out the oldest 1 KB: a line being written (at most ~530
          * bytes, wos_dbg_write) may be overwriting it right now. */

@@ -205,12 +205,14 @@ uint32_t wos_dbg_port_now(WosDbg *d) { (void)d; return M.now; }
 /* ------------------------------------------------------------- PC side */
 
 static int vbus = 1;
+static int devctl_dead; /* 1: DEVCTL never shows VBUS (unverified on the phone) */
+void sim_devctl_dead(int v) { devctl_dead = v; }
 
 void sim_tick(uint32_t ms) {
     status_step(1);
     M.now += ms;
     /* AUTO: the driver finds the cable in DEVCTL, as on the phone */
-    M.misc[0x60] = vbus ? 0x18 : 0x00;
+    M.misc[0x60] = (vbus && !devctl_dead) ? 0x18 : 0x00;
     wos_usb_poll(&D, M.now, WOS_USB_VBUS_AUTO);
 }
 
@@ -236,6 +238,7 @@ void sim_init(int hs) {
     for (int i = 0; i < 240 * 320; i++) screen[i] = (uint16_t)(i * 7u);
     for (unsigned i = 0; i < sizeof test_mem; i++) test_mem[i] = (uint8_t)i;
     vbus = 1;
+    devctl_dead = 0;
 }
 
 void sim_bus_reset(void) {
