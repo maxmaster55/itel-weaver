@@ -211,11 +211,23 @@ class TestDebugLink(unittest.TestCase):
         for _ in range(30000):
             LIB.sim_tick(1)
         self.assertEqual(LIB.sim_takes(), takes, "no more fighting after giving up")
+        self.assertNotEqual(LIB.sim_intr_enables(), 0, "stock keeps the port it re-armed")
         LIB.sim_set_vbus(0)                    # re-plug: try again
-        LIB.sim_tick(5)
+        for _ in range(1100):
+            LIB.sim_tick(1)
         LIB.sim_set_vbus(1)
         SimLinkKeep(LIB).enumerate()
         self.assertEqual(LIB.sim_gave_up(), 0)
+
+    def test_devctl_never_shows_vbus(self):
+        LIB.sim_init(1)
+        LIB.sim_devctl_dead(1)                 # cable found from stock's address only
+        lk = SimLinkKeep(LIB)
+        lk.enumerate()
+        for _ in range(5000):                  # holding the port: no flapping cable-out
+            LIB.sim_tick(1)
+        self.assertEqual(LIB.sim_takes(), 1)
+        self.assertIn("build sim", self.run_tool(lk, "info"))
 
     def test_log_records_link_events(self):
         lk = self.link()
@@ -228,7 +240,11 @@ class TestDebugLink(unittest.TestCase):
         lk = self.link()
         LIB.sim_set_vbus(0)
         LIB.sim_tick(5)
+        self.assertEqual(LIB.sim_state(), 3, "one second of debounce before cable-out")
+        for _ in range(1100):
+            LIB.sim_tick(1)
         self.assertEqual(LIB.sim_state(), 0)
+        self.assertEqual(LIB.sim_intr_enables(), 0x07 | 0x21 | 0x40, "stock's interrupt enables back")
         LIB.sim_set_vbus(1)
         lk2 = SimLinkKeep(LIB)
         lk2.enumerate()

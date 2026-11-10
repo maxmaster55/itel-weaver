@@ -142,6 +142,10 @@ static void take(WosDbg *d, uint32_t now) {
         u->devctl0 = rd8(DEVCTL);
     }
     u->takes++;
+    u->save_power = rd8(POWER);
+    u->save_usbe = rd8(INTRUSBE);
+    u->save_txe = rd16(INTRTXE);
+    u->save_rxe = rd16(INTRRXE);
     wos_dbg_printf_raw(d, now, "usb: take %u power %x faddr %x devctl %x irqe %x/%x/%x",
         u->takes, rd8(POWER), rd8(FADDR), rd8(DEVCTL), rd8(INTRUSBE), rd16(INTRTXE), rd16(INTRRXE));
     /* Interrupts off first, so the stock ISR is not entered half-way. */
@@ -171,10 +175,31 @@ static void attach(WosUsb *u, uint32_t now) {
     set_state(u, WOS_USB_ATTACHED, now);
 }
 
+/* Give the port back to stock: its interrupt enables and its POWER
+ * connect bits as they were at our last take, but only if nobody (stock)
+ * has set them up again since. Stock then sees a bus reset from the PC and
+ * enumerates as itself. */
+static void release(WosDbg *d, uint32_t now, const char *why) {
+    WosUsb *u = &d->usb;
+    if (u->state == WOS_USB_OFF) return;
+    if (!rd8(INTRUSBE) && !rd16(INTRTXE) && !rd16(INTRRXE)) {
+        (void)rd8(INTRUSB);
+        (void)rd16(INTRTX);
+        (void)rd16(INTRRX);
+        wr8(FADDR, 0);
+        wr16(INTRTXE, u->save_txe);
+        wr16(INTRRXE, u->save_rxe);
+        wr8(INTRUSBE, u->save_usbe);
+        wr8(POWER, (uint8_t)((rd8(POWER) & ~(POWER_SOFTCONN | POWER_HSENAB)) |
+                             (u->save_power & (POWER_SOFTCONN | POWER_HSENAB))));
+    }
+    u->state = WOS_USB_OFF;
+    wos_dbg_printf_raw(d, now, "usb: port handed back to stock (%s)", why);
+}
+
 void wos_usb_stop(WosDbg *d) {
-    if (!d || d->magic != WOS_DBG_MAGIC || d->usb.state == WOS_USB_OFF) return;
-    wr8(POWER, (uint8_t)(rd8(POWER) & ~POWER_SOFTCONN));
-    d->usb.state = WOS_USB_OFF;
+    if (!d || d->magic != WOS_DBG_MAGIC) return;
+    release(d, wos_dbg_port_now(d), "stop");
 }
 
 /* --------------------------------------------------------------- EP0 */
@@ -420,11 +445,14 @@ static uint32_t lost_why(WosUsb *u) {
  * VBusValid in DEVCTL, or stock has been given an address by a PC. */
 static int cable(WosUsb *u, int vbus) {
     if (vbus != WOS_USB_VBUS_AUTO) return vbus != 0;
-    if ((u->devctl & DEVCTL_VBUS) == DEVCTL_VBUS) return 1;
-    if (u->state == WOS_USB_OFF && rd8(FADDR) != 0 && (rd8(POWER) & POWER_SOFTCONN)) return 1;
-    /* While we hold the port, VBUS bits are the only sign; keep it if they
-     * read anything at all (some cores report 01/10 while connected). */
-    return u->state != WOS_USB_OFF && (u->devctl & DEVCTL_VBUS) != 0;
+    if ((u->devctl & DEVCTL_VBUS) == DEVCTL_VBUS) { u->vbus_seen = 1; return 1; }
+    if (u->state != WOS_USB_OFF) {
+        /* We hold the port. If DEVCTL never showed VBUS on this core we
+         * cannot see the cable go: keep it (a stuck link beats flapping). */
+        if (!u->vbus_seen) return 1;
+        return (u->devctl & DEVCTL_VBUS) != 0;
+    }
+    return rd8(FADDR) != 0 && (rd8(POWER) & POWER_SOFTCONN); /* stock enumerated */
 }
 
 void wos_usb_poll(WosDbg *d, uint32_t now, int vbus) {
@@ -433,14 +461,24 @@ void wos_usb_poll(WosDbg *d, uint32_t now, int vbus) {
     u->polls++;
     u->devctl = rd8(DEVCTL);
     if (!cable(u, vbus)) {
-        if (u->t_cable) wos_dbg_printf_raw(d, now, "usb: cable out (devctl %x)", u->devctl);
-        u->state = WOS_USB_OFF;               /* nothing to drive; stock may have it back */
-        u->t_cable = 0;
-        u->steals_now = 0;
-        u->gave_up = 0;
-        u->t_retry = 0;
+        /* Debounce: one second without the cable before we believe it. */
+        if (!u->t_nocable) u->t_nocable = now ? now : 1u;
+        if (u->state != WOS_USB_OFF && now - u->t_nocable < 1000u) goto run;
+        if (u->t_cable) {
+            wos_dbg_printf_raw(d, now, "usb: cable out (devctl %x)", u->devctl);
+            release(d, now, "cable out");
+            u->t_cable = 0;
+        }
+        /* Only a cable-out we can trust (VBUS seen, or the caller knows)
+         * clears the back-off: otherwise stock re-enumerating would. */
+        if (vbus != WOS_USB_VBUS_AUTO || u->vbus_seen) {
+            u->steals_now = 0;
+            u->gave_up = 0;
+            u->t_retry = 0;
+        }
         return;
     }
+    u->t_nocable = 0;
     if (!u->t_cable) {
         u->t_cable = now ? now : 1u;
         wos_dbg_printf_raw(d, now, "usb: cable in (devctl %x power %x faddr %x)", u->devctl, rd8(POWER), rd8(FADDR));
@@ -452,6 +490,7 @@ void wos_usb_poll(WosDbg *d, uint32_t now, int vbus) {
         take(d, now);
         return;
     }
+run:
     if (u->state == WOS_USB_DISCONNECT) {
         if (now - u->t_state >= DISCONNECT_MS) attach(u, now);
         return;
@@ -469,11 +508,11 @@ void wos_usb_poll(WosDbg *d, uint32_t now, int vbus) {
             u->last_reason = why;
             wos_dbg_printf_raw(d, now, "usb: lost the port (why %x power %x irqe %x/%x/%x), steal %u",
                 why, rd8(POWER), rd8(INTRUSBE), rd16(INTRTXE), rd16(INTRRXE), u->steals_now);
-            u->state = WOS_USB_OFF;
             if (u->steals_now >= MAX_STEALS) {
                 u->gave_up = 1;
-                wos_dbg_printf_raw(d, now, "usb: giving the port to stock until the cable is re-plugged");
+                release(d, now, "gave up after 4 steals, until the cable is re-plugged");
             } else {
+                u->state = WOS_USB_OFF;
                 u->t_retry = now + (1000u << u->steals_now);
                 if (!u->t_retry) u->t_retry = 1;
             }
