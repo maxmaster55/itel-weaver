@@ -419,6 +419,10 @@ pub struct MockPlatform {
     pub http_bodies: Vec<Vec<u8>>,
     /// Files written; `write_file` fails while this is `None`.
     pub written: Option<Vec<(String, Vec<u8>)>>,
+    /// What the microphone "hears": `record_start` works while this is Some.
+    pub mic: Option<Vec<u8>>,
+    /// The file being recorded into.
+    pub recording: Option<String>,
     /// Every `vibrate(ms)` call.
     pub vibrations: Vec<u32>,
     /// Every `set_key_light(level)` call.
@@ -448,6 +452,8 @@ impl MockPlatform {
             http_script: Vec::new(),
             http_bodies: Vec::new(),
             written: None,
+            mic: None,
+            recording: None,
             vibrations: Vec::new(),
             key_lights: Vec::new(),
         }
@@ -469,6 +475,18 @@ impl Platform for MockPlatform {
     }
     fn stop_sound(&mut self) {
         self.sounds_stopped += 1;
+    }
+    fn record_start(&mut self, path: &str) -> bool {
+        if self.mic.is_none() || self.recording.is_some() {
+            return false;
+        }
+        self.recording = Some(String::from(path));
+        true
+    }
+    fn record_stop(&mut self) {
+        if let (Some(path), Some(data)) = (self.recording.take(), self.mic.clone()) {
+            self.written.get_or_insert_with(Vec::new).push((path, data));
+        }
     }
     fn dial(&mut self, number: &str) -> bool {
         self.dialed.push(String::from(number));
