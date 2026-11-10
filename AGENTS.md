@@ -61,7 +61,7 @@ scripts/           setup, phone access, RAM runs (see below)
 src/re/, src/tools reverse-engineering and .pac tooling (Python)
 src/dumper/        itel-dump: one-file read-only user.bin dumper (Win/Linux)
 os/                WeaverOS
-  living/          framebuffer, cells, palette, Terminus text in 3 sizes
+  living/          framebuffer, cells, Glowgrid palette/themes, type, scenes
   shell/           the whole UI: screens, settings, motion (no_std + alloc)
   sim/             desktop simulator: runs the shell, writes PNGs and a GIF
   phone/           the shell for the real phone (RAM mode): Rust staticlib
@@ -183,10 +183,20 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
 - **Motion:** use `motion::Anim` springs. Respect `cx.policy`: `Saver` means
   calmer motion and no ambient particles. Return `true` from `draw` only
   while something moves, because idle frames are skipped on the LCD.
-- **Text:** use `text::adv()` and `text::line()`, never hard-coded 6/12; the
-  size is a setting. The status bar and softkeys use `text::small`.
-- **Colours** carry meaning (`living/src/palette.rs`): violet is only the
-  agent, amber means a person must decide.
+- **Look:** the UI follows the Glowgrid design system
+  (github.com/maxmaster55/pixal_design_system); see
+  `docs/33-glowgrid-design.md`. Dark world, hard pixels, hard black
+  shadows, stepped corners, one glowing thing per screen.
+- **Text:** fonts are proportional. Measure with `text::width()` and
+  `text::line()`; cut long strings with `text::fit()`; `text::adv()` is only
+  an average for estimating columns. Body text is IBM Plex Sans (the size is
+  a setting); `text::label` (Silkscreen) for small caps labels,
+  `ui::title` (Pixelify) for screen titles, `Face::Code` (VT323) for numbers.
+- **Colours** carry meaning (`living/src/palette.rs`): the lights come from
+  the theme (`P::accent()`, `P::accent_hot()`, ...), the dark world is shared
+  consts (`P::BG`, `P::SURFACE`, `P::INK`, `P::DIM`). `P::agent()` is only the
+  agent, `P::decide()` means a person must decide, `P::ok()` success,
+  `P::DANGER` loss. Never hard-code a light colour.
 
 ## Where to pick up
 
