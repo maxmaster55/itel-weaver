@@ -158,6 +158,8 @@
 #define FW_ANA_KPLED_PD         0x0800u
 #define FW_ANA_VIBR_CTRL        0x40608e00u /* [2:0] level, bits 8 and 9 power down */
 #define FW_ANA_VIBR_PD          0x0300u
+#define FW_ANA_FLASH_CTRL        0x40608df4u /* bit 15 enable, [3:0] current (stock uses 7); docs/10 */
+#define FW_ANA_FLASH_ENABLE      0x8000u
 
 /* ---- Signals and keys ---------------------------------------------- */
 #define FW_SIG_KEY_DOWN         0x201u
@@ -165,5 +167,25 @@
 #define FW_SIG_SENDER_KEYPAD    2u          /* T_KPDSVR */
 #define FW_KEY_STAR             0x2au
 #define FW_KEY_HASH             0x23u
+
+/* Stock file system (sfs_api.c in the UserImg). Used for the SD card, which
+ * stock mounts as E: during its own start-up. Entries marked "stub" are the
+ * public b.w wrappers that sit right after each *Internal function.
+ * SFS_FIND_DATA_T is 0x22c bytes: attr u16 at +0x14 (0x10 = folder),
+ * length u32 at +0x18, name u16[256] at +0x1c (stock: 0x880eda60). */
+#define FW_SFS_CREATE_FILE      0x880a28c3u /* stub (name, mode, 0, 0) -> handle, 0 = failed */
+#define FW_SFS_CREATE_DIR       0x880a2995u /* (name) -> 0 ok */
+#define FW_SFS_DELETE_FILE      0x880a2b01u /* stub (name, 0) -> 0 ok */
+#define FW_SFS_DELETE_DIR       0x880a2b05u /* (name) -> 0 ok, folder must be empty */
+#define FW_SFS_CLOSE_FILE       0x880a322bu /* stub (handle) */
+#define FW_SFS_READ_FILE        0x880a327bu /* (handle, buf, len, *done, 0) -> 0 ok */
+#define FW_SFS_WRITE_FILE       0x880a32d1u /* (handle, buf, len, *done, 0) -> 0 ok */
+#define FW_SFS_GET_FILE_SIZE    0x880a341du /* stub (handle, *size) -> 0 ok */
+#define FW_SFS_FIND_FIRST       0x880a3421u /* (pattern, find_data*) -> handle, 0 = none */
+#define FW_SFS_FIND_NEXT        0x880a3721u /* (handle, find_data*) -> 0 ok */
+#define FW_SFS_FIND_CLOSE       0x880a375fu /* (handle) */
+#define FW_SFS_MODE_READ_EXISTING 0x31u    /* stock 0x8811d68a */
+#define FW_SFS_MODE_WRITE_NEW     0x12u
+#define FW_SFS_MODE_WRITE_ALWAYS  0x22u
 
 #endif

@@ -76,6 +76,34 @@ unsafe impl GlobalAlloc for CAlloc {
 #[global_allocator]
 static ALLOC: CAlloc = CAlloc;
 
+/// Largest file read into memory at once (one stock heap block).
+const SD_READ_LIMIT: usize = 192 * 1024;
+
+/// "/sdcard/a/b" -> "E:\\a\\b" as NUL-terminated UTF-16, the stock file
+/// system's form. Stock mounts the card as E: during its own start-up.
+fn sd_path(path: &str) -> Option<Vec<u16>> {
+    let rest = path.strip_prefix("/sdcard")?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    let rest = rest.trim_end_matches('/');
+    if rest.split('/').any(|s| s == ".." || s == ".") || rest.contains(['\\', ':', '*', '?']) || rest.len() > 240 {
+        return None;
+    }
+    let mut out: Vec<u16> = alloc::vec![b'E' as u16, b':' as u16];
+    out.extend(rest.encode_utf16().map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c }));
+    out.push(0);
+    Some(out)
+}
+
+fn fs_result(code: i32) -> Result<(), &'static str> {
+    match code {
+        0 => Ok(()),
+        8 => Err("That name already exists. Choose another name."),
+        _ => Err("The SD card refused: no card, card full, or a folder that is not empty."),
+    }
+}
+
 fn log(s: &str) {
     unsafe { wos_c_log(s.as_ptr(), s.len()) }
 }
@@ -199,6 +227,8 @@ pub struct MocorPhone {
     pub http_start_err: u32,
     /// Tick at which the vibration motor is switched off (0 = it is off).
     pub vibrate_until: u32,
+    /// Result of the last SD folder listing (entries, or -1).
+    pub last_list_result: core::cell::Cell<i32>,
 }
 
 impl MocorPhone {
@@ -281,10 +311,10 @@ impl Platform for MocorPhone {
     }
     fn set_brightness(&mut self, _pct: u8) {}
     fn flashlight(&self) -> Option<bool> {
-        Some(false)
+        Some(services::torch_get())
     }
-    fn set_flashlight(&mut self, _on: bool) -> bool {
-        false
+    fn set_flashlight(&mut self, on: bool) -> bool {
+        services::torch_set(on)
     }
     fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
         false
@@ -444,29 +474,66 @@ impl Platform for MocorPhone {
     fn stk_respond(&mut self, _slot: u8, _r: StkResponse) -> StkPage {
         StkPage::End
     }
-    fn list_dir(&self, _path: &str) -> Vec<DirEntry> {
-        Vec::new()
+    fn list_dir(&self, path: &str) -> Vec<DirEntry> {
+        let dir = path.trim_end_matches('/');
+        if dir.is_empty() {
+            return alloc::vec![DirEntry { name: String::from("sdcard"), dir: true, size: 0 }];
+        }
+        let Some(mut pattern) = sd_path(dir) else { return Vec::new() };
+        pattern.pop(); // the NUL
+        pattern.extend_from_slice(&[b'\\' as u16, b'*' as u16, 0]);
+        let mut entries: Vec<DirEntry> = Vec::new();
+        let n = services::fs_list(&pattern, &mut entries);
+        self.last_list_result.set(n);
+        entries
     }
-    fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
-        None
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        self.read_file_prefix(path, SD_READ_LIMIT)
     }
-    fn storage_error(&self, _path: &str) -> Option<String> {
-        None
+    fn storage_error(&self, path: &str) -> Option<String> {
+        sd_path(path)?;
+        if self.last_list_result.get() < 0 {
+            Some(String::from("Nothing here: no SD card, or the folder is empty or missing."))
+        } else {
+            None
+        }
     }
-    fn read_file_prefix(&self, _path: &str, _limit: usize) -> Option<Vec<u8>> {
-        None
+    fn read_file_prefix(&self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        let path = sd_path(path)?;
+        let size = services::fs_size(&path)?;
+        // One stock heap block: a huge file must not exhaust it.
+        let mut data = alloc::vec![0u8; size.min(limit).min(SD_READ_LIMIT)];
+        let n = services::fs_read(&path, &mut data)?;
+        data.truncate(n);
+        Some(data)
     }
-    fn create_dir(&mut self, _path: &str) -> Result<(), &'static str> {
-        Err("Storage is not available in Stage 1")
+    fn create_dir(&mut self, path: &str) -> Result<(), &'static str> {
+        let path = sd_path(path).ok_or("Use a folder on /sdcard.")?;
+        fs_result(services::fs_mkdir(&path))
     }
-    fn write_file(&mut self, _path: &str, _data: &[u8], _overwrite: bool) -> Result<(), &'static str> {
-        Err("Storage is not available in Stage 1")
+    fn write_file(&mut self, path: &str, data: &[u8], overwrite: bool) -> Result<(), &'static str> {
+        let path = sd_path(path).ok_or("Use a folder on /sdcard.")?;
+        fs_result(services::fs_write(&path, data, overwrite))
     }
-    fn copy_file(&mut self, _from: &str, _to: &str, _move_file: bool) -> Result<(), &'static str> {
-        Err("Storage is not available in Stage 1")
+    fn copy_file(&mut self, from: &str, to: &str, move_file: bool) -> Result<(), &'static str> {
+        let src = sd_path(from).ok_or("Choose a source on /sdcard.")?;
+        let dst = sd_path(to).ok_or("Choose a destination on /sdcard.")?;
+        let size = services::fs_size(&src).ok_or("Only single files can be copied in this build.")?;
+        if size > SD_READ_LIMIT {
+            return Err("That file is too large to copy in this build.");
+        }
+        let mut data = alloc::vec![0u8; size];
+        let n = services::fs_read(&src, &mut data).ok_or("SD card read failed.")?;
+        data.truncate(n);
+        fs_result(services::fs_write(&dst, &data, false))?;
+        if move_file {
+            fs_result(services::fs_remove(&src))?;
+        }
+        Ok(())
     }
-    fn remove_file(&mut self, _path: &str) -> Result<(), &'static str> {
-        Err("Storage is not available in Stage 1")
+    fn remove_file(&mut self, path: &str) -> Result<(), &'static str> {
+        let path = sd_path(path).ok_or("Use a file on /sdcard.")?;
+        fs_result(services::fs_remove(&path))
     }
     fn load_image(&self, _path: &str) -> Result<Picture, &'static str> {
         Err("Image viewer is not available in Stage 1")
@@ -631,6 +698,7 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             pin_num: 1,
             http_start_err: 0,
             vibrate_until: 0,
+            last_list_result: core::cell::Cell::new(0),
         },
     });
     log("WeaverOS UserImg: Os initialized");
@@ -672,6 +740,7 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             pin_num: 1,
             http_start_err: 0,
             vibrate_until: 0,
+            last_list_result: core::cell::Cell::new(0),
         },
     });
     Box::into_raw(o)

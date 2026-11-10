@@ -47,6 +47,10 @@ FUNCS = {
     "FW_PDP_ACTIVE": "u", "FW_PDP_DEACTIVE": "u", "FW_PDP_LINK_SETTING": "u",
     "FW_HTTP_INIT": "u", "FW_HTTP_GET": "u", "FW_HTTP_POST": "u", "FW_HTTP_HEADER_RSP": "u",
     "FW_HTTP_SSL_CERT_RSP": "u", "FW_HTTP_CLOSE": "u",
+    "FW_SFS_CREATE_FILE": "u", "FW_SFS_CREATE_DIR": "u", "FW_SFS_DELETE_FILE": "u",
+    "FW_SFS_DELETE_DIR": "u", "FW_SFS_CLOSE_FILE": "u", "FW_SFS_READ_FILE": "u",
+    "FW_SFS_WRITE_FILE": "u", "FW_SFS_GET_FILE_SIZE": "u", "FW_SFS_FIND_FIRST": "u",
+    "FW_SFS_FIND_NEXT": "u", "FW_SFS_FIND_CLOSE": "u",
 }
 # Entries checked by hand that legitimately start without PUSH {lr}:
 # leaf functions or wrappers that tail-call. Only add one after reading its
@@ -54,6 +58,8 @@ FUNCS = {
 HAND_CHECKED = {
     "FW_STOCK_LCD_IS_ON",   # leaf: ldr r0, =state; ldr r0, [r0, #0x24]; ... (device-proven)
     "FW_MMI_HANG_UP_CALL",  # mov r2, r0; ... tail-calls 0x880e184a (docs/23)
+    # sfs_api.c public stubs: a single b.w to the file-task wrapper (docs/37)
+    "FW_SFS_CREATE_FILE", "FW_SFS_DELETE_FILE", "FW_SFS_CLOSE_FILE", "FW_SFS_GET_FILE_SIZE",
 }
 # FM_* entries are ARM import veneers (ldr pc, [pc, #-4]), not Thumb functions.
 VENEERS = ["FW_FM_OPEN", "FW_FM_MANUAL_SEEK", "FW_FM_PLAY_STOP", "FW_FM_CLOSE",
