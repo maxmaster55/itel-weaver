@@ -36,7 +36,29 @@ void keytrn_init(void) {
 
 int keypad_read_pb(void);
 
+#if STANDALONE
+void wos_dbg_start(const uint16_t *fb);
+void wos_dbg_service(void);
+void wos_dbg_log(const char *p, unsigned n);
+uint32_t wos_dbg_usb_state(void);
+void wos_dbg_halt(void) __attribute__((noreturn));
+#endif
+
+/* After a panic or CPU exception: stop, but keep answering the PC so
+ * `itel-debug log` / `peek` still work (WeaverOS-only build). */
+void wos_c_halt(void) __attribute__((noreturn));
+void wos_c_halt(void) {
+#if STANDALONE
+	wos_dbg_halt();
+#else
+	for (;;) {}
+#endif
+}
+
 void wos_c_log(const char *p, unsigned n) {
+#if STANDALONE
+	wos_dbg_log(p, n); /* the USB debug ring (usbdbg_link.c): stdio is a sink here */
+#endif
 	printf("%.*s\n", (int)n, p);
 }
 
@@ -83,7 +105,8 @@ static void put_str(char *b, unsigned *n, const char *s) {
 	while (*s) b[(*n)++] = *s++;
 }
 
-static uint32_t diag_frames, diag_start_ms;
+uint32_t diag_frames; /* also read by usbdbg_link.c */
+static uint32_t diag_start_ms;
 extern unsigned sys_lcd_timeouts, sys_adi_timeouts;
 
 /* Called from the vectors below in abort/undefined mode. */
@@ -107,7 +130,8 @@ void wos_exception(uint32_t type, uint32_t lr, uint32_t spsr) {
 	put_str(b, &n, "   FRAMES "); put_hex(b, &n, diag_frames);
 	put_str(b, &n, "   MS "); put_hex(b, &n, sys_timer_ms());
 	wos_fatal_text(b, n);
-	for (;;) {}
+	wos_c_log(b, n);
+	wos_c_halt();
 }
 
 __asm__(
@@ -165,6 +189,7 @@ static void diag_overlay(uint16_t *fb, uint32_t now) {
 	draw_hex(fb, 114, 306, sys_lcd_timeouts, 3, 0xf81f);
 	draw_hex(fb, 146, 306, sys_adi_timeouts, 3, 0xffff);
 	draw_hex(fb, 178, 306, diag_start_ms, 5, 0x07e0);	/* when WeaverOS started */
+	draw_hex(fb, 226, 306, wos_dbg_usb_state(), 1, 0xfd20);	/* USB debug link state */
 }
 #endif
 
@@ -203,6 +228,9 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 	fb = wos_init(sys_timer_ms());
+#if STANDALONE
+	wos_dbg_start(fb);
+#endif
 	sys_framebuffer(fb);
 	sys_start();
 
@@ -211,6 +239,9 @@ int main(int argc, char **argv) {
 		int type, key, pb;
 		static int pb_last, held;
 		uint32_t now, flags, a, step;
+#if STANDALONE
+		wos_dbg_service();
+#endif
 		while ((type = sys_event(&key)) != EVENT_END) {
 			if (type == EVENT_QUIT) goto out;
 			if (type == EVENT_KEYDOWN) {

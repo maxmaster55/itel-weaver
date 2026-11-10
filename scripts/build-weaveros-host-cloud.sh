@@ -18,10 +18,13 @@ cc() { clang $T -c -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding
 clang $T -c -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 python3 src/re/fw_map_check.py >/dev/null
 cc -DWOS_DIAG ${FW_CFLAGS:-} os/userimg/src/glue.c -o "$out/glue.o"
-cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/host.c -o "$out/host.o"
+# USB debug link (os/usbdbg, docs/38); HOST_CFLAGS=-DWOS_NO_USBDBG leaves it off.
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} -Ios/usbdbg os/userimg/src/host.c -o "$out/host.o"
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/usbdbg/usbdbg_proto.c -o "$out/usbdbg_proto.o"
+cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/usbdbg/usbdbg_musb.c -o "$out/usbdbg_musb.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/lcd_own.c -o "$out/lcd_own.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/userimg/src/net.c -o "$out/net.o"
-ld.lld -T os/userimg/userimg.ld "$out/entry.o" "$out/host.o" "$out/lcd_own.o" "$out/net.o" "$out/glue.o" \
+ld.lld -T os/userimg/userimg.ld "$out/entry.o" "$out/host.o" "$out/lcd_own.o" "$out/net.o" "$out/glue.o" "$out/usbdbg_proto.o" "$out/usbdbg_musb.o" \
   os/userimg/target/armv7-linux-androideabi/release/libwos_userimg.a -o "$out/host.elf"
 llvm-objcopy -O binary "$out/host.elf" "$out/host.bin"
 python3 src/re/userimg_fp_check.py "$out/host.elf"

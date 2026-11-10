@@ -7,7 +7,7 @@ T117 = 1
 TOOLCHAIN ?= arm-none-eabi
 RUSTLIB ?= target/armv7-linux-androideabi/release/libwos_phone.a
 
-APP_SRCS = glue storage torch haptics pmic image tjpgd
+APP_SRCS = glue storage torch haptics pmic image tjpgd usbdbg_link
 SYS_SRCS += sdio
 APP_SRCS += fatfs unicode
 APP_CFLAGS += -I../vendor/fatfs -I../vendor/tjpgd

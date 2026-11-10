@@ -26,7 +26,7 @@ def main() -> int:
     ap.add_argument("--pac")
     ap.add_argument("--zip")
     ap.add_argument("--no-loaders", action="store_true")
-    ap.add_argument("--tool", choices=("dump", "flash"), default="dump")
+    ap.add_argument("--tool", choices=("dump", "flash", "debug"), default="dump")
     a = ap.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="itel-dump-build-"))
@@ -66,7 +66,7 @@ def main() -> int:
     if have:
         cmd += ["--add-data", f"{loaders}{sep}loaders"]
     cmd += ["--paths", str(HERE)]
-    cmd.append(str(HERE / ("itel_flash.py" if a.tool == "flash" else "itel_dump.py")))
+    cmd.append(str(HERE / {"flash": "itel_flash.py", "debug": "itel_debug.py"}.get(a.tool, "itel_dump.py")))
     print(" ".join(cmd))
     subprocess.check_call(cmd)
     shutil.rmtree(work, ignore_errors=True)

@@ -35,10 +35,12 @@
  */
 #include <stdint.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include "host_controls.h"
 #include "fw.h"
 #include "lcd_own.h"
 #include "net.h"
+#include "usbdbg.h"
 
 #define STOCK_DISPATCH ((void *(*)(void **))FW_STOCK_EXT_DISPATCH)
 #define STOCK_UPDATE   ((int (*)(int))FW_STOCK_MMI_UPDATE)
@@ -78,6 +80,7 @@
 #define KEEP_MS    5000u
 #define BL_MS      1000u
 #define FAULT_HOLD_MS 3000u    /* a fault screen stays at least this long */
+#define USB_POLL_MS 10u        /* USB debug link (os/usbdbg), polled from its own timer */
 
 extern void wos_draw_text(uint16_t *px, int x, int y, const uint8_t *s, int n, int sc, uint16_t color);
 
@@ -120,6 +123,12 @@ typedef struct {
     struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
     uint32_t census_n, census_lost, census_total;
     WosNet net;                      /* mobile data + HTTP (net.c) */
+    /* USB debug link (os/usbdbg, docs/38). vbus is read on the UI task (ADI)
+     * and used by the 10 ms poll timer, which also answers the PC. */
+    volatile uint32_t vbus;
+    uint32_t vbus_checked;
+    const uint16_t *fb_last;         /* WeaverOS frame last presented (stock path) */
+    WosDbg dbg;
 } Host;
 
 static uint32_t *app_thread(void) {
@@ -138,6 +147,25 @@ static Host *host(void) {
     if (a >= FW_RAM_LO && a <= FW_RAM_HI - sizeof(Host) && !(a & 3u) && h->magic == HOST_MAGIC)
         return h;
     return NULL;
+}
+
+/* ---- USB debug link: log lines (docs/38) ----
+ * wos_log("fmt", ...) from any hosted C code on the UI task. Lines land in
+ * the debug ring the PC reads with `itel-debug log`; outside the UI task
+ * (timer callbacks) there is no Host to find, so they are dropped. */
+void wos_log(const char *fmt, ...) {
+    Host *h = host();
+    if (!h) return;
+    va_list ap;
+    va_start(ap, fmt);
+    wos_dbg_vprintf(&h->dbg, GET_TICK(), fmt, ap);
+    va_end(ap);
+}
+
+/* Rust's log lines (MocorPhone::log, panics): into the same ring. */
+void wos_c_log(const uint8_t *p, size_t n) {
+    Host *h = host();
+    if (h) wos_dbg_write(&h->dbg, GET_TICK(), (const char *)p, n);
 }
 
 WosNet *wos_net(void) {
@@ -190,6 +218,7 @@ static void diag_strip(Host *h, uint16_t *px) {
     o = put_str(o, end, " W"); o = put_dec(o, end, h->wakes);
     o = put_str(o, end, " E"); o = put_dec(o, end, h->esd_stops);
     o = put_str(o, end, " K"); o = put_dec(o, end, h->keys);
+    o = put_str(o, end, " U"); o = put_dec(o, end, h->dbg.usb.state);
     /* Double size: the single-size strip could not be read on the phone. */
     int n = (int)(o - b), w = n * 8 + 4;
     if (w > FW_LCD_W) w = FW_LCD_W;
@@ -241,6 +270,7 @@ static void present(Host *h, uint32_t now) {
     }
     uint16_t *px = GET_BUFFER();
     if (!px || !src) return;
+    h->fb_last = src;
     for (int i = 0; i < FW_LCD_W * FW_LCD_H; i++) px[i] = src[i];
     INVALIDATE(0, 0, 0, FW_LCD_W - 1, FW_LCD_H - 1);
     h->last_present = now ? now : 1;
@@ -314,9 +344,10 @@ static int fault_show(Host *h, const uint8_t *p, size_t n) {
 
 /* Rust panic (glue.c's weak version paints and spins; this one hands back). */
 void wos_c_fault(const uint8_t *p, size_t n) {
-    (void)p; (void)n;
     Host *h = host();
     if (h) {
+        wos_dbg_write(&h->dbg, GET_TICK(), "PANIC", 5);
+        if (p && n) wos_dbg_write(&h->dbg, GET_TICK(), (const char *)p, n);
         if (!fault_show(h, p, n)) hand_back(h);
         __builtin_longjmp(h->jb, 1); /* back into the hook that armed jb */
     }
@@ -376,8 +407,7 @@ static char *put_str(char *o, const char *end, const char *s) {
 /* Text for the shell's "Signal census" screen: one line per (code, sender),
  * "code sender count [W]" (W = WeaverOS swallowed it at least once).
  * Returns the length written, 0 without a live host. */
-size_t wos_census_text(char *buf, size_t cap) {
-    Host *h = host();
+static size_t census_text(Host *h, char *buf, size_t cap) {
     if (!h || !buf || cap < 64u) return 0;
     char *o = buf; const char *end = buf + cap - 1;
     o = put_str(o, end, "signals ");
@@ -405,6 +435,99 @@ size_t wos_census_text(char *buf, size_t cap) {
     }
     *o = 0;
     return (size_t)(o - buf);
+}
+
+size_t wos_census_text(char *buf, size_t cap) { return census_text(host(), buf, cap); }
+
+/* ---- USB debug link: the build's half of os/usbdbg (docs/38) ---- */
+
+static Host *dbg_host(WosDbg *d) {
+    return (Host *)(void *)((uint8_t *)d - offsetof(Host, dbg));
+}
+
+size_t wos_dbg_port_census(WosDbg *d, char *buf, size_t cap) { return census_text(dbg_host(d), buf, cap); }
+const char *wos_dbg_port_build(WosDbg *d) { (void)d; return "hosted"; }
+uint32_t wos_dbg_port_now(WosDbg *d) { (void)d; return GET_TICK(); }
+
+const uint16_t *wos_dbg_port_screen(WosDbg *d, uint32_t *w, uint32_t *hh) {
+    Host *h = dbg_host(d);
+    *w = FW_LCD_W; *hh = FW_LCD_H;
+    if (h->own && h->lcd.dma) return h->lcd.dma;  /* exactly what the panel shows, strip included */
+    return h->fb_last;
+}
+
+/* RAM, and the AP peripheral windows the hosted code already touches
+ * (USB/LCDC/AHB 0x20xxxxxx, APB/ADI 0x40xxxxxx, SPI 0x70xxxxxx). A read of a
+ * hole in a window can still fault: stay on known registers. */
+int wos_dbg_port_addr_ok(WosDbg *d, uint32_t a, uint32_t n, int write) {
+    (void)d; (void)write;
+    uint32_t e = a + n;
+    if (e < a) return 0;
+    if (a >= FW_RAM_LO && e <= FW_RAM_HI) return 1;
+    if (a >= 0x20000000u && e <= 0x21000000u) return 1;
+    if (a >= 0x40000000u && e <= 0x41000000u) return 1;
+    if (a >= 0x70000000u && e <= 0x71000000u) return 1;
+    return 0;
+}
+
+size_t wos_dbg_port_stats(WosDbg *d, char *buf, size_t cap) {
+    Host *h = dbg_host(d);
+    char *o = buf, *end = buf + cap - 1;
+    o = wos_dbg_put(o, end, "host.step", h->step);
+    o = wos_dbg_put(o, end, "host.to_stock", h->to_stock);
+    o = wos_dbg_put(o, end, "host.fault", h->fault);
+    o = wos_dbg_put(o, end, "host.own", h->own);
+    o = wos_dbg_put(o, end, "host.bl_off", h->bl_off);
+    o = wos_dbg_put(o, end, "host.wakes", h->wakes);
+    o = wos_dbg_put(o, end, "host.keys", h->keys);
+    o = wos_dbg_put(o, end, "host.esd_stops", h->esd_stops);
+    o = wos_dbg_put(o, end, "host.esd_held", h->esd_held);
+    o = wos_dbg_put(o, end, "host.last_present", h->last_present);
+    o = wos_dbg_put(o, end, "host.tick_pending", h->tick_pending);
+    o = wos_dbg_put(o, end, "host.vbus", h->vbus);
+    o = wos_dbg_put(o, end, "heap.free", heap_free());
+    o = wos_dbg_put(o, end, "lcd.frames", h->lcd.frames);
+    o = wos_dbg_put(o, end, "lcd.timeouts", h->lcd.timeouts);
+    o = wos_dbg_put(o, end, "lcd.frame_timeouts", h->lcd.frame_timeouts);
+    o = wos_dbg_put(o, end, "lcd.inits", h->lcd.inits);
+    o = wos_dbg_put(o, end, "lcd.repairs", h->lcd.repairs);
+    o = wos_dbg_put(o, end, "lcd.late_run", h->lcd.late_run);
+    o = wos_dbg_put(o, end, "lcd.stuck", h->lcd.stuck);
+    o = wos_dbg_put(o, end, "lcd.busy", h->lcd.busy);
+    o = wos_dbg_put(o, end, "lcd.ready", h->lcd.ready);
+    o = wos_dbg_put(o, end, "lcd.marker_ok", h->lcd.marker_ok);
+    o = wos_dbg_put(o, end, "census.total", h->census_total);
+    o = wos_dbg_put(o, end, "census.kinds", h->census_n);
+    *o = 0;
+    return (size_t)(o - buf);
+}
+
+/* Timer context: drive the USB link. Never allocates, never calls Rust. */
+static void usb_cb(uint32_t param) {
+    Host *h = (Host *)param;
+    if (!h || h->magic != HOST_MAGIC) return;
+    wos_usb_poll(&h->dbg, GET_TICK(), (int)h->vbus);
+}
+
+/* UI task, every pass: cable present? (charger status, docs/30). */
+static void usb_vbus(Host *h, uint32_t now) {
+    if (h->vbus_checked && now - h->vbus_checked < 250u) return;
+    h->vbus_checked = now ? now : 1;
+    h->vbus = (ADI_RD(FW_ADI_CHGR_STATUS) & FW_ADI_CHGR_PRESENT) ? 1u : 0u;
+}
+
+/* UI task: keys the PC sent (`itel-debug key ok`). */
+static void usb_keys(Host *h, uint32_t now) {
+    uint32_t code; int down;
+    while (wos_dbg_key_take(&h->dbg, &code, &down)) {
+        if (h->to_stock || h->fault || h->step < ST_LIVE || !h->os) continue;
+        if (down) { h->keys++; if (ensure_awake(h)) h->last_present = 0; }
+        if (__builtin_setjmp(h->jb) == 0) {
+            if (down) wos_key(h->os, code, now);
+            else wos_key_up(h->os, code);
+        } else return;
+        h->frame_due = 1;
+    }
 }
 
 void *wos_entry_ext_signal(void **signal) {
@@ -519,8 +642,9 @@ int wos_entry_mmi_update(int argument) {
     uint32_t *t = app_thread();
     if (!t) return result;
     Host *h = host();
-    if (h && h->to_stock) return result;
     uint32_t now = GET_TICK();
+    if (h) usb_vbus(h, now);   /* the debug link keeps running after a hand-back */
+    if (h && h->to_stock) return result;
 
     if (!h) {
         if (now < T_READY_MS || LCD_RAW_SLOT == 0u || heap_free() < HEAP_START) return result;
@@ -531,7 +655,15 @@ int wos_entry_mmi_update(int argument) {
         n->magic = HOST_MAGIC;
         n->step = ST_CLAIMED;
         n->t0 = now ? now : 1;
+        wos_dbg_init(&n->dbg);
         t[FW_THREAD_PARAM_WORD] = (uint32_t)n;
+#ifndef WOS_NO_USBDBG
+        usb_vbus(n, now);
+        (void)PERIOD_TIMER("wos-usb", usb_cb, (uint32_t)n, USB_POLL_MS, 1u);
+#else
+        n->dbg.enabled = 0;
+#endif
+        wos_log("weaveros hosted: host block %p, %u bytes", (void *)n, (unsigned)sizeof(Host));
         return result;
     }
 
@@ -560,6 +692,7 @@ int wos_entry_mmi_update(int argument) {
         return result;
     }
     if (h->own) esd_hold(h);
+    usb_keys(h, now);
     wos_net_tick(&h->net, now);
     if (h->net.changed) { h->net.changed = 0; h->frame_due = 1; }
     /* Check on timer-driven updates too: holding keys need not emit repeats. */

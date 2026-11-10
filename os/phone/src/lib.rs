@@ -35,6 +35,7 @@ extern "C" {
     fn weaver_keylight_set(level: i32) -> i32;
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_c_fatal_show();
+    fn wos_c_halt() -> !;
     fn wos_storage_list(path: *const core::ffi::c_char, callback: extern "C" fn(*mut core::ffi::c_void, *const core::ffi::c_char, u32, u32), data: *mut core::ffi::c_void) -> i32;
     fn wos_storage_read(path: *const core::ffi::c_char, offset: u32, data: *mut u8, len: u32) -> i32;
     fn wos_storage_size(path: *const core::ffi::c_char) -> i32;
@@ -174,9 +175,8 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     let _ = write!(t, "PANIC: {}", info);
     unsafe { wos_c_log(t.b.as_ptr(), t.n) };
     fatal_screen(&t.b[..t.n]);
-    loop {
-        core::hint::spin_loop();
-    }
+    // glue.c: spins, but keeps the USB debug link answering (WeaverOS-only).
+    unsafe { wos_c_halt() }
 }
 
 // This Android-targeted prebuilt alloc library retains a few unwind

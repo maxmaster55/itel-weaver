@@ -1,0 +1,90 @@
+# USB debug link (2026-11-10)
+
+The phone's own USB cable, used as a live debug channel to WeaverOS. Until
+now the only diagnostics were counters drawn on the screen and read from
+photos. The link has two halves:
+
+- phone: `os/usbdbg/` (one driver for both builds);
+- PC: `src/dumper/itel_debug.py` (Linux one-file build:
+  `python3 src/dumper/build.py --tool debug --no-loaders`).
+
+## What the PC can do
+
+| command | what it does |
+|---|---|
+| `itel-debug info` | protocol, build (hosted / weaveros-only), uptime, screen size |
+| `itel-debug stats` | every counter once (`name value` lines) |
+| `itel-debug watch [-i 1] [-o file]` | counters every second, changed ones marked `*`, plus new log lines |
+| `itel-debug log [-f]` | the 16 KB log ring (tick-stamped lines) |
+| `itel-debug peek ADDR [LEN] [-w 1/2/4]` | memory / register hex dump |
+| `itel-debug poke ADDR VALUE [-w 4]` | write one value |
+| `itel-debug screenshot [file.png]` | what the panel shows (hosted own path: the DMA buffer, strip included) |
+| `itel-debug key ok up 5 ...` | press keys (stock key codes, as in `key_of`) |
+| `itel-debug census` | the stock signal census (hosted) |
+| `itel-debug udev` | prints the udev rule so no sudo is needed |
+
+Peek/poke are limited to RAM (0x80000000-0x84000000) and the peripheral
+windows 0x20xxxxxx, 0x40xxxxxx, 0x70xxxxxx. A read of a hole inside a window
+can still fault: stay on known registers.
+
+## Phone side
+
+Feeding it:
+
+- hosted C (UI task): `wos_log("fmt %u %08x %s", ...)`; Rust `log()` lines
+  and panic text arrive automatically (`wos_c_log`, `wos_c_fault`);
+- counters: add a `wos_dbg_put(o, end, "name", value)` line to
+  `wos_dbg_port_stats` (host.c, or os/phone/usbdbg_link.c).
+
+How it drives the controller (`usbdbg_musb.c`):
+
+- The controller is a Mentor MUSB core at `0x20200000` (the registers
+  fpdoom's `ums9117/usbio.c` uses; layout as in Linux `drivers/usb/musb`).
+- **Polled, PIO only.** INTRUSBE/INTRTXE/INTRRXE stay 0, so the core never
+  raises its IRQ and the stock USB ISR never runs (the lesson of the LCDC
+  interrupt freeze). DMAREQENAB is cleared on every endpoint.
+- It starts only while the charger bit says a cable is in
+  (`0x40608e14` bit 3, docs/30). It then takes the port: interrupts off,
+  soft-disconnect for 300 ms, reconnect as **1782:4d57 "WeaverOS USB
+  debug"**, one vendor interface, bulk OUT 0x06 / IN 0x85 (fpdoom's endpoints
+  and FIFO layout). High speed 512-byte packets, full speed 64.
+- Every 500 ms it checks nobody re-enabled interrupts or dropped it off the
+  bus (the stock USB service could, on a re-plug); if so it counts a steal
+  (`usb.steals`) and takes the port again.
+- Hosted: polled from its own 10 ms SCI period timer, so `stats`, `peek` and
+  `log` keep answering when the UI task hangs. Keys are queued and handed to
+  WeaverOS on the UI task. The link stays up after a hand-back to stock.
+- WeaverOS-only: polled on every spin of the main loop, and after a panic or
+  CPU exception from the halt loop, so the crash text and memory can still be
+  read.
+
+The diag strip shows `U<n>`: 0 no cable seen, 1 taking the port (off the
+bus), 2 on the bus waiting for the PC, 3 configured, 4 talking. The
+WeaverOS-only `-DWOS_DIAG` overlay shows the same digit bottom-right.
+
+## Protocol
+
+Request `'W' 'D' cmd seq len16 0 0 payload`, answer `'w' 'd' cmd seq len16
+status 0 payload`, little endian, one request at a time (the phone NAKs the
+next until the answer is out; an answer the PC never reads is dropped after
+3 s). Commands and payloads are in `os/usbdbg/usbdbg.h`.
+
+## Tests
+
+`python3 -m unittest src/dumper/test_itel_debug.py` builds the real phone
+code (`usbdbg_proto.c`, `usbdbg_musb.c`) against a register-level MUSB model
+(`os/usbdbg/tests/musb_sim.c`) and runs the real host tool over it:
+enumeration at both speeds, every command, log ring wrap, ZLP, a steal, cable
+out and back. The model catches the SET_ADDRESS ordering bug a review found
+(INTRTX bit 0 latches on SETUP; the driver now clears it first).
+
+## Unknowns (need the phone)
+
+- Whether `POWER.SOFTCONN` really disconnects on this chip. If the PC still
+  shows 1782:4d01 (stock mass storage) after ~20 s, unplug and replug.
+- Whether the controller is clocked in the WeaverOS-only build when the
+  cable was plugged in after boot (stock powers USB on plug-in). Plug the
+  cable in before power-on there.
+- Whether PIO through the endpoint FIFOs works on this Unisoc variant
+  (fpdoom only uses PIO on EP0, DMA for bulk). If `usb.state` reaches 3 but
+  requests time out, this is the suspect.
