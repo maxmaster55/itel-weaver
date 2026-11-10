@@ -1,0 +1,53 @@
+// name: Stopwatch
+// OK starts and stops, Menu takes a lap, # resets.
+
+let running = false
+let elapsed = 0
+let started = 0
+let laps = []
+
+fn now_ms() {
+  return running ? elapsed + time() - started : elapsed
+}
+
+fn show(ms) {
+  let s = floor(ms / 1000)
+  let cs = floor(ms % 1000 / 10)
+  return pad_start(floor(s / 60), 2, "0") + ":" + pad_start(s % 60, 2, "0") + "." + pad_start(cs, 2, "0")
+}
+
+fn key(k) {
+  if (k == "ok") {
+    if (running) { elapsed = now_ms(); running = false }
+    else { started = time(); running = true }
+    beep("click")
+  }
+  if (k == "menu" && running) {
+    insert(laps, 0, show(now_ms()))
+    if (len(laps) > 6) { pop(laps) }
+  }
+  if (k == "#" && !running) {
+    elapsed = 0
+    laps = []
+  }
+  return false
+}
+
+fn tick(dt) {
+}
+
+fn draw() {
+  title("Stopwatch")
+  let t = show(now_ms())
+  let w = text_width(t)
+  big(120 - 52, 50, t, running ? "hot" : "ink")
+  if (running) { glow(56, 46, 128, 40, "accent", 25) }
+  let y = 110
+  let i = len(laps)
+  for (l in laps) {
+    mono(60, y, "LAP " + i + "  " + l, "dim")
+    y += 20
+    i -= 1
+  }
+  softkeys(running ? "Lap" : "", running ? "Stop" : "Start", "Back")
+}

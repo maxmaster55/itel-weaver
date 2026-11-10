@@ -1,0 +1,109 @@
+// name: Snake
+// Arrows (or 2 4 6 8) steer. OK pauses. The best score is kept.
+
+let CELL = 10
+let COLS = 24
+let ROWS = 26
+let snake = []
+let dir = [1, 0]
+let next_dir = [1, 0]
+let food = [0, 0]
+let score = 0
+let best = load("best", 0)
+let wait = 0
+let speed = 160
+let state = "ready"
+
+fn reset() {
+  snake = [[5, 13], [4, 13], [3, 13]]
+  dir = [1, 0]
+  next_dir = [1, 0]
+  score = 0
+  speed = 160
+  place_food()
+}
+
+fn place_food() {
+  while (true) {
+    let p = [rand(COLS), rand(ROWS)]
+    if (!contains(snake, p)) {
+      food = p
+      return
+    }
+  }
+}
+
+fn turn(dx, dy) {
+  // No turning straight back into yourself.
+  if (dx != -dir[0] || dy != -dir[1]) { next_dir = [dx, dy] }
+}
+
+fn key(k) {
+  if (k == "up" || k == "2") { turn(0, -1) }
+  if (k == "down" || k == "8") { turn(0, 1) }
+  if (k == "left" || k == "4") { turn(-1, 0) }
+  if (k == "right" || k == "6") { turn(1, 0) }
+  if (k == "ok" || k == "5") {
+    if (state == "play") { state = "paused" }
+    else if (state == "paused") { state = "play" }
+    else { reset(); state = "play" }
+  }
+  return k == "ok"
+}
+
+fn step() {
+  dir = next_dir
+  let head = [snake[0][0] + dir[0], snake[0][1] + dir[1]]
+  if (head[0] < 0 || head[1] < 0 || head[0] >= COLS || head[1] >= ROWS || contains(snake, head)) {
+    state = "over"
+    beep("orbit")
+    if (score > best) {
+      best = score
+      save("best", best)
+    }
+    return
+  }
+  insert(snake, 0, head)
+  if (head == food) {
+    score += 1
+    speed = max(70, speed - 5)
+    beep("click")
+    place_food()
+  } else {
+    pop(snake)
+  }
+}
+
+fn tick(dt) {
+  if (state != "play") { return }
+  wait += dt
+  if (wait >= speed) {
+    wait = 0
+    step()
+  }
+}
+
+fn draw() {
+  clear("bg")
+  frame(0, 0, COLS * CELL, ROWS * CELL, "stone")
+  if (len(snake) > 0) {
+    rect(food[0] * CELL + 2, food[1] * CELL + 2, CELL - 4, CELL - 4, "hot")
+    glow(food[0] * CELL - 2, food[1] * CELL - 2, CELL + 4, CELL + 4, "hot", 50)
+    for (p in snake) {
+      rect(p[0] * CELL + 1, p[1] * CELL + 1, CELL - 2, CELL - 2, "accent")
+    }
+    rect(snake[0][0] * CELL + 1, snake[0][1] * CELL + 1, CELL - 2, CELL - 2, "ink")
+  }
+  mono(4, 264, "SCORE " + score, "ink")
+  mono(150, 264, "BEST " + best, "dim")
+  if (state == "ready") {
+    ctext(110, "Snake", "hot")
+    ctext(134, "Press OK to start", "dim")
+  }
+  if (state == "paused") { ctext(120, "Paused", "ink") }
+  if (state == "over") {
+    ctext(110, "Game over", "danger")
+    ctext(134, "OK to play again", "dim")
+  }
+  softkeys("", state == "play" ? "Pause" : "Play", "Back")
+}

@@ -17,6 +17,7 @@ pub mod file;
 pub mod motion;
 pub mod platform;
 pub mod prefs;
+pub mod script;
 pub mod screens;
 pub mod sound;
 pub mod ui;
@@ -137,6 +138,11 @@ pub trait Screen {
     }
     /// Called every frame with the platform, e.g. to poll data.
     fn tick(&mut self, _sys: &mut Sys, _p: &mut dyn Platform, _now: u32) {}
+    /// Checked after `tick`: the screen wants to close itself (an app
+    /// that called exit() from its timer).
+    fn wants_close(&self) -> bool {
+        false
+    }
     /// The screen handles the red key itself (calls, a ringing alarm).
     /// Everywhere else red goes home.
     fn owns_end(&self) -> bool {
@@ -576,6 +582,9 @@ impl Shell {
         if self.boot.is_none() {
             self.check_hold(p, now);
             self.check_alarms(p, now);
+            if self.stack.last().is_some_and(|t| t.wants_close()) && self.stack.len() > 1 {
+                self.apply(Nav::Pop, p);
+            }
             if let Some(top) = self.stack.last_mut() {
                 top.tick(&mut self.sys, p, now);
                 let full = top.fullscreen();

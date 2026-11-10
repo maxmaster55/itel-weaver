@@ -1,0 +1,41 @@
+// name: Pomodoro
+// OK starts/pauses. # resets. 25 min work, 5 min break.
+let WORK = 25 * 60000
+let BREAK = 5 * 60000
+let mode = "work"
+let left = WORK
+let running = false
+let done_count = load("done", 0)
+
+fn tick(dt) {
+  if (!running) { return }
+  left -= dt
+  if (left <= 0) {
+    beep("chime")
+    toast(mode == "work" ? "Break time!" : "Back to work!")
+    if (mode == "work") { mode = "break"; left = BREAK; done_count += 1; save("done", done_count) }
+    else { mode = "work"; left = WORK }
+  }
+}
+
+fn key(k) {
+  if (k == "ok") { running = !running }
+  if (k == "#") { running = false; mode = "work"; left = WORK }
+  if (k == "*") { running = false; mode = mode == "work" ? "break" : "work"; left = mode == "work" ? WORK : BREAK }
+  return false
+}
+
+fn draw() {
+  title("Pomodoro")
+  let secs = ceil(max(0, left) / 1000)
+  let m = floor(secs / 60)
+  let s = secs % 60
+  ctext(40, mode == "work" ? "WORK" : "BREAK", mode == "work" ? "hot" : "ok")
+  big(70, 90, pad_start(m, 2, "0") + ":" + pad_start(s, 2, "0"), mode == "work" ? "hot" : "ok")
+  let total = mode == "work" ? WORK : BREAK
+  frame(20, 150, 200, 10, "dim")
+  rect(21, 151, 198 * (1 - left / total), 8, "accent")
+  ctext(180, "Pomodoros done: " + done_count, "ink")
+  ctext(210, "* switch   # reset", "dim")
+  softkeys("", running ? "Pause" : "Start", "Back")
+}

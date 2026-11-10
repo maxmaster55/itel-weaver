@@ -1,0 +1,51 @@
+// name: Tip calculator
+// Type the bill with the number keys. Left/Right change the tip,
+// Up/Down the number of people.
+
+let bill = ""
+let tip = 15
+let people = 1
+
+fn money(x) {
+  return fixed(x, 2)
+}
+
+fn key(k) {
+  if (len(k) == 1 && k >= "0" && k <= "9") {
+    if (len(bill) < 8) { bill = bill + k }
+    return true
+  }
+  if (k == "*") {
+    if (!contains(bill, ".")) { bill = bill + "." }
+    return true
+  }
+  if (k == "back" && len(bill) > 0) {
+    bill = slice(bill, 0, -1)
+    return true
+  }
+  if (k == "left") { tip = max(0, tip - 1) }
+  if (k == "right") { tip = min(50, tip + 1) }
+  if (k == "up") { people = min(20, people + 1) }
+  if (k == "down") { people = max(1, people - 1) }
+  if (k == "#") { bill = "" }
+  return k != "back"
+}
+
+fn draw() {
+  title("Tip")
+  let amount = num(bill)
+  if (amount == nil) { amount = 0 }
+  let t = amount * tip / 100
+  let total = amount + t
+  label(16, 34, "Bill", "dim")
+  big(16, 46, bill == "" ? "0" : bill, "ink")
+  panel(12, 92, 216, 104)
+  text(22, 100, "Tip  " + tip + "%", "ink")
+  text(150, 100, money(t), "ink")
+  text(22, 124, "People  " + people, "ink")
+  label(22, 152, "Each pays", "dim")
+  big(22, 160, money(total / people), "hot")
+  glow(16, 156, 208, 38, "accent", 30)
+  wrap(12, 210, 216, "0-9 bill  * point  # clear  < > tip  ^ v people", "dim")
+  softkeys("", "", len(bill) > 0 ? "Del" : "Back")
+}

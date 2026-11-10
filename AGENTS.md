@@ -173,6 +173,12 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
   `uses_call`, `tick` (gets the platform), `fullscreen`, `keeps_awake`.
   Return a `Nav`. Register apps in `os/shell/src/screens/mod.rs` (the
   launcher shows 12).
+- **New app for users:** write it in Weave (`apps/itel-hub/weave_spec.md`,
+  `docs/34-weave-apps.md`), not Rust; check it with
+  `python3 apps/itel-hub/weave.py app.wapp`. Built-ins are listed in
+  `screens/apps.rs`. A language change goes into both
+  `os/shell/src/script/` and `apps/itel-hub/weave.py`, with a line in
+  `apps/weave/tests/`.
 - **New setting:** add the field to `Prefs` (`prefs.rs`) with its default
   and its `to_text`/`from_text` line. Then add one `item(...)` line on a page
   in `screens/settings.rs`. Call `sys.changed()` after editing prefs and the

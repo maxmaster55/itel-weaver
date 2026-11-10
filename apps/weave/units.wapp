@@ -1,0 +1,49 @@
+// name: Converter
+// Up/Down pick a conversion, type a number, * for a point.
+
+let kinds = [
+  {name: "km to miles", f: 0.621371},
+  {name: "miles to km", f: 1.609344},
+  {name: "kg to pounds", f: 2.204623},
+  {name: "pounds to kg", f: 0.453592},
+  {name: "cm to inches", f: 0.393701},
+  {name: "inches to cm", f: 2.54},
+  {name: "C to F", f: -1},
+  {name: "F to C", f: -2}
+]
+let sel = 0
+let input = ""
+
+fn convert(x) {
+  let k = kinds[sel]
+  if (k.f == -1) { return x * 9 / 5 + 32 }
+  if (k.f == -2) { return (x - 32) * 5 / 9 }
+  return x * k.f
+}
+
+fn key(k) {
+  if (k == "up") { sel = (sel - 1) % len(kinds) }
+  if (k == "down") { sel = (sel + 1) % len(kinds) }
+  if (len(k) == 1 && k >= "0" && k <= "9" && len(input) < 9) { input = input + k }
+  if (k == "*" && !contains(input, ".")) { input = input + "." }
+  if (k == "#") { input = len(input) > 0 && input[0] == "-" ? slice(input, 1) : "-" + input }
+  if (k == "back" && len(input) > 0) {
+    input = slice(input, 0, -1)
+    return true
+  }
+  return false
+}
+
+fn draw() {
+  title("Converter")
+  panel(12, 30, 216, 30)
+  ctext(37, "^  " + kinds[sel].name + "  v", "hot")
+  let x = num(input)
+  label(16, 80, "From", "dim")
+  big(16, 92, input == "" ? "0" : input, "ink")
+  label(16, 140, "To", "dim")
+  let out = x == nil ? "0" : str(round(convert(x) * 1000) / 1000)
+  big(16, 152, out, "accent")
+  ctext(230, "* point   # minus", "dim")
+  softkeys("", "", len(input) > 0 ? "Del" : "Back")
+}
