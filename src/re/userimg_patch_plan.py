@@ -165,7 +165,9 @@ def main(argv):
         patches.append({"off": hex(off), "orig": orig, "new": new.hex(),
                         "why": f"{why}; BL {stock_of[name]:#x} -> blob {name} {entry_va[name]:#x}"})
 
-    for off, orig, name, why in VENEERS:
+    # WOS_NO_BLEND_VENEER=1: diagnostic builds without the veneer patch (the
+    # blob entry stays, unused), to tell a fault in it from other changes.
+    for off, orig, name, why in ([] if os.environ.get("WOS_NO_BLEND_VENEER") else VENEERS):
         if img[off:off + 4].hex() != orig or img[off - 4:off].hex() != "04f01fe5":
             raise SystemExit(f"{off:#x}: not the expected import veneer")
         if struct.unpack_from("<I", img, off)[0] != (stock_of[name] | 1):
