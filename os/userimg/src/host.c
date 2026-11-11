@@ -535,7 +535,7 @@ size_t wos_dbg_port_stats(WosDbg *d, char *buf, size_t cap) {
 }
 
 /* Timer context: drive the USB link. Never allocates, never calls Rust. */
-static void usb_cb(uint32_t param) {
+__attribute__((unused)) static void usb_cb(uint32_t param) {
     Host *h = (Host *)param;
     if (!h || h->magic != HOST_MAGIC) return;
     wos_usb_poll(&h->dbg, GET_TICK(), (int)h->vbus);

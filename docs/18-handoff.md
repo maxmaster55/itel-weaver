@@ -1,3 +1,22 @@
+# Latest handoff — 2026-11-11 (A 20ae7a96 and B f48dd522 crashed on the phone)
+
+- Owner: "it crashed both of them" (no detail yet: when, what was on screen,
+  cable in or not).
+- Shared by both and never run on a phone: the blend veneer gate (PR #33),
+  the USB link changes of PRs #34 to #36, sound/mic (dormant until used).
+- Prime suspect: since PR #35 `wos_usb_poll` reads the MUSB DEVCTL register
+  (0x20200060) on every 10 ms poll, cable or not. PR #32 only touched the
+  controller when the charger bit was set, and that image (cd98d39e) ran.
+  If stock gates the USB controller clock with no cable in, that read
+  faults in timer context.
+- The gate was re-checked on paper: all six stock callers pass exactly five
+  arguments (one on the stack), the kernel entry reads one stack argument.
+- Test images (USB link off with `-DWOS_NO_USBDBG`, which had stopped
+  compiling: `usb_cb` unused): 1 own path, 2 stock flush path, 3 own path
+  without the veneer patch (`WOS_NO_BLEND_VENEER=1` for
+  userimg_patch_plan.py, diagnostic only). Order: 1; if it crashes, 3; if 1
+  is mangled, 2.
+
 # Latest handoff — 2026-11-10 night (voice typing)
 
 - Agent screen: hold `#` records the request, the hub's new `/api/dictate`
