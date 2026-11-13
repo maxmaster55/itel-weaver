@@ -45,11 +45,12 @@ rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
 "${CROSS}strip" "$rd/t9keys"
-# the WeaverOS interface (os/linux/gui), static armhf; clock fallback = build time
+# the WeaverOS interface (os/linux/gui), static armhf; clock fallback = build time.
+# Not static-pie: the static glibc in `nix develop .#linux` has no rcrt1.o.
 (cd os/linux/gui &&
     WOS_BUILD_TIME="$(TZ=${WOS_TZ:-Africa/Cairo} date +'%Y %m %d %H %M %S')" \
     CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
-    RUSTFLAGS="-C target-feature=+crt-static" \
+    RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
     cargo build -q --release --target armv7-unknown-linux-gnueabihf)
 cp os/linux/gui/target/armv7-unknown-linux-gnueabihf/release/weaveros "$rd/weaveros"
 list="$out/initramfs.list"
