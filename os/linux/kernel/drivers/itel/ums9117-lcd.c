@@ -429,6 +429,14 @@ static void ulcd_push(struct ulcd *l)
 	}
 }
 
+/* 20 ms between frames. TASK_IDLE, not msleep()'s uninterruptible sleep,
+ * which counted the thread as load: a steady load average of 1.00 on an
+ * idle phone (2026-11-13). */
+static void ulcd_nap(void)
+{
+	schedule_timeout_idle(msecs_to_jiffies(20));
+}
+
 static int ulcd_thread(void *data)
 {
 	struct ulcd *l = data;
@@ -437,7 +445,7 @@ static int ulcd_thread(void *data)
 	while (!kthread_should_stop()) {
 		if (READ_ONCE(l->blanked)) {
 			/* dirty stays set: unblank pushes the current frame */
-			msleep(20);
+			ulcd_nap();
 			continue;
 		}
 		if (atomic_xchg(&l->dirty, 0) ||
@@ -460,7 +468,7 @@ static int ulcd_thread(void *data)
 			ulcd_push(l);
 			last = jiffies;
 		}
-		msleep(20);
+		ulcd_nap();
 	}
 	return 0;
 }
@@ -526,8 +534,15 @@ static int wled_set(struct ulcd *l, int level)
 {
 	int i, ret;
 
-	if (level <= 0)		/* stock 0x80f470e0 / 0x80f4715e: clear bit 12 */
-		return ums9117_adi_update(&l->adi, WLED_BASE, WLED_PWR_BIT, 0);
+	if (level <= 0) {
+		/* Stock (0x80f470e0 / 0x80f4715e) clears bit 12 only, and on the
+		 * phone that left the light on (2026-11-13: brightness 0, screen
+		 * lit). Undo everything "on" sets: duty 0, then every enable bit. */
+		for (i = 0; i < ARRAY_SIZE(wled_duty_regs); i++)
+			ums9117_adi_write(&l->adi, WLED_BASE - 0x180 + wled_duty_regs[i], 0);
+		return ums9117_adi_update(&l->adi, WLED_BASE,
+					  WLED_ON_BITS | WLED_PWR_BIT, 0);
+	}
 
 	for (i = 0; i < ARRAY_SIZE(wled_mode_regs); i++) {
 		ret = ums9117_adi_update(&l->adi, WLED_BASE - 0x180 + wled_mode_regs[i],
