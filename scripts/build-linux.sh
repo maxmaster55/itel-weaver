@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Linux for the itel IT9220: build the flashable UserImg (docs/40-linux.md).
+#
+#   scripts/build-linux.sh            -> $OUT/user-linux.bin (+ sha256)
+#
+# The stock kernel boots, the WeaverOS-only launcher (os/userimg/src/launch.c)
+# hands the phone to os/linux/loader at 0x81000000, the loader starts the
+# Linux zImage. Offline build only; the owner flashes (itel-flash), and
+# `itel-flash --restore user.bin` goes back to stock.
+#
+# Needs (all overridable):
+#   LINUX_SRC   Linux v6.12 tree (cloned with --depth 1 if missing)
+#   BUSYBOX     static armhf busybox (Ubuntu busybox-static_*_armhf.deb is fine)
+#   ARM_EABI    bin dir of gcc-arm-embedded (arm-none-eabi-*), for the
+#               loader and launcher (nix build --inputs-from . nixpkgs#gcc-arm-embedded)
+#   CROSS       Linux cross prefix for the kernel and t9keys (arm-linux-gnueabihf-)
+#   dump/backup-20261106-093440/user.bin   the phone's own UserImg
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+out=${OUT:-/mnt/data/agent-scratch/linux}
+LINUX_SRC=${LINUX_SRC:-$root/../linux}
+CROSS=${CROSS:-arm-linux-gnueabihf-}
+BUSYBOX=${BUSYBOX:-$root/tools/busybox-armhf}
+ARM_EABI=${ARM_EABI:-}
+eabi() { "${ARM_EABI:+$ARM_EABI/}arm-none-eabi-$1" "${@:2}"; }
+mkdir -p "$out"
+
+echo "=== 1. kernel tree ==="
+if [ ! -d "$LINUX_SRC" ]; then
+    git clone --depth 1 -b v6.12 https://github.com/torvalds/linux.git "$LINUX_SRC"
+fi
+rm -rf "$LINUX_SRC/drivers/itel"
+cp -r os/linux/kernel/drivers/itel "$LINUX_SRC/drivers/itel"
+grep -q 'drivers/itel/Kconfig' "$LINUX_SRC/drivers/Kconfig" ||
+    sed -i 's|^endmenu$|source "drivers/itel/Kconfig"\n\nendmenu|' "$LINUX_SRC/drivers/Kconfig"
+grep -q 'itel/' "$LINUX_SRC/drivers/Makefile" ||
+    echo 'obj-$(CONFIG_ITEL_UMS9117) += itel/' >> "$LINUX_SRC/drivers/Makefile"
+
+echo "=== 2. initramfs (busybox + t9keys) ==="
+[ -x "$BUSYBOX" ] || { echo "BUSYBOX=$BUSYBOX missing (static armhf busybox)"; exit 1; }
+rd="$out/initramfs"
+rm -rf "$rd"; mkdir -p "$rd"
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
+"${CROSS}strip" "$rd/t9keys"
+list="$out/initramfs.list"
+{
+    for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /proc /sys /dev /tmp /run /root /mnt; do
+        echo "dir $d 0755 0 0"
+    done
+    echo "nod /dev/console 0600 0 0 c 5 1"
+    echo "nod /dev/tty1 0600 0 0 c 4 1"
+    echo "nod /dev/null 0666 0 0 c 1 3"
+    echo "file /bin/busybox $BUSYBOX 0755 0 0"
+    echo "file /bin/t9keys $rd/t9keys 0755 0 0"
+    echo "file /init $root/os/linux/rootfs/init 0755 0 0"
+    echo "file /bin/getty-loop $root/os/linux/rootfs/getty-loop 0755 0 0"
+    echo "file /bin/info $root/os/linux/rootfs/info 0755 0 0"
+    echo "file /etc/profile $root/os/linux/rootfs/profile 0644 0 0"
+    echo "file /etc/motd $root/os/linux/rootfs/motd 0644 0 0"
+    # every applet as a symlink (busybox --list needs qemu-arm to run, so the
+    # list is kept in the repo)
+    while read -r a; do
+        [ -n "$a" ] || continue
+        case "$a" in busybox|init|linuxrc) continue ;; esac
+        echo "slink /bin/$a busybox 0777 0 0"
+    done < os/linux/rootfs/applets.txt
+} > "$list"
+
+echo "=== 3. kernel ==="
+kmake() { make -C "$LINUX_SRC" ARCH=arm CROSS_COMPILE="$CROSS" O="$out/kbuild" LOCALVERSION= "$@"; }
+mkdir -p "$out/kbuild"
+kmake -s allnoconfig
+sed "s|@INITRAMFS@|$list|" os/linux/kernel/itel.config > "$out/itel.config"
+"$LINUX_SRC/scripts/kconfig/merge_config.sh" -m -O "$out/kbuild" "$out/kbuild/.config" "$out/itel.config" >/dev/null
+kmake -s olddefconfig
+# every =y line of the fragment must have survived (unmet dependencies drop silently)
+missing=0
+while IFS= read -r l; do
+    case "$l" in CONFIG_*=y) grep -qx "$l" "$out/kbuild/.config" || { echo "config lost: $l"; missing=1; } ;; esac
+done < "$out/itel.config"
+[ $missing = 0 ] || exit 1
+kmake -s -j"$(nproc)" zImage
+cp "$out/kbuild/arch/arm/boot/zImage" "$out/zImage"
+
+echo "=== 4. device trees ==="
+for t in sprd arch; do
+    T=$(echo $t | tr a-z A-Z)
+    cpp -nostdinc -undef -D__DTS__ -DTIMER_$T -x assembler-with-cpp os/linux/kernel/it9220.dts |
+        dtc -q -I dts -O dtb -o "$out/it9220-$t.dtb" -
+done
+
+echo "=== 5. loader ==="
+python3 - "$LINUX_SRC/lib/fonts/font_8x16.c" "$out/font.h" <<'PY'
+import re, sys
+src = open(sys.argv[1]).read()
+body = src[src.index('{', src.index('fontdata_8x16')):]
+body = body[body.index('{', 1):]                 # skip the font_desc header block
+body = re.sub(r'/\*.*?\*/', '', body, flags=re.S)  # glyph comments hold 0x.. too
+vals = re.findall(r'0x[0-9a-fA-F]{2}', body)
+assert len(vals) >= 4096, len(vals)
+vals = vals[:4096]
+with open(sys.argv[2], 'w') as f:
+    f.write('/* generated from Linux lib/fonts/font_8x16.c by scripts/build-linux.sh */\n')
+    f.write('static const unsigned char font_8x16[4096] = {\n')
+    for i in range(0, 4096, 16):
+        f.write('  ' + ', '.join(vals[i:i + 16]) + ',\n')
+    f.write('};\n')
+PY
+lf=(-mcpu=cortex-a7 -marm -mfloat-abi=soft -mgeneral-regs-only -mno-unaligned-access
+    -ffreestanding -fno-builtin -nostdlib -Os -Wall -Wextra -Werror)
+eabi gcc "${lf[@]}" -c os/linux/loader/start.S -o "$out/start.o"
+eabi gcc "${lf[@]}" -I "$out" -c os/linux/loader/loader.c -o "$out/loader.o"
+eabi gcc "${lf[@]}" -I "$out" -c os/linux/loader/payload.S -o "$out/payload.o"
+eabi ld -T os/linux/loader/loader.ld "$out/start.o" "$out/loader.o" "$out/payload.o" -o "$out/loader.elf"
+eabi objcopy -O binary "$out/loader.elf" "$out/linux-ram.bin"
+ls -la "$out/zImage" "$out/linux-ram.bin"
+
+echo "=== 6. launcher blob ==="
+mkdir -p "$out/ram"
+cp "$out/linux-ram.bin" "$out/ram/weaveros-ram.bin"
+eabi gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
+eabi gcc -c -mcpu=cortex-a7 -I "$out/ram" os/userimg/src/launch_img.s -o "$out/launch_img.o"
+eabi gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+    -mno-unaligned-access -Wall -Wextra -Werror ${FW_CFLAGS:-} \
+    os/userimg/src/launch.c -o "$out/launch.o"
+eabi ld -T os/userimg/userimg.ld "$out/entry.o" "$out/launch.o" "$out/launch_img.o" -o "$out/launcher.elf"
+eabi objcopy -O binary "$out/launcher.elf" "$out/launcher.bin"
+
+echo "=== 7. UserImg ==="
+python3 src/re/userimg_patch_plan.py "$out" >/dev/null
+python3 - "$out/patch-plan.json" "$out/launcher.bin" <<'PY'
+import json, sys
+path, blob = sys.argv[1:]
+plan = json.load(open(path))
+plan['blobs'][0]['file'] = blob
+plan['blobs'][0]['why'] = 'WeaverOS launcher handing the phone to the Linux loader (os/linux)'
+json.dump(plan, open(path, 'w'), indent=2)
+PY
+python3 src/re/userimg_image.py build "$out/patch-plan.json" "$out/user-linux.bin" | tail -2
+python3 src/re/userimg_image.py check "$out/user-linux.bin" | tail -2
+sha256sum "$out/user-linux.bin"

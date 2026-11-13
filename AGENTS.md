@@ -68,6 +68,8 @@ os/                WeaverOS
                    + glue.c on fpdoom's UMS9117 system layer
   ramtest/         the first C animation test; also builds host tools
   vendor/          fpdoom (public domain), weave-core (owner's spring engine)
+  linux/           Linux 6.12 for the phone: drivers, device tree, loader,
+                   busybox userland (docs/40, scripts/build-linux.sh)
 firmware/ dump/ work/ tools/   gitignored: stock firmware, phone dumps,
                    extracted images and IDA databases, third-party tools
 ```
@@ -205,6 +207,8 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
   `P::DANGER` loss. Never hard-code a light colour.
 
 ## Where to pick up
+
+Linux on the phone (separate track, 2026-11-13): `docs/40-linux.md`.
 
 **Start with `docs/18-handoff.md`**: the latest state (what is on the phone,
 the flash commands, the open blocker, and which agents were running).

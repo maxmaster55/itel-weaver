@@ -1,0 +1,18 @@
+#!/bin/sh
+# WeaverOS Linux userland for the itel IT9220 (busybox, all in the initramfs).
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export HOME=/root TERM=linux
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts /tmp /run
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+hostname it9220
+# The kernel keyboard map would turn the keypad into raw keys on the console
+# as well; t9keys grabs the keypad and types for it (multi-tap).
+# tty=ttyAMA0 on the kernel command line moves the shell (QEMU tests).
+export CONSOLE_TTY=/dev/${tty:-tty1}
+/bin/t9keys /dev/input/event0 "$CONSOLE_TTY" &
+exec /bin/getty-loop
