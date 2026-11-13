@@ -175,6 +175,10 @@ fn build_time() -> i64 {
 
 struct LinuxPhone {
     start: Instant,
+    /// The framebuffer, blanked while the shell sleeps (None in tests).
+    fb_path: Option<PathBuf>,
+    /// Last level given to set_brightness, to log sleep and wake once.
+    last_pct: Option<u8>,
     /// Local wall time (seconds since 2000) at `start`.
     base_s: i64,
     tz_min: i16,
@@ -218,6 +222,14 @@ impl LinuxPhone {
         let pct = pct.min(100) as u32;
         let raw = if pct == 0 { 0 } else { (pct * max / 100).max(1) };
         self.sys_write(&format!("class/backlight/{name}/brightness"), &raw.to_string())
+    }
+    /// FBIOBLANK: FB_BLANK_POWERDOWN or FB_BLANK_UNBLANK.
+    fn fb_blank(&self, off: bool) -> bool {
+        const FBIOBLANK: std::ffi::c_ulong = 0x4611;
+        let Some(path) = &self.fb_path else { return false };
+        let Ok(f) = OpenOptions::new().read(true).write(true).open(path) else { return false };
+        let arg: c_long = if off { 4 } else { 0 };
+        unsafe { ioctl(f.as_raw_fd(), FBIOBLANK, arg) == 0 }
     }
     fn led(&mut self, name: &str, level: u32) -> bool {
         self.sys_write(&format!("class/leds/{name}/brightness"), &level.to_string())
@@ -438,9 +450,22 @@ impl Platform for LinuxPhone {
         false
     }
     fn set_brightness(&mut self, pct: u8) {
-        // 0 is the shell's "asleep": backlight off. Without a backlight
-        // class device (older kernel) this does nothing, as before.
-        self.backlight(pct);
+        // 0 is the shell's "asleep": backlight off, and the framebuffer
+        // blanked (the LCD driver stops refreshing, and the backlight core
+        // turns the light off through its fb notifier as well).
+        let was_off = self.last_pct == Some(0);
+        let bl = self.backlight(pct);
+        let blank = self.fb_blank(pct == 0);
+        if (pct == 0) != was_off || self.last_pct.is_none() {
+            eprintln!(
+                "weaveros: screen {} at {} ms (backlight {}, fb blank {})",
+                if pct == 0 { "off" } else { "on" },
+                self.now_ms(),
+                if bl { "ok" } else { "FAILED" },
+                if blank { "ok" } else { "FAILED" },
+            );
+        }
+        self.last_pct = Some(pct);
     }
     fn play_sound(&mut self, sound: wp_shell::sound::Sound) -> bool {
         // false without the kernel's PCM device or when it does not work
@@ -734,6 +759,8 @@ fn main() {
     // kernel clock (UTC) plus the time zone; else the build time.
     let unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let mut phone = LinuxPhone {
+        fb_path: Some(PathBuf::from(&fb_path)),
+        last_pct: None,
         start: Instant::now(),
         base_s: if unix > Y2K + 24 * 365 * 86400 { unix - Y2K } else { build_time() },
         tz_min: 0,
@@ -797,6 +824,9 @@ fn main() {
                             match value {
                                 1 => {
                                     held += 1;
+                                    if shell.is_asleep() {
+                                        eprintln!("weaveros: woken by key code {code}");
+                                    }
                                     shell.key(k, &mut phone, now);
                                 }
                                 0 => {
@@ -902,6 +932,8 @@ mod hw_tests {
 
     fn phone(sys: &Path) -> LinuxPhone {
         LinuxPhone {
+            fb_path: None,
+            last_pct: None,
             start: Instant::now(),
             base_s: 0,
             tz_min: 0,
