@@ -1,5 +1,9 @@
 # Latest handoff — 2026-11-13 (USB on the phone: first test results, fix)
 
+- GSM DSP BOOTS UNDER LINUX on the phone (ready word 2 after 1 ms), see
+  docs/44 "Phone results". Next: idle frames, then power measurement and
+  cell sync (FCCH/SCH: research notes nearly empty there).
+
 - Image d87b568f ran on the phone: boots, SD mounted, serial shell on
   ttyACM0 works, usb0 up at 192.168.7.2, gsmdspd running.
 - Fault 1: IN data (phone to PC) often only left when the PC sent

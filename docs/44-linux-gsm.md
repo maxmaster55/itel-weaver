@@ -430,6 +430,21 @@ phone once. Example, firmware streamed from the PC without a copy in RAM:
 Each step is safe to repeat; a power cycle restores everything (nothing is
 written to flash).
 
+## Phone results (2026-11-13, image 13a79c98, over the serial shell)
+
+Firmware sent with `scripts/phone-serial-upload.py` (first 0x300000 bytes of
+gsmdsp.bin, gzip, md5 checked) to `/sdcard/.weaveros/gsmdsp-3m.bin`.
+
+1. Read-only state at boot: reset released, vector `0x18000200` (neither
+   expected value: stock's boot chain left the DSP in another mode), power 0,
+   FrameInst in/out 15/15, RespQ in/out 1/6. The indices are sane, so the
+   dual-port area **is** at physical `0x10C00`.
+2. `stop`, `load` (3145728 bytes), `start 200`: **ready word 2 after 1 ms**,
+   vector `0x40090040`, 3 mailbox words from the DSP, all queue indices 0.
+   One mailbox event (`p=0001`). **The GSM DSP boots under Linux.**
+3. Not yet done: idle frames and the response queue.
+
+
 ## Stage 3: plan and size
 
 | Part | What | Size | Can be proven on the PC? |
