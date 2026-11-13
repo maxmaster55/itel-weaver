@@ -25,6 +25,7 @@ LINUX_SRC=${LINUX_SRC:-$root/../linux}
 CROSS=${CROSS:-arm-linux-gnueabihf-}
 BUSYBOX=${BUSYBOX:-$root/tools/busybox-armhf}
 ARM_EABI=${ARM_EABI:-}
+wcn_fw=${WCN_FW:-$root/dump/backup-20261106-093440/wcn.bin}
 eabi() { "${ARM_EABI:+$ARM_EABI/}arm-none-eabi-$1" "${@:2}"; }
 mkdir -p "$out"
 
@@ -79,6 +80,16 @@ list="$out/initramfs.list"
     echo "file /etc/net.conf $root/os/linux/rootfs/net.conf 0644 0 0"
     echo "file /etc/hosts $root/os/linux/rootfs/hosts 0644 0 0"
     echo "file /etc/nsswitch.conf $root/os/linux/rootfs/nsswitch.conf 0644 0 0"
+    # Marlin2 firmware for ums9117-wcn (docs/45): the phone's own WCNCODE
+    # partition, cut to the 0x90c00 bytes stock downloads. Not in the repo;
+    # without the backup the driver only reads the chip id. WCN_FW=none skips it.
+    if [ "$wcn_fw" != none ] && [ -f "$wcn_fw" ]; then
+        head -c $((0x90c00)) "$wcn_fw" > "$rd/wcn.bin"
+        echo "dir /lib 0755 0 0"
+        echo "dir /lib/firmware 0755 0 0"
+        echo "dir /lib/firmware/itel 0755 0 0"
+        echo "file /lib/firmware/itel/wcn.bin $rd/wcn.bin 0644 0 0"
+    fi
     echo "file /etc/profile $root/os/linux/rootfs/profile 0644 0 0"
     echo "file /etc/motd $root/os/linux/rootfs/motd 0644 0 0"
     # every applet as a symlink (busybox --list needs qemu-arm to run, so the

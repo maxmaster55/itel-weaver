@@ -19,6 +19,15 @@ config ITEL_UMS9117_MMC
 	  bare-metal WeaverOS build (fpdoom sdio.c): its own clock, pin and
 	  SD power set-up, polled, SDMA through a bounce buffer.
 
+config ITEL_UMS9117_WCN
+	tristate "itel IT9220 Marlin2 Wi-Fi/BT/FM chip bring-up (SDIO1)"
+	depends on ITEL_UMS9117_MMC && FW_LOADER
+	default ITEL_UMS9117_MMC
+	help
+	  Stage 1 for the Unisoc Marlin2 chip behind SDIO1 (docs/45): finds
+	  the chip, reads its id, loads the phone's own firmware
+	  (itel/wcn.bin) and starts it. No Wi-Fi interface yet.
+
 config ITEL_UMS9117_PMIC
 	tristate "itel IT9220 PMIC: RTC, battery, LEDs, power off"
 	depends on ITEL_UMS9117 && RTC_CLASS && POWER_SUPPLY && LEDS_CLASS

@@ -31,6 +31,11 @@
  * No interrupt is used: requests run in a workqueue and poll the status
  * register, sleeping between reads.
  *
+ * A second instance drives SDIO1 at 0x20400000 (compatible
+ * "itel,ums9117-sdio-wcn"): the same controller, wired to the Marlin2
+ * Wi-Fi/Bluetooth/FM chip (docs/45). It differs only in the SoC set-up
+ * (struct ums_variant) and powers the chip up before the first scan.
+ *
  * Module parameters mirror storage.c's fallback modes:
  *   ums9117_mmc.max_khz=12000   "slow": stay under 12 MHz
  *   ums9117_mmc.bus_width=1     "1-bit": one data line
@@ -46,6 +51,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_device.h>
 #include <linux/platform_device.h>
 #include <linux/scatterlist.h>
 #include <linux/workqueue.h>
@@ -75,6 +81,26 @@ MODULE_PARM_DESC(debug, "Log every command and its status");
 #define ADI_SDIO		0x40608d0cu
 
 #define SDIO_BASE_FREQ		26000000u
+
+/*
+ * SDIO1 and the Marlin2 chip behind it. All from the stock firmware
+ * (docs/45): clock_cfg.c for the AHB bits and the clock select, the WCN
+ * platform code (marlin_power_wq, UserImg 0x883a7748) for the power-up.
+ */
+#define AHB_SDIO1_EN		0x100
+#define AHB_SDIO1_RST		0x1000
+#define CLKSEL_SDIO1		0x74
+#define AON_APB_PHYS		0x402e0000u	/* +0x1000 set, +0x2000 clear */
+#define AON_WCN_32K		BIT(2)		/* in AON_APB + 4 */
+#define GPIO_PHYS		0x40280000u	/* 16 lines per 0x80 bank */
+#define GPIO_DATA		0x00
+#define GPIO_DMSK		0x04
+#define GPIO_DIR		0x08
+#define GPIO_INEN		0x28
+#define WCN_GPIO_CHIP_EN	14		/* stock GPIO_PROD id 0x5f */
+#define WCN_GPIO_RESET		17		/* id 0x60 */
+#define ADI_VDDWCN_PD		0x40608cacu	/* bit 0 = power down */
+#define ADI_VDDWCN_VOL		0x40608cb0u	/* low 6 bits */
 
 /* ---- R11 registers (fpdoom sdio_base_t) ---- */
 #define R_BLK_CNT	0x00
@@ -157,10 +183,30 @@ MODULE_PARM_DESC(debug, "Log every command and its status");
 #define DATA_TIMEOUT_MS		5000
 #define INHIBIT_TIMEOUT_MS	1000	/* covers a card still programming */
 
+/* What differs between the microSD slot (SDIO0) and the WCN link (SDIO1). */
+struct ums_variant {
+	const char *name;
+	u32 ahb_en, ahb_rst;	/* bits in 0x20e00000 / 0x20e00004 */
+	u32 clksel;		/* offset in 0x21500000 */
+	bool wcn;		/* Marlin2 behind it: no card slot */
+};
+
+static const struct ums_variant ums_sd = {
+	.name = "microSD", .ahb_en = AHB_SDIO0_EN, .ahb_rst = AHB_SDIO0_RST,
+	.clksel = CLKSEL_SDIO0,
+};
+
+static const struct ums_variant ums_wcn = {
+	.name = "WCN SDIO", .ahb_en = AHB_SDIO1_EN, .ahb_rst = AHB_SDIO1_RST,
+	.clksel = CLKSEL_SDIO1, .wcn = true,
+};
+
 struct ums_mmc {
 	struct device *dev;
 	struct mmc_host *mmc;
+	const struct ums_variant *var;
 	void __iomem *base, *ahb, *pin, *clksel;
+	void __iomem *aon, *gpio;	/* WCN only */
 	struct ums9117_adi adi;
 	struct mutex lock;		/* the controller registers */
 	struct workqueue_struct *wq;
@@ -292,16 +338,81 @@ static int ums_host_init(struct ums_mmc *h)
 	return 0;
 }
 
+/* One GPIO line as an output at @level (stock GPIO_SetDirection/SetValue). */
+static void ums_gpio_out(struct ums_mmc *h, unsigned int gpio, bool level)
+{
+	void __iomem *bank = h->gpio + (gpio >> 4) * 0x80;
+	u32 bit = BIT(gpio & 15);
+
+	writel_relaxed(readl_relaxed(bank + GPIO_DMSK) | bit, bank + GPIO_DMSK);
+	writel_relaxed(readl_relaxed(bank + GPIO_DIR) | bit, bank + GPIO_DIR);
+	writel_relaxed(readl_relaxed(bank + GPIO_INEN) & ~bit, bank + GPIO_INEN);
+	if (level)
+		writel_relaxed(readl_relaxed(bank + GPIO_DATA) | bit, bank + GPIO_DATA);
+	else
+		writel_relaxed(readl_relaxed(bank + GPIO_DATA) & ~bit, bank + GPIO_DATA);
+}
+
+/*
+ * Marlin2 power-up, in the stock order (marlin_set_power for the first
+ * subsystem): 32 kHz clock out, vddwcn on, chip enable low/high with
+ * reset held low, a reset pulse, then 20 ms before the first SDIO command.
+ * The pads keep the function the stock boot gave them (GPIO).
+ */
+static void ums_wcn_power_on(struct ums_mmc *h)
+{
+	u32 pd = 0xffff, vol = 0xffff;
+
+	writel_relaxed(AON_WCN_32K, h->aon + 0x1004);
+	/*
+	 * Stock: LDO id 27 (vddwcn) to level 3 = 1600 mV, then on. ldo_phy.c
+	 * turns that into a trim of (1600 - 800) mV / 12.5 mV = 64, clamped
+	 * to the 6-bit field: 0x3f (1587.5 mV).
+	 */
+	ums9117_adi_update(&h->adi, ADI_VDDWCN_VOL, 0x3f, 0x3f);
+	ums9117_adi_read_checked(&h->adi, ADI_VDDWCN_VOL, &vol);
+	ums9117_adi_update(&h->adi, ADI_VDDWCN_PD, 1, 0);
+	ums9117_adi_read_checked(&h->adi, ADI_VDDWCN_PD, &pd);
+	if (h->adi.timeouts)
+		dev_warn(h->dev, "ADI not answering, vddwcn left as it was\n");
+
+	ums_gpio_out(h, WCN_GPIO_CHIP_EN, 0);
+	msleep(100);
+	ums_gpio_out(h, WCN_GPIO_CHIP_EN, 1);
+	ums_gpio_out(h, WCN_GPIO_RESET, 0);
+	ums_gpio_out(h, WCN_GPIO_CHIP_EN, 0);
+	msleep(100);
+	ums_gpio_out(h, WCN_GPIO_CHIP_EN, 1);
+	usleep_range(2000, 3000);
+	ums_gpio_out(h, WCN_GPIO_RESET, 0);
+	usleep_range(2000, 3000);
+	ums_gpio_out(h, WCN_GPIO_RESET, 1);
+	usleep_range(2000, 3000);
+	msleep(20);
+	dev_info(h->dev, "Marlin2 power on: vddwcn pd %04x vol %04x, 32k %d\n",
+		 pd, vol, !!(readl_relaxed(h->aon + 4) & AON_WCN_32K));
+}
+
 static void ums_soc_init(struct ums_mmc *h)
 {
 	unsigned int i;
 	u32 v;
 
 	/* enable, then pulse the block reset */
-	writel_relaxed(AHB_SDIO0_EN, h->ahb + 0x1000);
-	writel_relaxed(AHB_SDIO0_RST, h->ahb + 0x1004);
+	writel_relaxed(h->var->ahb_en, h->ahb + 0x1000);
+	writel_relaxed(h->var->ahb_rst, h->ahb + 0x1004);
 	udelay(10);
-	writel_relaxed(AHB_SDIO0_RST, h->ahb + 0x2004);
+	writel_relaxed(h->var->ahb_rst, h->ahb + 0x2004);
+
+	/* base clock: 26 MHz ("26M_XTL" is source 1 for both controllers) */
+	v = readl_relaxed(h->clksel + h->var->clksel) & ~7u;
+	writel_relaxed(v | 1, h->clksel + h->var->clksel);
+
+	if (h->var->wcn) {
+		wmb();
+		ums_wcn_power_on(h);
+		return;
+	}
 
 	/* pins: sdio_pin_init */
 	for (i = 0; i < 6 * 4; i += 4)
@@ -315,10 +426,6 @@ static void ums_soc_init(struct ums_mmc *h)
 	adi_clear_bit0(h, ADI_SDIO);
 	if (h->adi.timeouts)
 		dev_warn(h->dev, "ADI not answering, SD power left as it was\n");
-
-	/* base clock: 26 MHz */
-	v = readl_relaxed(h->clksel + CLKSEL_SDIO0) & ~7u;
-	writel_relaxed(v | 1, h->clksel + CLKSEL_SDIO0);
 	wmb();	/* SoC set-up lands before the controller reset */
 }
 
@@ -604,8 +711,10 @@ static void ums_set_ios(struct mmc_host *mmc, struct mmc_ios *ios)
 	switch (ios->power_mode) {
 	case MMC_POWER_UP:
 		/* the stock kernel may have turned the LDOs off */
-		adi_clear_bit0(h, ADI_SDCORE);
-		adi_clear_bit0(h, ADI_SDIO);
+		if (!h->var->wcn) {
+			adi_clear_bit0(h, ADI_SDCORE);
+			adi_clear_bit0(h, ADI_SDIO);
+		}
 		if (h->broken)		/* a failed reset gets one more try */
 			ums_host_init(h);
 		break;
@@ -658,6 +767,9 @@ static int ums_probe(struct platform_device *pdev)
 	h = mmc_priv(mmc);
 	h->dev = dev;
 	h->mmc = mmc;
+	h->var = of_device_get_match_data(dev);
+	if (!h->var)
+		return -ENODEV;
 	mutex_init(&h->lock);
 	INIT_WORK(&h->work, ums_work);
 
@@ -670,6 +782,12 @@ static int ums_probe(struct platform_device *pdev)
 	h->adi.base = ums_map(dev, UMS9117_ADI_PHYS, UMS9117_ADI_SIZE);
 	if (!h->ahb || !h->pin || !h->clksel || !h->adi.base)
 		return -ENOMEM;
+	if (h->var->wcn) {
+		h->aon = ums_map(dev, AON_APB_PHYS, 0x3000);
+		h->gpio = ums_map(dev, GPIO_PHYS, 0x400);
+		if (!h->aon || !h->gpio)
+			return -ENOMEM;
+	}
 
 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (ret)
@@ -683,7 +801,8 @@ static int ums_probe(struct platform_device *pdev)
 	if (!h->bounce)
 		return -ENOMEM;
 
-	h->wq = alloc_ordered_workqueue("ums9117-mmc", WQ_MEM_RECLAIM | WQ_HIGHPRI);
+	h->wq = alloc_ordered_workqueue("ums9117-mmc%d", WQ_MEM_RECLAIM | WQ_HIGHPRI,
+					h->var->wcn);
 	if (!h->wq)
 		return -ENOMEM;
 	ret = devm_add_action_or_reset(dev, ums_destroy_wq, h->wq);
@@ -698,6 +817,17 @@ static int ums_probe(struct platform_device *pdev)
 	mmc->ocr_avail = MMC_VDD_32_33 | MMC_VDD_33_34;
 	mmc->caps = MMC_CAP_NEEDS_POLL | MMC_CAP_SD_HIGHSPEED;
 	mmc->caps2 = MMC_CAP2_NO_SDIO | MMC_CAP2_NO_MMC;
+	if (h->var->wcn) {
+		/*
+		 * A soldered SDIO chip. No I/O voltage is switched here, so
+		 * every range is offered and the chip's own answer decides.
+		 * No SDIO interrupt: the chip signals on a GPIO line.
+		 */
+		mmc->ocr_avail |= MMC_VDD_165_195 | MMC_VDD_27_28 | MMC_VDD_28_29 |
+				  MMC_VDD_29_30 | MMC_VDD_30_31 | MMC_VDD_31_32;
+		mmc->caps = MMC_CAP_NONREMOVABLE | MMC_CAP_SD_HIGHSPEED;
+		mmc->caps2 = MMC_CAP2_NO_SD | MMC_CAP2_NO_MMC;
+	}
 
 	/* DT may override (bus-width, no-sd/sdio/mmc, broken-cd, ...) */
 	ret = mmc_of_parse(mmc);
@@ -727,8 +857,8 @@ static int ums_probe(struct platform_device *pdev)
 	ret = mmc_add_host(mmc);
 	if (ret)
 		return ret;
-	dev_info(dev, "microSD host ready (caps %08x, %u kHz max, %d-bit)\n",
-		 rd(h, 0x40), mmc->f_max / 1000,
+	dev_info(dev, "%s host ready (caps %08x, %u kHz max, %d-bit)\n",
+		 h->var->name, rd(h, 0x40), mmc->f_max / 1000,
 		 mmc->caps & MMC_CAP_4_BIT_DATA ? 4 : 1);
 	return 0;
 }
@@ -746,7 +876,8 @@ static void ums_remove(struct platform_device *pdev)
 }
 
 static const struct of_device_id ums_of_match[] = {
-	{ .compatible = "itel,ums9117-mmc" },
+	{ .compatible = "itel,ums9117-mmc", .data = &ums_sd },
+	{ .compatible = "itel,ums9117-sdio-wcn", .data = &ums_wcn },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ums_of_match);

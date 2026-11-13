@@ -124,6 +124,23 @@
 	};
 
 	/*
+	 * SDIO1: the same controller, wired to the Marlin2 Wi-Fi/BT/FM chip
+	 * (docs/45). The host driver powers the chip up (vddwcn, 32 kHz,
+	 * chip enable GPIO 14, reset GPIO 17); ums9117-wcn.c then reads the
+	 * chip id and loads the firmware. status = "disabled" removes all of
+	 * it if the phone misbehaves.
+	 */
+	mmc@20400000 {
+		compatible = "itel,ums9117-sdio-wcn";
+		reg = <0x20400000 0x1000>;
+		interrupts = <0 58 4>;		/* SDIO1, not used */
+		bus-width = <4>;
+		non-removable;
+		no-sd;
+		no-mmc;
+	};
+
+	/*
 	 * USB device port: Mentor MUSB core (ums9117-musb.c glue, PIO). The
 	 * glue switches the clock, reset, PHY and its PMIC supply on as the
 	 * stock kernel does on plug-in (docs/40).
