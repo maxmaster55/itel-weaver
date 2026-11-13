@@ -52,6 +52,12 @@ struct gsmdsp_start {
 	__u32 waited_ms;	/* out */
 };
 
+/* Queues only: call KICK afterward. A failed KICK does not undo this command. */
+struct gsmdsp_command {
+	__u32 number;
+	__u16 param[4];
+};
+
 struct gsmdsp_status {
 	__u32 running;		/* released from reset by this driver */
 	__u32 image_bytes;	/* bytes of firmware written since the last stop */
@@ -88,5 +94,6 @@ struct gsmdsp_event {
 #define GSMDSP_IOC_KICK		_IO(GSMDSP_IOC_MAGIC, 3)	/* interrupt the DSP */
 #define GSMDSP_IOC_STATUS	_IOR(GSMDSP_IOC_MAGIC, 4, struct gsmdsp_status)
 #define GSMDSP_IOC_FRAMES	_IOWR(GSMDSP_IOC_MAGIC, 5, struct gsmdsp_frames)
+#define GSMDSP_IOC_COMMAND _IOW(GSMDSP_IOC_MAGIC, 6, struct gsmdsp_command)
 
 #endif

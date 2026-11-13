@@ -19,6 +19,7 @@
  *   load PATH                     firmware file -> image area (DSP stopped)
  *   loadtcp PORT                  same, from one TCP connection (no RAM copy)
  *   start [WAIT_MS [ENTRY]]       ioctl START
+ *   command NUMBER P0 P1 P2 P3    queue command (then kick separately)
  *   kick                          ioctl KICK
  *   frame W0 W1 ... W17           queue one 36-byte instruction (u16 words)
  *   events [MAX [TIMEOUT_MS]]     read DSP events (default 32, 100 ms)
@@ -54,35 +55,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ---- the driver's interface (ums9117-gsmdsp.h), copied: user space has no kernel headers ---- */
-#define GSMDSP_RAM_SIZE		0x00320000u
-#define GSMDSP_IMAGE_MAX	0x00300000u
-#define GSMDSP_DP_BASE		0x00010c00u
-#define GSMDSP_DP_SIZE		0x00001000u
-#define GSMDSP_FRAMEINST_SLOTS	26
-#define GSMDSP_FRAMEINST_SIZE	36
-#define GSMDSP_MMAP_DP		0x01000000u
-struct gsmdsp_frameinst { uint16_t w[GSMDSP_FRAMEINST_SIZE / 2]; };
-struct gsmdsp_frames {
-	uint32_t count, written;
-	struct gsmdsp_frameinst inst[GSMDSP_FRAMEINST_SLOTS];
-};
-struct gsmdsp_start { uint32_t entry, wait_ms, ready, waited_ms; };
-struct gsmdsp_status {
-	uint32_t running, image_bytes, reset_reg, boot_vector, boot_enable, pmu_power,
-		 pmu_sleep, ready, mbox_from_dsp, mbox_other, mbox_sent, mbox_busy,
-		 resp_read, resp_lost, frames_written, frames_refused;
-};
-struct gsmdsp_event {
-	uint32_t type, word0;
-	uint16_t param[4];
-	uint64_t time_ns;
-};
-#define GSMDSP_IOC_STOP		_IO('G', 1)
-#define GSMDSP_IOC_START	_IOWR('G', 2, struct gsmdsp_start)
-#define GSMDSP_IOC_KICK		_IO('G', 3)
-#define GSMDSP_IOC_STATUS	_IOR('G', 4, struct gsmdsp_status)
-#define GSMDSP_IOC_FRAMES	_IOWR('G', 5, struct gsmdsp_frames)
+#include "../../kernel/drivers/itel/ums9117-gsmdsp.h"
 
 #define PORT_DEFAULT	4729
 #define ADI_LO		0x40600000u
@@ -356,7 +329,7 @@ static int events_cmd(unsigned long long max, unsigned long long tmo)
 
 static int run(char *line)
 {
-	char *a[40];
+	char *a[41];
 	int n = 0;
 	unsigned long long v1, v2, v3, v4, v5;
 	volatile uint8_t *p;
@@ -368,7 +341,7 @@ static int run(char *line)
 	a[n] = NULL;
 #define IS(s) (!strcmp(a[0], s))
 	if (IS("help")) {
-		say("open close state stop load loadtcp start kick frame events rd rd32 wr8 wr16 "
+		say("open close state stop load loadtcp start kick command frame events rd rd32 wr8 wr16 "
 		    "wr32 wrbytes fill watch prd32 pwr32 psave ramsave quit");
 		return 0;
 	}
@@ -425,6 +398,22 @@ static int run(char *line)
 		if (dev_open())
 			return -1;
 		return ioctl(dev, GSMDSP_IOC_KICK) ? err("KICK: %s", strerror(errno)) : 0;
+	}
+	if (IS("command")) {
+		struct gsmdsp_command c;
+
+		if (n != 6 || num(a[1], &v1) || v1 > UINT32_MAX)
+			return err("command NUMBER P0 P1 P2 P3 (then kick)");
+		c.number = (uint32_t)v1;
+		for (int i = 0; i < 4; i++) {
+			if (num(a[i + 2], &v1) || v1 > UINT16_MAX)
+				return err("command parameter must fit u16");
+			c.param[i] = (uint16_t)v1;
+		}
+		if (dev_open())
+			return -1;
+		return ioctl(dev, GSMDSP_IOC_COMMAND, &c) ?
+			err("COMMAND: %s", strerror(errno)) : 0;
 	}
 	if (IS("frame")) {
 		struct gsmdsp_frames f = { .count = 1 };

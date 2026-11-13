@@ -319,3 +319,19 @@ Raw transcript: work/gsm-exact-params-20261113-155632.txt.
 This rules out the captured parameter differences alone as the fix;
 it does not test uncaptured parameter bytes or alternate timer setup.
 DSP explicitly stopped at end. No flash or call performed.
+
+## 11. Linux command transport added
+
+`GSMDSP_IOC_COMMAND` (6) accepts `struct gsmdsp_command` (u32 number,
+four u16 parameters). It publishes one command in the stock queue, or
+returns EAGAIN when full/invalid and ENXIO when not started. It does not
+kick automatically: call KICK next; retry only KICK if that returns EAGAIN.
+`gsmdspd -i`: `command 35 0 0 0 0` queues decimal command 53 (hex input).
+This requires the updated kernel; the currently running phone kernel
+will return ENOTTY. No command was sent by this change.
+
+Verified stock 0x81478EA8 in Unicorn against the driver's command bytes
+and index. Capacity/wrap and corrupt-index refusal checked on PC.
+29 stock/driver checks pass; driver W=1 and daemon ARM static builds pass.
+Stop/start is serialized with command/frame submission and kicks.
+These changes do not fix the DSP run handshake or implement GSM L1/L2/L3.

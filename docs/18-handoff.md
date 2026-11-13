@@ -1,3 +1,15 @@
+# Linux driver continuation — 2026-11-13
+
+- Added GSMDSP_IOC_COMMAND (6): stock-format 12-byte command queue, seven
+  usable slots. Queues only; KICK is separate so a failed kick can be
+  retried without duplicating a command. gsmdspd: command NUMBER P0 P1 P2 P3.
+- Reject invalid FrameInst/command/RespQ indices; serialize KICK, FRAMES,
+  COMMAND against STOP/START. gsmdspd uses the shared UAPI header; fixed
+  its 40-token parser's missing terminator slot.
+- PC stock/driver comparison 29/29; ARM driver W=1 compile and static
+  gsmdspd compile pass. Linux GUI host tests 23/23. Not on phone yet.
+- DSP execution still blocked. No new image flashed; no call attempted.
+
 # DSP continuation result — 2026-11-13
 
 - Fresh restart capture completed at uptime 1 min on ttyACM1; committed

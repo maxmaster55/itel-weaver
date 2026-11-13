@@ -75,6 +75,13 @@ def main():
     check("response read = stock 0x814792e2", drv["resp"], stock["resp"])
     check("RespQ read index after one response", drv["resp_out"], [stock["resp_out"]])
     check("empty RespQ reads nothing", drv["resp_again"], [0])
+    check("command bytes land in slot 1, little endian",
+          drv["command_slot_1"], [stock["command_slot_1"]])
+    check("stock command writer advances index", stock["command_in"], 1)
+    check("command queue has seven usable slots", drv["commands_until_full"], [7])
+    check("command queue wraps to slot zero", drv["command_wrap"], [1, 0])
+    check("corrupt command/frame/response indices are refused",
+          drv["invalid_indices"], [0, 0, 0])
     check("stock loads the GSM DSP partition where the driver's image area is",
           [l for l in stock["load"] if "GSM" in l[0]],
           [["BML GSM DSP Code Partition", "0x80120000", "0x300000"]])

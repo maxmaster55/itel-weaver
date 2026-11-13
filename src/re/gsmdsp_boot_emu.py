@@ -63,6 +63,7 @@ NATIVE = [
     (0x814762F0, 0x81476304),
     (0x81476854, 0x81476922),   # sharedmem_proc.c: write one frame instruction
     (0x814792E2, 0x8147936E),   # sharedmem_proc.c: read one DSP response
+    (0x81478EA8, 0x81478F66),   # sharedmem_proc.c: command queue writer
     (0x81478C78, 0x81478C7C),   # its shared epilogue
 ]
 
@@ -306,7 +307,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     image = args[0]
     wanted = args[1:] or ["load", "ptrs", "shm", "boot", "reboot", "wait", "mbox",
-                          "irq", "lte", "wtlcp", "plot", "resp"]
+                          "irq", "lte", "wtlcp", "plot", "command", "resp"]
     out = {}
     e = Emu(image, verbose_reads="-r" in sys.argv)
     e.wr32(0x402E00FC, 0x98180000)     # AON chip id the loader tests (first CM4 name)
@@ -438,6 +439,16 @@ def main():
         out["frameinst_meas"] = bytes(e.uc.mem_read(DP + 36, 36)).hex()
         out["frameinst_idle"] = bytes(e.uc.mem_read(DP + 72, 36)).hex()
         out["frameinst_in"] = e.rd16(DP + 0x3AA)
+
+    if "command" in wanted:
+        e.uc.mem_write(DP, bytes(0xE00))
+        msg = 0x83E00300
+        e.uc.mem_write(msg, struct.pack("<I4H", 4, 0x1111, 2, 0x3333, 0x4444))
+        e.wr16(0x81C3BFB4, 0)
+        e.wr16(0x81C3BFB6, 0)
+        e.call(0x81478EA8, msg, label="stock command queue writer")
+        out["command_slot_1"] = bytes(e.uc.mem_read(DP + 0x70C + 12, 12)).hex()
+        out["command_in"] = e.rd16(DP + 0x76E)
 
     if "resp" in wanted:
         e.log("#### sharedmem_proc.c 0x814792e2: read one response the stand-in DSP queued")

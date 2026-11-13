@@ -68,6 +68,10 @@ enum gd_region {
 #define GD_FI_SIZE		36
 #define GD_FI_OUT		0x3a8
 #define GD_FI_IN		0x3aa
+#define GD_CQ			0x70c
+#define GD_CQ_SLOTS		8
+#define GD_CQ_OUT		0x76c
+#define GD_CQ_IN		0x76e
 #define GD_RQ			0x770
 #define GD_RQ_SLOTS		8
 #define GD_RQ_OUT		0x7d0
@@ -228,14 +232,35 @@ static inline void gd_mbox_rx_ack(struct gd_hw *hw, u32 sts)
  */
 static inline bool gd_frame_put(struct gd_hw *hw, const u16 *inst)
 {
-	u16 in = gd_dp_read(hw, GD_FI_IN) + 1;
+	u16 in = gd_dp_read(hw, GD_FI_IN);
+	u16 out = gd_dp_read(hw, GD_FI_OUT);
+
+	if (in >= GD_FI_SLOTS || out >= GD_FI_SLOTS)
+		return false;
+	in++;
 
 	if (in >= GD_FI_SLOTS)
 		in -= GD_FI_SLOTS;
-	if (in == gd_dp_read(hw, GD_FI_OUT))
+	if (in == out)
 		return false;			/* stock asserts "FrameInst full!" */
 	gd_copy_in(hw, GD_DP, in * GD_FI_SIZE, inst, GD_FI_SIZE);
 	gd_dp_write(hw, GD_FI_IN, in);
+	return true;
+}
+
+/* 0x81478ea8: publish a 12-byte command. Caller kicks separately. */
+static inline bool gd_command_put(struct gd_hw *hw, const void *command)
+{
+	u16 in = gd_dp_read(hw, GD_CQ_IN);
+	u16 out = gd_dp_read(hw, GD_CQ_OUT);
+
+	if (in >= GD_CQ_SLOTS || out >= GD_CQ_SLOTS)
+		return false;
+	in = (in + 1) & (GD_CQ_SLOTS - 1);
+	if (in == out)
+		return false;
+	gd_copy_in(hw, GD_DP, GD_CQ + in * 12, command, 12);
+	gd_dp_write(hw, GD_CQ_IN, in);
 	return true;
 }
 
@@ -245,7 +270,7 @@ static inline bool gd_resp_get(struct gd_hw *hw, void *resp)
 	u16 in = gd_dp_read(hw, GD_RQ_IN);
 	u16 out = gd_dp_read(hw, GD_RQ_OUT);
 
-	if (in == out)
+	if (in >= GD_RQ_SLOTS || out >= GD_RQ_SLOTS || in == out)
 		return false;
 	out = (out + 1) & (GD_RQ_SLOTS - 1);
 	gd_copy_out(hw, GD_DP, GD_RQ + out * 12, resp, 12);

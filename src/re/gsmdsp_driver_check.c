@@ -209,6 +209,27 @@ int main(int argc, char **argv)
 		;
 	printf("%u]", core);
 
+	/* Commands: recognizable bytes, wrap, capacity, and corrupt indices. */
+	memset(hw.dp, 0, sizeof(hw.dp));
+	gd_command_put(&hw, fake);
+	hex("command_slot_1", hw.dp + GD_CQ + 12, 12);
+	printf("]");
+	memset(hw.dp, 0, sizeof(hw.dp));
+	open_list("commands_until_full");
+	for (core = 0; gd_command_put(&hw, fake); core++)
+		;
+	printf("%u]", core);
+	gd_w16(&hw, GD_DP, GD_CQ_OUT, 1);
+	open_list("command_wrap");
+	ok = gd_command_put(&hw, fake);
+	printf("%u, %u]", ok, gd_r16(&hw, GD_DP, GD_CQ_IN));
+	gd_w16(&hw, GD_DP, GD_CQ_IN, 0xffff);
+	gd_w16(&hw, GD_DP, GD_FI_IN, 0xffff);
+	gd_w16(&hw, GD_DP, GD_RQ_OUT, 0xffff);
+	open_list("invalid_indices");
+	printf("%u, %u, %u]", gd_command_put(&hw, fake),
+	       gd_frame_put(&hw, (const u16 *)inst[0]), gd_resp_get(&hw, resp));
+
 	/* one response queued by the DSP, as in the emulator's scenario */
 	memset(hw.dp, 0, sizeof(hw.dp));
 	memcpy(hw.dp + GD_RQ + 12, fake, 12);

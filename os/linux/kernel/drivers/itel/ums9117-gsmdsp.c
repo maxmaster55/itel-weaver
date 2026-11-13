@@ -391,7 +391,36 @@ static long gdsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		return ret;
 	}
 	case GSMDSP_IOC_KICK:
-		return gdsp_kick(g);
+		mutex_lock(&g->lock);
+		ret = gdsp_kick(g);
+		mutex_unlock(&g->lock);
+		return ret;
+	case GSMDSP_IOC_COMMAND: {
+		struct gsmdsp_command c;
+		__le32 number;
+		__le16 param[4];
+		u8 raw[12];
+		unsigned long flags;
+		unsigned int i;
+
+		if (copy_from_user(&c, up, sizeof(c)))
+			return -EFAULT;
+		number = cpu_to_le32(c.number);
+		for (i = 0; i < ARRAY_SIZE(param); i++)
+			param[i] = cpu_to_le16(c.param[i]);
+		memcpy(raw, &number, sizeof(number));
+		memcpy(raw + sizeof(number), param, sizeof(param));
+		mutex_lock(&g->lock);
+		if (!g->st.running) {
+			ret = -ENXIO;
+		} else {
+			spin_lock_irqsave(&g->qlock, flags);
+			ret = gd_command_put(&g->hw, raw) ? 0 : -EAGAIN;
+			spin_unlock_irqrestore(&g->qlock, flags);
+		}
+		mutex_unlock(&g->lock);
+		return ret;
+	}
 	case GSMDSP_IOC_STATUS: {
 		struct gsmdsp_status st;
 
@@ -403,7 +432,9 @@ static long gdsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 
 		if (IS_ERR(f))
 			return PTR_ERR(f);
+		mutex_lock(&g->lock);
 		ret = gdsp_frames(g, f);
+		mutex_unlock(&g->lock);
 		if (!ret && put_user(f->written, &((struct gsmdsp_frames __user *)up)->written))
 			ret = -EFAULT;
 		kfree(f);
