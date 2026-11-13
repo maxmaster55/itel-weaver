@@ -495,3 +495,28 @@ Next: decode the DSP boot code from `0x80` to `0x1060` (CEVA DSP,
 16-bit words; constants are stored as plain little-endian 32-bit values
 in the instruction stream, e.g. `1111 a5a5` then address `2800 0940`). A
 disassembler for this core is the missing tool.
+
+### 14.2 Hardware spinlocks, the RF stall, and the DSP core (2026-11-14)
+
+- **The DSP never finishes RF bring-up.** On a stock boot it writes RF
+  open/close times `0x0133` / `0x0087` at parameter block `+0x770`
+  (`0x80119DE0`). Ours never writes them. Apart from that word and a
+  counter at `0x801009E0`, block A in stock's live RAM is identical to ours
+  before the start. So the configuration in DRAM is not the difference.
+- Earlier probes (`work/gsm-baseband-*.jsonl`, `gsm-iram-init-*`,
+  `gsm-wake-*`) already replayed stock's radio-on: HU3G power
+  (`0x402B0210`, `0x402B003C`), WTL die power request (`0x60830044 |= 0x40`),
+  the WTL die block (`E010102C`, `E010100C`, `E0101014`) and die clocks
+  (`D15E0068`, `D15E1028`, `D15E2000`). No change.
+- **Hardware spinlocks** (`spinlock_phy.c`, Linux `sprd-hwspinlock`
+  layout): base `0x33000000`, clock AON `0x402E0000` bit 22, token
+  `0x800 + 4x` (a read returning 0 takes it, a write of `0x55AA10C5` frees
+  it), holder `0x80 + 4x` (8 = AP). GSM/RF code uses lock 31 ("INIT_FLG",
+  `drv_bb_rfctrl_switch_wcdma.c`, `sub_8117EFD2` / `sub_8117F00E`).
+  On the phone, all 32 locks are free, and none is held while our DSP
+  runs. **Ruled out.**
+- **The core is a CEVA TeakLite-4**: the image contains
+  `CEVA_TL4EMUPROFILER_VERSION_STRING_1.0.0_RTL_000_DATE_15_10_12`. No
+  open disassembler exists for TL4 (Teakra covers the older Teak). Decoding
+  the boot code between the markers (§14.1) needs one, or the ISA worked
+  out by hand from the image.
