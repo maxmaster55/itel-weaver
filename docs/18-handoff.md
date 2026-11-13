@@ -1,3 +1,19 @@
+# Post-flash hardware checks — 2026-11-13
+
+- New kernel confirmed over USB telnet: Linux 6.12.16-itel #10 built
+  Nov 13 16:02:19. tail_mode=1. WeaverOS GUI process is running.
+- USB Ethernet works: standard ping 3/3; payload sizes 6,7,10,11 each
+  2/2, no loss. These are initial checks, not a sustained-transfer proof.
+- SD mounted. FAT reports previous unclean unmount; no fsck/repair run.
+- Command ioctl recognized: command 0 0 2 0 0 returns ENXIO with driver
+  running=0, as intended, rather than ENOTTY. No DSP start/load/stop issued.
+- Stock DSP snapshot saved BEFORE experiments via daemon TCP 4729:
+  work/gsm-postflash-stock-20261113-161327.txt. Parameter range now 0x800,
+  tables 0x3000 and scratch 0xB30. Includes word477=1, word476=0x870133.
+- Read-only logs: work/linux-postflash-health.txt and linux-postflash-log.txt.
+- Desktop status window repaired for this session by launching view with
+  absolute WAYLAND_DISPLAY; MCP server itself lacks display environment.
+
 # Phone flashed and readback verified — 2026-11-13
 
 - Owner explicitly asked agent to flash this prepared image (overriding

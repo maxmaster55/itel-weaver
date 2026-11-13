@@ -72,3 +72,12 @@ Owner explicitly authorized agent execution of this exact flash afterward.
 On 2026-11-13, UserImg was written and all 18350080 bytes read back with
 matching SHA256. Readback: agent-scratch/userimg-verify-20261113-161025.bin.
 No BOOT0/BOOT1/KernelImg write. Boot and peripheral tests remain pending.
+
+## Initial hardware check after installation
+
+New kernel #10 confirmed over USB telnet; GUI process running. tail_mode=1.
+Standard ping 3/3 and sizes 6/7/10/11 each 2/2 pass. SD mounts, with an
+unclean FAT shutdown warning; no repair attempted. Command ioctl recognizes
+the request and returns ENXIO while stopped, as designed. No DSP start or
+radio experiment in this check. Sustained networking, serial packet lengths,
+active command queue operation and sound still need device validation.
