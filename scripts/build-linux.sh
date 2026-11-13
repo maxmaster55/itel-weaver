@@ -41,6 +41,7 @@ grep -q 'itel/' "$LINUX_SRC/drivers/Makefile" ||
 
 echo "=== 2. initramfs (busybox + t9keys + WeaverOS GUI) ==="
 [ -x "$BUSYBOX" ] || { echo "BUSYBOX=$BUSYBOX missing (static armhf busybox)"; exit 1; }
+BUSYBOX=$(realpath "$BUSYBOX")   # the kernel build reads the list from another folder
 rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
