@@ -31,7 +31,7 @@ The Linux side of the interface is `os/linux/gui/src/main.rs`
 | USB (serial console, network over USB) | yes | medium to large | docs/38 |
 | Power off and restart | **written** (ums9117-pmic.c) | done | docs/40 |
 | Sound and microphone | speaker written, untested; microphone open | medium | docs/42 |
-| Wi-Fi and Bluetooth | research | very large | WCN core |
+| Wi-Fi and Bluetooth | stage 1 written (docs/45) | large | Marlin2 on SDIO1 |
 | Calls, SMS, mobile data | **no, not under Linux** | out of reach | see below |
 | More RAM (22 MB now) | yes | medium | docs/40 |
 
@@ -164,22 +164,16 @@ routes, a volume control.
 
 ## Wi-Fi and Bluetooth
 
-These run on a separate Cortex-M4 core (the `WCNCODE` partition, docs/01).
-The stock AP kernel talks to it over SIPC (shared memory and mailbox). The
-Bluetooth host stack and the Wi-Fi control code are in the stock AP kernel,
-which Linux replaces. Linux would need:
+Corrected 2026-11-13 (docs/45): the phone has a Unisoc Marlin2 chip (Wi-Fi,
+Bluetooth, FM) with its own Cortex-M4 and the firmware in the `WCNCODE`
+partition. It is an **SDIO device on SDIO1** (`0x20400000`), not a SIPC
+shared-memory core as this page said before. docs/45 has the wiring, the
+stock power-up and download sequence, and stage 1 of a Linux driver
+(`ums9117-wcn.c`: chip id, firmware load, start; not phone-tested). There is
+no Wi-Fi interface yet: the packet layer and the Wi-Fi commands are stage 2.
+Bluetooth and FM would use the same link.
 
-1. the M4 firmware to keep running after the hand-off, or a way to start it
-   again;
-2. a SIPC and mailbox driver (mainline has `sprd-mailbox`; Unisoc's
-   out-of-tree `sipc`, `sbuf` and `sblock` drivers are on GitHub in their
-   Android kernel trees, see the `ums9117-public-references` notes);
-3. the protocol the M4 firmware speaks, which comes from the stock
-   kernel's WCN code.
-
-docs/01 lists Wi-Fi as a hotspot feature; whether the chip can join a
-network as a client is not known yet. This is research: weeks, with no
-guarantee.
+Internet over the USB cable already works without any of this: docs/40.
 
 ## Calls, SMS, mobile data: not possible under Linux
 

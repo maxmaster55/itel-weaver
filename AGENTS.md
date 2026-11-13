@@ -212,6 +212,10 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
 ## Where to pick up
 
 Linux on the phone (separate track, 2026-11-13): `docs/40-linux.md`.
+Internet under Linux (2026-11-13): USB cable sharing in `docs/40-linux.md`
+("Internet over the USB cable", `scripts/usb-share-internet.sh`); Wi-Fi
+hardware, driver stage 1 and the mobile data analysis in
+`docs/45-linux-wifi-and-data.md`.
 Calls under Linux by the custom route (GSM DSP driver, stage 3 plan):
 `docs/44-linux-gsm.md`.
 Calls (2026-11-13): `docs/43-calls.md` (routes, the hosted call path, the
