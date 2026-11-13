@@ -130,6 +130,9 @@ pub struct DeviceInfo {
     pub ram_kb: Option<u32>,
     /// Build of the platform underneath (e.g. the MOCOR kernel), if any.
     pub base: String,
+    /// The internet link in a few words ("online (USB cable)"); empty
+    /// where the build has nothing to say.
+    pub network: String,
 }
 
 /// What the SIM Toolkit wants shown (3GPP TS 31.111 proactive commands,
@@ -364,6 +367,8 @@ pub trait Platform {
 
     /// Mobile data link. `Unavailable` where the build has no modem.
     fn net_link(&self) -> NetLink { NetLink::Unavailable }
+    /// What the link is, for the Internet screen: (name, how it gets out).
+    fn net_via(&self) -> (&'static str, &'static str) { ("Mobile data", "through the SIM") }
     /// Bring the data link up; the result shows in `net_link`. False when
     /// it could not even start.
     fn net_connect(&mut self) -> bool { false }

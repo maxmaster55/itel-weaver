@@ -319,6 +319,81 @@ most of the growth). Built against 6.12.16 with `W=1`: no warnings in
 `os/usbdbg/usbdbg_musb.c` only: there is no MUSB model in the QEMU `virt`
 machine.
 
+## Internet over the USB cable (2026-11-13, not phone-tested)
+
+The quickest way online: the PC shares its connection through the cable.
+Wi-Fi and mobile data are separate work, see docs/45.
+
+```
+phone usb0 192.168.7.2  <-- USB (CDC ECM) -->  PC 192.168.7.1  -- NAT -->  internet
+```
+
+**Phone side** (`os/linux/rootfs/net`, started by `init` as `net up`):
+
+| Command | Does |
+|---|---|
+| `net up` | address on `usb0`, default route through the PC, `/etc/resolv.conf` |
+| `net status` | address, gateway, name servers, then the checks below, then a name lookup |
+| `net probe` | one line: `online`, or `offline: <why>` (cable out, PC silent, PC not sharing) |
+| `net time` | sets the kernel clock (UTC) from a web server's `Date:` line |
+
+Settings are in `/etc/net.conf` (`os/linux/rootfs/net.conf`): `USB_IP`,
+`GATEWAY`, `DNS`, `PROBE`, `TIME_URL`. A file `/sdcard/.weaveros/net.conf` on
+the memory card overrides them without a rebuild. The default name servers
+are the PC first (`192.168.7.1`), then `1.1.1.1` and `8.8.8.8`.
+
+**PC side** (`scripts/usb-share-internet.sh`):
+
+```sh
+scripts/usb-share-internet.sh             # prints what it would do, changes nothing
+sudo scripts/usb-share-internet.sh up     # do it
+sudo scripts/usb-share-internet.sh down   # undo it
+scripts/usb-share-internet.sh status
+```
+
+`up` finds the phone's interface by its USB ID (`0525:a4aa`), gives it
+`192.168.7.1/24`, turns on IPv4 forwarding, adds a NAT rule to the PC's
+default-route interface and two forwarding rules, and redirects DNS
+questions the phone sends to `192.168.7.1` to the PC's own resolver (the
+first non-loopback `nameserver`, else `1.1.1.1`). It uses `iptables`
+(this NixOS PC has `iptables` 1.8 on nf_tables and no `nft` command). Every
+rule carries the comment `weaveros-usb`; `down` removes those rules, puts
+`ip_forward` back to the saved value and removes the address. Nothing
+survives a reboot. Overrides: `PHONE_IF`, `WAN_IF`, `DNS_TO` (`none` skips
+the DNS redirect).
+
+**In the interface** (`os/linux/gui/src/net.rs`): Settings, Internet shows
+"USB internet" with the link state, and its two tests fetch
+`http://example.com/` and the https hub. Settings, About shows an
+"Internet" line (online, offline and why, or checking). The link is only
+called online after `net probe` reached an internet address; the cable
+alone is not enough. Requests run through busybox `wget` on a thread.
+
+https: busybox's TLS (`ssl_client`) does not check certificates at all
+("TLS certificate validation not implemented" is in the binary). So an
+https request is refused until the user accepts "go on without checking
+the certificate", and the answer is then marked "Certificate NOT
+verified". Its TLS is also small (TLS 1.2, few ciphers), so some sites
+will refuse it. A real TLS library is the fix; it is not in this image.
+
+**Checked on the PC:** `sh os/linux/rootfs/net-test.sh` (the script with
+stand-in `ifconfig`, `route`, `ping`, `wget`); the share script's dry run
+against a made-up sysfs tree and against this PC (plan, `down` with and
+without the saved state, refusal without root); 9 tests in `net.rs` with
+stand-in `net` and `wget` programs. The share script was never run for
+real.
+
+**Not checked, needs the phone:** that busybox's resolver reads
+`resolv.conf` as expected (it is a static glibc build), that `usb0`'s
+`carrier` file follows the cable, the NAT rules on the owner's PC (a
+distribution firewall may also need the phone's interface trusted;
+NetworkManager may try DHCP on the new interface and should be told to
+leave it alone), and `date -D` in this busybox build.
+
+Test order: `sudo scripts/usb-share-internet.sh up` on the PC, then on the
+phone `net status` (expect `online` and `names: ok`), `wget -O- http://example.com/`,
+`net time`, and Settings, Internet in the interface.
+
 ## Device log
 
 - 2026-11-13 `7ae83290`: booted stock (no DHTB header, see above).
@@ -328,3 +403,7 @@ machine.
   `echo 1 > /sys/module/ums9117_keypad/parameters/debug`, then `dmesg`.
 - 2026-11-13 `bc9c8797`: keypad fix. `2a007b69`: WeaverOS interface on
   Linux (os/linux/gui), terminal from Power. Both untested on the phone.
+- 2026-11-13: with the phone plugged in, the PC lists USB `0525:a4aa`
+  "Linux 6.12.16-itel with musb-hdrc", a `cdc_ether` interface with carrier
+  and `/dev/ttyACM0`. So the USB device port enumerates on the real phone.
+  Seen from the PC's sysfs only; nothing was sent to the phone.

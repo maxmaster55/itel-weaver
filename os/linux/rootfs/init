@@ -46,9 +46,11 @@ if [ -c /dev/ttyGS0 ]; then
         sleep 1
     done) &
 fi
+# `net up` (settings in /etc/net.conf, or net.conf in /sdcard/.weaveros)
+# also sets the default route through the PC and the name servers: the
+# phone is online once the PC runs scripts/usb-share-internet.sh.
 if [ -d /sys/class/net/usb0 ]; then
-    ifconfig lo 127.0.0.1 up
-    ifconfig usb0 192.168.7.2 netmask 255.255.255.0 up
+    net up >/dev/kmsg 2>&1
     telnetd -l /bin/sh
 fi
 # getty-loop starts the WeaverOS interface, and the text shell from its

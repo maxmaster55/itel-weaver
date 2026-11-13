@@ -587,6 +587,7 @@ impl Platform for MocorPhone {
             storage_free_kb: None,
             ram_kb: Some(65536),
             base: String::from("WeaverOS UserImg Stage 2"),
+            network: String::new(),
         }
     }
     fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> {

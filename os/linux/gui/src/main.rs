@@ -40,10 +40,11 @@ use wp_living::{Framebuffer, H, W};
 use wp_shell::prefs::Prefs;
 use wp_shell::{
     epoch_min, Battery, CallEntry, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture, Platform, Shell,
-    StkPage, StkResponse, UsbMode, WallTime,
+    HttpRequest, HttpState, NetLink, StkPage, StkResponse, UsbMode, WallTime,
 };
 
 mod audio;
+mod net;
 
 // ------------------------------------------------------------ libc bits
 // std already links libc; these are the few calls it does not wrap.
@@ -198,6 +199,8 @@ struct LinuxPhone {
     vibrate_until: u32,
     /// The loudspeaker PCM's sound thread (audio.rs).
     audio: audio::Player,
+    /// Internet over the USB cable (net.rs).
+    net: net::Net,
 }
 
 impl LinuxPhone {
@@ -544,6 +547,7 @@ impl Platform for LinuxPhone {
             storage_free_kb: free,
             ram_kb: total,
             base: format!("Linux {}", kernel.trim()),
+            network: self.net.summary(),
         }
     }
     fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> {
@@ -644,6 +648,27 @@ impl Platform for LinuxPhone {
     fn close_media(&mut self) {}
     fn log(&mut self, msg: &str) {
         eprintln!("weaveros: {msg}");
+    }
+    fn net_link(&self) -> NetLink {
+        self.net.link()
+    }
+    fn net_via(&self) -> (&'static str, &'static str) {
+        ("USB internet", "through the PC's cable")
+    }
+    fn net_connect(&mut self) -> bool {
+        self.net.connect()
+    }
+    fn net_disconnect(&mut self) {
+        self.net.disconnect()
+    }
+    fn http_start(&mut self, req: &HttpRequest) -> bool {
+        self.net.start(req)
+    }
+    fn http_poll(&mut self) -> HttpState {
+        self.net.poll()
+    }
+    fn http_cancel(&mut self) {
+        self.net.cancel()
     }
     fn open_terminal(&mut self) -> bool {
         self.terminal = true;
@@ -775,6 +800,12 @@ fn main() {
         batt: std::cell::Cell::new(None),
         vibrate_until: 0,
         audio: audio::Player::new(Path::new(&arg(&args, "--pcm", "/dev/snd/pcmC0D0p"))),
+        net: net::Net::new(
+            Path::new(&arg(&args, "--sys", "/sys")),
+            Path::new(&arg(&args, "--net-tool", "/bin/net")),
+            Path::new("wget"),
+            Path::new("/tmp"),
+        ),
     };
     if let Some(p) = phone.load_prefs().and_then(|b| String::from_utf8(b).ok()) {
         let p = Prefs::from_text(&p);
@@ -948,6 +979,7 @@ mod hw_tests {
             batt: std::cell::Cell::new(None),
             vibrate_until: 0,
             audio: audio::Player::new(&sys.join("no-pcm")),
+            net: net::Net::new(sys, &sys.join("no-net"), &sys.join("no-wget"), sys),
         }
     }
 

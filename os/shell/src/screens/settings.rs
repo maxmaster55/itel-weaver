@@ -1491,6 +1491,9 @@ impl Screen for About {
             if !i.base.is_empty() {
                 lines.push(("Base", i.base.clone()));
             }
+            if !i.network.is_empty() {
+                lines.push(("Internet", i.network.clone()));
+            }
             for (n, imei) in i.imei.iter().enumerate() {
                 lines.push((if n == 0 { "IMEI 1" } else { "IMEI 2" }, imei.clone()));
             }

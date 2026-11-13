@@ -471,6 +471,7 @@ impl Platform for RamPhone {
             storage_free_kb: match unsafe { wos_storage_free_kb() } { 0 => None, n => Some(n) },
             ram_kb: Some(65536),
             base: String::from("RAM mode (no modem)"),
+            network: String::new(),
         }
     }
     fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> {
