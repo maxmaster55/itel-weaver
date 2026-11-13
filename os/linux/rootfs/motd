@@ -4,3 +4,4 @@ Linux on the itel IT9220 (WeaverOS)
  #       mode: abc / ABC / 123
  *       symbols   red    Ctrl-C
  Try: info, top, dmesg, ls /sys
+ Type exit to go back to WeaverOS

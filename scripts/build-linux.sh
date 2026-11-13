@@ -13,7 +13,9 @@
 #   BUSYBOX     static armhf busybox (Ubuntu busybox-static_*_armhf.deb is fine)
 #   ARM_EABI    bin dir of gcc-arm-embedded (arm-none-eabi-*), for the
 #               loader and launcher (nix build --inputs-from . nixpkgs#gcc-arm-embedded)
-#   CROSS       Linux cross prefix for the kernel and t9keys (arm-linux-gnueabihf-)
+#   CROSS       Linux cross prefix for the kernel, t9keys and the GUI's linker
+#               (arm-linux-gnueabihf-); the GUI also needs
+#               `rustup target add armv7-unknown-linux-gnueabihf`
 #   dump/backup-20261106-093440/user.bin   the phone's own UserImg
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,12 +39,19 @@ grep -q 'drivers/itel/Kconfig' "$LINUX_SRC/drivers/Kconfig" ||
 grep -q 'itel/' "$LINUX_SRC/drivers/Makefile" ||
     echo 'obj-$(CONFIG_ITEL_UMS9117) += itel/' >> "$LINUX_SRC/drivers/Makefile"
 
-echo "=== 2. initramfs (busybox + t9keys) ==="
+echo "=== 2. initramfs (busybox + t9keys + WeaverOS GUI) ==="
 [ -x "$BUSYBOX" ] || { echo "BUSYBOX=$BUSYBOX missing (static armhf busybox)"; exit 1; }
 rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
 "${CROSS}strip" "$rd/t9keys"
+# the WeaverOS interface (os/linux/gui), static armhf; clock fallback = build time
+(cd os/linux/gui &&
+    WOS_BUILD_TIME="$(TZ=${WOS_TZ:-Africa/Cairo} date +'%Y %m %d %H %M %S')" \
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
+    RUSTFLAGS="-C target-feature=+crt-static" \
+    cargo build -q --release --target armv7-unknown-linux-gnueabihf)
+cp os/linux/gui/target/armv7-unknown-linux-gnueabihf/release/weaveros "$rd/weaveros"
 list="$out/initramfs.list"
 {
     for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /proc /sys /dev /tmp /run /root /mnt; do
@@ -53,6 +62,14 @@ list="$out/initramfs.list"
     echo "nod /dev/null 0666 0 0 c 1 3"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
+    echo "file /bin/weaveros $rd/weaveros 0755 0 0"
+    # sample files for the interface's Files and Reader (RAM only: lost at power off)
+    echo "dir /sdcard 0755 0 0"
+    echo "dir /sdcard/apps 0755 0 0"
+    (cd os/sim/sdcard && find . -mindepth 1 | sort | while read -r f; do
+        if [ -d "$f" ]; then echo "dir /sdcard/${f#./} 0755 0 0"
+        else echo "file /sdcard/${f#./} $root/os/sim/sdcard/${f#./} 0644 0 0"; fi
+    done)
     echo "file /init $root/os/linux/rootfs/init 0755 0 0"
     echo "file /bin/getty-loop $root/os/linux/rootfs/getty-loop 0755 0 0"
     echo "file /bin/info $root/os/linux/rootfs/info 0755 0 0"

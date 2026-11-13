@@ -1,6 +1,21 @@
 #!/bin/sh
-# Keep a shell on the LCD console forever.
+# The WeaverOS interface on the LCD; its Power page (hold red) has Terminal,
+# which ends it and starts the text shell here. `exit` in the shell goes
+# back to the interface. Without a screen (QEMU, tty=ttyAMA0) or with
+# gui=0 on the kernel command line, only the shell runs.
+gui=${gui:-1}
+[ -e /dev/fb0 ] && [ "$CONSOLE_TTY" = /dev/tty1 ] || gui=0
 while true; do
+    if [ "$gui" = 1 ]; then
+        dmesg -n 1
+        /bin/weaveros --tty "$CONSOLE_TTY" 2>>/tmp/weaveros.log
+        dmesg -n 7
+    fi
+    # t9keys turns the keypad into typing for the shell only
+    /bin/t9keys /dev/input/event0 "$CONSOLE_TTY" &
+    t9=$!
     setsid sh -c 'exec /bin/sh -l <"$CONSOLE_TTY" >"$CONSOLE_TTY" 2>&1'
+    kill "$t9" 2>/dev/null
+    wait "$t9" 2>/dev/null
     sleep 1
 done
