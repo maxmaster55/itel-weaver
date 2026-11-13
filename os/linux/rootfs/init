@@ -52,6 +52,9 @@ fi
 if [ -d /sys/class/net/usb0 ]; then
     net up >/dev/kmsg 2>&1
     telnetd -l /bin/sh
+    # GSM DSP / memory remote control for bring-up: `nc 192.168.7.2 4729`
+    # from the PC (src: rootfs/src/gsmdspd.c). It opens nothing until asked.
+    gsmdspd &
 fi
 # getty-loop starts the WeaverOS interface, and the text shell from its
 # Power page (each grabs the keypad while it runs; t9keys types for the

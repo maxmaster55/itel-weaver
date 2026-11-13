@@ -47,6 +47,9 @@ rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
 "${CROSS}strip" "$rd/t9keys"
+# gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
+"${CROSS}strip" "$rd/gsmdspd"
 # the WeaverOS interface (os/linux/gui), static armhf; clock fallback = build time.
 # Not static-pie: the static glibc in `nix develop .#linux` has no rcrt1.o.
 (cd os/linux/gui &&
@@ -65,6 +68,7 @@ list="$out/initramfs.list"
     echo "nod /dev/null 0666 0 0 c 1 3"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
+    echo "file /bin/gsmdspd $rd/gsmdspd 0755 0 0"
     echo "file /bin/weaveros $rd/weaveros 0755 0 0"
     # sample files for the interface's Files and Reader (RAM only: lost at power off)
     echo "dir /sdcard 0755 0 0"

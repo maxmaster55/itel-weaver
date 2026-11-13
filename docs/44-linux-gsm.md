@@ -398,6 +398,22 @@ interrupt registration) has only been compiled; the DSP itself is not
 emulated, so "the DSP answers 2" and "the DSP executes an instruction" are
 untested.
 
+## Remote control from the PC: gsmdspd
+
+The driver resets the DSP when `/dev/gsmdsp` is closed, so the image runs a
+daemon, `gsmdspd` (`os/linux/rootfs/src/gsmdspd.c`), that holds it open and
+takes one command per line on TCP port 4729 over the USB network
+(`nc 192.168.7.2 4729`, or `scripts/phone-dsp.py` on the PC). Commands:
+`state stop load loadtcp start kick frame events rd rd32 wr8/16/32 wrbytes
+fill watch` on the DSP RAM (`ram`) and the dual-port area (`dp`), and
+`prd32 pwr32 psave` on physical memory through `/dev/mem`
+(`CONFIG_DEVMEM`, strict: registers and memory outside Linux's RAM only).
+The ADI window `0x40600000..0x4060ffff` is refused: reading it froze the
+phone once. Example, firmware streamed from the PC without a copy in RAM:
+
+    scripts/phone-dsp.py --fw dump/backup-20261106-093440/gsmdsp.bin \
+        state stop "loadtcp 4730" "start 200" state "events 16 500"
+
 ## First phone tests (owner; read-only first)
 
 1. Boot the Linux image, `cat /sys/devices/platform/*gsmdsp*/state` without
