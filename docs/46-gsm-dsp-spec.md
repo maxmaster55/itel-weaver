@@ -554,3 +554,6 @@ disassembler for this core is the missing tool.
   block, writes its version and runs RF bring-up. The wait is inside the
   DSP; its stack is in its internal memory (task record stack pointers
   `0x0150Dxxx`), not visible from the ARM.
+- Writing the ready word (`0x801B8000`) to 0, 1 or 3 after the DSP set 2
+  (0.9 s each, watched): no reaction, no version string, no marker 2, run
+  word 0. The DSP is not polling that word for a new value.
