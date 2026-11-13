@@ -27,3 +27,13 @@ config ITEL_UMS9117_PMIC
 	  The SC2720 PMIC over the ADI bus, as the bare-metal WeaverOS build
 	  drives it: RTC (local time), battery voltage and charger, flashlight,
 	  keypad light and vibration motor as LEDs, power off and restart.
+
+config ITEL_UMS9117_MUSB
+	tristate "itel IT9220 USB device port (MUSB glue)"
+	depends on ITEL_UMS9117 && USB_MUSB_HDRC && USB_MUSB_GADGET
+	default USB_MUSB_HDRC
+	help
+	  Glue for the Mentor MUSB core of the UMS9117: clock, reset, PHY
+	  and its PMIC supply switched on as the stock kernel does on
+	  plug-in. Device mode only, PIO. With a gadget driver (g_cdc) the
+	  PC gets a serial console and a network link over the USB cable.

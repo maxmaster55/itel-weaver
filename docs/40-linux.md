@@ -137,6 +137,7 @@ either; run the animation and read the log first.
 | `os/linux/kernel/drivers/itel/ums9117-keypad.c` | polled input device (20 ms), stock keymap, red key via EIC over ADI |
 | `os/linux/kernel/drivers/itel/ums9117-mmc.c` | microSD on SDIO0: own R11 SDHCI host (fpdoom `sdio.c` sequence), polled, SDMA via a 64 KiB bounce buffer |
 | `os/linux/kernel/drivers/itel/ums9117-pmic.c` | SC2720 PMIC: rtc0, battery + charger supplies, LEDs `white:flash` / `white:kbd_backlight` / `vibrator`, power off, restart |
+| `os/linux/kernel/drivers/itel/ums9117-musb.c` | USB device port: glue for mainline `musb-hdrc` (clock, reset, PHY, `vddusb`), PIO; with `g_cdc` gives `ttyGS0` and `usb0` |
 | `os/linux/kernel/drivers/itel/ums9117-adi.h` | shared polled ADI read/write (mmc and pmic; the keypad keeps its own copy) |
 | `os/linux/loader/` | the loader above |
 | `os/linux/rootfs/` | `/init`, `getty-loop` (interface then shell), `info`, motd, applet list, `src/t9keys.c` |
@@ -182,8 +183,7 @@ shell to the serial port.
 - Phone test of the first image.
 - Phone test of the SD card and PMIC drivers (below).
 - Backlight control and screen off (stock register not traced yet).
-- USB gadget (serial console, ethernet) on the MUSB at `0x20200000`
-  (docs/38): the most useful next driver, since it gives a real terminal.
+- Phone test of the USB device port (below): the PC's terminal and network.
 - More RAM once the modem's region is known; or stop the modem.
 - Radio is out of reach without the stock kernel (docs/26).
 
@@ -228,6 +228,95 @@ the PMIC. Built against 6.12.16 with `W=1`: no warnings in `drivers/itel`.
 First phone checks: `dmesg | grep -i "mmc\|sdcard\|PMIC"`, `cat /run/sdcard`,
 `cat /sys/class/power_supply/battery/voltage_now`, `hwclock -r -u` (shows
 the RTC's local time), `echo 1 > /sys/class/leds/white:flash/brightness`.
+
+## USB device port (2026-11-13, not phone-tested)
+
+`ums9117-musb.c` (`usb@20200000`, compatible `itel,ums9117-musb`) is a glue
+driver for the mainline Mentor core driver (`drivers/usb/musb`, device mode
+only, `MUSB_PIO_ONLY`). The gadget is the built-in `g_cdc`: one USB device
+(`0525:a4aa`) with a serial port (CDC ACM, `/dev/ttyGS0`) and a network link
+(CDC ECM, `usb0`).
+
+**Read from the stock KernelImg** (file offset 0 = VA `0x80E65E00`):
+
+| Step | Stock code |
+|---|---|
+| Plug-in entry: IRQ 55 off, bring-up, IRQ 55 on | `sub_80f416f8` (`811eab88(0x37)` / `811eab84(0x37)`) |
+| AHB_EB bit 4 on: `0x20e01000 = 0x10`, wait 10 | `sub_80f4f082(1)`, called at `0x80f4f09e` |
+| AHB_RST bits 4..6: `0x20e01004 = 0x70`, wait 10, `0x20e02004 = 0x70` | `0x80f4f0a8..0x80f4f0b6` |
+| `0x402e10b0 = 0x800` (AON APB enable 2, bit 11) | `0x80f4f0b8` |
+| `0x40431024 = 0x200`, `0x40431018 = 0x08000000` | `0x80f4f0c4..0x80f4f0ca` |
+| `0x20e03024 \|= 0x01400000`, `0x20e03028 \|= 0x60000000`, `0x20e03030 = 0x17c0` (16 bit) | `0x80f4f0cc..0x80f4f0e2` |
+| PHY out of power-down: `0x402e2024 = 0x30000`, `0x403e2010 = 1` | `sub_80f4f068(0)` |
+| wait 5, `vddusb` off, wait 10, `vddusb` on | `sub_80f4f0ec`; `sub_80f4f048(n)` calls the regulator off/on (`0x8107a2c0`/`0x8107a25e`) with id 11 |
+| `vddusb` = ADI `0x40608d30` bit 0 (set = off) | name table at `0x81079fb8`, regulator table at `0x81c36c84` (entry 9) |
+| `POWER = 0x60`, `INTRUSBE = 0xf7`, `INTRTXE = 1` | `sub_80f4f058` |
+| Unplug: PHY power-down, `INTRUSBE = 0`, clock off, `vddusb` off | `sub_80f40e82`; `sub_80f40146` also clears the `0x20e03024/28` bits |
+| Endpoint set-up: FIFO size 512 (`TXFIFOSZ = 6`), TX at n * 1024, RX at n * 1024 + 512, endpoints up to 11, flat registers `0x100 + 16n` | `sub_80f40954` |
+| EP0 data read by hand, one byte at a time from `0x20200020` | `sub_80f4090a` |
+| Interrupt handler reads `INTRUSB & 0xf7`, `INTRTX`, then the DMA channels | `sub_80f40db6` |
+
+The driver repeats the bring-up up to the `vddusb` step in probe, then the
+musb core writes the last row itself when the gadget connects. It reads
+AHB_EB back and refuses to start the core if bit 4 is clear, and it only
+gates the clock after the `musb-hdrc` device is removed, so no MUSB register
+is touched with the clock off (docs/38). The clock, PHY and `vddusb` stay on
+while the driver is bound, cable or not.
+
+**Guessed or chosen, not from stock:**
+- The waits are taken as milliseconds (stock calls `0x8151ca76` with 10, 10,
+  5, 10). One more 10 ms wait after `vddusb` on is ours.
+- The register names for `0x20e03024/28/30` (OTG PHY tune/test, OTG control)
+  and `0x402e0024`/`0x402e00b0` come from other Unisoc chips of this family.
+  The blocks at `0x40430000` and `0x403e0000` have no name; only the values
+  are known.
+- **PIO on the bulk endpoints.** Stock moves bulk data with Unisoc's own DMA
+  (`0x20201be0 + channel * 32`) and only uses the FIFO by hand on EP0. The
+  driver reads and writes every FIFO byte by byte (the width stock uses).
+  This is the main risk, the same one docs/38 lists.
+- `ram_bits = 13` (32 KiB FIFO RAM) and 16 endpoints: stock's highest FIFO
+  ends at `0x5840`, so there is at least that much. The table uses
+  endpoints 1..4, 512 bytes each way, packed from offset 64 (4.2 KiB).
+- Dynamic FIFOs are forced on without asking CONFIGDATA, because stock
+  programs the sizes itself.
+- The handler only passes suspend, resume, reset, SOF and disconnect to the
+  core, so it can never start a host session.
+- Whether the PHY reports VBUS without more set-up (stock writes nothing to
+  DEVCTL either), and whether a disconnect interrupt comes on unplug.
+- Power: nothing is switched off when the cable is out. The cable bit
+  (ADI `0x40608e14` bit 3) is only printed at boot.
+
+**Userland** (`os/linux/rootfs/init`): a shell loop on `/dev/ttyGS0`, and
+`usb0` gets `192.168.7.2/24` with `telnetd` (root shell, no password; only
+the cable reaches it).
+
+**Test from a PC (Linux)** with the phone booted into the Linux image and
+the cable in:
+
+```sh
+lsusb -d 0525:a4aa                 # "Linux-USB CDC Composite Gadget"
+sudo dmesg | tail                  # cdc_acm ttyACM0, cdc_ether usb0/enx...
+picocom /dev/ttyACM0               # press Enter: it9220 shell (any baud rate)
+sudo ip addr add 192.168.7.1/24 dev <new interface>; sudo ip link set <new interface> up
+ping 192.168.7.2; telnet 192.168.7.2
+```
+
+The interface's MAC address is random on each boot. Windows has no CDC ECM
+driver; the serial port works there (usbser).
+
+On the phone: `dmesg | grep -i "musb\|usb\|g_cdc"`. The glue prints
+`cable in/out (PMIC ...)` (or `cable state unknown`) and `MUSB on: AHB_EB ..., POWER ..., DEVCTL ...`.
+If the phone hangs or resets while starting Linux with this driver, the
+bring-up is wrong for a cold controller: remove the `usb@20200000` node to
+get the old behaviour back. If the PC sees the device but the shell or
+ping stalls, bulk PIO is the suspect.
+
+Sizes: zImage (no initramfs) 1.40 MB before, 1.43 MB with MUSB + serial
+only, 1.62 MB with `g_cdc` and the IPv4 stack (`CONFIG_INET`, which is
+most of the growth). Built against 6.12.16 with `W=1`: no warnings in
+`drivers/itel`. Checked by build and by reading the code against stock and
+`os/usbdbg/usbdbg_musb.c` only: there is no MUSB model in the QEMU `virt`
+machine.
 
 ## Device log
 

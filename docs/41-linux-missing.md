@@ -132,6 +132,10 @@ way docs/36 found the keypad light. Then add a `backlight_device` to
 
 ## USB
 
+Written on 2026-11-13, not phone-tested: `ums9117-musb.c` with `g_cdc`
+(serial console and network), see docs/40 "USB device port". The notes
+below are the starting point it was written from.
+
 The MUSB controller is at `0x20200000`, OTG on SPI 55. docs/38 has what
 the WeaverOS-only build learned: reading DEVCTL with no cable probably
 crashed the 2026-11-11 images, so check the clock gate first. In mainline,
