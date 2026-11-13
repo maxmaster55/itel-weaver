@@ -68,6 +68,26 @@
 #define FW_MMI_HANG_UP_CALL     0x880e5507u
 #define FW_MMI_ANSWER_CALL      0x880e6191u
 #define FW_MMI_SET_CALL_VOLUME  0x8804bb3fu
+/* docs/43: read against the stock call app (ccapp.c, context 0x81cec214,
+ * 0x370 bytes per call, current call index at +5, state at +0x4b4).
+ * MAKE_CALL is (dual_sys, number, len, 0, 0, sim_type, 0, 0) -> 0 sent to
+ * the modem, 1 stock showed an error instead (src/re/calls_emu.py);
+ * every stock dialer passes dual_sys 2 and sim_type 4 ("pick the SIM"), an
+ * explicit SIM is dual_sys = sim_type = 0 or 1 (0x880e7680).
+ * HANG_UP_CALL(cause) -> 0 when the release was queued (0x880e184a). */
+#define FW_CC_CALL_STATE        0x880e24bbu /* () -> state of the current call: 0 none, 2 outgoing,
+                                               3 active, 4 incoming, 5 held, 6 waiting. Leaf, reads only */
+#define FW_CC_SEND_DTMF         0x880e4fadu /* (2 = the call's SIM, ascii key, 1 = start and stop) -> 0 ok;
+                                               stock's DTMF-string sender 0x880e5a1c calls it this way */
+#define FW_CC_SWITCH_AUDIO      0x8804b979u /* (0, device: 0 earpiece, 2 loudspeaker) -> nonzero ok; what
+                                               the in-call H-Free softkey does (0x880a6bf0) */
+#define FW_CC_STATE_OUTGOING    2u
+#define FW_CC_STATE_ACTIVE      3u
+#define FW_CC_STATE_INCOMING    4u
+#define FW_CC_DEV_EARPIECE      0u
+#define FW_CC_DEV_SPEAKER       2u
+#define FW_CC_SIM_AUTO          2u          /* dual_sys for "stock picks", with sim_type 4 */
+#define FW_CC_SIM_TYPE_AUTO     4u
 #define FW_MMI_ENABLE_MUTE      0x8804c055u
 #define FW_ARMVB_DOWNLINK_MUTE  0x8867faefu
 #define FW_FM_OPEN              0x8838be84u
@@ -87,6 +107,8 @@
 #define FW_PHONE_PLMN_STATUS    0x883850cdu /* (sim) -> 1,2,3 = in service */
 #define FW_PHONE_SIM_STATUS     0x88385729u /* (sim) -> 0 ready, 7 absent, 8 not yet */
 #define FW_PHONE_PS_READY       0x88389861u /* (sim) -> 0/1, radio powered */
+#define FW_PHONE_SIM_OK         0x883892a5u /* (sim) -> 1 when the SIM can be used: status 0, initialised,
+                                               not in flight mode. The stock dialer's own test (docs/43) */
 #define FW_PHONE_NETWORK_NAME   0x883004fdu /* (sim, {u16 *buf; u16 len} *, 0): UCS2, len in chars */
 
 /* ---- SMS (docs/11, docs/31): the path stock ATC +CMGS uses ----------

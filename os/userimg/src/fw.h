@@ -28,6 +28,7 @@
  || !defined(FW_STOCK_LAYER_BLEND) \
  || !defined(FW_STOCK_LCD_WAKE) || !defined(FW_STOCK_LCD_KEEP_AWAKE) || !defined(FW_STOCK_LCD_IS_ON) \
  || !defined(FW_MMI_MAKE_CALL) || !defined(FW_MMI_HANG_UP_CALL) || !defined(FW_MMI_ANSWER_CALL) \
+ || !defined(FW_PHONE_SIM_OK) || !defined(FW_CC_CALL_STATE) || !defined(FW_CC_SEND_DTMF) || !defined(FW_CC_SWITCH_AUDIO) \
  || !defined(FW_MMI_SET_CALL_VOLUME) || !defined(FW_MMI_ENABLE_MUTE) || !defined(FW_ARMVB_DOWNLINK_MUTE) \
  || !defined(FW_FM_OPEN) || !defined(FW_FM_MANUAL_SEEK) || !defined(FW_FM_PLAY_STOP) || !defined(FW_FM_CLOSE) \
  || !defined(FW_ARMVB_FM_SET_VOLUME) || !defined(FW_ARMVB_FM_SET_MUTE) \

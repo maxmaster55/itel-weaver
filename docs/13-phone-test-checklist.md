@@ -403,3 +403,11 @@ FM, RTC or fuel gauge (*os/phone/src/lib.rs* `RamPhone`). The screens say so.
 | PNG, GIF, WebP | `Unsupported or damaged image. This decoder reads uncompressed 24/32-bit BMP (the phone also reads baseline JPEG).` | none |
 | Agent | `No agent link in this build yet. It will go through the WeaverOS relay on your tailnet.` | none |
 | Settings without a card | Kept in RAM only, lost on unplug | none |
+
+## Calls and SMS (not RAM mode)
+
+RAM mode has no modem. Calls and SMS are tested with the **hosted image**
+(stock kernel kept, WeaverOS on top), which has to be written to the phone
+by the owner. The step-by-step list, with the log lines to send back, is in
+`docs/43-calls.md` ("Owner test: calls from WeaverOS"). The dual-boot Linux
+image has its own short list there ("Owner test: the keyed Linux image").

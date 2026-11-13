@@ -52,7 +52,12 @@ pub fn place_call(number: &str, sys: &mut Sys, p: &mut dyn Platform) -> bool {
         // The in-call screen shows the number; no toast to outlive it.
         true
     } else {
-        sys.say("Calling needs the modem build (MOCOR). This build has no modem.");
+        // A build that reports call state has a modem: the call itself failed.
+        sys.say(if p.call_phase().is_some() {
+            "Could not call. Check the SIM and the signal."
+        } else {
+            "Calling needs the modem build (MOCOR). This build has no modem."
+        });
         false
     }
 }
