@@ -87,13 +87,53 @@ The loader's boot screen numbers its steps. If the phone stops on
 "5 starting Linux", the kernel hung before its framebuffer came up (most
 likely the timer or the GIC); the screen shows which timer and rate it chose.
 
+## Backlight, screen off and the animation hitch
+
+**Backlight register** (stock `kernel.bin`, VA = `0x80E65E00` + file offset;
+the analog-device table at `0x81c221d8` lists them as "LCMBackLight" index 0
+and "LCMBrightness duty" index 1). The SC2720 white LED block, PMIC offsets
+`0x180..0x1cc`, ADI alias `0x40608000 + offset`:
+
+| Stock function | Does |
+|---|---|
+| `0x80f470fe` LCMBackLight(on) | on: OR `0x3000`, `3`, `0x30`, `0x300` into `0x40608180`; off: clear bit 12 |
+| `0x80f471b2` is-on | reads `0x40608180` bit 12 (literal `0x80f47320`); fpdoom `is_whtled_on()` does the same |
+| `0x80f4700c` LCMBrightness(duty 0..255) | bits 5:0 of `0x1b8 0x1bc 0x1c0 0x1c4` := `0x2d`, then `(duty << 8) \| 0xff` into `0x188 0x198 0x1a8 0x1cc`; duty 0 only clears bit 12 of `0x180` |
+
+`ums9117-lcd.c` registers backlight device `ums9117-bl` (max 255) that
+does exactly that through `ums9117-adi.h`; a failed ADI read writes
+nothing. The registers are not touched at boot (the loader's state stays
+until the first write). `ulcd_blank` stops the refresh thread while blanked
+and pushes the current frame on unblank; the backlight core's fb-blank
+notifier turns the light off and on. In `os/linux/gui` `set_brightness(pct)`
+writes `/sys/class/backlight/*/brightness` (percent of `max_brightness`, at
+least 1 unless 0), and the shell already calls `set_brightness(0)` when it
+sleeps and the saved level on wake. With no backlight device it does nothing
+(as before).
+
+**Untested on the phone:** all of it. Check `cat /sys/class/backlight/*/max_brightness`,
+then `echo 0 > .../brightness` (screen should go dark) and `echo 255`.
+Open questions: whether the low duty values (1..10) are visible at all, and
+whether the dimmest sensible level is much above 1.
+
+**Animation hitch.** `main.rs` now logs to stderr (`/tmp/weaveros.log`)
+"slow frame at T ms" (shell frame plus fb write over 50 ms) and "late frame"
+(animation frame that came 50 ms later than asked). Read by code, not
+measured: the keypad's ADI busy-wait only costs time when reads fail, and it
+disables the red key after 5 failures in a row, so it cannot cause repeated
+hitches on a healthy bus; the LCD thread sleeps while the DMA runs and only
+waits in a spinlock for register writes. The idle 250 ms poll can delay the
+first frame of an animation that starts without a key. No change made to
+either; run the animation and read the log first.
+
 ## Pieces
 
 | Path | What |
 |---|---|
 | `os/linux/kernel/it9220.dts` | device tree (built twice: `-DTIMER_SPRD`, `-DTIMER_ARCH`) |
 | `os/linux/kernel/itel.config` | config fragment over `allnoconfig` |
-| `os/linux/kernel/drivers/itel/ums9117-lcd.c` | fbdev: dma-coherent RGB565 buffer pushed by a kthread when fbcon draws (and every 200 ms for mmap users); sets the panel up itself if the loader's marker is missing; `/sys/bus/platform/devices/20800000.lcd/stats` |
+| `os/linux/kernel/drivers/itel/ums9117-lcd.c` | backlight class device `ums9117-bl` (PMIC white LED, see "Backlight") and real `fb_blank`; fbdev: dma-coherent RGB565 buffer pushed by a kthread when fbcon draws (and every 200 ms for mmap users); sets the panel up itself if the loader's marker is missing; `/sys/bus/platform/devices/20800000.lcd/stats` |
+| `os/linux/kernel/drivers/itel/ums9117-adi.h` | shared polled ADI helper (read/write/update) used by the LCD backlight; same file the keypad/PMIC work uses |
 | `os/linux/kernel/drivers/itel/ums9117-keypad.c` | polled input device (20 ms), stock keymap, red key via EIC over ADI |
 | `os/linux/loader/` | the loader above |
 | `os/linux/rootfs/` | `/init`, `getty-loop` (interface then shell), `info`, motd, applet list, `src/t9keys.c` |
