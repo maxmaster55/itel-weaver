@@ -37,10 +37,11 @@ FUNCS = {
     "FW_STOCK_LCD_KEEP_AWAKE": "u", "FW_STOCK_LCD_IS_ON": "u",
     "FW_MMI_MAKE_CALL": "u", "FW_MMI_HANG_UP_CALL": "u", "FW_MMI_ANSWER_CALL": "u",
     "FW_MMI_SET_CALL_VOLUME": "u", "FW_MMI_ENABLE_MUTE": "u",
+    "FW_CC_CALL_STATE": "u", "FW_CC_SEND_DTMF": "u", "FW_CC_SWITCH_AUDIO": "u",
     "FW_ARMVB_DOWNLINK_MUTE": "u", "FW_ARMVB_FM_SET_VOLUME": "u",
     "FW_ARMVB_FM_SET_MUTE": "u",
     "FW_PHONE_SIGNAL_BARS": "u", "FW_PHONE_PLMN_STATUS": "u", "FW_PHONE_SIM_STATUS": "u",
-    "FW_PHONE_PS_READY": "u", "FW_PHONE_NETWORK_NAME": "u",
+    "FW_PHONE_PS_READY": "u", "FW_PHONE_SIM_OK": "u", "FW_PHONE_NETWORK_NAME": "u",
     "FW_SMS_DECODE": "u", "FW_BCD_TO_ASCII": "u",
     "FW_PHONE_PS_OFF": "u", "FW_PHONE_SAVE_OFF_TIME": "u", "FW_MMI_PRE_SHUTDOWN": "u",
     "FW_MMI_PRE_SHUTDOWN2": "u",
@@ -60,6 +61,7 @@ FUNCS = {
 HAND_CHECKED = {
     "FW_STOCK_LCD_IS_ON",   # leaf: ldr r0, =state; ldr r0, [r0, #0x24]; ... (device-proven)
     "FW_MMI_HANG_UP_CALL",  # mov r2, r0; ... tail-calls 0x880e184a (docs/23)
+    "FW_CC_CALL_STATE",     # leaf: ldr r1, =ctx; ldrb r0, [r1, #5]; cmp r0, #7; ... (docs/43)
     # sfs_api.c public stubs: a single b.w to the file-task wrapper (docs/37)
     "FW_SFS_CREATE_FILE", "FW_SFS_DELETE_FILE", "FW_SFS_CLOSE_FILE", "FW_SFS_GET_FILE_SIZE",
 }

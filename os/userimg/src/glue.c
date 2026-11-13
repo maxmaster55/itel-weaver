@@ -32,15 +32,19 @@ extern void wos_call_signal(void* os_ptr, uint16_t code, const uint8_t* sig);
 // ============================================================
 
 // 1. Voice Calls
-typedef void (*mmiapicc_make_call_fn)(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len,
-                                      uint32_t call_type, uint32_t call_origin, uint32_t sim_account,
-                                      uint32_t flag1, uint32_t flag2);
+/* Prototypes read from the stock code and run under src/re/calls_emu.py
+ * (docs/43). MakeCall returns 0 when it sent the call to the modem and 1
+ * when it showed an error instead; the sixth argument is the SIM choice
+ * (0, 1, or 4 = stock picks), not an account. */
+typedef uint32_t (*mmiapicc_make_call_fn)(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len,
+                                          uint32_t call_type, uint32_t call_origin, uint32_t sim_type,
+                                          uint32_t flag1, uint32_t flag2);
 #define MMIAPICC_MakeCall ((mmiapicc_make_call_fn)FW_MMI_MAKE_CALL)
 
 typedef int (*mmiapicc_hangup_call_fn)(uint32_t cause);
 #define MMIAPICC_HangUpCall ((mmiapicc_hangup_call_fn)FW_MMI_HANG_UP_CALL)
 
-typedef void (*mmicc_answer_call_fn)(void);
+typedef uint32_t (*mmicc_answer_call_fn)(void); /* 1 = handled, 0 = no call to answer */
 #define MMICC_AnswerCall ((mmicc_answer_call_fn)FW_MMI_ANSWER_CALL)
 
 // 2. Audio & Volume Control
@@ -111,6 +115,11 @@ void wos_phone_status(uint32_t sim, uint32_t *out) {
     out[1] = ((uint32_t (*)(uint32_t))FW_PHONE_PLMN_STATUS)(sim);
     out[2] = ((uint32_t (*)(uint32_t))FW_PHONE_SIM_STATUS)(sim);
     out[3] = ((uint32_t (*)(uint32_t))FW_PHONE_PS_READY)(sim) & 0xffu;
+}
+
+/* 1 when stock would dial on this SIM: present, read, not in flight mode. */
+int wos_phone_sim_ok(uint32_t sim) {
+    return sim <= 1u && ((uint32_t (*)(uint32_t))FW_PHONE_SIM_OK)(sim) != 0;
 }
 
 /* Operator name as UCS2 into buf (cap chars, cap >= 64). Returns its length
@@ -260,23 +269,53 @@ uint32_t wos_phone_network_name(uint32_t sim, uint16_t *buf, uint32_t cap) {
     return n > cap ? cap : n;
 }
 
-void wos_mmi_make_call(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len) {
-    if (!number_str || number_len == 0) return;
+/* Dial through the stock call app, which then owns the call: audio path,
+ * ring-back, the modem requests. sim 0 or 1 dials on that SIM; any other
+ * value passes what every stock dialer passes (dual_sys 2, sim_type 4) and
+ * stock picks, which is also what an emergency call without a SIM needs.
+ * Returns 1 when stock sent the call to the modem, 0 when it refused (its
+ * error window is never seen under WeaverOS). A number
+ * longer than stock's 40 digits is refused here: stock would cut it and
+ * dial the wrong number. */
+int wos_mmi_make_call(uint32_t sim, const uint8_t* number_str, uint32_t number_len) {
+    if (!number_str || number_len == 0 || number_len > 40u) return 0;
     uint8_t buf[48];
-    uint32_t len = number_len < 40 ? number_len : 40;
-    for (uint32_t i = 0; i < len; i++) {
+    for (uint32_t i = 0; i < number_len; i++) {
         buf[i] = number_str[i];
     }
-    buf[len] = '\0';
-    MMIAPICC_MakeCall(dual_sys, buf, len, 0, 0, dual_sys, 0, 0);
+    buf[number_len] = '\0';
+    uint32_t dual_sys = sim <= 1u ? sim : FW_CC_SIM_AUTO;
+    uint32_t sim_type = sim <= 1u ? sim : FW_CC_SIM_TYPE_AUTO;
+    return MMIAPICC_MakeCall(dual_sys, buf, number_len, 0, 0, sim_type, 0, 0) == 0;
 }
 
 int wos_mmi_hangup_call(uint32_t cause) {
     return MMIAPICC_HangUpCall(cause);
 }
 
-void wos_mmi_answer_call(void) {
-    MMICC_AnswerCall();
+int wos_mmi_answer_call(void) {
+    return MMICC_AnswerCall() != 0;
+}
+
+/* State of stock's current call (FW_CC_STATE_*, 0 = no call). A leaf
+ * function that only reads the call app's context. */
+uint32_t wos_cc_state(void) {
+    return ((uint32_t (*)(void))FW_CC_CALL_STATE)();
+}
+
+/* One DTMF key ('0'-'9', '*', '#', 'A'-'D') into the current call: start,
+ * then stop, the way stock sends a DTMF string. 0 = sent. */
+int wos_cc_send_dtmf(uint32_t key) {
+    if (wos_cc_state() != FW_CC_STATE_ACTIVE) return -1;
+    return (int)((uint32_t (*)(uint32_t, uint32_t, uint32_t))FW_CC_SEND_DTMF)(2u, key & 0x7fu, 1u);
+}
+
+/* Loudspeaker on or off for the current call: what stock's in-call H-Free
+ * softkey does without a Bluetooth headset. 1 = switched. */
+int wos_cc_set_speaker(int on) {
+    if (wos_cc_state() == 0) return 0;
+    return ((uint32_t (*)(uint32_t, uint32_t))FW_CC_SWITCH_AUDIO)(
+               0u, on ? FW_CC_DEV_SPEAKER : FW_CC_DEV_EARPIECE) != 0;
 }
 
 void wos_mmi_set_call_volume(uint32_t volume) {

@@ -48,7 +48,9 @@ extern const uint8_t wos_ram_image_end[];
 extern const uint8_t wos_handoff_code[];
 extern const uint8_t wos_handoff_code_end[];
 
+#ifndef WOS_STOCK_KEY
 void *wos_entry_ext_signal(void **signal) { return STOCK_DISPATCH(signal); }
+#endif
 int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) { return STOCK_LCD(a, b, c, d, e, f); }
 
 static uint32_t cpu_mode(void) {
@@ -94,11 +96,44 @@ static uint32_t *app_thread(void) {
  * creation and never again (docs/16; host.c keeps its state pointer there). */
 #define TRIED_MARK 0x574f5346u   /* 'WOSF' */
 
+/* Dual boot by key (docs/43), only in builds with -DWOS_STOCK_KEY=<stock key
+ * code>, e.g. 0x30 for the 0 key. The stock phone is the only system with
+ * calls and SMS, so one key keeps it for this boot:
+ *   - the hand-off waits until the kernel has run WOS_STOCK_KEY_WINDOW_MS;
+ *   - a key-down of that key before then (the stock keypad task's signal,
+ *     the path the hosted build reads its keys from) marks this boot
+ *     "stay", and the launcher does nothing more until the next power-on.
+ * Without the key the phone starts the embedded system as before, a few
+ * seconds later. Without the define nothing here is compiled. */
+#ifdef WOS_STOCK_KEY
+#ifndef WOS_STOCK_KEY_WINDOW_MS
+#define WOS_STOCK_KEY_WINDOW_MS 8000u
+#endif
+#define STAY_MARK 0x574f5354u    /* 'WOST' */
+
+void *wos_entry_ext_signal(void **signal) {
+    uint32_t *th = app_thread();
+    if (th && signal && *signal && th[FW_THREAD_PARAM_WORD] != TRIED_MARK) {
+        const uint8_t *sig = (const uint8_t *)*signal;
+        if (!((uintptr_t)sig & 3u) && *(const uint16_t *)sig == FW_SIG_KEY_DOWN &&
+            *(const uint32_t *)(sig + 12) == FW_SIG_SENDER_KEYPAD &&
+            *(const uint32_t *)(sig + 16) == (uint32_t)(WOS_STOCK_KEY))
+            th[FW_THREAD_PARAM_WORD] = STAY_MARK;
+    }
+    return STOCK_DISPATCH(signal);
+}
+#endif
+
 /* Every check passes or the stock phone boots unchanged. */
 int wos_entry_mmi_update(int argument) {
     uint32_t *th = app_thread();
     if (!th || th[FW_THREAD_PARAM_WORD] == TRIED_MARK)
         return STOCK_UPDATE(argument);
+#ifdef WOS_STOCK_KEY
+    if (th[FW_THREAD_PARAM_WORD] == STAY_MARK ||
+        ((uint32_t (*)(void))FW_SCI_GET_TICK)() < WOS_STOCK_KEY_WINDOW_MS)
+        return STOCK_UPDATE(argument);
+#endif
     uint32_t size = (uint32_t)(wos_ram_image_end - wos_ram_image);
     uint32_t code = (uint32_t)(wos_handoff_code_end - wos_handoff_code);
     size = (size + 3u) & ~3u;

@@ -18,7 +18,29 @@
   controller (drop the usb@20200000 node if boot hangs); speaker gain and PA
   set-up byte guessed (sysfs spk_gain, pa_cfg).
 - Calls: impossible under Linux as is (the GSM stack lives in the stock
-  ThreadX kernel); a Fable agent is evaluating routes in docs/43.
+  ThreadX kernel). They go through the hosted build: see the next entry
+  and docs/43.
+
+# Latest handoff — 2026-11-13 (calls: routes studied, hosted call path audited)
+
+- `docs/43-calls.md`: the four ways to get calls (hosted, dual boot, stock
+  beside Linux, the stack as a Linux program) with firmware evidence, and
+  the owner's test list. Chosen: hosted for calls, dual boot for Linux.
+- Hosted call path audited against the stock call app and fixed: SIM slot,
+  return values (`MakeCall` returns 0 when sent), a 4 Hz check against
+  stock's call table (`call_state.rs`, `sync_call`), `SETUP_IND` call_form,
+  DTMF and loudspeaker through stock functions.
+- New PC checks: `src/re/calls_emu.py` (stock call app alone, 26 checks) and
+  `src/re/userimg_calls_emu.py IMAGE` (the built image, keys to modem
+  requests, 18 checks). `userimg_align_check.py` needs `--no-mem-hook` for
+  the live path and now models the bus clock bits.
+- Launcher: `-DWOS_STOCK_KEY=0x30` keeps the stock phone for a boot when 0
+  is pressed during the logo (`src/re/userimg_dualboot_emu.py`). Off by
+  default; the default launcher code is byte-identical.
+- Route C first step: `src/re/secure_state_scan.py` (the boot chain never
+  leaves the Secure state) and the stock memory table in docs/43. Next step
+  is two `itel-debug peek` reads on the phone.
+- Nothing ran on the phone. No call has been made yet.
 
 # Latest handoff — 2026-11-11 (A 20ae7a96 and B f48dd522 crashed on the phone)
 

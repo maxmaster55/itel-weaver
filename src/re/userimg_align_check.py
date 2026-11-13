@@ -85,6 +85,12 @@ def main():
     mu.mem_write(0x70B00028, struct.pack("<I", 1 << 8))   # SPI int_raw
     mu.mem_write(0x70B00034, struct.pack("<I", 1 << 7))   # SPI sts2
     mu.mem_write(0x2080011C, struct.pack("<I", 1))        # LCDC irq raw
+    # Bus clocks as stock leaves them with the screen on: AHB_EB LCDC (0x800)
+    # and USB (0x10), APB SPI1 (0x200). lcd_own.c reads these before it
+    # touches the LCDC (the 2026-11-13 clock-gate fix); the set/clear
+    # registers at +0x1000/+0x2000 are plain memory here.
+    mu.mem_write(0x20E00000, struct.pack("<I", 0x810))
+    mu.mem_write(0x402E0134, struct.pack("<I", 0x200))
 
     stack_base, stack_top = 0x70000000, 0x7000C800   # P_APP 51200 B
     mu.mem_map(stack_base, 0xD000)
