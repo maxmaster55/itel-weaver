@@ -5,7 +5,7 @@
  * Keypad controller at 0x40250000 (fpdoom keypad_base_t). Every 20 ms the
  * raw event register is read: bits 0-3 are presses, 4-7 releases, and the
  * matching byte of key_status holds the key's position (bits 6:4, 2:0).
- * The position indexes the stock kernel's own keymap (u16[64] at KernelImg
+ * The (transposed) position indexes the stock kernel's own keymap (u16[64] at KernelImg
  * file offset 0xaeb940, see docs/40-linux.md), translated to Linux keys.
  *
  * The red key is the PMIC power button: EIC debounced data bit 1, read over
@@ -28,12 +28,23 @@
 #define KPD_CLK_DIV	0x28
 #define KPD_STATUS	0x2c
 
+/* echo 1 > /sys/module/ums9117_keypad/parameters/debug: log every key
+ * position and the key it became (dmesg), to check the map on a phone */
+static bool debug;
+module_param(debug, bool, 0644);
+
 #define ADI_PHYS	0x40600000u
 #define EIC_DATA	0x40608280u	/* EIC_DBNC_DATA, bit 1 = power key (0 = down) */
 #define EIC_DMSK	0x40608284u
 
-/* stock key ids (fphelper KEYPAD_ENUM) -> position k = (status & 0x70) >> 1 | (status & 7) */
-static const unsigned short ukpd_map[64] = {
+/*
+ * The stock keymap, in the stock table's own order: index = c * 8 + r.
+ * The keypad controller reports the transposed position, pos = r * 8 + c
+ * (fpdoom sys_getkeymap builds its lookup as dest[j * 8 + i] =
+ * keymap[i * 8 + j]); stock_key() does that swap. The first image used the
+ * table untransposed and every key came out wrong (2026-11-13).
+ */
+static const unsigned short stock_map[64] = {
 	[0] = KEY_BACKSPACE,	/* left soft key */
 	[1] = KEY_2,
 	[2] = KEY_SPACE,	/* right soft key */
@@ -55,6 +66,11 @@ static const unsigned short ukpd_map[64] = {
 	[27] = KEY_ENTER,	/* centre (OK) */
 	[28] = KEY_0,
 };
+
+static unsigned short stock_key(unsigned int pos)
+{
+	return stock_map[(pos & 7) * 8 + (pos >> 3 & 7)];
+}
 #define KEY_ITEL_RED KEY_ESC
 
 struct ukpd {
@@ -112,8 +128,8 @@ static void ukpd_hw_init(struct ukpd *k)
 	u32 ctrl, row = 0, col = 0;
 	int i;
 
-	for (i = 0; i < 64; i++)
-		if (ukpd_map[i]) {
+	for (i = 0; i < 64; i++)	/* fpdoom keypad_init: i = c * 8 + r */
+		if (stock_map[i]) {
 			col |= 1u << (i >> 3);
 			row |= 1u << (i & 7);
 		}
@@ -168,8 +184,11 @@ static void ukpd_poll(struct input_dev *input)
 					continue;
 				b = status >> (i & 3) * 8;
 				pos = (b & 0x70) >> 1 | (b & 7);
-				if (ukpd_map[pos]) {
-					input_report_key(input, ukpd_map[pos], i < 4);
+				if (debug)
+					dev_info(k->dev, "pos %u (status %08x) -> key %u %s\n",
+						 pos, status, stock_key(pos), i < 4 ? "down" : "up");
+				if (stock_key(pos)) {
+					input_report_key(input, stock_key(pos), i < 4);
 				} else {
 					input_event(input, EV_MSC, MSC_SCAN, pos);
 					dev_dbg(k->dev, "unmapped key position %u\n", pos);
@@ -242,8 +261,8 @@ static int ukpd_probe(struct platform_device *pdev)
 	__set_bit(EV_REP, input->evbit);
 	input_set_capability(input, EV_MSC, MSC_SCAN);
 	for (i = 0; i < 64; i++)
-		if (ukpd_map[i])
-			__set_bit(ukpd_map[i], input->keybit);
+		if (stock_map[i])
+			__set_bit(stock_map[i], input->keybit);
 	__set_bit(KEY_ITEL_RED, input->keybit);
 
 	ukpd_hw_init(k);
