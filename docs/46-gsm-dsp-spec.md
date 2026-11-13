@@ -277,3 +277,24 @@ After the owner flashes it, test with packets of length 6, 7, 10, 11 in each
 mode, then the network (`ping 192.168.7.2`). Also open: the phone's serial
 output sometimes waits for the next input (TX interrupt missed; a 1 ms poll
 was added and did not fully cure it).
+
+## 10. Continuation audit (2026-11-13)
+
+Serial access verified. Two captures in `work/gsm-*-capture-20261113-*.txt`
+contain all 628 expected 16-byte rows (0x700 + 0x2000 + 0x40 bytes).
+They are NOT fresh-boot baselines: uptime was 40 minutes before and after
+plain `reboot`, which returned without restarting. Parameter ready/run
+words were zero; parameter-table RAM was populated; 0x8011EC90 was
+0xFFFC00AF. `sync; reboot -f` was subsequently sent; verify uptime before
+calling any later capture fresh. No stop/load/start or flash was issued.
+
+Correction to the mailbox wording above: decompiled `mbox_kick_core`
+(0x812BA3F4) takes its target ID from its SECOND argument. The call
+`sub_811ECF64 -> mbox_kick_core(0, 2)` builds a zero-initialized message
+and passes target 2 via 0x812BA360 -> 0x816FEDAC -> 0x81525342.
+The latter writes the 64-bit payload to mailbox +4, target to +0,
+and trigger 1 to +12. Our `GD_MB_CORE_GSM_DSP = 2` and zero payload agree
+with that decompilation. Thus “core 0, message 2” in sections 4/5 is
+misleading; do not change the driver to target core 0 on that basis.
+This is decompiler evidence, pending disassembly verification of the
+message construction; it does not prove interrupt delivery on hardware.

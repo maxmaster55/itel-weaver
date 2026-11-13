@@ -1,3 +1,13 @@
+# Continuation — 2026-11-13 (DSP baseline capture)
+
+- Serial works. Two complete captures saved in work/, but uptime 40 min
+  proves neither is a fresh restart baseline. Plain reboot did nothing;
+  sync; reboot -f sent next. Check re-enumeration and uptime, then capture
+  the three regions from docs/46 before any stop/load/start.
+- Mailbox audit: stock mbox_kick_core(0,2) uses second argument as target;
+  target 2 / zero payload matches our driver. See docs/46 section 10.
+- No flash, DSP load/start, or calls performed in this continuation.
+
 # Latest handoff — 2026-11-13 (USB on the phone: first test results, fix)
 
 - GSM DSP BOOTS UNDER LINUX on the phone (ready word 2 after 1 ms), see
