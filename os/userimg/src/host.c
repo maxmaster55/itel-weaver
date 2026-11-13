@@ -484,13 +484,19 @@ const uint16_t *wos_dbg_port_screen(WosDbg *d, uint32_t *w, uint32_t *hh) {
 
 /* RAM, and the AP peripheral windows the hosted code already touches
  * (USB/LCDC/AHB 0x20xxxxxx, APB/ADI 0x40xxxxxx, SPI 0x70xxxxxx). A read of a
- * hole in a window can still fault: stay on known registers. */
+ * hole in a window or a clock-gated block can still fault: stay on known
+ * registers and refuse MUSB/LCDC while their AHB_EB bits are clear. */
 int wos_dbg_port_addr_ok(WosDbg *d, uint32_t a, uint32_t n, int write) {
     (void)d; (void)write;
     uint32_t e = a + n;
     if (e < a) return 0;
     if (a >= FW_RAM_LO && e <= FW_RAM_HI) return 1;
-    if (a >= 0x20000000u && e <= 0x21000000u) return 1;
+    if (a >= 0x20000000u && e <= 0x21000000u) {
+        uint32_t ahb_eb = *(volatile uint32_t *)0x20e00000u;
+        if (a < 0x20210000u && e > 0x20200000u && !(ahb_eb & 0x10u)) return 0;
+        if (a < 0x20810000u && e > 0x20800000u && !(ahb_eb & 0x800u)) return 0;
+        return 1;
+    }
     if (a >= 0x40000000u && e <= 0x41000000u) return 1;
     if (a >= 0x70000000u && e <= 0x71000000u) return 1;
     return 0;

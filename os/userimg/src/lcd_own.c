@@ -253,6 +253,7 @@ static void lcdc_init(WosLcd *l) {
 /* Wait for the frame started last time (bounded). */
 static void wait_frame(WosLcd *l) {
     if (!l->busy) return;
+    if (!(AHB_CR(0) & 0x800u)) { l->busy = 0; l->stuck = 1; return; }
     uint32_t t0 = GET_TICK();
     int late = 0;
     while ((LCDC->irq.raw & 1u) == 0)
@@ -316,6 +317,10 @@ int wos_lcd_own_init(WosLcd *l) {
 
 /* Still our set-up? (stock ESD check / wake may have re-programmed it) */
 static int intact(WosLcd *l) {
+    if (!(AHB_CR(0) & 0x800u) || !(APB_CR(0x134) & 0x200u)) {
+        l->fail_why = 5;
+        return 0;
+    }
     uint32_t why = 0;
     if (LCDC->cap.base_addr != (SPI_BASE >> 2)) why = 1;
     else if (!(SPI->ctl7 & 1u << 14)) why = 2;
@@ -399,6 +404,8 @@ _Static_assert(sizeof SPI_CFG / sizeof SPI_CFG[0] <= 20, "spi save");
 _Static_assert(sizeof LCDC_CFG / sizeof LCDC_CFG[0] <= 20, "lcdc save");
 
 void wos_lcd_own_save(WosLcd *l) {
+    AHB_CR(0x1000) = 0x800;
+    APB_CR(0x1134) = 0x200;
     for (unsigned i = 0; i < sizeof SPI_CFG / sizeof SPI_CFG[0]; i++) l->spi_save[i] = *SPI_CFG[i];
     for (unsigned i = 0; i < sizeof LCDC_CFG / sizeof LCDC_CFG[0]; i++) l->lcdc_save[i] = *LCDC_CFG[i];
     l->saved = 1;
@@ -407,6 +414,8 @@ void wos_lcd_own_save(WosLcd *l) {
 /* After wos_lcd_own_idle. LCDC ctrl goes back without its start bit. */
 void wos_lcd_own_restore(WosLcd *l) {
     if (!l->saved) return;
+    AHB_CR(0x1000) = 0x800;
+    APB_CR(0x1134) = 0x200;
     for (unsigned i = 0; i < sizeof SPI_CFG / sizeof SPI_CFG[0]; i++) *SPI_CFG[i] = l->spi_save[i];
     for (unsigned i = 1; i < sizeof LCDC_CFG / sizeof LCDC_CFG[0]; i++) *LCDC_CFG[i] = l->lcdc_save[i];
     LCDC->ctrl = l->lcdc_save[0] & ~8u;

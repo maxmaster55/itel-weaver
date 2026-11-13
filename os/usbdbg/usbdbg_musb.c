@@ -31,12 +31,17 @@ uint8_t wos_usb_test_rd8(uint32_t off);
 uint16_t wos_usb_test_rd16(uint32_t off);
 void wos_usb_test_wr8(uint32_t off, uint8_t v);
 void wos_usb_test_wr16(uint32_t off, uint16_t v);
+int wos_usb_test_clocked(void);
 #define rd8 wos_usb_test_rd8
 #define rd16 wos_usb_test_rd16
 #define wr8 wos_usb_test_wr8
 #define wr16 wos_usb_test_wr16
+#define usb_clocked wos_usb_test_clocked
 #else
-#define USB_BASE 0x20200000u
+#define USB_BASE   0x20200000u
+#define AHB_EB     (*(volatile uint32_t *)0x20e00000u)
+#define AHB_EB_USB 0x10u /* bit 4: cleared by stock sub_80f40e82 -> sub_80f4f082(0) on unplug */
+static inline int usb_clocked(void) { return (AHB_EB & AHB_EB_USB) != 0; }
 static inline uint8_t rd8(uint32_t o) { return *(volatile uint8_t *)(uintptr_t)(USB_BASE + o); }
 static inline uint16_t rd16(uint32_t o) { return *(volatile uint16_t *)(uintptr_t)(USB_BASE + o); }
 static inline void wr8(uint32_t o, uint8_t v) { *(volatile uint8_t *)(uintptr_t)(USB_BASE + o) = v; }
@@ -182,7 +187,7 @@ static void attach(WosUsb *u, uint32_t now) {
 static void release(WosDbg *d, uint32_t now, const char *why) {
     WosUsb *u = &d->usb;
     if (u->state == WOS_USB_OFF) return;
-    if (!rd8(INTRUSBE) && !rd16(INTRTXE) && !rd16(INTRRXE)) {
+    if (usb_clocked() && !rd8(INTRUSBE) && !rd16(INTRTXE) && !rd16(INTRRXE)) {
         (void)rd8(INTRUSB);
         (void)rd16(INTRTX);
         (void)rd16(INTRRX);
@@ -459,6 +464,22 @@ void wos_usb_poll(WosDbg *d, uint32_t now, int vbus) {
     if (!d || d->magic != WOS_DBG_MAGIC || !d->enabled) return;
     WosUsb *u = &d->usb;
     u->polls++;
+    /* Stock MOCOR gates the MUSB AHB clock (0x20e00000 bit 4 = 0x10) when the
+     * cable is unplugged (sub_80f40e82 -> sub_80f4f082(0)). Any read of
+     * 0x20200000.. while that bit is clear causes a synchronous data abort. */
+    if (!usb_clocked()) {
+        u->devctl = 0;
+        if (u->t_cable || u->state != WOS_USB_OFF) {
+            wos_dbg_printf_raw(d, now, "usb: ahb clock gated (unplugged)");
+            release(d, now, "ahb clock gated");
+            u->t_cable = 0;
+            u->t_nocable = 0;
+            u->steals_now = 0;
+            u->gave_up = 0;
+            u->t_retry = 0;
+        }
+        return;
+    }
     u->devctl = rd8(DEVCTL);
     if (!cable(u, vbus)) {
         /* Debounce: one second without the cable before we believe it. */

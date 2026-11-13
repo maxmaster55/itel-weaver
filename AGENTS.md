@@ -10,6 +10,9 @@ left to do.
 - **The name is WeaverOS.** Never use "loom" in file names, symbols, the ABI
   or the UI. Code reused from the owner's kiaos tree is renamed (wasm import
   module `weaver`, exports `weaver_*`).
+- **Update weaver-genui after every step.** Keep a live `weaver-genui` window
+  open during multi-step work and patch it (`genui_patch_window`) after each
+  completed step so the owner can see real-time research and task progress.
 - **Commit and push after each completed change.** Update the handoff alongside
   each commit. Owner requested pushes on 2026-11-07; `origin` is the private
   `maxmaster55/itel-weaver` repository.
