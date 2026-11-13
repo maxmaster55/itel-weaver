@@ -312,17 +312,19 @@ the work, it is being on time for it.
 
 - **In the driver's hard interrupt handler** (the outbox interrupt, SPI 69).
   Linux hard-IRQ latency on this single core is bounded by the longest
-  section with interrupts off. The itel drivers keep those short (the LCD push
-  runs in a thread; ADI waits do not mask interrupts), so tens to a few
-  hundred microseconds is realistic against a 4.6 ms budget. This needs no
+  section with interrupts off. The LCD push runs in a thread; the other itel
+  drivers were not audited for long interrupts-off sections, so the real
+  figure has to be measured on the phone (the driver time-stamps every
+  response for that). Well under a millisecond is the expectation against a
+  4.6 ms budget. This needs no
   kernel option.
 - **Not in a user program for the frame work.** A `SCHED_FIFO` process on the
   current `PREEMPT_NONE` kernel can be held off for as long as any system
   call or driver thread runs without a scheduling point. On 64 MB with one
   core, several milliseconds are normal and the stock code treats one miss as
   fatal.
-- **Not FIQ.** The GIC set-up Linux uses here has no group-0 routing
-  (docs/40), and nothing measured needs it.
+- **Not FIQ.** Nothing measured needs it, and it would need secure-side GIC
+  set-up that neither stock nor Linux does here (docs/40: no IGROUPR writes).
 - **Split:** the driver gets a small frame engine: a table of "what to plot
   for the next N frames" that user space programs (camp on this carrier, read
   this block, send this burst at frame X, run this channel), the handler
@@ -386,7 +388,8 @@ Choices that are mine, not stock's:
 
 | Check | Result |
 |---|---|
-| `kbuild.sh` (own tree `linux-6.12.16-gsm`, `W=1`) | see the commit message of this change for the final result |
+| `kbuild.sh` (own tree `linux-6.12.16-gsm`, own out dir, `W=1`) | builds; no warning from `drivers/itel`; zImage 1 650 944 bytes after the merge with the LCD changes (the driver adds about 2.6 KB compressed) |
+| Same tree with `CONFIG_PREEMPT=y` | zImage 1 696 224 bytes: **+45.8 KB** compressed, vmlinux text +192 KB. PREEMPT_RT would cost at least this (it builds on full preemption) |
 | `src/re/gsmdsp_boot_emu.py` | stock loader, pointer set-up, start, restart (both modes), ready wait, mailbox set-up, both mailbox interrupts, interrupt to the DSP, LTE DSP start, power check, frame plot, response read: all run without a stock assert |
 | `src/re/gsmdsp_driver_check.py` | **24 of 24**: the driver's sequence file (`ums9117-gsmdsp-seq.h`, compiled for the PC) against the stock code: cold start (7 writes), restart (6), stop, handshake words, mailbox set-up, interrupt to the DSP, both mailbox interrupts, frame instructions byte for byte in the stock slots, queue-full, response read, addresses in the device tree |
 
