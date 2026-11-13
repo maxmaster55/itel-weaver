@@ -1,3 +1,24 @@
+# Latest handoff — 2026-11-14 evening (MOCOR route: hosted image rebuilt and checked)
+
+- Owner goal: "get the mocor driver ready to use and make internet working".
+  The Linux GSM DSP is still stuck (docs/46 §14–14.3). The route that uses
+  MOCOR's own modem stack is the hosted build (WeaverOS on the stock
+  kernel): mobile data through the stock PDP manager and HTTP client
+  (docs/35), calls through the stock call app (docs/43).
+- Rebuilt from this branch (includes the 2026-11-13 clock-gate fix 294fc9c
+  for the 2026-11-11 crash): `/mnt/data/agent-scratch/weaveros-userimg-host/user-host-48863f57.bin`
+  (sha256 48863f57…). Offline checks on this exact image: `userimg_net_emu.py`
+  33 ok / 0 problems, `userimg_calls_emu.py` 18/18, `calls_emu.py` 26/26,
+  `fw_map_check.py --userimg` 153 entries 0 problems,
+  `userimg_align_check.py --own-lcd --no-mem-hook` no unaligned access.
+  Not run: `usbdbg_emu.py` (needs clang, not in the kernel shell).
+- Not flashed. Owner test: write it, then Settings > Internet (link on,
+  http test, https test), then a call to the test number (docs/43 list).
+  If it crashes, note when and whether the cable was in (docs/38).
+- Note: run the emulators without `python3 -I` inside `nix develop .#kernel`
+  (-I hides the shell's unicorn); `userimg_calls_emu.py` takes only the image;
+  `userimg_align_check.py` needs `--image`.
+
 # Latest handoff — 2026-11-14 later (GSM DSP: other projects, 3 suspects ruled out)
 
 - Owner: continue RE on calls/driver/LTE, look at similar online projects.
