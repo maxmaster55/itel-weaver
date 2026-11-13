@@ -153,4 +153,20 @@
 		      <0x40600000 0x10000>;	/* ADI (PMIC: codec) */
 		interrupts = <0 50 4>;		/* AP DMA */
 	};
+
+	/*
+	 * GSM DSP (ums9117-gsmdsp.c, docs/44). Its RAM and the dual-port
+	 * area are outside the memory node above on purpose.
+	 */
+	gsmdsp@80100000 {
+		compatible = "itel,ums9117-gsmdsp";
+		reg = <0x402e0000 0x3000>,	/* AON APB: reset, boot vector */
+		      <0x402b0000 0x1000>,	/* PMU: power state (read) */
+		      <0x400a0000 0x100>,	/* mailbox, AP -> DSP */
+		      <0x400a8000 0x100>,	/* mailbox, DSP -> AP */
+		      <0x80100000 0x320000>,	/* DSP RAM: shared blocks, image */
+		      <0x00010c00 0x1000>;	/* dual-port area (internal RAM) */
+		interrupts = <0 68 4>,		/* MBOX_SRC_AP */
+			     <0 69 4>;		/* MBOX_TAR_AP */
+	};
 };
