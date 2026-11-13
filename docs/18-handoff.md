@@ -1,3 +1,20 @@
+# Latest handoff — 2026-11-13 (USB on the phone: first test results, fix)
+
+- Image d87b568f ran on the phone: boots, SD mounted, serial shell on
+  ttyACM0 works, usb0 up at 192.168.7.2, gsmdspd running.
+- Fault 1: IN data (phone to PC) often only left when the PC sent
+  something: TX-complete interrupts are missed, and every interrupt also
+  reads INTRTX. Fault 2: data into CDC ECM (hw endpoint 1, which carried
+  bulk IN and bulk OUT) arrived damaged: ICMP InCsumErrors on every reply,
+  ARP requests from the PC never answered, so PC to phone networking fails.
+  Phone to PC ping works. Serial input (endpoint used one way) was intact.
+- Fix in ums9117-musb.c: 1 ms hrtimer poll of the status registers, and
+  every endpoint one direction only (FIFO_RXTX, endpoints 1..7), as os/usbdbg
+  does. Image 13a79c98 (copy user-linux-13a79c98.bin); launch and loader emu
+  PASS; NOT yet phone-tested. Restore image: user-linux-d87b568f is the
+  previous one (rebuild from 9a367c7 if needed).
+- Kernel has no CONFIG_PACKET (raw sockets fail with EAFNOSUPPORT).
+
 # Latest handoff — 2026-11-13 (Linux drivers, branch claude/drivers-takeover)
 
 - Took over from agy (out of quota). Linux 6.12 image now has: microSD

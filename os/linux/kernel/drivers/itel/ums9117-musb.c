@@ -28,6 +28,7 @@
  * is known to use.
  */
 #include <linux/delay.h>
+#include <linux/hrtimer.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/module.h>
@@ -78,6 +79,8 @@ struct umusb {
 	void __iomem *ahb, *aon, *g43, *g3e;
 	struct ums9117_adi adi;
 	bool on;
+	struct musb *core;		/* set by umusb_init, cleared by umusb_exit */
+	struct hrtimer poll;
 };
 
 static bool umusb_clocked(struct umusb *u)
@@ -160,6 +163,27 @@ static irqreturn_t umusb_interrupt(int irq, void *hci)
 	return ret;
 }
 
+/*
+ * On the phone, a finished IN packet often raises no interrupt: the next
+ * bytes of the serial console only came out when the PC sent something,
+ * since every interrupt reads INTRTX too. Until the cause is known, the
+ * status registers are also polled once a millisecond, which completes
+ * those transfers in time. The registers are read-to-clear, so the poll
+ * and the real interrupt never handle the same event twice.
+ */
+#define UMUSB_POLL_NS	(1000 * 1000)
+
+static enum hrtimer_restart umusb_poll(struct hrtimer *t)
+{
+	struct umusb *u = container_of(t, struct umusb, poll);
+
+	/* only once the core is fully set up (its own IRQ is live then) */
+	if (u->core && u->on && u->core->is_initialized)
+		umusb_interrupt(0, u->core);
+	hrtimer_forward_now(t, ns_to_ktime(UMUSB_POLL_NS));
+	return HRTIMER_RESTART;
+}
+
 static void umusb_read_fifo(struct musb_hw_ep *hw_ep, u16 len, u8 *dst)
 {
 	ioread8_rep(hw_ep->fifo, dst, len);
@@ -182,9 +206,20 @@ static int umusb_init(struct musb *musb)
 	/* stock programs TXFIFOSZ/TXFIFOADD itself: the FIFOs are dynamic */
 	musb->dyn_fifo = true;
 	musb->isr = umusb_interrupt;
+	u->core = musb;
+	hrtimer_start(&u->poll, ns_to_ktime(UMUSB_POLL_NS), HRTIMER_MODE_REL);
 	dev_info(u->dev, "MUSB on: AHB_EB %08x, POWER %02x, DEVCTL %02x\n",
 		 readl(u->ahb + AHB_EB), musb_readb(musb->mregs, MUSB_POWER),
 		 musb_readb(musb->mregs, MUSB_DEVCTL));
+	return 0;
+}
+
+static int umusb_exit(struct musb *musb)
+{
+	struct umusb *u = dev_get_drvdata(musb->controller->parent);
+
+	hrtimer_cancel(&u->poll);
+	u->core = NULL;
 	return 0;
 }
 
@@ -192,17 +227,23 @@ static int umusb_init(struct musb *musb)
  * Stock puts endpoint n's FIFOs at n * 1024 (TX) and n * 1024 + 512 (RX),
  * 512 bytes each, for endpoints up to 11: at least 23 KiB of FIFO RAM,
  * hence ram_bits 13 (32 KiB). The core packs this table from offset 64.
- * Four bulk-capable pairs are enough for CDC ACM + CDC ECM.
+ *
+ * Each endpoint works in one direction only (FIFO_RXTX: the core marks it
+ * shared and lets a function use it either way, never both). On the phone,
+ * endpoint 1 carrying both CDC ECM bulk IN and bulk OUT received damaged
+ * data (ICMP checksum errors, ARP requests from the PC never answered),
+ * while endpoints used one way worked; os/usbdbg, proven on the phone, also
+ * keeps IN and OUT on separate endpoints. CDC ACM + CDC ECM need six:
+ * two interrupt IN, two bulk IN, two bulk OUT; seven are offered.
  */
 static struct musb_fifo_cfg umusb_fifo_cfg[] = {
-	{ .hw_ep_num = 1, .style = FIFO_TX, .maxpacket = 512, },
-	{ .hw_ep_num = 1, .style = FIFO_RX, .maxpacket = 512, },
-	{ .hw_ep_num = 2, .style = FIFO_TX, .maxpacket = 512, },
-	{ .hw_ep_num = 2, .style = FIFO_RX, .maxpacket = 512, },
-	{ .hw_ep_num = 3, .style = FIFO_TX, .maxpacket = 512, },
-	{ .hw_ep_num = 3, .style = FIFO_RX, .maxpacket = 512, },
-	{ .hw_ep_num = 4, .style = FIFO_TX, .maxpacket = 512, },
-	{ .hw_ep_num = 4, .style = FIFO_RX, .maxpacket = 512, },
+	{ .hw_ep_num = 1, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 2, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 3, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 4, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 5, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 6, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 7, .style = FIFO_RXTX, .maxpacket = 512, },
 };
 
 static const struct musb_hdrc_config umusb_config = {
@@ -215,6 +256,7 @@ static const struct musb_hdrc_config umusb_config = {
 
 static const struct musb_platform_ops umusb_ops = {
 	.init		= umusb_init,
+	.exit		= umusb_exit,
 	.read_fifo	= umusb_read_fifo,
 	.write_fifo	= umusb_write_fifo,
 };
@@ -260,6 +302,8 @@ static int umusb_probe(struct platform_device *pdev)
 	if (!mem || !u->ahb || !u->aon || !u->g43 || !u->g3e || !u->adi.base)
 		return -ENOMEM;
 	platform_set_drvdata(pdev, u);
+	hrtimer_init(&u->poll, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	u->poll.function = umusb_poll;
 
 	ret = umusb_power_on(u);
 	if (ret)
