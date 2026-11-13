@@ -119,3 +119,11 @@ shell to the serial port.
   (docs/38): the most useful next driver, since it gives a real terminal.
 - More RAM once the modem's region is known; or stop the modem.
 - Radio is out of reach without the stock kernel (docs/26).
+
+## Device log
+
+- 2026-11-13 `7ae83290`: booted stock (no DHTB header, see above).
+- 2026-11-13 `1963049f`: boots to the shell on the phone. Keys all wrong: the
+  keypad reports the transposed position (row * 8 + col) of the stock
+  table's index; fixed in the keypad driver (`stock_key`). Key debugging:
+  `echo 1 > /sys/module/ums9117_keypad/parameters/debug`, then `dmesg`.
