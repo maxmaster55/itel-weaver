@@ -130,6 +130,29 @@ the index moves. Indices are read until two reads agree (`sub_81476522`,
 **What our driver does differently:** steps 3, 4, the parameter-block fill
 of step 5 (only the ready word is written), and steps 7-9 are missing.
 
+### Experiments already done (2026-11-13, do not repeat)
+
+- Block A keeps **stock's own values from the stock boot** (stock's GSM
+  `l1_init` runs before Linux takes over): `0x8011EC90` already reads
+  `0xFFFC00AF` (= step 3 applied to `0xFFFFFFFF`), `0x8011EC88` read
+  `0x98180001`. So a dump of block A right after a fresh boot, before any
+  `stop`/`load`, shows stock's values: **do that first after the next reboot**
+  (`rd ram 0x19670 0x700`, `rd ram 0x1c000 0x2000`, `rd ram 0x1ec80 0x40`).
+- Parameter block filled like step 5 (`[443]`=1, `[477]`=1, `[441]`=0,
+  rest 0), steps 3/4 applied, `+0x20048`=`0xBB`: run word still 0, no frames
+  consumed, no responses.
+- Command 53 (u32 53, params 0) written to command-queue slot 1
+  (`dp 0x718`), write index `dp 0x76E` = 1, `kick`: the DSP's read index
+  `dp 0x76C` stays 0, no events. **The DSP processes neither queue after its
+  boot handshake.** Suspects, in order: (a) it waits for an AP answer to its
+  3 boot mailbox words (`lo=0, hi=1`; look at what stock's mailbox
+  core-2 handler `sub_812D9DB2` and `sub_8117F9A4` do with them); (b) its
+  frame interrupt / TDMA timer is not running (find who programs it: search
+  `fulldec` for writes near `0x402E00xx`/`0x4020xxxx` in `dsp_dl_start`'s
+  callees `sub_812DAE50`, `sub_812DAE5C`, `sub_813EFB30`, `sub_80E67A9E`);
+  (c) our `kick` reaches the wrong mailbox core/message (stock: core 0,
+  message 2, `mbox_kick_core`).
+
 ### Next experiments, in order (all with `gsmdspd -i`, `wr32 ram OFF VAL` etc.)
 
 1. Before `start`, fill the parameter block like step 5 (`ram` offsets are
