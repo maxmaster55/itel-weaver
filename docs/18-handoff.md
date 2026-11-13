@@ -1,3 +1,18 @@
+# Phone flashed and readback verified — 2026-11-13
+
+- Owner explicitly asked agent to flash this prepared image (overriding
+  the earlier owner-only execution instruction for this exact flash).
+- UserImg only written with scripts/userimg-write.sh; all 18350080 bytes
+  read back and SHA256 matched:
+  5bdc8bd2b68fa87f8067a1de14a6341a537da0827b129449f5b95f3cad5ab84d.
+- Readback/log: /mnt/data/agent-scratch/userimg-verify-20261113-161025.bin
+  and matching .log. BOOT0, BOOT1 and KernelImg untouched.
+- Owner told to unplug and power on. Boot/new USB tail/command ioctl
+  hardware checks pending. DSP run blocker remains; this is a development
+  Linux image, not working telephony.
+- genui tools reported open success but user confirms no window appeared;
+  subsequent patch says window absent. Investigating desktop launch.
+
 # Linux test image and additional DSP results — 2026-11-13
 
 - Prepared image user-linux-5bdc8bd2.bin, full hash and owner-only write

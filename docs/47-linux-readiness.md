@@ -65,3 +65,10 @@ The absence of tail_mode confirms the running kernel lacks the USB tail fix.
 6. Wi-Fi/BT/FM and mobile data remain separate incomplete integrations.
 
 No placeholder status should stand in for any of those hardware results.
+
+## Installation result
+
+Owner explicitly authorized agent execution of this exact flash afterward.
+On 2026-11-13, UserImg was written and all 18350080 bytes read back with
+matching SHA256. Readback: agent-scratch/userimg-verify-20261113-161025.bin.
+No BOOT0/BOOT1/KernelImg write. Boot and peripheral tests remain pending.
