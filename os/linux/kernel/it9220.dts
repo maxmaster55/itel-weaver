@@ -122,4 +122,19 @@
 		no-sdio;
 		no-mmc;
 	};
+
+	/*
+	 * Loudspeaker (ums9117-audio.c, docs/42): VBC fed by the AP DMA, the
+	 * codec's digital part, and the SC2720 codec behind the ADI bus.
+	 */
+	audio@40020000 {
+		compatible = "itel,ums9117-audio";
+		reg = <0x40020000 0x2000>,	/* VBC and its FIFOs */
+		      <0x40000000 0x1000>,	/* codec digital part */
+		      <0x402e0000 0x3000>,	/* APB enable/reset */
+		      <0x20100000 0x3000>,	/* AP DMA */
+		      <0x20e00000 0x3000>,	/* AHB enable */
+		      <0x40600000 0x10000>;	/* ADI (PMIC: codec) */
+		interrupts = <0 50 4>;		/* AP DMA */
+	};
 };

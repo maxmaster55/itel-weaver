@@ -134,6 +134,7 @@ either; run the animation and read the log first.
 | `os/linux/kernel/itel.config` | config fragment over `allnoconfig` |
 | `os/linux/kernel/drivers/itel/ums9117-lcd.c` | backlight class device `ums9117-bl` (PMIC white LED, see "Backlight") and real `fb_blank`; fbdev: dma-coherent RGB565 buffer pushed by a kthread when fbcon draws (and every 200 ms for mmap users); sets the panel up itself if the loader's marker is missing; `/sys/bus/platform/devices/20800000.lcd/stats` |
 | `os/linux/kernel/drivers/itel/ums9117-adi.h` | shared polled ADI helper (read/write/update) used by the LCD backlight; same file the keypad/PMIC work uses |
+| `os/linux/kernel/drivers/itel/ums9117-audio.c` | ALSA PCM for the loudspeaker: VBC, AP DMA, SC2720 codec (docs/42; untested on the phone) |
 | `os/linux/kernel/drivers/itel/ums9117-keypad.c` | polled input device (20 ms), stock keymap, red key via EIC over ADI |
 | `os/linux/kernel/drivers/itel/ums9117-mmc.c` | microSD on SDIO0: own R11 SDHCI host (fpdoom `sdio.c` sequence), polled, SDMA via a 64 KiB bounce buffer |
 | `os/linux/kernel/drivers/itel/ums9117-pmic.c` | SC2720 PMIC: rtc0, battery + charger supplies, LEDs `white:flash` / `white:kbd_backlight` / `vibrator`, power off, restart |

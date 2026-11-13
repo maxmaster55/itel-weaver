@@ -3,11 +3,13 @@
 //!   weaveros [--fb /dev/fb0] [--input /dev/input/event0] [--tty /dev/tty1]
 //!            [--root /sdcard] [--prefs /root/weaveros.prefs]
 //!            [--contacts /root/contacts.vcf] [--sys /sys] [--rtc /dev/rtc0]
+//!            [--pcm /dev/snd/pcmC0D0p]
 //!
 //! Hardware through the itel kernel drivers: the battery and charger
 //! (/sys/class/power_supply), flashlight, keypad light and vibrator
 //! (/sys/class/leds), the PMIC RTC (/dev/rtc0, local time like stock), and
-//! power off / restart (reboot(2); the PMIC driver does the work).
+//! power off / restart (reboot(2); the PMIC driver does the work). Sound is
+//! the shell's synthesized tones on the loudspeaker PCM (audio.rs).
 //!
 //! With a microSD card, getty-loop passes /sdcard/.weaveros/prefs.txt and
 //! /sdcard/.weaveros/contacts.vcf (the bare-metal build's prefs path), so
@@ -40,6 +42,8 @@ use wp_shell::{
     epoch_min, Battery, CallEntry, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture, Platform, Shell,
     StkPage, StkResponse, UsbMode, WallTime,
 };
+
+mod audio;
 
 // ------------------------------------------------------------ libc bits
 // std already links libc; these are the few calls it does not wrap.
@@ -188,6 +192,8 @@ struct LinuxPhone {
     batt: std::cell::Cell<Option<(u32, Option<u8>, bool)>>,
     /// ms at which the vibration motor is switched off (0 = it is off).
     vibrate_until: u32,
+    /// The loudspeaker PCM's sound thread (audio.rs).
+    audio: audio::Player,
 }
 
 impl LinuxPhone {
@@ -436,10 +442,13 @@ impl Platform for LinuxPhone {
         // class device (older kernel) this does nothing, as before.
         self.backlight(pct);
     }
-    fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
-        false
+    fn play_sound(&mut self, sound: wp_shell::sound::Sound) -> bool {
+        // false without the kernel's PCM device or when it does not work
+        self.audio.play(sound)
     }
-    fn stop_sound(&mut self) {}
+    fn stop_sound(&mut self) {
+        self.audio.stop();
+    }
     fn dial(&mut self, _number: &str) -> bool {
         false
     }
@@ -738,6 +747,7 @@ fn main() {
         rtc: PathBuf::from(arg(&args, "--rtc", "/dev/rtc0")),
         batt: std::cell::Cell::new(None),
         vibrate_until: 0,
+        audio: audio::Player::new(Path::new(&arg(&args, "--pcm", "/dev/snd/pcmC0D0p"))),
     };
     if let Some(p) = phone.load_prefs().and_then(|b| String::from_utf8(b).ok()) {
         let p = Prefs::from_text(&p);
@@ -905,6 +915,7 @@ mod hw_tests {
             rtc: sys.join("no-rtc"),
             batt: std::cell::Cell::new(None),
             vibrate_until: 0,
+            audio: audio::Player::new(&sys.join("no-pcm")),
         }
     }
 

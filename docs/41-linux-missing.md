@@ -30,7 +30,7 @@ The Linux side of the interface is `os/linux/gui/src/main.rs`
 | Backlight and brightness, screen off | yes | small | stock LCD code |
 | USB (serial console, network over USB) | yes | medium to large | docs/38 |
 | Power off and restart | **written** (ums9117-pmic.c) | done | docs/40 |
-| Sound and microphone | yes, but hard | large | docs/39 |
+| Sound and microphone | speaker written, untested; microphone open | medium | docs/42 |
 | Wi-Fi and Bluetooth | research | very large | WCN core |
 | Calls, SMS, mobile data | **no, not under Linux** | out of reach | see below |
 | More RAM (22 MB now) | yes | medium | docs/40 |
@@ -153,8 +153,10 @@ both with the kernel's `register_restart_handler` and `pm_power_off`, so
 
 The PMIC audio codec, the VBC (voice band codec) and DMA. docs/39 drove
 them through the stock audio service, which does not exist under Linux.
-This needs an ALSA driver written from the stock driver's register writes.
-It is the largest of the "yes" items.
+docs/42 has the stock register sequence, the ALSA driver written from it
+(`ums9117-audio.c`, loudspeaker playback) and the interface's sound output.
+Not yet played on a phone. Open: the microphone, headphone and earpiece
+routes, a volume control.
 
 ## Wi-Fi and Bluetooth
 

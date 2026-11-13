@@ -27,3 +27,14 @@ config ITEL_UMS9117_PMIC
 	  The SC2720 PMIC over the ADI bus, as the bare-metal WeaverOS build
 	  drives it: RTC (local time), battery voltage and charger, flashlight,
 	  keypad light and vibration motor as LEDs, power off and restart.
+
+config ITEL_UMS9117_AUDIO
+	tristate "itel IT9220 loudspeaker (ALSA PCM)"
+	depends on ITEL_UMS9117 && SND
+	select SND_PCM
+	default SND
+	help
+	  Playback on the phone's loudspeaker: the UMS9117 VBC fed by the AP
+	  DMA, the codec's digital part and the SC2720 codec over the ADI bus,
+	  with the register sequence of the stock firmware
+	  (docs/42-linux-audio.md). S16_LE mono, 8000 to 48000 Hz.
