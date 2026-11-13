@@ -1,3 +1,15 @@
+# DSP continuation result — 2026-11-13
+
+- Fresh restart capture completed at uptime 1 min on ttyACM1; committed
+  docs/research/gsm-dsp-stock-20261113.txt preserves all 628 memory rows.
+- Exact captured parameter block tested from RAM: ready=2 after 1 ms,
+  run word remains 0 over ~8 seconds; DSP stopped afterward. See docs/46.
+- Next: investigate boot mailbox/shared counter handling and frame timer.
+  Core 2 / zero payload already matches stock decompilation.
+- Note captured parameter range is only 0x700: word 477 lies outside it.
+  Obtain remaining bytes on a fresh boot if needed; do not claim full
+  parameter-block equivalence from this test.
+
 # Continuation — 2026-11-13 (DSP baseline capture)
 
 - Serial works. Two complete captures saved in work/, but uptime 40 min

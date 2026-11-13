@@ -298,3 +298,24 @@ with that decompilation. Thus “core 0, message 2” in sections 4/5 is
 misleading; do not change the driver to target core 0 on that basis.
 This is decompiler evidence, pending disassembly verification of the
 message construction; it does not prove interrupt delivery on hardware.
+
+### Fresh baseline and exact-parameter test (continuation)
+
+`reboot -f` succeeded; serial re-enumerated as ttyACM1. Fresh capture
+at uptime 1 minute, before any DSP stop/load/start, is preserved in
+`docs/research/gsm-dsp-stock-20261113.txt` (628 rows, 10048 bytes).
+Nonzero u32 parameter words within the captured 0x700 bytes:
+[0]=1, [431]=0x400, [441]=0x10003, [443]=1, [447]=0x4AFF.
+In particular [477] is outside that captured range, so its stock value
+was NOT established by this dump. 0x8011EC88=0x98180001;
+0x8011EC90=0xFFFC00AF. Parameter-table region is populated.
+
+RAM-only experiment: stop, load the 3 MB firmware, restore all captured
+0x700 parameter bytes, start 200, state/events, poll run word, stop.
+Result: ready 2 after 1 ms; mailbox count 3, response count 0;
+run word remained 0 for 16 polls spanning about 8 seconds. All three
+queue index pairs remained zero (no frames/commands submitted).
+Raw transcript: work/gsm-exact-params-20261113-155632.txt.
+This rules out the captured parameter differences alone as the fix;
+it does not test uncaptured parameter bytes or alternate timer setup.
+DSP explicitly stopped at end. No flash or call performed.
