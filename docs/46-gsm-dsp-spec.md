@@ -21,6 +21,12 @@ OsmocomBB and 3GPP have it. Only the hardware interface comes from stock.
 - Commit and push after each change; update docs/18.
 - The owner wants calls; stay on the call path, keep estimates honest.
 
+**Hazard (2026-11-14):** a `prd32 0xe0020000` (modem GPTA / frame
+counter block) under Linux **froze the phone** (no network, no serial;
+needs a battery pull). Do not read `0xE0020000..0xE0020FFF` from Linux,
+same as the ADI window. Earlier single reads at `0xE0101xxx` and
+`0xD15Exxxx` did not hang.
+
 ## 1. Where things are
 
 | What | Where |
@@ -557,3 +563,7 @@ disassembler for this core is the missing tool.
 - Writing the ready word (`0x801B8000`) to 0, 1 or 3 after the DSP set 2
   (0.9 s each, watched): no reaction, no version string, no marker 2, run
   word 0. The DSP is not polling that word for a new value.
+
+- The modem frame counter at `0xE0020010` could not be read: the read of
+  `0xE0020000` hung the phone (see the hazard at the top). Whether the
+  counter runs under Linux is unknown.
