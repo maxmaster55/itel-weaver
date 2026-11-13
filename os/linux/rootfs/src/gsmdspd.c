@@ -34,7 +34,8 @@
  *   psave PHYS LEN PORT           stream physical memory to one TCP client
  *   ramsave OFF LEN PORT          stream DSP RAM (mmap) to one TCP client
  *
- * The ADI window (0x40600000..0x4060ffff, the PMIC bus) is refused for
+ * The ADI window (0x40600000..0x4060ffff, the PMIC bus) and the modem GPTA
+ * block (0xe0020000..0xe0020fff) are refused for
  * prd32/pwr32: a plain read there froze the phone once (docs/18).
  */
 #define _GNU_SOURCE
@@ -60,6 +61,8 @@
 #define PORT_DEFAULT	4729
 #define ADI_LO		0x40600000u
 #define ADI_HI		0x40610000u
+#define GPTA_LO		0xe0020000u	/* modem GPTA / frame counter: froze the phone 2026-11-14 */
+#define GPTA_HI		0xe0021000u
 
 static int dev = -1;
 static uint8_t *ram, *dpmap;	/* dpmap: page base; the area starts at +0xc00 */
@@ -286,6 +289,8 @@ static int devmem_map(unsigned long long phys, size_t len, int wr, volatile uint
 
 	if (phys < ADI_HI && phys + len > ADI_LO)
 		return err("ADI window %#x..%#x refused (froze the phone once)", ADI_LO, ADI_HI);
+	if (phys < GPTA_HI && phys + len > GPTA_LO)
+		return err("modem GPTA %#x..%#x refused (froze the phone once)", GPTA_LO, GPTA_HI);
 	fd = open("/dev/mem", (wr ? O_RDWR : O_RDONLY) | O_SYNC);
 	if (fd < 0)
 		return err("/dev/mem: %s", strerror(errno));
