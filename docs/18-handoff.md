@@ -1,3 +1,18 @@
+# Linux test image and additional DSP results — 2026-11-13
+
+- Prepared image user-linux-5bdc8bd2.bin, full hash and owner-only write
+  command in docs/47-linux-readiness.md. Build, loader/decompression,
+  29 driver comparisons, 23 GUI unit tests, 4 ARM GUI checks pass.
+- Not flashed. Installed phone still has old driver and no USB tail_mode.
+- Two new RAM tests FAILED to unblock DSP: clear stock's extra regions;
+  then parameter command 0 with params [0,2,0,0] + kick. Run word stays 0,
+  command unread. DSP stopped at end. See docs/46 section 12.
+- IDA verified target core2/zero payload. Suspected startup callee
+  0x815B903C is a no-op, not a timer initializer. Boot callback only sets
+  an AP byte on its unconditional path; its conditional path needs study.
+- Linux health: SD mounted, RTC responds but date wrong, battery/charging
+  readings present, ALSA playback node exists. Full OS/telephony NOT ready.
+
 # Linux driver continuation — 2026-11-13
 
 - Added GSMDSP_IOC_COMMAND (6): stock-format 12-byte command queue, seven

@@ -335,3 +335,30 @@ and index. Capacity/wrap and corrupt-index refusal checked on PC.
 29 stock/driver checks pass; driver W=1 and daemon ARM static builds pass.
 Stop/start is serialized with command/frame submission and kicks.
 These changes do not fix the DSP run handshake or implement GSM L1/L2/L3.
+
+## 12. Further startup tests and disassembly audit (2026-11-13)
+
+- IDA phonek2 disassembly confirms 0x812BA3F4 ignores original r0, copies
+  original r1 as target and initializes all three stack words to zero.
+  Core 2 / zero payload is now instruction-verified, not only decompiled.
+- 0x815B903C (callee of 0x812DAE5C) only pushes, writes zero to its stack,
+  and returns. It does NOT program a frame clock. Search elsewhere.
+- 0x8117F9A4 reads dual-port +0xDD4 through 0x8147ECDE; conditionally calls
+  0x8105D8A2 when that word and AP flag 0x81C3BE9D are nonzero, and marks
+  AP byte 0x81C3C002=1. 0x80ECF1EC does not send an acknowledgement;
+  disassembly shows just the AP byte store and return.
+- RAM test: additionally zero head 0x80100000, 2508 bytes, and 0x8011F300,
+  2860 bytes, restore captured parameter bytes, start. Still ready 2 / 1ms,
+  run=0 over ~8 seconds. work/gsm-clear-regions-20261113-160426.txt.
+- Parameter wrapper 0x80EB02CA instruction-verified field order:
+  command=0; param0=r1 (flag), param1=r0 (mode), param2=r3,
+  param3=r2. Modes 0/2 in dsp_kick_sharedmem send mode 2 after copying.
+  This corrects the ambiguous parameter order in section 5.
+- RAM test with the same clears/parameters and retained stock table RAM:
+  publish command 0, params [0,2,0,0], index 1, kick core 2. Run still 0,
+  command pair 0x00010000 (read 0/write 1), response pair 0 after 2 seconds.
+  work/gsm-param-ack-20261113-160502.txt. Tables were retained, not freshly
+  reconstructed from NV, so this is not a full stock table-download test.
+- Each experiment explicitly stopped the DSP afterward. No flash or call.
+
+Full image build and Linux readiness record: docs/47-linux-readiness.md.
