@@ -1,5 +1,10 @@
 # Linux image: what is missing and where to start (2026-11-13)
 
+> Update (later on 2026-11-13): SD card, persistence, RTC, battery,
+> flashlight, vibrator, keypad light, power off and restart are written and
+> build; see docs/40 "SD card and PMIC". The sections below keep the
+> original analysis.
+
 State of `user-linux-2a007b69.bin`. On the phone it boots to the WeaverOS
 interface, keys work, and the terminal works (owner, 2026-11-13). Below is
 everything the interface asks the hardware for that the Linux build cannot
@@ -17,14 +22,14 @@ The Linux side of the interface is `os/linux/gui/src/main.rs`
 | Feature | Possible on Linux? | Size | Start from |
 |---|---|---|---|
 | Animation hitch | yes | small | below |
-| SD card | yes, likely with the mainline driver | medium | `sdhci-sprd.c` |
-| Persistence (prefs, files, contacts) | yes, once the SD card works | small | `getty-loop`, `main.rs` |
-| Clock that survives reboot (RTC) | yes | small to medium | docs/30, `rtc-sc27xx.c` |
-| Battery level and charging | yes | medium | docs/30 |
-| Vibration, keypad light | yes | small | docs/36 |
+| SD card | **written** (ums9117-mmc.c), not phone-tested | done | docs/40 |
+| Persistence (prefs, files, contacts) | **written**: /sdcard/.weaveros | done | docs/40 |
+| Clock that survives reboot (RTC) | **written** (ums9117-pmic.c) | done | docs/40 |
+| Battery level and charging | **written** (ums9117-pmic.c) | done | docs/40 |
+| Vibration, keypad light, flashlight | **written** (ums9117-pmic.c) | done | docs/40 |
 | Backlight and brightness, screen off | yes | small | stock LCD code |
 | USB (serial console, network over USB) | yes | medium to large | docs/38 |
-| Power off and restart | yes | small | PMIC/watchdog |
+| Power off and restart | **written** (ums9117-pmic.c) | done | docs/40 |
 | Sound and microphone | yes, but hard | large | docs/39 |
 | Wi-Fi and Bluetooth | research | very large | WCN core |
 | Calls, SMS, mobile data | **no, not under Linux** | out of reach | see below |

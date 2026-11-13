@@ -1,0 +1,686 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * itel IT9220 (Unisoc UMS9117): the SC2720 PMIC over the ADI bus.
+ *
+ *   rtc0                      RTC counters (local time, like stock)
+ *   power_supply battery      voltage from ADC channel 5, efuse calibrated
+ *   power_supply charger      charger present (ANA_CHGR_STATUS bit 3)
+ *   leds white:flash          flashlight
+ *   leds white:kbd_backlight  keypad light, 1..15
+ *   leds vibrator             vibration motor, drive 1..7, auto-off
+ *   poweroff, reboot          PMIC power-down bit, PMIC watchdog
+ *
+ * Every sequence is the one the bare-metal WeaverOS build uses on this
+ * phone: os/phone/pmic.c (RTC, ADC, efuse, charger; docs/30), torch.c
+ * (docs/10), haptics.c (docs/36), fpdoom sys_wdg_reset (restart). Power off
+ * is the end of stock POWER_PowerOff (sub_8107a326: ADI 0x40608c20 |= 1,
+ * the SC27xx "power down" bit). ADI address = 0x40608000 + the offset
+ * Linux's sc27xx drivers use.
+ *
+ * The RTC holds local time, as stock MOCOR and the bare-metal build keep
+ * it, so the kernel does not set its clock from it (RTC_HCTOSYS is off):
+ * the WeaverOS interface reads /dev/rtc0 and applies the time zone. Its day
+ * counter's epoch is not proven (stock dates work from 1980, Linux's
+ * rtc-sc27xx counts from 1970): the first read picks 1980, 1970 or 2000,
+ * whichever gives a year in 2024..2040, and writes keep that epoch.
+ */
+#include <linux/delay.h>
+#include <linux/devm-helpers.h>
+#include <linux/leds.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/power_supply.h>
+#include <linux/reboot.h>
+#include <linux/rtc.h>
+#include <linux/workqueue.h>
+
+#include "ums9117-adi.h"
+
+static unsigned int vibra_max_ms = 5000;
+module_param(vibra_max_ms, uint, 0644);
+MODULE_PARM_DESC(vibra_max_ms, "Switch the motor off after this long (0 = never)");
+
+/* analog module and clock enables (stock analog init 0x80f46e4c) */
+#define ANA_MODULE_EN		0x40608c08u
+#define ANA_RTC_EN		0x40608c10u
+#define ANA_POWER_PD		0x40608c20u	/* bit 0: power down (stock sub_8107a326) */
+
+/* RTC */
+#define RTC_SEC			0x40608200u	/* sec, min, hour, day counters */
+#define RTC_SEC_UPD		0x40608210u	/* update registers, same order */
+#define RTC_INT_RAW		0x40608234u
+#define RTC_INT_CLR		0x40608238u
+#define RTC_UPD_DONE		0xf00u
+#define Y2K_UNIX		946684800LL
+/* days from each candidate epoch to 2000-01-01: 1980, 1970, 2000 */
+static const int rtc_epochs[] = { 7305, 10957, 0 };
+
+/* efuse (battery ADC calibration) */
+#define EFUSE_DATA		0x40608304u
+#define EFUSE_BLOCK		0x4060830cu
+#define EFUSE_CTRL		0x40608310u
+#define EFUSE_STATUS		0x40608314u
+
+/* ADC */
+#define ADC_CTL			0x40608404u
+#define ADC_CH_CFG		0x40608408u
+#define ADC_DATA		0x40608450u
+#define ADC_INT_CLR		0x40608458u
+#define ADC_INT_RAW		0x40608460u
+#define ADC_VBAT		5u
+#define ADC_SCALE		3u		/* bits 10:9, Linux sc2720 table */
+
+#define ANA_CHGR_STATUS		0x40608e14u	/* bit 3: charger present */
+
+/* LEDs and motor */
+#define ANA_FLASH_CTRL		0x40608df4u
+#define FLASH_ENABLE		0x8000u
+#define ANA_KPLED_CTRL		0x40608df8u
+#define KPLED_PD		0x0800u
+#define ANA_VIBR_CTRL		0x40608e00u
+#define VIBR_PD			0x0300u
+#define VIBR_LEVEL_MASK		0x0007u
+
+/* PMIC watchdog (fpdoom sys_wdg_reset) */
+#define WDG_BASE		0x40608040u
+#define WDG_LOAD_LOW		(WDG_BASE + 0x00)
+#define WDG_LOAD_HIGH		(WDG_BASE + 0x04)
+#define WDG_CTRL		(WDG_BASE + 0x08)
+#define WDG_LOCK		(WDG_BASE + 0x20)
+#define WDG_UNLOCK_KEY		0xe551u
+#define WDG_RESET_TICKS		(0x8000 / 2)	/* 32768 Hz: 0.5 s */
+
+#define BATT_CACHE_MS		2000
+
+struct upmic {
+	struct device *dev;
+	struct ums9117_adi adi;
+	struct mutex lock;		/* multi-register sequences */
+
+	struct rtc_device *rtc;
+	int rtc_epoch;			/* days to 2000-01-01, -1 = not known */
+
+	struct power_supply *bat, *chg;
+	int adc3600, adc4200;		/* raw at 3600 / 4200 mV */
+	bool adc_cal;
+	int mv;				/* last voltage, -1 = unreadable */
+	unsigned long mv_at;		/* jiffies of that reading */
+
+	struct led_classdev torch, kbd, vibra;
+	struct delayed_work vibra_off;
+};
+
+static u32 rd(struct upmic *p, u32 addr)
+{
+	return ums9117_adi_read(&p->adi, addr);
+}
+
+static void wr(struct upmic *p, u32 addr, u32 val)
+{
+	ums9117_adi_write(&p->adi, addr, val);
+}
+
+static void set_bits(struct upmic *p, u32 addr, u32 bits)
+{
+	ums9117_adi_update(&p->adi, addr, 0, bits);
+}
+
+static void clear_bits(struct upmic *p, u32 addr, u32 bits)
+{
+	ums9117_adi_update(&p->adi, addr, bits, 0);
+}
+
+/* poll an ADI register bit, bounded */
+static int wait_bit(struct upmic *p, u32 addr, u32 bit, unsigned int ms)
+{
+	ktime_t end = ktime_add_ms(ktime_get(), ms);
+
+	while (!(rd(p, addr) & bit))
+		if (ktime_after(ktime_get(), end))
+			return -ETIMEDOUT;
+	return 0;
+}
+
+/* ---- RTC (os/phone/pmic.c wos_rtc_read / wos_rtc_write) ---- */
+
+static void rtc_read_once(struct upmic *p, u32 v[4])
+{
+	v[0] = rd(p, RTC_SEC) & 0x3f;
+	v[1] = rd(p, RTC_SEC + 4) & 0x3f;
+	v[2] = rd(p, RTC_SEC + 8) & 0x1f;
+	v[3] = rd(p, RTC_SEC + 12) & 0xffff;
+}
+
+static int upmic_rtc_counters(struct upmic *p, u32 *days, u32 *sod)
+{
+	u32 a[4], b[4];
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		rtc_read_once(p, a);
+		rtc_read_once(p, b);
+		/* the same value twice: no roll-over between the four reads */
+		if (!memcmp(a, b, sizeof(a))) {
+			if (a[0] > 59 || a[1] > 59 || a[2] > 23)
+				return -EINVAL;
+			*days = a[3];
+			*sod = (a[2] * 60 + a[1]) * 60 + a[0];
+			return 0;
+		}
+	}
+	return -EIO;
+}
+
+static int upmic_rtc_read(struct device *dev, struct rtc_time *tm)
+{
+	struct upmic *p = dev_get_drvdata(dev);
+	u32 days, sod;
+	int i, ret;
+
+	mutex_lock(&p->lock);
+	ret = upmic_rtc_counters(p, &days, &sod);
+	mutex_unlock(&p->lock);
+	if (ret)
+		return ret;
+
+	for (i = 0; i < ARRAY_SIZE(rtc_epochs); i++) {
+		int off = p->rtc_epoch >= 0 ? p->rtc_epoch : rtc_epochs[i];
+		long long d = (long long)days - off;
+		time64_t t = Y2K_UNIX + d * 86400 + sod;
+
+		if (d >= 0) {
+			rtc_time64_to_tm(t, tm);
+			if (p->rtc_epoch >= 0 ||
+			    (tm->tm_year + 1900 >= 2024 && tm->tm_year + 1900 <= 2040)) {
+				if (p->rtc_epoch < 0) {
+					p->rtc_epoch = off;
+					dev_info(dev, "RTC day counter epoch: %d days before 2000\n", off);
+				}
+				return 0;
+			}
+		}
+		if (p->rtc_epoch >= 0)
+			break;
+	}
+	return -EINVAL;		/* never set: userspace falls back to its own time */
+}
+
+static int upmic_rtc_set(struct device *dev, struct rtc_time *tm)
+{
+	struct upmic *p = dev_get_drvdata(dev);
+	int epoch = p->rtc_epoch >= 0 ? p->rtc_epoch : rtc_epochs[0];
+	time64_t t = rtc_tm_to_time64(tm) - Y2K_UNIX;
+	long long days;
+	u32 sod;
+	ktime_t end;
+	int ret = 0;
+
+	if (t < 0)
+		return -EINVAL;
+	days = div_u64(t, 86400) + epoch;
+	sod = t - div_u64(t, 86400) * 86400;
+	if (days > 0xffff)
+		return -EINVAL;
+
+	mutex_lock(&p->lock);
+	wr(p, RTC_INT_CLR, RTC_UPD_DONE);
+	wr(p, RTC_SEC_UPD, sod % 60);
+	wr(p, RTC_SEC_UPD + 4, sod / 60 % 60);
+	wr(p, RTC_SEC_UPD + 8, sod / 3600);
+	wr(p, RTC_SEC_UPD + 12, days);
+	/* the PMIC takes about 125 ms to latch the new time */
+	end = ktime_add_ms(ktime_get(), 300);
+	while ((rd(p, RTC_INT_RAW) & RTC_UPD_DONE) != RTC_UPD_DONE) {
+		if (ktime_after(ktime_get(), end)) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		usleep_range(5000, 10000);
+	}
+	wr(p, RTC_INT_CLR, RTC_UPD_DONE);
+	if (!ret)
+		p->rtc_epoch = epoch;
+	mutex_unlock(&p->lock);
+	return ret;
+}
+
+static const struct rtc_class_ops upmic_rtc_ops = {
+	.read_time = upmic_rtc_read,
+	.set_time = upmic_rtc_set,
+};
+
+/* ---- battery (os/phone/pmic.c) ---- */
+
+static int efuse_read(struct upmic *p, u32 block)
+{
+	int value = -1;
+
+	set_bits(p, ANA_MODULE_EN, 0x40);
+	set_bits(p, EFUSE_CTRL, 4);
+	if (!wait_bit(p, EFUSE_STATUS, 4, 20)) {
+		wr(p, EFUSE_BLOCK, block);
+		set_bits(p, EFUSE_CTRL, 2);
+		if (!wait_bit(p, EFUSE_STATUS, 0x10, 20))
+			value = rd(p, EFUSE_DATA) & 0xffff;
+	}
+	set_bits(p, EFUSE_CTRL, 4);
+	clear_bits(p, ANA_MODULE_EN, 0x40);
+	return value;
+}
+
+static void adc_calibrate(struct upmic *p)
+{
+	int v = efuse_read(p, 0x12);
+
+	p->adc4200 = (128 + 728) * 4;	/* typical part */
+	p->adc3600 = (128 + 605) * 4;
+	p->adc_cal = false;
+	if (v > 0) {
+		p->adc4200 = ((v & 0xff) + 728) * 4;
+		p->adc3600 = ((v >> 8 & 0xff) + 605) * 4;
+		p->adc_cal = true;
+	}
+}
+
+static int adc_raw(struct upmic *p)
+{
+	ktime_t end;
+	u32 v;
+
+	set_bits(p, ADC_CTL, 1);	/* enable (stock left it on) */
+	set_bits(p, ADC_INT_CLR, 1);
+	v = rd(p, ADC_CH_CFG);
+	wr(p, ADC_CH_CFG, (v & ~0x61fu) | ADC_VBAT | ADC_SCALE << 9);
+	set_bits(p, ADC_CTL, 2);	/* start */
+	end = ktime_add_ms(ktime_get(), 10);
+	while (!(rd(p, ADC_INT_RAW) & 1) && (rd(p, ADC_CTL) & 2))
+		if (ktime_after(ktime_get(), end)) {
+			clear_bits(p, ADC_CTL, 2);
+			return -1;
+		}
+	v = rd(p, ADC_DATA) & 0xfff;
+	set_bits(p, ADC_INT_CLR, 1);
+	return v;
+}
+
+/* battery voltage in mV (median of three conversions), or -1 */
+static int battery_mv(struct upmic *p)
+{
+	int r[3], i, t, mv;
+
+	if (p->mv_at && time_before(jiffies, p->mv_at + msecs_to_jiffies(BATT_CACHE_MS)))
+		return p->mv;
+
+	mutex_lock(&p->lock);
+	for (i = 0; i < 3; i++) {
+		r[i] = adc_raw(p);
+		if (r[i] < 0)
+			break;
+	}
+	mutex_unlock(&p->lock);
+
+	mv = -1;
+	if (i == 3 && p->adc4200 > p->adc3600) {
+		if (r[0] > r[1])
+			swap(r[0], r[1]);
+		if (r[1] > r[2])
+			swap(r[1], r[2]);
+		if (r[0] > r[1])
+			swap(r[0], r[1]);
+		t = 3600 + 600 * (r[1] - p->adc3600) / (p->adc4200 - p->adc3600);
+		/* outside what a 1-cell Li-ion can show: the reading is wrong */
+		if (t >= 2800 && t <= 4600)
+			mv = t;
+	}
+	p->mv = mv;
+	p->mv_at = jiffies ? jiffies : 1;
+	return mv;
+}
+
+/* open-circuit Li-ion curve, the same as os/phone */
+static int battery_pct(int mv)
+{
+	static const int curve[][2] = {
+		{ 3400, 0 }, { 3500, 5 }, { 3600, 15 }, { 3700, 30 }, { 3800, 50 },
+		{ 3900, 65 }, { 4000, 80 }, { 4100, 90 }, { 4200, 100 },
+	};
+	int i;
+
+	if (mv <= curve[0][0])
+		return 0;
+	for (i = 1; i < ARRAY_SIZE(curve); i++)
+		if (mv <= curve[i][0])
+			return curve[i - 1][1] + (curve[i][1] - curve[i - 1][1]) *
+				(mv - curve[i - 1][0]) / (curve[i][0] - curve[i - 1][0]);
+	return 100;
+}
+
+static bool charger_present(struct upmic *p)
+{
+	unsigned long before = p->adi.timeouts;
+	u32 v = rd(p, ANA_CHGR_STATUS);
+
+	return p->adi.timeouts == before && (v >> 3 & 1);
+}
+
+static int upmic_bat_get(struct power_supply *psy, enum power_supply_property psp,
+			 union power_supply_propval *val)
+{
+	struct upmic *p = power_supply_get_drvdata(psy);
+	int mv;
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_PRESENT:
+		val->intval = 1;
+		return 0;
+	case POWER_SUPPLY_PROP_TECHNOLOGY:
+		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+		return 0;
+	case POWER_SUPPLY_PROP_STATUS:
+		mv = battery_mv(p);
+		if (!charger_present(p))
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		else if (mv >= 4150)
+			val->intval = POWER_SUPPLY_STATUS_FULL;
+		else
+			val->intval = POWER_SUPPLY_STATUS_CHARGING;
+		return 0;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+		mv = battery_mv(p);
+		if (mv < 0)
+			return -ENODATA;
+		val->intval = mv * 1000;
+		return 0;
+	case POWER_SUPPLY_PROP_CAPACITY:
+		mv = battery_mv(p);
+		if (mv < 0)
+			return -ENODATA;
+		val->intval = battery_pct(mv);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static const enum power_supply_property upmic_bat_props[] = {
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_TECHNOLOGY,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CAPACITY,
+};
+
+static const struct power_supply_desc upmic_bat_desc = {
+	.name = "battery",
+	.type = POWER_SUPPLY_TYPE_BATTERY,
+	.properties = upmic_bat_props,
+	.num_properties = ARRAY_SIZE(upmic_bat_props),
+	.get_property = upmic_bat_get,
+};
+
+static int upmic_chg_get(struct power_supply *psy, enum power_supply_property psp,
+			 union power_supply_propval *val)
+{
+	struct upmic *p = power_supply_get_drvdata(psy);
+
+	if (psp != POWER_SUPPLY_PROP_ONLINE)
+		return -EINVAL;
+	val->intval = charger_present(p);
+	return 0;
+}
+
+static const enum power_supply_property upmic_chg_props[] = {
+	POWER_SUPPLY_PROP_ONLINE,
+};
+
+static const struct power_supply_desc upmic_chg_desc = {
+	.name = "charger",
+	.type = POWER_SUPPLY_TYPE_MAINS,
+	.properties = upmic_chg_props,
+	.num_properties = ARRAY_SIZE(upmic_chg_props),
+	.get_property = upmic_chg_get,
+};
+
+/* ---- flashlight, keypad light, motor (torch.c, haptics.c) ---- */
+
+static void ana_enable(struct upmic *p)
+{
+	set_bits(p, ANA_MODULE_EN, 0x200);
+	set_bits(p, ANA_RTC_EN, 0x1080);
+}
+
+static int upmic_torch_set(struct led_classdev *led, enum led_brightness b)
+{
+	struct upmic *p = container_of(led, struct upmic, torch);
+	int ret;
+
+	mutex_lock(&p->lock);
+	if (b) {
+		ana_enable(p);
+		/* stock's fixed current selection is 7 */
+		ret = ums9117_adi_update(&p->adi, ANA_FLASH_CTRL, 0x800f,
+					 FLASH_ENABLE | 7);
+	} else {
+		ret = ums9117_adi_update(&p->adi, ANA_FLASH_CTRL, FLASH_ENABLE, 0);
+	}
+	mutex_unlock(&p->lock);
+	return ret;
+}
+
+static enum led_brightness upmic_torch_get(struct led_classdev *led)
+{
+	struct upmic *p = container_of(led, struct upmic, torch);
+
+	return rd(p, ANA_FLASH_CTRL) & FLASH_ENABLE ? 1 : 0;
+}
+
+static int upmic_kbd_set(struct led_classdev *led, enum led_brightness b)
+{
+	struct upmic *p = container_of(led, struct upmic, kbd);
+	int ret;
+
+	mutex_lock(&p->lock);
+	if (b) {
+		ana_enable(p);
+		ret = ums9117_adi_update(&p->adi, ANA_KPLED_CTRL, 0xf000,
+					 (u32)min_t(int, b, 15) << 12);
+		if (!ret)
+			ret = ums9117_adi_update(&p->adi, ANA_KPLED_CTRL, KPLED_PD, 0);
+	} else {
+		ret = ums9117_adi_update(&p->adi, ANA_KPLED_CTRL, 0, KPLED_PD);
+	}
+	mutex_unlock(&p->lock);
+	return ret;
+}
+
+static int vibra_hw(struct upmic *p, int level)
+{
+	int ret;
+
+	if (level) {
+		ana_enable(p);
+		/* stock ORs the level in; clear the old one first */
+		ret = ums9117_adi_update(&p->adi, ANA_VIBR_CTRL, VIBR_LEVEL_MASK,
+					 min(level, 7));
+		if (!ret)
+			ret = ums9117_adi_update(&p->adi, ANA_VIBR_CTRL, VIBR_PD, 0);
+	} else {
+		ret = ums9117_adi_update(&p->adi, ANA_VIBR_CTRL, 0, VIBR_PD);
+	}
+	return ret;
+}
+
+static int upmic_vibra_set(struct led_classdev *led, enum led_brightness b)
+{
+	struct upmic *p = container_of(led, struct upmic, vibra);
+	int ret;
+
+	mutex_lock(&p->lock);
+	ret = vibra_hw(p, b);
+	mutex_unlock(&p->lock);
+	/* a crashed or killed user must not leave the motor running */
+	if (b && vibra_max_ms)
+		mod_delayed_work(system_wq, &p->vibra_off, msecs_to_jiffies(vibra_max_ms));
+	else
+		cancel_delayed_work(&p->vibra_off);
+	return ret;
+}
+
+static void upmic_vibra_off(struct work_struct *work)
+{
+	struct upmic *p = container_of(to_delayed_work(work), struct upmic, vibra_off);
+
+	mutex_lock(&p->lock);
+	vibra_hw(p, 0);
+	mutex_unlock(&p->lock);
+	p->vibra.brightness = 0;
+}
+
+static int upmic_add_led(struct upmic *p, struct led_classdev *led, const char *name,
+			 unsigned int max, int (*set)(struct led_classdev *, enum led_brightness))
+{
+	led->name = name;
+	led->max_brightness = max;
+	led->brightness_set_blocking = set;
+	led->flags = LED_CORE_SUSPENDRESUME;
+	return devm_led_classdev_register(p->dev, led);
+}
+
+/* ---- power off and restart ---- */
+
+static void outputs_off(struct upmic *p)
+{
+	vibra_hw(p, 0);
+	ums9117_adi_update(&p->adi, ANA_FLASH_CTRL, FLASH_ENABLE, 0);
+	ums9117_adi_update(&p->adi, ANA_KPLED_CTRL, 0, KPLED_PD);
+}
+
+static int upmic_power_off(struct sys_off_data *data)
+{
+	struct upmic *p = data->cb_data;
+
+	outputs_off(p);
+	ums9117_adi_update(&p->adi, ANA_POWER_PD, 0, 1);
+	mdelay(1000);
+	dev_emerg(p->dev, "power-down bit did not switch the phone off\n");
+	return NOTIFY_DONE;
+}
+
+static int upmic_restart(struct sys_off_data *data)
+{
+	struct upmic *p = data->cb_data;
+
+	outputs_off(p);
+	/* fpdoom sys_wdg_reset: arm the PMIC watchdog with a short timeout */
+	ums9117_adi_update(&p->adi, ANA_MODULE_EN, 0, 4);
+	ums9117_adi_update(&p->adi, ANA_RTC_EN, 0, 4);
+	ums9117_adi_write(&p->adi, WDG_LOCK, WDG_UNLOCK_KEY);
+	udelay(100);
+	ums9117_adi_update(&p->adi, WDG_CTRL, 0, 9);	/* irq + reset enable */
+	ums9117_adi_update(&p->adi, WDG_CTRL, 0, 4);
+	ums9117_adi_write(&p->adi, WDG_LOAD_LOW, WDG_RESET_TICKS & 0xffff);
+	ums9117_adi_write(&p->adi, WDG_LOAD_HIGH, WDG_RESET_TICKS >> 16);
+	ums9117_adi_update(&p->adi, WDG_CTRL, 0, 2);	/* run */
+	ums9117_adi_write(&p->adi, WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
+	mdelay(2000);
+	dev_emerg(p->dev, "watchdog did not restart the phone\n");
+	return NOTIFY_DONE;
+}
+
+/* ---- probe ---- */
+
+static int upmic_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct power_supply_config psy_cfg = {};
+	struct resource *r;
+	struct upmic *p;
+	int ret;
+
+	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
+	if (!p)
+		return -ENOMEM;
+	p->dev = dev;
+	p->rtc_epoch = -1;
+	p->mv = -1;
+	mutex_init(&p->lock);
+	platform_set_drvdata(pdev, p);
+
+	/* not requested: the keypad and SD drivers map the same ADI page */
+	r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!r || r->start != UMS9117_ADI_PHYS)
+		return dev_err_probe(dev, -EINVAL, "reg must be the ADI at 0x%x\n",
+				     UMS9117_ADI_PHYS);
+	p->adi.base = devm_ioremap(dev, r->start, resource_size(r));
+	if (!p->adi.base)
+		return -ENOMEM;
+
+	/* RTC */
+	p->rtc = devm_rtc_allocate_device(dev);
+	if (IS_ERR(p->rtc))
+		return PTR_ERR(p->rtc);
+	p->rtc->ops = &upmic_rtc_ops;
+	ret = devm_rtc_register_device(p->rtc);
+	if (ret)
+		return ret;
+
+	/* battery and charger */
+	mutex_lock(&p->lock);
+	adc_calibrate(p);
+	mutex_unlock(&p->lock);
+	psy_cfg.drv_data = p;
+	p->chg = devm_power_supply_register(dev, &upmic_chg_desc, &psy_cfg);
+	if (IS_ERR(p->chg))
+		return PTR_ERR(p->chg);
+	p->bat = devm_power_supply_register(dev, &upmic_bat_desc, &psy_cfg);
+	if (IS_ERR(p->bat))
+		return PTR_ERR(p->bat);
+
+	/* LEDs and motor; the auto-off work is cancelled after they are gone */
+	ret = devm_delayed_work_autocancel(dev, &p->vibra_off, upmic_vibra_off);
+	if (ret)
+		return ret;
+	p->torch.brightness_get = upmic_torch_get;
+	ret = upmic_add_led(p, &p->torch, "white:flash", 1, upmic_torch_set);
+	if (!ret)
+		ret = upmic_add_led(p, &p->kbd, "white:kbd_backlight", 15, upmic_kbd_set);
+	if (!ret)
+		ret = upmic_add_led(p, &p->vibra, "vibrator", 7, upmic_vibra_set);
+	if (ret)
+		return ret;
+
+	/* power off and restart */
+	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
+					    SYS_OFF_PRIO_DEFAULT, upmic_power_off, p);
+	if (!ret)
+		ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_RESTART,
+						    SYS_OFF_PRIO_DEFAULT, upmic_restart, p);
+	if (ret)
+		return ret;
+
+	dev_info(dev, "PMIC ready (ADC %scalibrated, battery %d mV, charger %s, %lu ADI timeouts)\n",
+		 p->adc_cal ? "" : "not ", battery_mv(p),
+		 charger_present(p) ? "in" : "out", p->adi.timeouts);
+	return 0;
+}
+
+static const struct of_device_id upmic_of_match[] = {
+	{ .compatible = "itel,ums9117-pmic" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, upmic_of_match);
+
+static struct platform_driver upmic_driver = {
+	.probe = upmic_probe,
+	.driver = {
+		.name = "ums9117-pmic",
+		.of_match_table = upmic_of_match,
+		.suppress_bind_attrs = true,
+	},
+};
+module_platform_driver(upmic_driver);
+
+MODULE_DESCRIPTION("itel IT9220 (UMS9117) SC2720 PMIC: RTC, battery, LEDs, power");
+MODULE_LICENSE("GPL");
