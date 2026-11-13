@@ -98,8 +98,13 @@ nix build --inputs-from . nixpkgs#gcc-arm-embedded --print-out-paths   # loader 
 apt install gcc-arm-linux-gnueabihf flex bison bc libssl-dev libelf-dev device-tree-compiler cpio
 # busybox: Ubuntu busybox-static_*_armhf.deb, usr/bin/busybox -> tools/busybox-armhf
 ARM_EABI=<that path>/bin scripts/build-linux.sh
-python3 src/re/linux_loader_emu.py "$OUT" --decompress
+python3 src/re/userimg_launch_emu.py "$OUT/launcher.bin" "$OUT/linux-ram.bin"   # launcher hand-off
+python3 src/re/linux_loader_emu.py "$OUT" --decompress                           # loader + decompressor
 ```
+
+The loader image must start with `DHTB`: `launch.c` refuses anything else
+and lets stock boot. The first image (`7ae83290`) did not, and the phone
+booted stock (2026-11-13).
 
 QEMU check of kernel + userland (same config plus `ARCH_VIRT` and PL011):
 boots to the shell with `tty=ttyAMA0` on the command line, which moves the

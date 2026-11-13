@@ -7,7 +7,11 @@
 	.section .header, "ax"
 	.globl _image_start
 _image_start:
-	.ascii "WOSLINUX"			/* the first 0x200 bytes are never run */
+	/* DHTB header like every FDL/RAM image: the launcher (launch.c)
+	 * refuses to hand over to an image that does not start with it */
+	.ascii "DHTB"
+	.word	1
+	.ascii "WeaverOS Linux loader"
 	.balign 0x200, 0
 	.globl _start
 _start:

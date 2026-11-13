@@ -74,6 +74,9 @@ def check(cond, what):
     ok &= bool(cond)
 
 
+check(img[:4] == b'DHTB', 'image starts with DHTB (launch.c refuses anything else)')
+check(len(img) <= 0xb00000 - 0x400000, 'image fits launch.c size limit (7 MB)')
+
 # the hand-off enters at +0x200 in ARM SVC mode, IRQ/FIQ masked
 mu.reg_write(UC_ARM_REG_CPSR, 0x1d3)
 try:
