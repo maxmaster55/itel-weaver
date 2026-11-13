@@ -466,3 +466,32 @@ first frames) is the reliable way to get (1) and (4).
 Tool note: gsmdspd reads numbers as hex, so `loadtcp 4730` listens on
 port `0x4730`. `scripts/phone-dsp.py` now converts the same way (it used
 to connect to decimal 4730 and hang the daemon in `accept`).
+
+### 14.1 Where our DSP stops: two boot markers (2026-11-14)
+
+Compared stock's live DSP RAM from a fresh boot
+(`work/gsm-pristine-ram-20261113.bin`, offset 0 = `0x80100000`) with the
+firmware file and with our own start (`work/gsm-after-start.bin`):
+
+| Image word | File | Our start | Stock |
+|---|---|---|---|
+| `+0x00..+0x10` | version text `V1GGE_Big_…` | unchanged | `0x3C 0x1C 0x20 0x09 0x5555` |
+| `+0x48` mode | 0 | `0xBB` | `0xBB` (so mode `0xAA` is **ruled out**) |
+| `+0x50` | 0 | **`0xA5A51111`** | `0xA5A51111` |
+| `+0x54` | 0 | 0 | **`0x87654321`** |
+
+`0xA5A51111` is written by the DSP's boot code itself: the constant and
+the store to DSP word address `0x40090028` (= `0x80120050`) sit at file
+offset `0x12A..0x135`, a few instructions after the entry at `0x80`.
+`0x87654321` is built from halves `0x8765` / `0x4321` near file offset
+`0x1008..0x1016`. **So our DSP runs its boot code, writes marker 1, sets
+ready = 2, and stops before marker 2.** Whatever it waits for sits in the
+code between file `0x136` and `0x1008`. That code refers to the ready
+word (DSP word `0x400DC000` = `0x801B8000`) at file `0x1AE`, `0x300`,
+`0x320`. Neither marker appears in the ARM kernel, so the ARM does not
+poll them.
+
+Next: decode the DSP boot code from `0x80` to `0x1060` (CEVA DSP,
+16-bit words; constants are stored as plain little-endian 32-bit values
+in the instruction stream, e.g. `1111 a5a5` then address `2800 0940`). A
+disassembler for this core is the missing tool.
