@@ -164,3 +164,25 @@ talking to stock for a few seconds, which `usb.steals` reason bits can tell.
 - Whether PIO through the endpoint FIFOs works on this Unisoc variant
   (fpdoom only uses PIO on EP0, DMA for bulk). If `usb.state` reaches 3 but
   requests time out, this is the suspect.
+
+## The MUSB clock gate (2026-11-13)
+
+Stock turns the MUSB AHB clock off on unplug: `sub_80f40e82` clears
+INTRUSBE (`0x2020000b`) and calls `sub_80f4f082(0)`, which writes `0x10`
+to `0x20e02000` (AHB_EB clear, bit 4 = USB). Plug-in calls it with 1
+(`0x20e01000`). Any MUSB access while bit 4 is clear aborts, which fits the
+2026-11-11 crashes on cable removal. Now:
+
+- `usbdbg_musb.c` checks AHB_EB bit 4 before every poll and releases the
+  link without touching the core when it is clear.
+- The debug port's peek/poke refuses `0x20200000..` (USB) and
+  `0x20800000..` (LCDC) while their AHB_EB bits (0x10, 0x800) are clear.
+- `lcd_own.c` re-enables LCDC (AHB 0x800) and SPI1 (APB 0x200) before
+  saving or restoring their registers, and treats a gated LCDC as "not
+  intact" (`fail_why = 5`) instead of reading it.
+
+Checked: `test_itel_debug` (new `test_ahb_clock_gated_unplug`) and
+`src/re/usbdbg_emu.py` on the built host.elf, at both speeds. Not yet on the
+phone. Stock's bring-up after that: reset pulse `0x70` on `0x20e01004`/
+`0x20e02004`, then `0x402e10b0 = 0x800`; a Linux gadget driver needs the
+same.

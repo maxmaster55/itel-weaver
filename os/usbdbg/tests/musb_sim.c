@@ -42,6 +42,10 @@ static struct {
 static WosDbg D;
 static uint8_t test_mem[256];
 static uint16_t screen[240 * 320];
+static int usb_clk = 1;
+
+int wos_usb_test_clocked(void) { return usb_clk; }
+void sim_set_clocked(int c) { usb_clk = c; }
 
 /* --------------------------------------------------------- register model */
 
@@ -50,6 +54,7 @@ static uint8_t *flat8(uint32_t o) { return &M.flat[o - 0x100u]; }
 static uint16_t flat16(uint32_t o) { return (uint16_t)(M.flat[o - 0x100u] | M.flat[o - 0xffu] << 8); }
 
 uint8_t wos_usb_test_rd8(uint32_t o) {
+    if (!usb_clk) { M.bad_access++; return 0; }
     switch (o) {
     case 0x00: return M.faddr;
     case 0x01: return (uint8_t)(M.power | (M.hs ? 0x10 : 0));
@@ -87,6 +92,7 @@ uint8_t wos_usb_test_rd8(uint32_t o) {
 }
 
 uint16_t wos_usb_test_rd16(uint32_t o) {
+    if (!usb_clk) { M.bad_access++; return 0; }
     switch (o) {
     case 0x02: { uint16_t v = M.intrtx; M.intrtx = 0; status_step(0); return v; }
     case 0x04: { uint16_t v = M.intrrx; M.intrrx = 0; return v; }
@@ -111,6 +117,7 @@ static void status_step(int now) {
 }
 
 void wos_usb_test_wr8(uint32_t o, uint8_t v) {
+    if (!usb_clk) { M.bad_access++; return; }
     switch (o) {
     case 0x00:
         if (M.setup_pending || (v && !M.ep0_done)) { M.bad_access++; fprintf(stderr, "FADDR before status stage\n"); } /* address before the status stage */
@@ -171,6 +178,7 @@ void wos_usb_test_wr8(uint32_t o, uint8_t v) {
 }
 
 void wos_usb_test_wr16(uint32_t o, uint16_t v) {
+    if (!usb_clk) { M.bad_access++; return; }
     switch (o) {
     case 0x06: M.intrtxe = v; return;
     case 0x08: M.intrrxe = v; return;
@@ -244,6 +252,7 @@ void sim_init(int hs) {
     for (int i = 0; i < 240 * 320; i++) screen[i] = (uint16_t)(i * 7u);
     for (unsigned i = 0; i < sizeof test_mem; i++) test_mem[i] = (uint8_t)i;
     vbus = 1;
+    usb_clk = 1;
     devctl_dead = 0;
 }
 
