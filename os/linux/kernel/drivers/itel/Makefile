@@ -5,3 +5,4 @@ obj-$(CONFIG_ITEL_UMS9117_WCN) += ums9117-wcn.o
 obj-$(CONFIG_ITEL_UMS9117_PMIC) += ums9117-pmic.o
 obj-$(CONFIG_ITEL_UMS9117_MUSB) += ums9117-musb.o
 obj-$(CONFIG_ITEL_UMS9117_AUDIO) += ums9117-audio.o
+obj-$(CONFIG_ITEL_UMS9117_GSMDSP) += ums9117-gsmdsp.o

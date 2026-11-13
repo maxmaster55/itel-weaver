@@ -57,3 +57,14 @@ config ITEL_UMS9117_AUDIO
 	  DMA, the codec's digital part and the SC2720 codec over the ADI bus,
 	  with the register sequence of the stock firmware
 	  (docs/42-linux-audio.md). S16_LE mono, 8000 to 48000 Hz.
+
+config ITEL_UMS9117_GSMDSP
+	tristate "itel IT9220 GSM DSP (/dev/gsmdsp)"
+	depends on ITEL_UMS9117
+	default y
+	help
+	  The UMS9117's GSM signal processor (CEVA TeakLite-4): firmware
+	  load, start with the stock register sequence, the layer-1 frame
+	  instruction and response queues and the mailbox interrupt, for a
+	  GSM stack in user space (docs/44-linux-gsm.md). It touches nothing
+	  until a program opens /dev/gsmdsp and asks.
