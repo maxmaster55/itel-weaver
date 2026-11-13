@@ -1,3 +1,25 @@
+# Latest handoff — 2026-11-13 (Linux drivers, branch claude/drivers-takeover)
+
+- Took over from agy (out of quota). Linux 6.12 image now has: microSD
+  (ums9117-mmc), PMIC (RTC, battery, charger, torch, key light, vibrator,
+  power off/restart), LCD backlight, USB device port (ums9117-musb: serial
+  shell on ttyACM0, network 192.168.7.2 + telnet), loudspeaker (ums9117-audio,
+  ALSA, docs/42). Details: docs/40, docs/41, docs/42.
+- Codex review findings (ADI error handling, RTC epoch window 2024..2033,
+  contacts safety, clock_settime64, SD mount order) fixed in 772dd5e; the
+  same RTC fix went into the hosted build (os/phone/src/lib.rs).
+- Build: `nix develop .#linux -c env LINUX_SRC=… BUSYBOX=tools/busybox-armhf
+  CROSS=armv7l-unknown-linux-gnueabihf- scripts/build-linux.sh` →
+  /mnt/data/agent-scratch/linux/user-linux.bin (about 1.8 MB free in the
+  partition). Kernel W=1 clean, GUI tests 14/14, linux_gui_check 4/4 under
+  qemu-arm. NOTHING here has run on the phone; only the owner writes it
+  (scripts/userimg-write.sh).
+- Phone-test risks: USB bulk by PIO (stock uses DMA); USB bring-up on a cold
+  controller (drop the usb@20200000 node if boot hangs); speaker gain and PA
+  set-up byte guessed (sysfs spk_gain, pa_cfg).
+- Calls: impossible under Linux as is (the GSM stack lives in the stock
+  ThreadX kernel); a Fable agent is evaluating routes in docs/43.
+
 # Latest handoff — 2026-11-11 (A 20ae7a96 and B f48dd522 crashed on the phone)
 
 - Owner: "it crashed both of them" (no detail yet: when, what was on screen,
