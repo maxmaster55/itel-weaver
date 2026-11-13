@@ -188,9 +188,9 @@ static inline void wr(struct ums_mmc *h, u32 reg, u32 val)
 
 static void adi_clear_bit0(struct ums_mmc *h, u32 addr)
 {
-	u32 v = ums9117_adi_read(&h->adi, addr);
+	u32 v;
 
-	if (v != 0xffff && (v & 1))	/* 0xffff: the read failed, leave it */
+	if (!ums9117_adi_read_checked(&h->adi, addr, &v) && (v & 1))
 		ums9117_adi_update(&h->adi, addr, 1, 0);
 }
 
@@ -568,7 +568,10 @@ static void ums_work(struct work_struct *work)
 	}
 	ums_send_cmd(h, mrq->cmd);
 	/* The core only sets stop for multi-block; send it even on errors. */
-	if (mrq->data && mrq->stop && !mrq->sbc)
+	/* without CMD23 the core's stop ends every multi-block transfer; with
+	 * it, a failed transfer still needs CMD12 (as sdhci.c) */
+	if (mrq->data && mrq->stop &&
+	    (!mrq->sbc || mrq->data->error || mrq->cmd->error))
 		ums_send_cmd(h, mrq->stop);
 done:
 	h->mrq = NULL;

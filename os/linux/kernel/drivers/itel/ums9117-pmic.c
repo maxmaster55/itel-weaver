@@ -22,7 +22,11 @@
  * the WeaverOS interface reads /dev/rtc0 and applies the time zone. Its day
  * counter's epoch is not proven (stock dates work from 1980, Linux's
  * rtc-sc27xx counts from 1970): the first read picks 1980, 1970 or 2000,
- * whichever gives a year in 2024..2040, and writes keep that epoch.
+ * whichever gives a year in RTC_YEAR_MIN..RTC_YEAR_MAX, and writes keep
+ * that epoch. The candidates are at least 10 years apart, so a window of
+ * 10 years matches at most one of them (a wider one took a 1970 counter
+ * for a 1980 one, 10 years ahead). After 2033 the counter is only trusted
+ * once the time has been set from the interface.
  */
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
@@ -56,6 +60,8 @@ MODULE_PARM_DESC(vibra_max_ms, "Switch the motor off after this long (0 = never)
 #define Y2K_UNIX		946684800LL
 /* days from each candidate epoch to 2000-01-01: 1980, 1970, 2000 */
 static const int rtc_epochs[] = { 7305, 10957, 0 };
+#define RTC_YEAR_MIN		2024
+#define RTC_YEAR_MAX		2033	/* < RTC_YEAR_MIN + 10: see above */
 
 /* efuse (battery ADC calibration) */
 #define EFUSE_DATA		0x40608304u
@@ -112,55 +118,69 @@ struct upmic {
 	struct delayed_work vibra_off;
 };
 
-static u32 rd(struct upmic *p, u32 addr)
+/* the 16-bit register value, or -ETIMEDOUT: a failed read is never data */
+static int rd(struct upmic *p, u32 addr)
 {
-	return ums9117_adi_read(&p->adi, addr);
+	u32 v;
+	int ret = ums9117_adi_read_checked(&p->adi, addr, &v);
+
+	return ret ? ret : (int)v;
 }
 
-static void wr(struct upmic *p, u32 addr, u32 val)
+static int wr(struct upmic *p, u32 addr, u32 val)
 {
-	ums9117_adi_write(&p->adi, addr, val);
+	return ums9117_adi_write(&p->adi, addr, val);
 }
 
-static void set_bits(struct upmic *p, u32 addr, u32 bits)
+static int set_bits(struct upmic *p, u32 addr, u32 bits)
 {
-	ums9117_adi_update(&p->adi, addr, 0, bits);
+	return ums9117_adi_update(&p->adi, addr, 0, bits);
 }
 
-static void clear_bits(struct upmic *p, u32 addr, u32 bits)
+static int clear_bits(struct upmic *p, u32 addr, u32 bits)
 {
-	ums9117_adi_update(&p->adi, addr, bits, 0);
+	return ums9117_adi_update(&p->adi, addr, bits, 0);
 }
 
-/* poll an ADI register bit, bounded */
+/* poll an ADI register bit, bounded; a failed read ends it */
 static int wait_bit(struct upmic *p, u32 addr, u32 bit, unsigned int ms)
 {
 	ktime_t end = ktime_add_ms(ktime_get(), ms);
+	int v;
 
-	while (!(rd(p, addr) & bit))
+	while ((v = rd(p, addr)) >= 0 && !(v & bit))
 		if (ktime_after(ktime_get(), end))
 			return -ETIMEDOUT;
-	return 0;
+	return v < 0 ? v : 0;
 }
 
 /* ---- RTC (os/phone/pmic.c wos_rtc_read / wos_rtc_write) ---- */
 
-static void rtc_read_once(struct upmic *p, u32 v[4])
+static int rtc_read_once(struct upmic *p, u32 v[4])
 {
-	v[0] = rd(p, RTC_SEC) & 0x3f;
-	v[1] = rd(p, RTC_SEC + 4) & 0x3f;
-	v[2] = rd(p, RTC_SEC + 8) & 0x1f;
-	v[3] = rd(p, RTC_SEC + 12) & 0xffff;
+	static const u32 mask[4] = { 0x3f, 0x3f, 0x1f, 0xffff };
+	int i, r;
+
+	for (i = 0; i < 4; i++) {
+		r = rd(p, RTC_SEC + 4 * i);
+		if (r < 0)
+			return r;
+		v[i] = r & mask[i];
+	}
+	return 0;
 }
 
 static int upmic_rtc_counters(struct upmic *p, u32 *days, u32 *sod)
 {
 	u32 a[4], b[4];
-	int i;
+	int i, ret;
 
 	for (i = 0; i < 3; i++) {
-		rtc_read_once(p, a);
-		rtc_read_once(p, b);
+		ret = rtc_read_once(p, a);
+		if (!ret)
+			ret = rtc_read_once(p, b);
+		if (ret)
+			return ret;
 		/* the same value twice: no roll-over between the four reads */
 		if (!memcmp(a, b, sizeof(a))) {
 			if (a[0] > 59 || a[1] > 59 || a[2] > 23)
@@ -193,7 +213,8 @@ static int upmic_rtc_read(struct device *dev, struct rtc_time *tm)
 		if (d >= 0) {
 			rtc_time64_to_tm(t, tm);
 			if (p->rtc_epoch >= 0 ||
-			    (tm->tm_year + 1900 >= 2024 && tm->tm_year + 1900 <= 2040)) {
+			    (tm->tm_year + 1900 >= RTC_YEAR_MIN &&
+			     tm->tm_year + 1900 <= RTC_YEAR_MAX)) {
 				if (p->rtc_epoch < 0) {
 					p->rtc_epoch = off;
 					dev_info(dev, "RTC day counter epoch: %d days before 2000\n", off);
@@ -225,19 +246,28 @@ static int upmic_rtc_set(struct device *dev, struct rtc_time *tm)
 		return -EINVAL;
 
 	mutex_lock(&p->lock);
-	wr(p, RTC_INT_CLR, RTC_UPD_DONE);
-	wr(p, RTC_SEC_UPD, sod % 60);
-	wr(p, RTC_SEC_UPD + 4, sod / 60 % 60);
-	wr(p, RTC_SEC_UPD + 8, sod / 3600);
-	wr(p, RTC_SEC_UPD + 12, days);
+	ret = wr(p, RTC_INT_CLR, RTC_UPD_DONE);
+	if (!ret)
+		ret = wr(p, RTC_SEC_UPD, sod % 60);
+	if (!ret)
+		ret = wr(p, RTC_SEC_UPD + 4, sod / 60 % 60);
+	if (!ret)
+		ret = wr(p, RTC_SEC_UPD + 8, sod / 3600);
+	if (!ret)
+		ret = wr(p, RTC_SEC_UPD + 12, days);
 	/* the PMIC takes about 125 ms to latch the new time */
 	end = ktime_add_ms(ktime_get(), 300);
-	while ((rd(p, RTC_INT_RAW) & RTC_UPD_DONE) != RTC_UPD_DONE) {
-		if (ktime_after(ktime_get(), end)) {
-			ret = -ETIMEDOUT;
+	while (!ret) {
+		int raw = rd(p, RTC_INT_RAW);
+
+		if (raw < 0)
+			ret = raw;
+		else if ((raw & RTC_UPD_DONE) == RTC_UPD_DONE)
 			break;
-		}
-		usleep_range(5000, 10000);
+		else if (ktime_after(ktime_get(), end))
+			ret = -ETIMEDOUT;
+		else
+			usleep_range(5000, 10000);
 	}
 	wr(p, RTC_INT_CLR, RTC_UPD_DONE);
 	if (!ret)
@@ -257,14 +287,12 @@ static int efuse_read(struct upmic *p, u32 block)
 {
 	int value = -1;
 
-	set_bits(p, ANA_MODULE_EN, 0x40);
-	set_bits(p, EFUSE_CTRL, 4);
-	if (!wait_bit(p, EFUSE_STATUS, 4, 20)) {
-		wr(p, EFUSE_BLOCK, block);
-		set_bits(p, EFUSE_CTRL, 2);
-		if (!wait_bit(p, EFUSE_STATUS, 0x10, 20))
-			value = rd(p, EFUSE_DATA) & 0xffff;
-	}
+	if (set_bits(p, ANA_MODULE_EN, 0x40) || set_bits(p, EFUSE_CTRL, 4))
+		goto out;
+	if (!wait_bit(p, EFUSE_STATUS, 4, 20) && !wr(p, EFUSE_BLOCK, block) &&
+	    !set_bits(p, EFUSE_CTRL, 2) && !wait_bit(p, EFUSE_STATUS, 0x10, 20))
+		value = rd(p, EFUSE_DATA);	/* -ETIMEDOUT when it failed */
+out:
 	set_bits(p, EFUSE_CTRL, 4);
 	clear_bits(p, ANA_MODULE_EN, 0x40);
 	return value;
@@ -287,22 +315,29 @@ static void adc_calibrate(struct upmic *p)
 static int adc_raw(struct upmic *p)
 {
 	ktime_t end;
-	u32 v;
+	int v, raw, ctl;
 
-	set_bits(p, ADC_CTL, 1);	/* enable (stock left it on) */
-	set_bits(p, ADC_INT_CLR, 1);
+	if (set_bits(p, ADC_CTL, 1) ||	/* enable (stock left it on) */
+	    set_bits(p, ADC_INT_CLR, 1))
+		return -EIO;
 	v = rd(p, ADC_CH_CFG);
-	wr(p, ADC_CH_CFG, (v & ~0x61fu) | ADC_VBAT | ADC_SCALE << 9);
-	set_bits(p, ADC_CTL, 2);	/* start */
+	if (v < 0 || wr(p, ADC_CH_CFG, (v & ~0x61fu) | ADC_VBAT | ADC_SCALE << 9) ||
+	    set_bits(p, ADC_CTL, 2))	/* start */
+		return -EIO;
 	end = ktime_add_ms(ktime_get(), 10);
-	while (!(rd(p, ADC_INT_RAW) & 1) && (rd(p, ADC_CTL) & 2))
-		if (ktime_after(ktime_get(), end)) {
+	for (;;) {
+		raw = rd(p, ADC_INT_RAW);
+		ctl = rd(p, ADC_CTL);
+		if (raw < 0 || ctl < 0 || ktime_after(ktime_get(), end)) {
 			clear_bits(p, ADC_CTL, 2);
-			return -1;
+			return -EIO;
 		}
-	v = rd(p, ADC_DATA) & 0xfff;
+		if ((raw & 1) || !(ctl & 2))
+			break;
+	}
+	v = rd(p, ADC_DATA);
 	set_bits(p, ADC_INT_CLR, 1);
-	return v;
+	return v < 0 ? -EIO : (v & 0xfff);
 }
 
 /* battery voltage in mV (median of three conversions), or -1 */
@@ -357,19 +392,19 @@ static int battery_pct(int mv)
 	return 100;
 }
 
-static bool charger_present(struct upmic *p)
+/* 1 = plugged in, 0 = not, -ETIMEDOUT = the status could not be read */
+static int charger_present(struct upmic *p)
 {
-	unsigned long before = p->adi.timeouts;
-	u32 v = rd(p, ANA_CHGR_STATUS);
+	int v = rd(p, ANA_CHGR_STATUS);
 
-	return p->adi.timeouts == before && (v >> 3 & 1);
+	return v < 0 ? v : (v >> 3 & 1);
 }
 
 static int upmic_bat_get(struct power_supply *psy, enum power_supply_property psp,
 			 union power_supply_propval *val)
 {
 	struct upmic *p = power_supply_get_drvdata(psy);
-	int mv;
+	int mv, chg;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_PRESENT:
@@ -380,7 +415,10 @@ static int upmic_bat_get(struct power_supply *psy, enum power_supply_property ps
 		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
 		mv = battery_mv(p);
-		if (!charger_present(p))
+		chg = charger_present(p);
+		if (chg < 0)
+			return -ENODATA;
+		if (!chg)
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 		else if (mv >= 4150)
 			val->intval = POWER_SUPPLY_STATUS_FULL;
@@ -424,10 +462,14 @@ static int upmic_chg_get(struct power_supply *psy, enum power_supply_property ps
 			 union power_supply_propval *val)
 {
 	struct upmic *p = power_supply_get_drvdata(psy);
+	int chg;
 
 	if (psp != POWER_SUPPLY_PROP_ONLINE)
 		return -EINVAL;
-	val->intval = charger_present(p);
+	chg = charger_present(p);
+	if (chg < 0)
+		return -ENODATA;
+	val->intval = chg;
 	return 0;
 }
 
@@ -473,7 +515,9 @@ static enum led_brightness upmic_torch_get(struct led_classdev *led)
 {
 	struct upmic *p = container_of(led, struct upmic, torch);
 
-	return rd(p, ANA_FLASH_CTRL) & FLASH_ENABLE ? 1 : 0;
+	int v = rd(p, ANA_FLASH_CTRL);
+
+	return v >= 0 && (v & FLASH_ENABLE) ? 1 : 0;
 }
 
 static int upmic_kbd_set(struct led_classdev *led, enum led_brightness b)
@@ -597,7 +641,7 @@ static int upmic_probe(struct platform_device *pdev)
 	struct power_supply_config psy_cfg = {};
 	struct resource *r;
 	struct upmic *p;
-	int ret;
+	int ret, chg;
 
 	p = devm_kzalloc(dev, sizeof(*p), GFP_KERNEL);
 	if (!p)
@@ -660,9 +704,10 @@ static int upmic_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	chg = charger_present(p);
 	dev_info(dev, "PMIC ready (ADC %scalibrated, battery %d mV, charger %s, %lu ADI timeouts)\n",
 		 p->adc_cal ? "" : "not ", battery_mv(p),
-		 charger_present(p) ? "in" : "out", p->adi.timeouts);
+		 chg < 0 ? "unreadable" : chg ? "in" : "out", p->adi.timeouts);
 	return 0;
 }
 

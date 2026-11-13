@@ -13,6 +13,7 @@
 #ifndef UMS9117_ADI_H
 #define UMS9117_ADI_H
 
+#include <linux/errno.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
 
@@ -24,10 +25,14 @@ struct ums9117_adi {
 	unsigned long timeouts;		/* reads or writes that gave up */
 };
 
-static inline u32 ums9117_adi_read(struct ums9117_adi *adi, u32 addr)
+/*
+ * Read @addr into *@val. Returns 0, or -ETIMEDOUT (and leaves *@val alone)
+ * when no answer echoing @addr came: a failed read is never data.
+ */
+static inline int ums9117_adi_read_checked(struct ums9117_adi *adi, u32 addr, u32 *val)
 {
 	int tries;
-	s32 a = 0;
+	s32 a;
 
 	for (tries = 0; tries < 5; tries++) {
 		ktime_t end = ktime_add_us(ktime_get(), 5000);
@@ -36,39 +41,51 @@ static inline u32 ums9117_adi_read(struct ums9117_adi *adi, u32 addr)
 		while ((a = readl_relaxed(adi->base + 0x2c)) < 0)
 			if (ktime_after(ktime_get(), end))
 				break;
-		if (a >= 0 && ((u32)a >> 16 & 0x7fff) == (addr >> 2 & 0x7fff))
-			return (u16)a;
+		if (a >= 0 && ((u32)a >> 16 & 0x7fff) == (addr >> 2 & 0x7fff)) {
+			*val = (u16)a;
+			return 0;
+		}
 	}
 	adi->timeouts++;
-	return a < 0 ? 0xffff : (u16)a;
+	return -ETIMEDOUT;
 }
 
-static inline void ums9117_adi_write(struct ums9117_adi *adi, u32 addr, u32 val)
+/* Unchecked read for callers that only log: 0xffff when it failed. */
+static inline u32 ums9117_adi_read(struct ums9117_adi *adi, u32 addr)
+{
+	u32 v = 0xffff;
+
+	ums9117_adi_read_checked(adi, addr, &v);
+	return v;
+}
+
+/*
+ * Write @val to @addr. Returns -ETIMEDOUT without writing when the write
+ * FIFO stays full (a write into a full FIFO is lost).
+ */
+static inline int ums9117_adi_write(struct ums9117_adi *adi, u32 addr, u32 val)
 {
 	ktime_t end = ktime_add_us(ktime_get(), 10000);
 
 	while (readl_relaxed(adi->base + 0x30) & 0x800)	/* write FIFO full */
 		if (ktime_after(ktime_get(), end)) {
 			adi->timeouts++;
-			break;
+			return -ETIMEDOUT;
 		}
 	writel_relaxed(val, adi->base + (addr - UMS9117_ADI_PHYS));
+	return 0;
 }
 
-/*
- * Read-modify-write that never writes back a failed read: returns 0, or
- * -EIO (and writes nothing) when the read timed out.
- */
+/* Read-modify-write; nothing is written when the read fails. */
 static inline int ums9117_adi_update(struct ums9117_adi *adi, u32 addr,
 				     u32 clear, u32 set)
 {
-	unsigned long before = adi->timeouts;
-	u32 v = ums9117_adi_read(adi, addr);
+	u32 v;
+	int ret = ums9117_adi_read_checked(adi, addr, &v);
 
-	if (adi->timeouts != before)
-		return -EIO;
-	ums9117_adi_write(adi, addr, (v & ~clear) | set);
-	return 0;
+	if (ret)
+		return ret;
+	return ums9117_adi_write(adi, addr, (v & ~clear) | set);
 }
 
 #endif

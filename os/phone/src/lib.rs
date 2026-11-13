@@ -246,7 +246,9 @@ fn rtc_now() -> Option<(u64, i64)> {
         if d < 0 { continue; }
         let s = d as u64 * 86400 + sod as u64;
         let y = from_secs(s).year;
-        if (2024..=2040).contains(&y) { return Some((s, off)); }
+        // 10 years wide: the epochs are >= 10 years apart, so at most one
+        // fits (2024..=2040 took a 1970 counter as 1980, 10 years ahead)
+        if (2024..=2033).contains(&y) { return Some((s, off)); }
     }
     None
 }

@@ -88,6 +88,29 @@
             '';
           };
 
+          # Linux for the phone (scripts/build-linux.sh, docs/40): armhf
+          # cross gcc + static glibc for the kernel, t9keys and the GUI's
+          # linker, arm-none-eabi for the loader/launcher, and kbuild's tools.
+          # CROSS=armv7l-unknown-linux-gnueabihf- is exported.
+          linux =
+            let armhf = pkgs.pkgsCross.armv7l-hf-multiplatform;
+            in pkgs.mkShell {
+              name = "itel-linux";
+              packages = [
+                armhf.buildPackages.gcc
+                pkgs.gcc-arm-embedded
+                pkgs.flex pkgs.bison pkgs.bc pkgs.dtc pkgs.cpio pkgs.perl
+                pkgs.gnumake pkgs.python3 pkgs.binutils pkgs.dpkg
+              ];
+              CROSS = "armv7l-unknown-linux-gnueabihf-";
+              # -static needs libc.a, which is a separate output
+              NIX_LDFLAGS_FOR_TARGET = "-L${armhf.glibc.static}/lib";
+              shellHook = ''
+                export NIX_LDFLAGS_armv7l_unknown_linux_gnueabihf="-L${armhf.glibc.static}/lib $NIX_LDFLAGS_armv7l_unknown_linux_gnueabihf"
+                echo "itel Linux build: CROSS=$CROSS  ($(''${CROSS}gcc -dumpversion))"
+              '';
+            };
+
           # Full reverse-engineering toolkit.
           re = pkgs.mkShell {
             name = "itel-os";

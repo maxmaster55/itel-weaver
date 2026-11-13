@@ -40,8 +40,12 @@ rtc-sc27xx.c; ADI address = 0x40608000 + Linux offset.
 
 Reads are taken twice and must match. The day counter's epoch is not
 proven: the stock date check works from 1980, Linux from 1970. WeaverOS
-tries 1980, 1970, 2000 and takes the one that gives a year in 2024..2040,
+tries 1980, 1970, 2000 and takes the one that gives a year in 2024..2033,
 then keeps writing in that epoch. If none fits, the build time is used.
+The window is 10 years because the candidates are at least 10 years apart:
+the earlier 2024..2040 window read a 1970 counter as 1980 and gave a date
+10 years ahead (Codex review, 2026-11-13). The Linux driver
+(ums9117-pmic.c) uses the same window.
 Setting the time in Settings writes the RTC.
 
 ## Battery (os/phone/pmic.c)

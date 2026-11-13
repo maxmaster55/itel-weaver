@@ -12,28 +12,29 @@ mount -t tmpfs tmpfs /run
 hostname it9220
 # microSD (ums9117-mmc, docs/40): the card answers a moment after boot.
 # Mount it over the RAM seed in /sdcard; without a card the seed stays.
-sd=
+# A card with a partition table shows mmcblk0 first and mmcblk0p1 a moment
+# later, so wait for p1 until the deadline; the whole disk is only tried
+# when no partition came (a card formatted without a table) or p1 fails.
+sdmount() {
+    # flush: write back early, a feature phone loses power without warning
+    mount -t vfat -o noatime,flush,utf8,shortname=mixed "$1" /sdcard 2>/dev/null ||
+        mount -t exfat -o noatime "$1" /sdcard 2>/dev/null
+}
 i=0
-while [ $i -lt 25 ]; do
-    for d in /dev/mmcblk0p1 /dev/mmcblk0; do
-        [ -b "$d" ] && { sd=$d; break; }
-    done
-    [ -n "$sd" ] && break
+while [ $i -lt 25 ] && [ ! -b /dev/mmcblk0p1 ]; do
     sleep 0.2
     i=$((i + 1))
 done
-[ -b /dev/mmcblk0p1 ] && sd=/dev/mmcblk0p1   # the partition, if one showed up late
-if [ -n "$sd" ]; then
-    # flush: write back early, a feature phone loses power without warning
-    if mount -t vfat -o noatime,flush,utf8,shortname=mixed "$sd" /sdcard 2>/dev/null ||
-       mount -t exfat -o noatime "$sd" /sdcard 2>/dev/null; then
-        echo "sdcard: $sd mounted" >/run/sdcard
-    else
-        echo "sdcard: $sd has no FAT or exFAT volume" >/run/sdcard
+status="sdcard: no card"
+for d in /dev/mmcblk0p1 /dev/mmcblk0; do
+    [ -b "$d" ] || continue
+    if sdmount "$d"; then
+        status="sdcard: $d mounted"
+        break
     fi
-else
-    echo "sdcard: no card" >/run/sdcard
-fi
+    status="sdcard: $d has no FAT or exFAT volume"
+done
+echo "$status" >/run/sdcard
 cat /run/sdcard >/dev/kmsg 2>/dev/null
 # getty-loop starts the WeaverOS interface, and the text shell from its
 # Power page (each grabs the keypad while it runs; t9keys types for the

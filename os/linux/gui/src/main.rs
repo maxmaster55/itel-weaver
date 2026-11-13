@@ -51,6 +51,7 @@ struct PollFd {
     revents: i16,
 }
 
+#[cfg(not(target_arch = "arm"))]
 #[repr(C)]
 struct Timespec {
     sec: c_long,
@@ -60,7 +61,10 @@ struct Timespec {
 extern "C" {
     fn ioctl(fd: i32, req: std::ffi::c_ulong, ...) -> i32;
     fn poll(fds: *mut PollFd, n: std::ffi::c_ulong, timeout: i32) -> i32;
+    #[cfg(not(target_arch = "arm"))]
     fn clock_settime(clk: i32, ts: *const Timespec) -> i32;
+    #[cfg(target_arch = "arm")]
+    fn syscall(n: c_long, ...) -> c_long;
     fn sync();
     fn reboot(cmd: i32) -> i32;
 }
@@ -174,6 +178,9 @@ struct LinuxPhone {
     prefs_path: PathBuf,
     contacts_path: PathBuf,
     contacts: Vec<Contact>,
+    /// False when the contacts file exists but could not be read: saving
+    /// then would replace the owner's contacts with the few added since.
+    contacts_writable: bool,
     terminal: bool,
     sys: PathBuf,
     rtc: PathBuf,
@@ -248,9 +255,28 @@ impl LinuxPhone {
         unsafe { ioctl(f.as_raw_fd(), RTC_SET_TIME, &t as *const RtcTime) == 0 }
     }
     /// Set the kernel clock (UTC) from local wall time, so `date` agrees.
-    fn set_kernel_clock(&self, local_s: i64) {
-        let ts = Timespec { sec: (local_s - self.tz_min as i64 * 60 + Y2K) as c_long, nsec: 0 };
-        unsafe { clock_settime(0, &ts) };
+    /// On 32-bit ARM this is clock_settime64 (nr 404) with 64-bit seconds,
+    /// whatever time_t the C library was built with: a 32-bit time_t would
+    /// wrap in 2038 and set a wrong clock rather than fail.
+    fn set_kernel_clock(&self, local_s: i64) -> bool {
+        let utc = local_s - self.tz_min as i64 * 60 + Y2K;
+        #[cfg(target_arch = "arm")]
+        unsafe {
+            #[repr(C)]
+            struct Timespec64 {
+                sec: i64,
+                nsec: i64,
+            }
+            const SYS_CLOCK_SETTIME64: c_long = 404;
+            let ts = Timespec64 { sec: utc, nsec: 0 };
+            syscall(SYS_CLOCK_SETTIME64, 0 as c_long, &ts as *const Timespec64) == 0
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            let Ok(sec) = c_long::try_from(utc) else { return false };
+            let ts = Timespec { sec, nsec: 0 };
+            unsafe { clock_settime(0, &ts) == 0 }
+        }
     }
     fn shut_down(&mut self, cmd: i32) -> bool {
         self.led("vibrator", 0);
@@ -277,9 +303,8 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         f.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
-    if let Ok(d) = File::open(dir) {
-        let _ = d.sync_all();
-    }
+    // the rename is only durable once the folder is: report it if not
+    File::open(dir)?.sync_all()?;
     Ok(())
 }
 
@@ -298,6 +323,9 @@ fn vcard_text(s: &str) -> String {
     }
     out
 }
+
+/// Contacts the shell's vCard reader takes (os/shell/src/file.rs).
+const MAX_CONTACTS: usize = 256;
 
 fn contacts_vcf(list: &[Contact]) -> String {
     let mut out = String::new();
@@ -425,12 +453,24 @@ impl Platform for LinuxPhone {
         self.contacts.clone()
     }
     fn save_contact(&mut self, c: &Contact) -> bool {
-        self.contacts.push(c.clone());
-        // Kept in memory either way; a failed write is only logged.
-        if let Err(e) = write_atomic(&self.contacts_path, contacts_vcf(&self.contacts).as_bytes()) {
-            eprintln!("weaveros: {}: {e}", self.contacts_path.display());
+        if !self.contacts_writable {
+            eprintln!("weaveros: {}: not saved, the file could not be read", self.contacts_path.display());
+            return false;
         }
-        true
+        // the reader (wp_shell::file::contacts) stops at MAX_CONTACTS:
+        // anything past it would be written and then never seen again
+        if self.contacts.iter().filter(|c| !c.is_sim).count() >= MAX_CONTACTS {
+            return false;
+        }
+        self.contacts.push(c.clone());
+        match write_atomic(&self.contacts_path, contacts_vcf(&self.contacts).as_bytes()) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("weaveros: {}: {e}", self.contacts_path.display());
+                self.contacts.pop();
+                false
+            }
+        }
     }
     fn load_prefs(&self) -> Option<Vec<u8>> {
         std::fs::read(&self.prefs_path).ok()
@@ -451,7 +491,9 @@ impl Platform for LinuxPhone {
         self.base_s = to_secs(&w) - self.start.elapsed().as_secs() as i64;
         // The kernel clock is UTC (best effort, so `date` agrees); the RTC
         // keeps local time, as stock and the bare-metal build do.
-        self.set_kernel_clock(to_secs(&w));
+        if !self.set_kernel_clock(to_secs(&w)) {
+            eprintln!("weaveros: kernel clock not set: {}", std::io::Error::last_os_error());
+        }
         if !self.rtc_write(&w) {
             eprintln!("weaveros: {}: time not kept across power-off", self.rtc.display());
         }
@@ -648,9 +690,16 @@ fn main() {
     let root = PathBuf::from(arg(&args, "--root", "/sdcard"));
     let prefs_path = PathBuf::from(arg(&args, "--prefs", "/root/weaveros.prefs"));
     let contacts_path = PathBuf::from(arg(&args, "--contacts", "/root/contacts.vcf"));
-    let contacts = std::fs::read(&contacts_path)
-        .map(|b| wp_shell::file::contacts(&String::from_utf8_lossy(&b)))
-        .unwrap_or_default();
+    // No file yet: start empty. Any other error (card glitch, permissions)
+    // leaves the list empty but read-only, so it cannot overwrite the file.
+    let (contacts, contacts_writable) = match std::fs::read(&contacts_path) {
+        Ok(b) => (wp_shell::file::contacts(&String::from_utf8_lossy(&b)), true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), true),
+        Err(e) => {
+            eprintln!("weaveros: {}: {e}; contacts are read-only", contacts_path.display());
+            (Vec::new(), false)
+        }
+    };
     // --exit-after MS: stop by itself (PC checks).
     let exit_after: Option<u32> = arg(&args, "--exit-after", "").parse().ok();
 
@@ -683,6 +732,7 @@ fn main() {
         prefs_path,
         contacts_path,
         contacts,
+        contacts_writable,
         terminal: false,
         sys: PathBuf::from(arg(&args, "--sys", "/sys")),
         rtc: PathBuf::from(arg(&args, "--rtc", "/dev/rtc0")),
@@ -849,6 +899,7 @@ mod hw_tests {
             prefs_path: sys.join("prefs"),
             contacts_path: sys.join("contacts.vcf"),
             contacts: Vec::new(),
+            contacts_writable: true,
             terminal: false,
             sys: sys.to_path_buf(),
             rtc: sys.join("no-rtc"),
@@ -947,5 +998,35 @@ mod hw_tests {
         assert!(!p.vibrate(100));
         assert!(!p.set_key_light(8));
         assert_eq!(p.rtc_read(), None);
+    }
+    #[test]
+    fn contacts_refuse_what_they_cannot_keep() {
+        let sys = fake_sys("contacts");
+        let c = Contact { name: "A".into(), number: "1".into(), is_sim: false };
+
+        // unreadable file: nothing written over it
+        let mut p = phone(&sys);
+        p.contacts_writable = false;
+        assert!(!p.save_contact(&c));
+        assert!(!p.contacts_path.exists());
+
+        // full: the reader would drop the 257th
+        let mut p = phone(&sys);
+        p.contacts = vec![c.clone(); MAX_CONTACTS];
+        assert!(!p.save_contact(&c));
+        assert_eq!(p.contacts.len(), MAX_CONTACTS);
+
+        // failed write: not kept in memory either
+        let mut p = phone(&sys);
+        p.contacts_path = sys.join("no-such-dir-file").join("x\0");
+        std::fs::write(sys.join("no-such-dir-file"), "a file, not a folder").unwrap();
+        assert!(!p.save_contact(&c));
+        assert!(p.contacts.is_empty());
+
+        // and the normal case
+        let mut p = phone(&sys);
+        assert!(p.save_contact(&c));
+        assert_eq!(wp_shell::file::contacts(&std::fs::read_to_string(&p.contacts_path).unwrap()).len(), 1);
+        let _ = std::fs::remove_dir_all(&sys);
     }
 }
