@@ -17,6 +17,7 @@ __pycache__/
 
 # os/ build outputs and device-specific inputs
 os/target/
+os/linux/gui/target/
 os/ramtest/obj/
 os/ramtest/living.bin
 os/ramtest/work/
