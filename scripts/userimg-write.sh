@@ -64,8 +64,8 @@ VERIFY=/mnt/data/agent-scratch/userimg-verify-$(date +%Y%m%d-%H%M%S).bin
 LOG="${VERIFY%.bin}.log"
 
 echo "==> step 1: plug in now, holding * (phone fully off first; not the red key)"
-# full path: sudo resets PATH, and the system python3 has no pyusb
-$SUDO "$(command -v python3)" -u "$PROBE" --autodl --enter
+# sudo resets PATH and drops PYTHONPATH, where the dev shell puts pyusb
+$SUDO env PYTHONPATH="${PYTHONPATH:-}" "$(command -v python3)" -u "$PROBE" --autodl --enter
 echo "==> step 2: writing UserImg (the erase inside the write can take a while)"
 # timeout 30000: FDL2 erases the whole partition inside START_DATA.
 $SUDO "$SPD" --wait 30 --verbose 1 \
