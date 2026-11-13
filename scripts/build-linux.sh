@@ -17,6 +17,10 @@
 #               (arm-linux-gnueabihf-); the GUI also needs
 #               `rustup target add armv7-unknown-linux-gnueabihf`
 #   dump/backup-20261106-093440/user.bin   the phone's own UserImg
+#   STOCK_KEY   dual boot (docs/43 route B): holding this stock key code in the
+#               first 8 s keeps the stock phone (calls, SMS, mobile data) for
+#               that boot. Default 0x30 = the 0 key; STOCK_KEY=none = Linux always
+#   LAUNCHER_ONLY=1  reuse $OUT/linux-ram.bin and redo only steps 6 and 7
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -25,10 +29,14 @@ LINUX_SRC=${LINUX_SRC:-$root/../linux}
 CROSS=${CROSS:-arm-linux-gnueabihf-}
 BUSYBOX=${BUSYBOX:-$root/tools/busybox-armhf}
 ARM_EABI=${ARM_EABI:-}
+STOCK_KEY=${STOCK_KEY:-0x30}
+launch_cflags=()
+[ "$STOCK_KEY" = none ] || launch_cflags=(-DWOS_STOCK_KEY="$STOCK_KEY")
 wcn_fw=${WCN_FW:-$root/dump/backup-20261106-093440/wcn.bin}
 eabi() { "${ARM_EABI:+$ARM_EABI/}arm-none-eabi-$1" "${@:2}"; }
 mkdir -p "$out"
 
+if [ "${LAUNCHER_ONLY:-0}" != 1 ]; then
 echo "=== 1. kernel tree ==="
 if [ ! -d "$LINUX_SRC" ]; then
     git clone --depth 1 -b v6.12 https://github.com/torvalds/linux.git "$LINUX_SRC"
@@ -154,13 +162,15 @@ eabi ld -T os/linux/loader/loader.ld "$out/start.o" "$out/loader.o" "$out/payloa
 eabi objcopy -O binary "$out/loader.elf" "$out/linux-ram.bin"
 ls -la "$out/zImage" "$out/linux-ram.bin"
 
-echo "=== 6. launcher blob ==="
+fi   # LAUNCHER_ONLY
+
+echo "=== 6. launcher blob (stock key: $STOCK_KEY) ==="
 mkdir -p "$out/ram"
 cp "$out/linux-ram.bin" "$out/ram/weaveros-ram.bin"
 eabi gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 eabi gcc -c -mcpu=cortex-a7 -I "$out/ram" os/userimg/src/launch_img.s -o "$out/launch_img.o"
 eabi gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
-    -mno-unaligned-access -Wall -Wextra -Werror ${FW_CFLAGS:-} \
+    -mno-unaligned-access -Wall -Wextra -Werror ${FW_CFLAGS:-} "${launch_cflags[@]}" \
     os/userimg/src/launch.c -o "$out/launch.o"
 eabi ld -T os/userimg/userimg.ld "$out/entry.o" "$out/launch.o" "$out/launch_img.o" -o "$out/launcher.elf"
 eabi objcopy -O binary "$out/launcher.elf" "$out/launcher.bin"

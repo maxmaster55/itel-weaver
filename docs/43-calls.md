@@ -160,14 +160,22 @@ The end-to-end run shows, with the real code on both sides of the hook:
   panel for an incoming call; host.c re-initialises it and counts `W`).
 - The network: registration, a real call set-up, SMS.
 
-## Route B: dual boot by key (chosen, opt-in)
+## Route B: dual boot by key (chosen, on by default since 2026-11-14)
 
 Linux has no radio (docs/41). The stock phone has. The launcher that starts
 Linux (`os/userimg/src/launch.c`) can now keep the stock phone for one boot:
 
 ```sh
-FW_CFLAGS=-DWOS_STOCK_KEY=0x30 scripts/build-linux.sh    # 0x30 = the 0 key
+scripts/build-linux.sh                       # STOCK_KEY=0x30 (the 0 key) is the default
+STOCK_KEY=none scripts/build-linux.sh        # Linux always, no stock window
+OUT=<dir with linux-ram.bin> LAUNCHER_ONLY=1 scripts/build-linux.sh   # relink the launcher only
 ```
+
+Built 2026-11-14 from the flashed Linux image 5bdc8bd2 (same `linux-ram.bin`,
+byte-compared inside both images): `/mnt/data/agent-scratch/linux-dualboot/user-linux-8f7d0e5f.bin`
+(sha256 8f7d0e5f…). `userimg_dualboot_emu.py` 8/8, `userimg_launch_emu.py`
+all pass (the emulator now answers `SCI_GET_TICK`, which keyed launchers
+call). Not flashed.
 
 - The hand-off waits until the kernel has run 8 s
   (`WOS_STOCK_KEY_WINDOW_MS`).
@@ -377,7 +385,7 @@ stock phone is one restore away.
 
 ## Owner test: the keyed Linux image (route B)
 
-Build with the `FW_CFLAGS` line above, check with
+Build with the line above (the key is on by default), check with
 `userimg_launch_emu.py` and `linux_loader_emu.py` as in docs/40.
 
 1. Power on, press nothing: the stock logo stays about 8 s longer than

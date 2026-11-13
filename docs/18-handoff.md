@@ -1,3 +1,22 @@
+# Latest handoff — 2026-11-14 (fastest calls + internet: dual boot built)
+
+- Owner: "find out how to get internet and calls working fast", "add any
+  missing thing to it".
+- Fastest working calls, SMS and mobile data = the stock phone. Fastest
+  Linux internet = USB cable sharing (works, docs/40). The missing piece was
+  that the Linux image had no way back to the stock phone: the dual-boot key
+  (docs/43 route B) existed but was off. It is now on by default in
+  `scripts/build-linux.sh` (`STOCK_KEY=0x30`, `LAUNCHER_ONLY=1` relinks only
+  the launcher).
+- Image: `/mnt/data/agent-scratch/linux-dualboot/user-linux-8f7d0e5f.bin`,
+  same Linux as the flashed 5bdc8bd2. Checks pass (dual-boot 8/8, launcher
+  hand-off). Not flashed; the owner writes it.
+- Phone test: power on, tap 0 a few times on the logo → stock phone (call
+  the test number, mobile data in the stock browser). Press nothing → Linux
+  about 8 s later than before.
+- Linux GSM: still blocked at "DSP runs nothing after ready" (docs/46).
+  Hosted WeaverOS calls are still untested on the phone (docs/43).
+
 # Post-flash hardware checks — 2026-11-13
 
 - New kernel confirmed over USB telnet: Linux 6.12.16-itel #10 built

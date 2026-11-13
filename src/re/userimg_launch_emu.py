@@ -31,6 +31,8 @@ from unicorn.arm_const import (UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP, UC_A
 BLOB = 0x88cdb000
 STOCK_UPDATE = 0x882ce7fa
 SCI_ALLOC = 0x8151e878
+SCI_GET_TICK = 0x8151e24e   # ms since boot; keyed launchers (-DWOS_STOCK_KEY) read it
+TICK_MS = 9000             # past the 8 s dual-boot window
 CUR_THREAD = 0x81c21f78
 POOL = 0x81c903d4
 THREAD = 0x82100000
@@ -46,7 +48,7 @@ def run(blob, img, avail, preset_mark=0, main_link=0):
     uc.mem_map(0x80000000, 0x4000000)
     uc.mem_map(0x88000000, 0x1200000)
     uc.mem_write(BLOB, blob)
-    for a in (STOCK_UPDATE, SCI_ALLOC):          # bx lr stubs (hooked anyway)
+    for a in (STOCK_UPDATE, SCI_ALLOC, SCI_GET_TICK):          # bx lr stubs (hooked anyway)
         uc.mem_write(a, b"\x70\x47")
     uc.mem_write(RET, b"\xfe\xe7")
     uc.mem_write(THREAD - 8, struct.pack("<II", 0x20021201, 21))
@@ -62,6 +64,8 @@ def run(blob, img, avail, preset_mark=0, main_link=0):
             st["heap"] = (p + n + 0xfff) & ~0xfff
             st["allocs"].append((p, n))
             uc.reg_write(UC_ARM_REG_R0, p)
+        elif addr == SCI_GET_TICK:
+            uc.reg_write(UC_ARM_REG_R0, TICK_MS)
         elif addr == STOCK_UPDATE:
             st["stock"] += 1
             uc.reg_write(UC_ARM_REG_R0, 0)
