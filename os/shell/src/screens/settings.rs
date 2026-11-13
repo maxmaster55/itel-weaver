@@ -270,7 +270,7 @@ impl Settings {
                     "your carrier's SIM menu",
                     Kind::Open(|| Box::new(crate::screens::stk::Stk::new(0)))
                 ),
-                item("Power", "power off, restart", Kind::Open(|| Box::new(power()))),
+                item("Power", "power off, restart, terminal", Kind::Open(|| Box::new(power()))),
                 item("About phone", "version, IMEI, storage", Kind::Open(|| Box::new(About::new()))),
                 item("Hardware test", "sound, microphone, vibration", Kind::Open(|| Box::new(hardware_test()))),
                 item("Signal census", "stock signals seen (debug)", Kind::Open(|| Box::new(Census::new()))),

@@ -54,8 +54,30 @@ stock BOOT0/BOOT1/KernelImg (unchanged)
   -> zImage decompressor: AUTO_ZRELADDR gives 0x80000000, which is not in the
      tree's memory, so fdt_check_mem_start moves the kernel to 0x81008000
   -> Linux 6.12: GIC, sprd timer, ums9117-lcd (fbcon, Tux), ums9117-keypad
-  -> /init (busybox): t9keys + a shell on tty1
+  -> /init (busybox) -> getty-loop: /bin/weaveros (the WeaverOS interface),
+     and from its Power page > Terminal, t9keys + a shell on tty1
 ```
+
+## The interface (os/linux/gui)
+
+`/bin/weaveros` is the phone shell (os/shell, the same code as the
+simulator and the bare-metal builds) as a static armhf Linux program. It
+writes changed rows to `/dev/fb0` (the LCD driver pushes on write), grabs
+`/dev/input/event0` and maps the keypad driver's keys back to shell keys,
+and sets tty1 to KD_GRAPHICS so fbcon stays quiet. Files are under
+`/sdcard` (RAM, seeded from os/sim/sdcard), prefs in `/root/weaveros.prefs`
+(RAM). The clock starts at the build time (no RTC driver). No calls, sound,
+media or battery yet: those Platform calls say "not in this build".
+
+Power page (hold red in an app, or Settings > Power) > Terminal ends the
+program (`Platform::open_terminal`, offered only after
+`wp_shell::set_has_terminal(true)`); getty-loop then starts t9keys and the
+shell, and `exit` comes back. `gui=0` on the kernel command line skips the
+interface. Its stderr goes to `/tmp/weaveros.log`.
+
+PC check: `python3 src/re/linux_gui_check.py <weaveros> OUT [--qemu
+qemu-arm-static]` drives it with fake key events against a plain-file
+screen (home, apps, Power, Terminal).
 
 Linux gets only `0x81000000..0x82600000` (22 MB), the RAM the stock AP kernel
 used for itself. The modem side keeps running after the hand-off and its RAM
@@ -74,7 +96,8 @@ likely the timer or the GIC); the screen shows which timer and rate it chose.
 | `os/linux/kernel/drivers/itel/ums9117-lcd.c` | fbdev: dma-coherent RGB565 buffer pushed by a kthread when fbcon draws (and every 200 ms for mmap users); sets the panel up itself if the loader's marker is missing; `/sys/bus/platform/devices/20800000.lcd/stats` |
 | `os/linux/kernel/drivers/itel/ums9117-keypad.c` | polled input device (20 ms), stock keymap, red key via EIC over ADI |
 | `os/linux/loader/` | the loader above |
-| `os/linux/rootfs/` | `/init`, shell loop, `info`, motd, applet list, `src/t9keys.c` |
+| `os/linux/rootfs/` | `/init`, `getty-loop` (interface then shell), `info`, motd, applet list, `src/t9keys.c` |
+| `os/linux/gui/` | the WeaverOS interface as a Linux program (above) |
 | `scripts/build-linux.sh` | builds everything into `user-linux.bin` |
 | `src/re/linux_loader_emu.py` | Unicorn check of the loader, and with `--decompress` of the zImage decompressor |
 
@@ -96,6 +119,7 @@ likely the timer or the GIC); the screen shows which timer and rate it chose.
 ```sh
 nix build --inputs-from . nixpkgs#gcc-arm-embedded --print-out-paths   # loader + launcher
 apt install gcc-arm-linux-gnueabihf flex bison bc libssl-dev libelf-dev device-tree-compiler cpio
+rustup target add armv7-unknown-linux-gnueabihf                          # the interface
 # busybox: Ubuntu busybox-static_*_armhf.deb, usr/bin/busybox -> tools/busybox-armhf
 ARM_EABI=<that path>/bin scripts/build-linux.sh
 python3 src/re/userimg_launch_emu.py "$OUT/launcher.bin" "$OUT/linux-ram.bin"   # launcher hand-off
@@ -127,3 +151,5 @@ shell to the serial port.
   keypad reports the transposed position (row * 8 + col) of the stock
   table's index; fixed in the keypad driver (`stock_key`). Key debugging:
   `echo 1 > /sys/module/ums9117_keypad/parameters/debug`, then `dmesg`.
+- 2026-11-13 `bc9c8797`: keypad fix. `2a007b69`: WeaverOS interface on
+  Linux (os/linux/gui), terminal from Power. Both untested on the phone.

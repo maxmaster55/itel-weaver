@@ -10,9 +10,8 @@ mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /run
 hostname it9220
-# The kernel keyboard map would turn the keypad into raw keys on the console
-# as well; t9keys grabs the keypad and types for it (multi-tap).
-# tty=ttyAMA0 on the kernel command line moves the shell (QEMU tests).
+# getty-loop starts the WeaverOS interface, and the text shell from its
+# Power page (each grabs the keypad while it runs; t9keys types for the
+# shell). tty=ttyAMA0 on the kernel command line moves the shell (QEMU).
 export CONSOLE_TTY=/dev/${tty:-tty1}
-/bin/t9keys /dev/input/event0 "$CONSOLE_TTY" &
 exec /bin/getty-loop
