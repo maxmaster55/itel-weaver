@@ -520,3 +520,37 @@ disassembler for this core is the missing tool.
   open disassembler exists for TL4 (Teakra covers the older Teak). Decoding
   the boot code between the markers (§14.1) needs one, or the ISA worked
   out by hand from the image.
+
+### 14.3 RF chip alive; how far our DSP gets (2026-11-14)
+
+- **RF transceiver answers.** Replaying stock's `DRV_RF_ReadChipID`
+  (`sub_8117F7A6`: AON `0x402E1004 = 0x20000`; save then set RF SPI
+  `0x400700F0 = 1`, `+0x2C = 1`, `+0x30 = 5`, AON `0x402E1134 = 0x1000`;
+  write `0x40070240 = reg << 16 | val` with `0x40070244 = 1`; read with
+  `0x40070240 = reg << 16 | 0x80000000`, result at `0x40070248`; restore,
+  `0x402E2134 = 0x1000`) on the phone, DSP stopped: reg `0x7F` = `0x0747`
+  (chip id; the Nokia build shows `0x743`), reg `0x7E` = 0, reg 0 =
+  `0x1400`. The RF chip has power, clock and a working bus; the controller
+  is DSP-owned in normal running (`+0xF0 = 0`). **Ruled out.**
+- **Our DSP initializes a lot before it stops**: ~500 areas of its RAM,
+  including the same task table as stock (records with fill markers
+  `0x11..0xCC` at `ram 0xA8000`). So it is not stuck in early boot.
+- **What stock's DSP did and ours never did** (RAM stock wrote, ours left
+  untouched):
+  - the version string at `0x801B8004`, right after the ready word:
+    `FM_BASE_V2_GGE_W22.23_P5 !!!SREV:NOIGG1VuB_E_dig099__315`, and the
+    ready word back to 0;
+  - the image header (`3C 1C 20 09 5555`, also copied to `0x801B8200`) and
+    marker 2 `0x87654321`;
+  - a copy of the **multi-mode common register block** (`"MULT"` …
+    `"MODE"`, 0xD08 bytes, NV item 2722 per the Nokia emulator) at
+    `ram 0xC33A0`. The ARM's staging copy is in block A at `ram 0x105DC`
+    (present in our runs too). The DSP code refers to the destination
+    (word address `0x400E19D0`, file `0x3F064`, `0x5D110`, …). The block
+    holds the hardware bases the RF code needs (`g_HW_MDAR_BASE`,
+    `g_HW_ADI_BASE`, spinlocks, AON share RAM, clash detect, RFTI, RF
+    SPI; `nv_load_mm_common_regs` @ `0x811F9056` asserts each is non-zero).
+- So our DSP stops after its task set-up and before it copies the MULT
+  block, writes its version and runs RF bring-up. The wait is inside the
+  DSP; its stack is in its internal memory (task record stack pointers
+  `0x0150Dxxx`), not visible from the ARM.
