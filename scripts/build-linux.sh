@@ -96,8 +96,10 @@ import re, sys
 src = open(sys.argv[1]).read()
 body = src[src.index('{', src.index('fontdata_8x16')):]
 body = body[body.index('{', 1):]                 # skip the font_desc header block
-vals = re.findall(r'0x[0-9a-fA-F]{2}', body)[:4096]
-assert len(vals) == 4096, len(vals)
+body = re.sub(r'/\*.*?\*/', '', body, flags=re.S)  # glyph comments hold 0x.. too
+vals = re.findall(r'0x[0-9a-fA-F]{2}', body)
+assert len(vals) >= 4096, len(vals)
+vals = vals[:4096]
 with open(sys.argv[2], 'w') as f:
     f.write('/* generated from Linux lib/fonts/font_8x16.c by scripts/build-linux.sh */\n')
     f.write('static const unsigned char font_8x16[4096] = {\n')

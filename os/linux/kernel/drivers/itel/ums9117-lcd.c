@@ -10,7 +10,7 @@
  *
  * The WeaverOS Linux loader (os/linux/loader) has normally set the panel up
  * already and left a marker in the LCDC background colour; then this driver
- * only pushes frames. Without the marker (or with itel_lcd.reinit=1) it
+ * only pushes frames. Without the marker (or with ums9117_lcd.reinit=1) it
  * resets and programs the panel itself.
  *
  * There is no vsync and no interrupt use: a kernel thread pushes the
@@ -308,6 +308,9 @@ static void ulcd_setup(struct ulcd *l)
 
 static bool ulcd_marked(struct ulcd *l)
 {
+	/* never touch the LCDC while its bus clock is gated (lcd_own.c) */
+	if (!(rd(l->ahb, 0) & 0x800))
+		return false;
 	return rd(l->lcdc, LCDC_BG_COLOR) == LCD_MARKER &&
 	       rd(l->lcdc, LCDC_CAP_BASE) == (SPI1_PHYS >> 2) &&
 	       (rd(l->spi, SPI_CTL7) & BIT(14));
@@ -359,9 +362,11 @@ static void ulcd_push_sync(struct ulcd *l)
 {
 	unsigned long flags;
 
-	if (!l->ready)
-		return;
 	spin_lock_irqsave(&l->hw_lock, flags);
+	if (!l->ready) {
+		spin_unlock_irqrestore(&l->hw_lock, flags);
+		return;
+	}
 	ulcd_start(l);
 	WAIT_US(l, !(rd(l->lcdc, LCDC_IRQ_RAW) & 1), 150000);
 	ulcd_done(l);
@@ -407,10 +412,18 @@ static int ulcd_thread(void *data)
 		    time_after(jiffies, last + msecs_to_jiffies(200))) {
 			if (!ulcd_marked(l)) {
 				dev_warn(l->dev, "panel set-up lost, setting it up again\n");
+				unsigned long flags;
+
+				/* keep console/panic pushes out while we reprogram:
+				 * after this, ulcd_push_sync() sees !ready under the lock */
+				spin_lock_irqsave(&l->hw_lock, flags);
 				l->ready = false;
-				ulcd_setup(l);
 				l->busy = false;
+				spin_unlock_irqrestore(&l->hw_lock, flags);
+				ulcd_setup(l);
+				spin_lock_irqsave(&l->hw_lock, flags);
 				l->ready = true;
+				spin_unlock_irqrestore(&l->hw_lock, flags);
 			}
 			ulcd_push(l);
 			last = jiffies;

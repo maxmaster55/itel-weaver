@@ -100,7 +100,11 @@ static void adi_write(struct ukpd *k, u32 addr, u32 val)
 
 static void adi_or(struct ukpd *k, u32 addr, u32 val)
 {
-	adi_write(k, addr, adi_read(k, addr) | val);
+	unsigned long before = k->adi_timeouts;
+	u32 v = adi_read(k, addr);
+
+	if (k->adi_timeouts == before)	/* never write back a failed read */
+		adi_write(k, addr, v | val);
 }
 
 static void ukpd_hw_init(struct ukpd *k)

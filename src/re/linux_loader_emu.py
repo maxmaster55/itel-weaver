@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the WeaverOS Linux loader (os/linux/loader) in Unicorn.
 
-    python3 src/re/linux_loader_emu.py OUT_DIR [--decompress]
+    python3 src/re/linux_loader_emu.py OUT_DIR [--decompress] [--screen out.png]
 
 OUT_DIR is scripts/build-linux.sh's output (linux-ram.bin, zImage, dtbs).
 The phone's peripherals are plain RAM, except:
@@ -91,6 +91,15 @@ if 'zimage' in hit:
     want = dtb_sprd.replace(struct.pack('>I', 0xf7ee0001), struct.pack('>I', 32768))
     check(tree == want, 'Unisoc-timer tree, rate slot = 32768')
     print(f'  ({ticks[0]} syst ticks used)')
+    if '--screen' in sys.argv:      # the loader's boot screen as a PNG
+        from PIL import Image
+        png = sys.argv[sys.argv.index('--screen') + 1]
+        raw = bytes(mu.mem_read(0x82580000, 240 * 320 * 2))
+        im = Image.new('RGB', (240, 320))
+        px = [struct.unpack_from('<H', raw, i * 2)[0] for i in range(240 * 320)]
+        im.putdata([((v >> 11) << 3, (v >> 5 & 63) << 2, (v & 31) << 3) for v in px])
+        im.save(png)
+        print('  screen ->', png)
     if decompress:
         try:
             mu.emu_start(ZIMAGE, 0, count=3_000_000_000)
