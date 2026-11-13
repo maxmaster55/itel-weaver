@@ -14,6 +14,14 @@
   PASS; NOT yet phone-tested. Restore image: user-linux-d87b568f is the
   previous one (rebuild from 9a367c7 if needed).
 - Kernel has no CONFIG_PACKET (raw sockets fail with EAFNOSUPPORT).
+- 13a79c98 on the phone: real cause found. Byte reads of the RX FIFO give
+  a wrong LAST byte when the packet length is 2 or 3 mod 4 (lengths 0/1 mod
+  4 fine); this broke ECM and also serial commands (a final \r read as 'z'
+  left the shell in PS2). Fix: tail of 2-3 bytes read with one 32-bit read;
+  /sys/module/ums9117_musb/parameters/tail_mode 0/1/2 switches the method
+  at run time. Image f68a3751 (copy user-linux-f68a3751.bin), emu PASS, not
+  phone-tested. Serial upload helper: scratchpad rup.py (answers ash's
+  ESC[6n, raw head -c chunks, md5 per chunk).
 
 # Latest handoff — 2026-11-13 (Linux drivers, branch claude/drivers-takeover)
 

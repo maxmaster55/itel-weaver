@@ -184,9 +184,47 @@ static enum hrtimer_restart umusb_poll(struct hrtimer *t)
 	return HRTIMER_RESTART;
 }
 
+/*
+ * Measured on the phone (image 13a79c98, CDC ACM, one packet per length):
+ * read byte by byte, a packet whose length is 2 or 3 mod 4 comes out with
+ * its LAST byte wrong (a stale FIFO byte); lengths 0 or 1 mod 4 are always
+ * right. So the FIFO hands out a final partial word of 2 or 3 bytes wrongly
+ * to byte reads. The same fault broke CDC ECM (UDP: last byte 0x0a read as
+ * 0x74, ICMP checksum errors, ARP requests never answered).
+ *
+ * tail_mode picks how such a tail is read (writable at run time so one
+ * image can test all three): 0 = bytes (the old way), 1 = one 32-bit read,
+ * 2 = a 16-bit read then a byte. Whole words and a 1-byte tail stay byte
+ * reads, which the phone showed correct.
+ */
+static int tail_mode = 1;
+module_param(tail_mode, int, 0644);
+MODULE_PARM_DESC(tail_mode, "RX FIFO tail of 2-3 bytes: 0 bytes, 1 word, 2 half+byte");
+
 static void umusb_read_fifo(struct musb_hw_ep *hw_ep, u16 len, u8 *dst)
 {
-	ioread8_rep(hw_ep->fifo, dst, len);
+	u16 head = len & ~3u, tail = len & 3u;
+	u32 w;
+
+	ioread8_rep(hw_ep->fifo, dst, head);
+	dst += head;
+	if (tail < 2 || tail_mode == 0) {
+		ioread8_rep(hw_ep->fifo, dst, tail);
+		return;
+	}
+	if (tail_mode == 2) {
+		w = ioread16(hw_ep->fifo);
+		dst[0] = w;
+		dst[1] = w >> 8;
+		if (tail == 3)
+			dst[2] = ioread8(hw_ep->fifo);
+		return;
+	}
+	w = ioread32(hw_ep->fifo);
+	dst[0] = w;
+	dst[1] = w >> 8;
+	if (tail == 3)
+		dst[2] = w >> 16;
 }
 
 static void umusb_write_fifo(struct musb_hw_ep *hw_ep, u16 len, const u8 *src)
