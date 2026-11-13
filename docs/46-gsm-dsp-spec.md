@@ -362,3 +362,63 @@ These changes do not fix the DSP run handshake or implement GSM L1/L2/L3.
 - Each experiment explicitly stopped the DSP afterward. No flash or call.
 
 Full image build and Linux readiness record: docs/47-linux-readiness.md.
+
+## 13. Stock's leftover state and more startup tests (2026-11-14, network link)
+
+The USB network works on image 5bdc8bd2: `scripts/phone-dsp.py` talks to
+`gsmdspd` on TCP 4729 directly, no serial needed.
+
+**At fresh boot the dual-port area still holds what stock's L1 did before
+Linux took over** (read without stop/load/start):
+
+- FrameInst read = write = 15; slots 14/15 are idle frames (kind 0) for
+  frame numbers `0x1207`/`0x1208`: stock ran ~21 s of idle frames and the
+  DSP consumed every one. Stock's frame writer `l1_fi_put` @ `0x81476854`
+  does **not** kick the mailbox: the DSP takes frames on its own tick.
+- Command queue (`dp 0x70C`) read = write = 5. **Stock's startup commands,
+  all consumed by the DSP**, slot 1..5 (u32 number; u16 at +4, +6, +8, +10):
+
+  | Slot | Number | +4 | +6 | +8 | +10 |
+  |---|---|---|---|---|---|
+  | 1 | 53 (`0x35`) | 0 | 0 | 0 | 0 |
+  | 2 | 3 | 0 | `0x1F` | `0x0101` | 2 |
+  | 3 | 3 | 0 | `0x1F` | `0x0101` | 2 |
+  | 4 | 47 (`0x2F`) | 0 | 1 | 0 | 0 |
+  | 5 | 1 | 0 | 0 | 0 | 0 |
+
+- RespQ read 6, write 1 (wrapped), slots hold stock responses, e.g.
+  number 4 (params 0, `0x41`, `0x1206`, 0) and number 6 (params `0x0F`,
+  `0x1C20`, `0x1208`, 0): frame numbers appear in parameter 2.
+- The stock DSP left running is **not** alive for us: an idle frame for
+  `0x1209` written to slot 16 with write index 16 is never consumed.
+
+**Block B is overwritten by our firmware load.** Block B
+(`0x803A8000` = image offset `0x288000`) is where gsmdsp.bin's real
+content ends; loading 3 MB fills it with the file's `0xFF` padding. Stock's
+`sub_80F3F6B8` (run inside `dsp_dl_start` before the reset release) calls
+`l1c_clear_td2` = **zero `0xB0AC` bytes of block B**. Our driver does not.
+Block B holds the second response queue: 10 x 12 B at `+0x1C9C`, DSP write
+index `+0x1D14`, AP read index `+0x1D18` (reader `sub_8147936E`, called by
+the GSM ISR). **Add the block B clear to the driver's start sequence.**
+
+Tests with block B zeroed before `start` (RAM only, DSP stopped after):
+- run word stays 0;
+- stock's five startup commands replayed (driver `COMMAND` + `KICK` each,
+  `sent 5`): command read index stays 0;
+- six idle frames queued: FrameInst read index stays 0; no responses.
+
+So after `ready = 2` and its 3 doorbells, **the DSP reacts to nothing**
+(doorbells, commands, frames). It behaves halted or asleep rather than
+waiting for a parameter. Also checked and ruled out:
+- `0x813EFB30` / `0x813EF10A` are veneers to `0x00000BC4` in on-chip RAM;
+  `work/stock-iram-page.bin` shows it is `bx lr` (empty).
+- The FRC timer at `0xE0006000` (`sub_8105F824`, `drv_bb_frc_wcdma.c`) is
+  WCDMA's, not GSM's.
+- Mode word `+0x20048`: the driver forces `0xBB` at every start; stock uses
+  `0xAA` when calibration byte `0x81C27AF8` (cal NV `+1528`) is 1. Untested:
+  needs a driver option.
+
+Next suspects: the DSP's power/sleep control (`pmu_sleep 0x66`: what stock
+writes there and when), what the 3 doorbells ask for (the GSM ISR's
+pre-handler reads `dp+0xDD4`), and whether a DSP-side clock (26 MHz RF
+reference, `[441] = 0x10003` = RF output on, value 3) must be on.
