@@ -95,6 +95,9 @@ likely the timer or the GIC); the screen shows which timer and rate it chose.
 | `os/linux/kernel/itel.config` | config fragment over `allnoconfig` |
 | `os/linux/kernel/drivers/itel/ums9117-lcd.c` | fbdev: dma-coherent RGB565 buffer pushed by a kthread when fbcon draws (and every 200 ms for mmap users); sets the panel up itself if the loader's marker is missing; `/sys/bus/platform/devices/20800000.lcd/stats` |
 | `os/linux/kernel/drivers/itel/ums9117-keypad.c` | polled input device (20 ms), stock keymap, red key via EIC over ADI |
+| `os/linux/kernel/drivers/itel/ums9117-mmc.c` | microSD on SDIO0: own R11 SDHCI host (fpdoom `sdio.c` sequence), polled, SDMA via a 64 KiB bounce buffer |
+| `os/linux/kernel/drivers/itel/ums9117-pmic.c` | SC2720 PMIC: rtc0, battery + charger supplies, LEDs `white:flash` / `white:kbd_backlight` / `vibrator`, power off, restart |
+| `os/linux/kernel/drivers/itel/ums9117-adi.h` | shared polled ADI read/write (mmc and pmic; the keypad keeps its own copy) |
 | `os/linux/loader/` | the loader above |
 | `os/linux/rootfs/` | `/init`, `getty-loop` (interface then shell), `info`, motd, applet list, `src/t9keys.c` |
 | `os/linux/gui/` | the WeaverOS interface as a Linux program (above) |
@@ -137,12 +140,54 @@ shell to the serial port.
 ## Not done yet / next
 
 - Phone test of the first image.
-- SD card (SDIO0, fpdoom `sdio.c` + `os/phone/storage.c` show the sequence),
-  battery and charger (PMIC ADC, docs/30), backlight control, vibrator.
+- Phone test of the SD card and PMIC drivers (below).
+- Backlight control and screen off (stock register not traced yet).
 - USB gadget (serial console, ethernet) on the MUSB at `0x20200000`
   (docs/38): the most useful next driver, since it gives a real terminal.
 - More RAM once the modem's region is known; or stop the modem.
 - Radio is out of reach without the stock kernel (docs/26).
+
+## SD card and PMIC (2026-11-13, not phone-tested)
+
+**microSD** (`ums9117-mmc.c`, `mmc@20300000`). Probe repeats fpdoom
+`sdio_init`: AHB enable `0x20e01000 = 0x80` + reset, pins
+`0x402a0120..`/`0x402a0520..0x402a0534`, SD power over ADI (bit 0 of
+`0x40608d00`/`0x40608d0c` cleared), 26 MHz base (`0x2150006c`). Commands are
+fpdoom's `tr_mode` encoding; no IRQ, a workqueue polls. Over fpdoom it adds
+multi-block (CMD18/25 + CMD12), the 4 KiB SDMA restart, inhibit waits,
+CMD/DATA resets after errors, and the longest data timeout (the R11 counts SD
+clocks; 8 was ~80 ms at 26 MHz). Actual SD clock is base / (2 * div): about
+203 kHz, 13 MHz, 26 MHz. Card detect is polled (broken, as in fpdoom).
+Fallbacks like `storage.c`: `ums9117_mmc.max_khz=12000`,
+`ums9117_mmc.bus_width=1`; `ums9117_mmc.debug=1` logs every command.
+
+`init` waits up to 5 s for `/dev/mmcblk0`, mounts p1 (or the whole disk)
+on `/sdcard` (vfat `flush`, else exFAT) over the RAM seed and writes the
+result to `/run/sdcard` and the kernel log. With a card, getty-loop starts
+the interface with `--prefs /sdcard/.weaveros/prefs.txt` (the bare-metal
+build's path) and `--contacts /sdcard/.weaveros/contacts.vcf`; both are
+written atomically (temp file, fsync, rename).
+
+**PMIC** (`ums9117-pmic.c`, `pmic@40600000`), sequences from os/phone:
+- rtc0: counters at `0x40608200..`, local time like stock; epoch picked from
+  1980/1970/2000 by plausibility (as os/phone), writes keep it.
+  `RTC_HCTOSYS` is off: the interface reads `/dev/rtc0`, sets the kernel
+  clock to RTC - time zone, and writes the RTC when the user sets the time.
+- `battery` (capacity, voltage_now, status) from ADC channel 5 with the
+  efuse block 0x12 calibration, os/phone's curve; `charger` online from
+  `0x40608e14` bit 3. A bad ADC reading gives no capacity (shell shows "--").
+- LEDs: `white:flash` (0/1), `white:kbd_backlight` (0..15), `vibrator`
+  (0..7, auto-off after `vibra_max_ms`, 5 s).
+- Power off: the end of stock `POWER_PowerOff` (`sub_8107a326`): ADI
+  `0x40608c20 |= 1`. Restart: fpdoom `sys_wdg_reset` (PMIC watchdog, 0.5 s).
+  The interface calls `reboot(2)` after `sync`.
+
+Sizes: zImage (no initramfs) 1.19 MB before, 1.38 MB with SD, 1.40 MB with
+the PMIC. Built against 6.12.16 with `W=1`: no warnings in `drivers/itel`.
+
+First phone checks: `dmesg | grep -i "mmc\|sdcard\|PMIC"`, `cat /run/sdcard`,
+`cat /sys/class/power_supply/battery/voltage_now`, `hwclock -r -u` (shows
+the RTC's local time), `echo 1 > /sys/class/leds/white:flash/brightness`.
 
 ## Device log
 

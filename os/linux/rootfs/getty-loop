@@ -8,7 +8,15 @@ gui=${gui:-1}
 while true; do
     if [ "$gui" = 1 ]; then
         dmesg -n 1
-        /bin/weaveros --tty "$CONSOLE_TTY" 2>>/tmp/weaveros.log
+        # settings and contacts live on the card when it is mounted, at
+        # the same path as the bare-metal build (os/phone), else in RAM
+        if grep -q " /sdcard " /proc/mounts; then
+            set -- --prefs /sdcard/.weaveros/prefs.txt --contacts /sdcard/.weaveros/contacts.vcf
+        else
+            set --
+        fi
+        /bin/weaveros --tty "$CONSOLE_TTY" "$@" 2>>/tmp/weaveros.log
+        sync
         dmesg -n 7
     fi
     # t9keys turns the keypad into typing for the shell only

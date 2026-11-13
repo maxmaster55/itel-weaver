@@ -97,4 +97,29 @@
 		      <0x402e0000 0x3000>,	/* APB enable/reset */
 		      <0x40600000 0x10000>;	/* ADI (PMIC: power key) */
 	};
+
+	/*
+	 * SC2720 PMIC behind the ADI bus: RTC, battery, flashlight, keypad
+	 * light, vibrator, power off and restart (ums9117-pmic.c).
+	 */
+	pmic@40600000 {
+		compatible = "itel,ums9117-pmic";
+		reg = <0x40600000 0x10000>;	/* ADI */
+	};
+
+	/*
+	 * microSD on SDIO0 (Spreadtrum R11 SDHCI). The driver sets up its own
+	 * clock, pins and SD power (fixed addresses, fpdoom sdio_init) and polls:
+	 * the interrupt is listed for reference only.
+	 */
+	mmc@20300000 {
+		compatible = "itel,ums9117-mmc";
+		reg = <0x20300000 0x1000>;
+		interrupts = <0 57 4>;		/* SDIO0 */
+		bus-width = <4>;
+		cap-sd-highspeed;
+		broken-cd;
+		no-sdio;
+		no-mmc;
+	};
 };

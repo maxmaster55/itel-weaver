@@ -9,3 +9,21 @@ config ITEL_UMS9117
 	help
 	  LCD framebuffer (ST7789 over the UMS9117 LCDC + SPI1) and keypad
 	  for the itel IT9220 feature phone (WeaverOS project, os/linux).
+
+config ITEL_UMS9117_MMC
+	tristate "itel IT9220 microSD host (SDIO0)"
+	depends on ITEL_UMS9117 && MMC
+	default MMC
+	help
+	  The UMS9117's Spreadtrum R11 SDHCI on SDIO0, driven like the
+	  bare-metal WeaverOS build (fpdoom sdio.c): its own clock, pin and
+	  SD power set-up, polled, SDMA through a bounce buffer.
+
+config ITEL_UMS9117_PMIC
+	tristate "itel IT9220 PMIC: RTC, battery, LEDs, power off"
+	depends on ITEL_UMS9117 && RTC_CLASS && POWER_SUPPLY && LEDS_CLASS
+	default y
+	help
+	  The SC2720 PMIC over the ADI bus, as the bare-metal WeaverOS build
+	  drives it: RTC (local time), battery voltage and charger, flashlight,
+	  keypad light and vibration motor as LEDs, power off and restart.
