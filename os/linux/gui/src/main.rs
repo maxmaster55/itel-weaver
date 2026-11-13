@@ -149,6 +149,9 @@ fn from_secs(s: i64) -> WallTime {
     }
 }
 
+/// A frame (or the wait for it) slower than this is logged to stderr.
+const HITCH_MS: u32 = 50;
+
 /// Unix time 2000-01-01.
 const Y2K: i64 = 946_684_800;
 
@@ -186,6 +189,22 @@ impl LinuxPhone {
     }
     fn sys_write(&self, rel: &str, v: &str) -> bool {
         std::fs::write(self.sys.join(rel), v).is_ok()
+    }
+    /// Set the first /sys/class/backlight device to `pct` percent (0 = off,
+    /// anything else at least raw 1). False when there is none.
+    fn backlight(&self, pct: u8) -> bool {
+        let Ok(rd) = std::fs::read_dir(self.sys.join("class/backlight")) else { return false };
+        let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        let Some(name) = names.first() else { return false };
+        let max: u32 = self
+            .sys_read(&format!("class/backlight/{name}/max_brightness"))
+            .and_then(|v| v.parse().ok())
+            .filter(|&m| m > 0)
+            .unwrap_or(255);
+        let pct = pct.min(100) as u32;
+        let raw = if pct == 0 { 0 } else { (pct * max / 100).max(1) };
+        self.sys_write(&format!("class/backlight/{name}/brightness"), &raw.to_string())
     }
     fn led(&mut self, name: &str, level: u32) -> bool {
         self.sys_write(&format!("class/leds/{name}/brightness"), &level.to_string())
@@ -384,7 +403,11 @@ impl Platform for LinuxPhone {
     fn set_usb_mode(&mut self, _m: UsbMode) -> bool {
         false
     }
-    fn set_brightness(&mut self, _pct: u8) {}
+    fn set_brightness(&mut self, pct: u8) {
+        // 0 is the shell's "asleep": backlight off. Without a backlight
+        // class device (older kernel) this does nothing, as before.
+        self.backlight(pct);
+    }
     fn play_sound(&mut self, _sound: wp_shell::sound::Sound) -> bool {
         false
     }
@@ -689,6 +712,8 @@ fn main() {
     let mut ev = vec![0u8; EV_SIZE * 32];
     let mut input_ok = true;
     let mut timeout = 0i32;
+    let mut last_frame: Option<u32> = None;
+    let mut was_animating = false;
 
     loop {
         // Wait for a key or the next frame.
@@ -741,10 +766,25 @@ fn main() {
 
         let now = phone.now_ms();
         phone.vibrate_poll();
+        let work = Instant::now();
         let f = shell.frame(now, &mut fb, &mut phone);
         if f.changed {
             screen.show(&fb.px, f.rows.0 as usize, f.rows.1 as usize);
         }
+        // Hitch hunting (docs/41): a slow frame, or an animation frame that
+        // came much later than asked, goes to the log with its timestamp.
+        let took = work.elapsed().as_millis() as u32;
+        if took > HITCH_MS {
+            eprintln!("weaveros: slow frame at {now} ms: {took} ms (rows {}..{})", f.rows.0, f.rows.1);
+        }
+        if let Some(prev) = last_frame {
+            let gap = now.wrapping_sub(prev);
+            if was_animating && gap > timeout as u32 + HITCH_MS {
+                eprintln!("weaveros: late frame at {now} ms: {gap} ms since the last, wanted {timeout}");
+            }
+        }
+        last_frame = Some(now);
+        was_animating = f.animating;
         if phone.terminal {
             eprintln!("weaveros: to the terminal");
             break;
@@ -857,6 +897,45 @@ mod hw_tests {
         p.vibrate_poll();
         assert_eq!(std::fs::read_to_string(d.join("class/leds/vibrator/brightness")).unwrap(), "0");
         assert_eq!(p.vibrate_until, 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn fake_backlight(d: &Path, max: &str) -> PathBuf {
+        let b = d.join("class/backlight/ums9117-bl");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("max_brightness"), format!("{max}\n")).unwrap();
+        std::fs::write(b.join("brightness"), "255\n").unwrap();
+        b.join("brightness")
+    }
+
+    #[test]
+    fn brightness_scales_and_sleep_turns_it_off() {
+        let d = fake_sys("bl");
+        let f = fake_backlight(&d, "255");
+        let mut p = phone(&d);
+        p.set_brightness(100);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "255");
+        p.set_brightness(50);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "127");
+        p.set_brightness(1); // dim but never off
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "2");
+        p.set_brightness(0); // what the shell does when it sleeps
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "0");
+        p.set_brightness(250); // out of range is clamped
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "255");
+        let f2 = fake_backlight(&d, "10"); // another panel scale: max 10
+        p.set_brightness(55);
+        assert_eq!(std::fs::read_to_string(&f2).unwrap(), "5");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_backlight_device_is_not_an_error() {
+        let d = fake_sys("nobl");
+        let mut p = phone(&d);
+        assert!(!p.backlight(50));
+        p.set_brightness(0); // must not panic or create files
+        assert!(!d.join("class/backlight").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

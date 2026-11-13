@@ -17,6 +17,7 @@
  * framebuffer whenever fbcon (or a write) changed it, and every 200 ms for
  * mmap users, and polls the LCDC's raw "frame done" bit.
  */
+#include <linux/backlight.h>
 #include <linux/console.h>
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -28,6 +29,8 @@
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
+
+#include "ums9117-adi.h"
 
 #define LCD_W 240
 #define LCD_H 320
@@ -70,6 +73,27 @@
 #define LCDC_IRQ_CLR	0x114
 #define LCDC_IRQ_RAW	0x11c
 
+/*
+ * Backlight: the SC2720 "white LED" block, PMIC offsets 0x180..0x1cc, ADI
+ * alias 0x40608000 + offset. Traced in the stock kernel.bin (VA = 0x80E65E00
+ * + file offset):
+ *  - 0x80f470fe (analog device 0, "LCMBackLight"): on ORs 0x3000, 3, 0x30 and
+ *    0x300 into 0x180 (a read-modify-write each); off clears bit 12 only.
+ *  - 0x80f471b2 reads 0x180 bit 12 as "is the backlight on" (literal at
+ *    0x80f47320); fpdoom's is_whtled_on() agrees.
+ *  - 0x80f4700c (analog device 1, "LCMBrightness duty", 0..255): sets bits
+ *    5:0 of 0x1b8, 0x1bc, 0x1c0 and 0x1c4 to 0x2d, then writes
+ *    (duty << 8) | 0xff to 0x188, 0x198, 0x1a8 and 0x1cc. Duty 0 only clears
+ *    bit 12 of 0x180 and returns.
+ */
+#define WLED_BASE	0x40608180u
+#define WLED_ON_BITS	(0x3000u | 0x3u | 0x30u | 0x300u)
+#define WLED_PWR_BIT	BIT(12)
+#define WLED_MAX	255
+
+static const u16 wled_mode_regs[] = { 0x1b8, 0x1bc, 0x1c0, 0x1c4 };
+static const u16 wled_duty_regs[] = { 0x188, 0x198, 0x1a8, 0x1cc };
+
 static bool reinit;
 module_param(reinit, bool, 0444);
 MODULE_PARM_DESC(reinit, "always reset and set up the panel");
@@ -87,6 +111,9 @@ struct ulcd {
 	unsigned long timeouts, frames, sync_frames;
 	unsigned long con_seen, con_stall;
 	bool ready;
+	bool blanked;		/* fb_blank != unblank: no frames, backlight off */
+	struct ums9117_adi adi;
+	struct backlight_device *bl;
 	struct console con;
 	struct notifier_block panic_nb;
 	u32 pseudo_palette[16];
@@ -408,6 +435,11 @@ static int ulcd_thread(void *data)
 	unsigned long last = jiffies;
 
 	while (!kthread_should_stop()) {
+		if (READ_ONCE(l->blanked)) {
+			/* dirty stays set: unblank pushes the current frame */
+			msleep(20);
+			continue;
+		}
 		if (atomic_xchg(&l->dirty, 0) ||
 		    time_after(jiffies, last + msecs_to_jiffies(200))) {
 			if (!ulcd_marked(l)) {
@@ -488,9 +520,75 @@ static int ulcd_setcolreg(unsigned int regno, unsigned int red,
 	return 0;
 }
 
+/* ---- backlight ---------------------------------------------------------- */
+
+static int wled_set(struct ulcd *l, int level)
+{
+	int i, ret;
+
+	if (level <= 0)		/* stock 0x80f470e0 / 0x80f4715e: clear bit 12 */
+		return ums9117_adi_update(&l->adi, WLED_BASE, WLED_PWR_BIT, 0);
+
+	for (i = 0; i < ARRAY_SIZE(wled_mode_regs); i++) {
+		ret = ums9117_adi_update(&l->adi, WLED_BASE - 0x180 + wled_mode_regs[i],
+					 0x3f, 0x2d);
+		if (ret)
+			return ret;
+	}
+	for (i = 0; i < ARRAY_SIZE(wled_duty_regs); i++)
+		ums9117_adi_write(&l->adi, WLED_BASE - 0x180 + wled_duty_regs[i],
+				  level << 8 | 0xff);
+	return ums9117_adi_update(&l->adi, WLED_BASE, 0, WLED_ON_BITS);
+}
+
+static int ulcd_bl_update(struct backlight_device *bd)
+{
+	struct ulcd *l = bl_get_data(bd);
+
+	return wled_set(l, backlight_get_brightness(bd));
+}
+
+static const struct backlight_ops ulcd_bl_ops = {
+	.options	= BL_CORE_SUSPENDRESUME,
+	.update_status	= ulcd_bl_update,
+};
+
+static void ulcd_bl_register(struct ulcd *l)
+{
+	struct backlight_properties p = {
+		.type = BACKLIGHT_RAW,
+		.max_brightness = WLED_MAX,
+		.brightness = WLED_MAX,
+		.power = BACKLIGHT_POWER_ON,
+	};
+
+	l->adi.base = devm_ioremap(l->dev, UMS9117_ADI_PHYS, UMS9117_ADI_SIZE);
+	if (!l->adi.base) {
+		dev_warn(l->dev, "no ADI mapping, no backlight control\n");
+		return;
+	}
+	/* Registers stay as the loader/stock kernel left them until the first
+	 * write to brightness or blank. */
+	l->bl = devm_backlight_device_register(l->dev, "ums9117-bl", l->dev, l,
+					       &ulcd_bl_ops, &p);
+	if (IS_ERR(l->bl)) {
+		dev_warn(l->dev, "backlight device failed: %ld\n", PTR_ERR(l->bl));
+		l->bl = NULL;
+	}
+}
+
 static int ulcd_blank(int blank, struct fb_info *info)
 {
-	return 0;	/* backlight stays as the stock kernel left it */
+	struct ulcd *l = info->par;
+	bool off = blank != FB_BLANK_UNBLANK;
+
+	/* The backlight itself follows through the backlight core's fb blank
+	 * notifier (it sets BL_CORE_FBBLANK, which makes brightness 0, and
+	 * calls ulcd_bl_update) right after this returns. */
+	WRITE_ONCE(l->blanked, off);
+	if (!off)
+		atomic_set(&l->dirty, 1);
+	return 0;
 }
 
 static const struct fb_ops ulcd_ops = {
@@ -625,6 +723,7 @@ static int ulcd_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_dma;
 	platform_set_drvdata(pdev, l);
+	ulcd_bl_register(l);
 	ulcd_push_sync(l);	/* fbcon's first screen, even if no thread runs */
 
 	atomic_set(&l->dirty, 1);
