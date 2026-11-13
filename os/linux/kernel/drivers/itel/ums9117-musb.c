@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * USB device port of the itel IT9220 (Unisoc UMS9117): glue for the
+ * Mentor MUSB core at 0x20200000 (drivers/usb/musb), peripheral only, PIO.
+ *
+ * The power-up is the stock kernel's plug-in path, read from its KernelImg
+ * (docs/40-linux.md has the addresses of the stock code):
+ *
+ *   AHB_EB bit 4 on (0x20e01000 = 0x10), 10 ms
+ *   AHB_RST bits 4..6 pulsed (0x20e01004 = 0x70, 10 ms, 0x20e02004 = 0x70)
+ *   0x402e10b0 = 0x800, 0x40431024 = 0x200, 0x40431018 = 0x08000000
+ *   0x20e03024 |= 0x01400000, 0x20e03028 |= 0x60000000, 0x20e03030 = 0x17c0
+ *   PHY out of power-down (0x402e2024 = 0x30000, 0x403e2010 = 1), 5 ms
+ *   PMIC LDO "vddusb" off (ADI 0x40608d30 bit 0 set), 10 ms, on (cleared)
+ *
+ * Stock then writes POWER = 0x60 (SOFTCONN | HSENAB), INTRUSBE = 0xf7 and
+ * INTRTXE = 1, which is what the musb core does when a gadget connects.
+ *
+ * Any access to the MUSB registers while AHB_EB bit 4 is clear aborts the
+ * CPU (docs/38). So the clock is switched on in probe, before the musb-hdrc
+ * device exists, it is read back before the core may touch a register, and
+ * it is only switched off after that device is gone. It stays on while the
+ * driver is bound, cable or not.
+ *
+ * Stock moves bulk data with Unisoc's own DMA (0x20201be0 + channel * 32)
+ * and only reads the EP0 FIFO by hand, one byte at a time. Here everything
+ * goes through the FIFOs, and with byte accesses only, the one width stock
+ * is known to use.
+ */
+#include <linux/delay.h>
+#include <linux/interrupt.h>
+#include <linux/io.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/platform_device.h>
+#include <linux/usb/musb.h>
+
+#include "../usb/musb/musb_core.h"
+#include "ums9117-adi.h"
+
+/* AHB block (0x20e00000): +0x1000 sets bits, +0x2000 clears them */
+#define AHB_EB			0x0000
+#define AHB_RST			0x0004
+#define AHB_SET			0x1000
+#define AHB_CLR			0x2000
+#define AHB_EB_USB		0x10
+#define AHB_RST_USB		0x70
+#define AHB_OTG_PHY_TUNE	0x3024
+#define AHB_OTG_PHY_TUNE_BITS	0x01400000
+#define AHB_OTG_PHY_TEST	0x3028
+#define AHB_OTG_PHY_TEST_BITS	0x60000000
+#define AHB_OTG_CTRL0		0x3030
+#define AHB_OTG_CTRL0_VAL	0x17c0
+
+/* AON APB block (0x402e0000), same set/clear aliases */
+#define AON_PWR_CTRL		0x0024
+#define AON_PWR_CTRL_PHY_PD	0x30000
+#define AON_EB2			0x00b0
+#define AON_EB2_USB		0x800
+
+/* two more set/clear blocks stock writes; their names are not known */
+#define G43_REG18		0x0018		/* 0x40430018 */
+#define G43_REG18_USB		0x08000000
+#define G43_REG24		0x0024		/* 0x40430024 */
+#define G43_REG24_USB		0x200
+#define G3E_REG10		0x0010		/* 0x403e0010 */
+#define G3E_REG10_PHY_PD	1
+
+/* PMIC, by ADI alias */
+#define PMIC_LDO_USB_PD		0x40608d30u	/* bit 0 set = vddusb off */
+#define PMIC_CHG_STATUS		0x40608e14u	/* bit 3 = charger/VBUS in */
+
+enum { R_MUSB, R_AHB, R_AON, R_G43, R_G3E, R_ADI, R_COUNT };
+
+struct umusb {
+	struct device *dev;
+	struct platform_device *musb;
+	void __iomem *ahb, *aon, *g43, *g3e;
+	struct ums9117_adi adi;
+	bool on;
+};
+
+static bool umusb_clocked(struct umusb *u)
+{
+	return readl(u->ahb + AHB_EB) & AHB_EB_USB;
+}
+
+/* stock sub_80f4f0ec without its last call (the MUSB register writes) */
+static int umusb_power_on(struct umusb *u)
+{
+	u32 v;
+
+	writel(AHB_EB_USB, u->ahb + AHB_SET + AHB_EB);
+	usleep_range(10000, 11000);
+	writel(AHB_RST_USB, u->ahb + AHB_SET + AHB_RST);
+	usleep_range(10000, 11000);
+	writel(AHB_RST_USB, u->ahb + AHB_CLR + AHB_RST);
+
+	writel(AON_EB2_USB, u->aon + AHB_SET + AON_EB2);
+	writel(G43_REG24_USB, u->g43 + AHB_SET + G43_REG24);
+	writel(G43_REG18_USB, u->g43 + AHB_SET + G43_REG18);
+	v = readl(u->ahb + AHB_OTG_PHY_TUNE);
+	writel(v | AHB_OTG_PHY_TUNE_BITS, u->ahb + AHB_OTG_PHY_TUNE);
+	v = readl(u->ahb + AHB_OTG_PHY_TEST);
+	writel(v | AHB_OTG_PHY_TEST_BITS, u->ahb + AHB_OTG_PHY_TEST);
+	writew(AHB_OTG_CTRL0_VAL, u->ahb + AHB_OTG_CTRL0);
+	writel(AON_PWR_CTRL_PHY_PD, u->aon + AHB_CLR + AON_PWR_CTRL);
+	writel(G3E_REG10_PHY_PD, u->g3e + AHB_CLR + G3E_REG10);
+	usleep_range(5000, 6000);
+
+	/* the 3.3 V supply of the PHY: off, 10 ms, on */
+	ums9117_adi_update(&u->adi, PMIC_LDO_USB_PD, 0, 1);
+	usleep_range(10000, 11000);
+	if (ums9117_adi_update(&u->adi, PMIC_LDO_USB_PD, 1, 0))
+		dev_warn(u->dev, "PMIC not answering, vddusb may be off\n");
+	usleep_range(10000, 11000);	/* not in stock: let the supply settle */
+
+	if (!umusb_clocked(u)) {
+		dev_err(u->dev, "USB clock did not switch on (AHB_EB %08x)\n",
+			readl(u->ahb + AHB_EB));
+		return -EIO;
+	}
+	u->on = true;
+	return 0;
+}
+
+/* stock unplug path: sub_80f40e82, then sub_80f40146 */
+static void umusb_power_off(struct umusb *u)
+{
+	u32 v;
+
+	u->on = false;
+	writel(AON_PWR_CTRL_PHY_PD, u->aon + AHB_SET + AON_PWR_CTRL);
+	writel(G3E_REG10_PHY_PD, u->g3e + AHB_SET + G3E_REG10);
+	writel(AHB_EB_USB, u->ahb + AHB_CLR + AHB_EB);
+	v = readl(u->ahb + AHB_OTG_PHY_TUNE);
+	writel(v & ~AHB_OTG_PHY_TUNE_BITS, u->ahb + AHB_OTG_PHY_TUNE);
+	v = readl(u->ahb + AHB_OTG_PHY_TEST);
+	writel(v & ~AHB_OTG_PHY_TEST_BITS, u->ahb + AHB_OTG_PHY_TEST);
+	ums9117_adi_update(&u->adi, PMIC_LDO_USB_PD, 0, 1);
+}
+
+static irqreturn_t umusb_interrupt(int irq, void *hci)
+{
+	struct musb *musb = hci;
+	irqreturn_t ret = IRQ_NONE;
+	unsigned long flags;
+
+	spin_lock_irqsave(&musb->lock, flags);
+	musb->int_usb = musb_readb(musb->mregs, MUSB_INTRUSB);
+	musb->int_tx = musb_readw(musb->mregs, MUSB_INTRTX);
+	musb->int_rx = musb_readw(musb->mregs, MUSB_INTRRX);
+	/* device only: the core must never start a host session */
+	musb->int_usb &= MUSB_INTR_SUSPEND | MUSB_INTR_RESUME |
+			 MUSB_INTR_RESET | MUSB_INTR_SOF |
+			 MUSB_INTR_DISCONNECT;
+	if (musb->int_usb || musb->int_tx || musb->int_rx)
+		ret = musb_interrupt(musb);
+	spin_unlock_irqrestore(&musb->lock, flags);
+	return ret;
+}
+
+static void umusb_read_fifo(struct musb_hw_ep *hw_ep, u16 len, u8 *dst)
+{
+	ioread8_rep(hw_ep->fifo, dst, len);
+}
+
+static void umusb_write_fifo(struct musb_hw_ep *hw_ep, u16 len, const u8 *src)
+{
+	iowrite8_rep(hw_ep->fifo, src, len);
+}
+
+static int umusb_init(struct musb *musb)
+{
+	struct umusb *u = dev_get_drvdata(musb->controller->parent);
+
+	/* the core reads registers right after this: never with the clock off */
+	if (!u->on || !umusb_clocked(u)) {
+		dev_err(u->dev, "USB clock is off, not touching the controller\n");
+		return -EIO;
+	}
+	/* stock programs TXFIFOSZ/TXFIFOADD itself: the FIFOs are dynamic */
+	musb->dyn_fifo = true;
+	musb->isr = umusb_interrupt;
+	dev_info(u->dev, "MUSB on: AHB_EB %08x, POWER %02x, DEVCTL %02x\n",
+		 readl(u->ahb + AHB_EB), musb_readb(musb->mregs, MUSB_POWER),
+		 musb_readb(musb->mregs, MUSB_DEVCTL));
+	return 0;
+}
+
+/*
+ * Stock puts endpoint n's FIFOs at n * 1024 (TX) and n * 1024 + 512 (RX),
+ * 512 bytes each, for endpoints up to 11: at least 23 KiB of FIFO RAM,
+ * hence ram_bits 13 (32 KiB). The core packs this table from offset 64.
+ * Four bulk-capable pairs are enough for CDC ACM + CDC ECM.
+ */
+static struct musb_fifo_cfg umusb_fifo_cfg[] = {
+	{ .hw_ep_num = 1, .style = FIFO_TX, .maxpacket = 512, },
+	{ .hw_ep_num = 1, .style = FIFO_RX, .maxpacket = 512, },
+	{ .hw_ep_num = 2, .style = FIFO_TX, .maxpacket = 512, },
+	{ .hw_ep_num = 2, .style = FIFO_RX, .maxpacket = 512, },
+	{ .hw_ep_num = 3, .style = FIFO_TX, .maxpacket = 512, },
+	{ .hw_ep_num = 3, .style = FIFO_RX, .maxpacket = 512, },
+	{ .hw_ep_num = 4, .style = FIFO_TX, .maxpacket = 512, },
+	{ .hw_ep_num = 4, .style = FIFO_RX, .maxpacket = 512, },
+};
+
+static const struct musb_hdrc_config umusb_config = {
+	.multipoint	= false,
+	.num_eps	= 16,
+	.ram_bits	= 13,
+	.fifo_cfg	= umusb_fifo_cfg,
+	.fifo_cfg_size	= ARRAY_SIZE(umusb_fifo_cfg),
+};
+
+static const struct musb_platform_ops umusb_ops = {
+	.init		= umusb_init,
+	.read_fifo	= umusb_read_fifo,
+	.write_fifo	= umusb_write_fifo,
+};
+
+static const struct musb_hdrc_platform_data umusb_pdata = {
+	.mode		= MUSB_PERIPHERAL,
+	.config		= &umusb_config,
+	.platform_ops	= &umusb_ops,
+};
+
+/* plain ioremap, no request: these blocks are shared with other drivers */
+static void __iomem *umusb_map(struct platform_device *pdev, int i)
+{
+	struct resource *r = platform_get_resource(pdev, IORESOURCE_MEM, i);
+
+	if (!r)
+		return NULL;
+	return devm_ioremap(&pdev->dev, r->start, resource_size(r));
+}
+
+static int umusb_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct resource res[2] = {};
+	struct resource *mem;
+	struct umusb *u;
+	int irq, ret;
+	u32 chg;
+
+	u = devm_kzalloc(dev, sizeof(*u), GFP_KERNEL);
+	if (!u)
+		return -ENOMEM;
+	u->dev = dev;
+	mem = platform_get_resource(pdev, IORESOURCE_MEM, R_MUSB);
+	irq = platform_get_irq(pdev, 0);
+	if (irq < 0)
+		return irq;
+	u->ahb = umusb_map(pdev, R_AHB);
+	u->aon = umusb_map(pdev, R_AON);
+	u->g43 = umusb_map(pdev, R_G43);
+	u->g3e = umusb_map(pdev, R_G3E);
+	u->adi.base = umusb_map(pdev, R_ADI);
+	if (!mem || !u->ahb || !u->aon || !u->g43 || !u->g3e || !u->adi.base)
+		return -ENOMEM;
+	platform_set_drvdata(pdev, u);
+
+	ret = umusb_power_on(u);
+	if (ret)
+		goto err_off;
+	if (ums9117_adi_read_checked(&u->adi, PMIC_CHG_STATUS, &chg))
+		dev_info(dev, "cable state unknown (%lu ADI timeouts)\n",
+			 u->adi.timeouts);
+	else
+		dev_info(dev, "cable %s (PMIC %04x)\n",
+			 chg & 8 ? "in" : "out", chg);
+
+	u->musb = platform_device_alloc("musb-hdrc", PLATFORM_DEVID_AUTO);
+	if (!u->musb) {
+		ret = -ENOMEM;
+		goto err_off;
+	}
+	u->musb->dev.parent = dev;
+	res[0] = *mem;
+	res[0].parent = NULL;
+	res[0].child = NULL;
+	res[0].sibling = NULL;
+	res[1] = DEFINE_RES_IRQ_NAMED(irq, "mc");
+	ret = platform_device_add_resources(u->musb, res, ARRAY_SIZE(res));
+	if (!ret)
+		ret = platform_device_add_data(u->musb, &umusb_pdata,
+					       sizeof(umusb_pdata));
+	if (!ret)
+		ret = platform_device_add(u->musb);
+	if (ret) {
+		platform_device_put(u->musb);
+		goto err_off;
+	}
+	return 0;
+
+err_off:
+	umusb_power_off(u);
+	return ret;
+}
+
+static void umusb_remove(struct platform_device *pdev)
+{
+	struct umusb *u = platform_get_drvdata(pdev);
+
+	/* the core is gone before the clock goes */
+	platform_device_unregister(u->musb);
+	umusb_power_off(u);
+}
+
+static const struct of_device_id umusb_of_match[] = {
+	{ .compatible = "itel,ums9117-musb" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, umusb_of_match);
+
+static struct platform_driver umusb_driver = {
+	.probe		= umusb_probe,
+	.remove_new	= umusb_remove,
+	.driver		= {
+		.name	= "ums9117-musb",
+		.of_match_table = umusb_of_match,
+	},
+};
+module_platform_driver(umusb_driver);
+
+MODULE_DESCRIPTION("itel IT9220 (UMS9117) MUSB glue: USB device port");
+MODULE_LICENSE("GPL");
