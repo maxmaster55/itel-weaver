@@ -1,0 +1,256 @@
+# GSM DSP hardware interface: spec and hand-off (Linux calls)
+
+Written 2026-11-13 for whoever continues Linux calls. Read this first, then
+docs/44 (driver, queues, proofs) and docs/43 (call routes). Everything here
+is either **proven on the phone**, **read from stock code** (address given),
+or marked **guess**.
+
+Goal: GSM voice calls under our own Linux (os/linux), with OsmocomBB's
+`mobile` (L2/L3, RR/MM/CC, SIM) on top of a layer 1 that drives this phone's
+GSM DSP the way stock does. LTE comes after GSM (owner wants both; see
+memory "LTE wanted too"). Do not re-derive the GSM protocol from stock:
+OsmocomBB and 3GPP have it. Only the hardware interface comes from stock.
+
+## 0. Rules (from AGENTS.md, repeat here because they bite)
+
+- Never write BOOT0, BOOT1 or KernelImg. Only the owner flashes, with
+  `scripts/userimg-write.sh` (command in docs/18). Give them the exact line.
+- Never read the ADI window `0x40600000..0x4060ffff` with gsmdspd prd32 /
+  devmem: it froze the phone once.
+- Test number +201029914996 only for tests the owner expects.
+- Commit and push after each change; update docs/18.
+- The owner wants calls; stay on the call path, keep estimates honest.
+
+## 1. Where things are
+
+| What | Where |
+|---|---|
+| Linux driver | `os/linux/kernel/drivers/itel/ums9117-gsmdsp.c`, sequences `ums9117-gsmdsp-seq.h` |
+| Phone-side control daemon | `os/linux/rootfs/src/gsmdspd.c` (`gsmdspd -i` reads commands on stdin; see its header for the command list) |
+| Upload to the phone | `scripts/phone-serial-upload.py SRC DST` (serial shell, md5 per chunk) |
+| Firmware on the phone | `/sdcard/.weaveros/gsmdsp-3m.bin` (first 0x300000 bytes of `dump/backup-20261106-093440/gsmdsp.bin`, md5 a3865ebc4c3aaef67aa878b92e2c9c1d) |
+| Stock decompile, searchable | `/mnt/data/agent-scratch/fulldec/`: `python3 -I tools/q.py func ADDR|NAME`, `xref`, `str TEXT`, `data ADDR` (2,313 shared names) |
+| Research notes per stock source file | `fulldec/clean2/*.md` (pass 2, preferred), `fulldec/clean/*.md` (pass 1). File names are the stock C file names, e.g. `0117_t0_L1c_DSPIsr_0.md` |
+| OsmocomBB checkout | `/mnt/data/agent-scratch/osmocom-bb` (Calypso L1: `src/target/firmware/layer1`) |
+| NV backup (calibration items) | `dump/nv-backup/` |
+
+### Talking to the phone
+
+The USB network does not receive correctly yet (section 9); **use the
+serial shell** `/dev/ttyACM0` (owner may need `sudo chmod 666 /dev/ttyACM0`).
+Quirks, all handled by `scripts/phone-serial-upload.py` (import it as a
+module, see its `cmd()`):
+
+- Enter is `\r`. The ash prompt ends with `ESC[6n`; answer it with an
+  **8-byte** reply `ESC[24;01R`, then wait ~0.3 s before typing.
+- Every USB packet sent to the phone must be 0 or 1 mod 4 bytes long
+  (section 9). Pad command lines with spaces.
+- Run DSP experiments as one `gsmdspd -i < script` session: closing
+  `/dev/gsmdsp` puts the DSP back in reset.
+
+## 2. Proven on the phone (2026-11-13, image 13a79c98)
+
+1. Dual-port area is at physical `0x10C00` (queue indices sane at boot).
+2. `stop`, `load` (3 MB), `start 200`: ready word 2 after 1 ms, boot vector
+   `0x40090040`, 3 mailbox words from the DSP (each `lo=0, hi=1`), all queue
+   indices 0. The DSP also writes RF open/close times into the parameter
+   block (`+1904 = 0x0133`, `+1906 = 0x0087`, `+1908 = 1`).
+3. **Blocker:** 12 idle frame instructions queued (FrameInst write index 12)
+   are never consumed (read index stays 0); `kick` does not help; the
+   response queue stays empty. The "GSM DSP run" word (block A `+105636`) is
+   still 0. Stock waits for exactly that word before it runs any frame
+   (section 4).
+
+## 3. Memory map (read from stock code; block A base proven by the boot)
+
+Block A = `0x80100000` (stock global `0x81C3C318`; `0x81C3C31C` holds the
+same base for the boot vector). Pointers are set by `sub_81476494(base)`:
+
+| Global | Value | What |
+|---|---|---|
+| `0x81C3BFCC` | `0x80100000` | block A base (stock zeroes 2508 bytes here in `sub_81476420`) |
+| `0x81C3BFD0` | `0x00010C00` | dual-port area (zeroed, 3584 bytes) |
+| `0x81C3BFD4` | `0x8011C000` | **DSP parameter tables** (NV copies, section 5) |
+| `0x81C3BFD8` | `0x8011EC90` | a word stock sets before start (`sub_8147EF06`) |
+| `0x81C3BFC0` / `C4` | `0x8011F300` / `0x8011FFFE` | an area zeroed 2860 bytes |
+| `0x81C3BFC8` | `0x8010D400` | |
+| `0x81C3BFDC` | `0x803A8000` | block B |
+| `0x81C3C314` | `0x8011A800` (mode 0) | L1c control block (2956 bytes, see section 6 caution) |
+| parameter block | `0x80119670` (`base + 104048`), `0x6F8` bytes | ready word at +0 (AP writes 1, DSP answers 2) |
+| "DSP run" word | `0x80119CA4` (`base + 105636` = parameter block + 1588) | u16, DSP sets non-zero when it runs |
+| RF times | parameter block +1904 / +1906 (u16) | DSP writes them; stock asserts both non-zero |
+| image | `0x80120000` (`base + 0x20000`); `+0x48` = `0xBB` (or `0xAA`, mode word) | |
+
+Dual-port area (offsets from `0x10C00`):
+
+| Offset | What | Who writes |
+|---|---|---|
+| `0x000` | FrameInst: 26 slots x 36 bytes | AP |
+| `0x3A8` / `0x3AA` | FrameInst read index (DSP) / write index (AP) | |
+| `0x3AC` | four blocks of `0xAC` (TX buffers, guess) | |
+| `0x70C` | **AP->DSP command queue: 8 slots x 12 bytes** (`sub_81478EA8`) | AP |
+| `0x76C` / `0x76E` | command queue read index (DSP) / write index (AP) | |
+| `0x770` | RespQ: 8 slots x 12 bytes | DSP |
+| `0x7D0` / `0x7D2` | RespQ read index (AP) / write index (DSP) | |
+| `0xD58` / `0xD5A` | another queue, not decoded | |
+
+Index rule for every queue: slot = (write index + 1) mod N is filled, then
+the index moves. Indices are read until two reads agree (`sub_81476522`,
+`sub_8147631E`) and written until they read back (`sub_81483830`).
+
+## 4. Stock bring-up order (GSM `l1_init` @ `0x814A678E`)
+
+1. `sm_init_ctl_block(0)` @ `0x80FEFB20`: control block at `0x8011A800`,
+   zeroed 2956 bytes; `sub_81476494(0x80100000)` sets the pointers above.
+2. `sub_81476420`: zero dual-port (3584), block A head (2508), `0x8011F300` (2860).
+3. `sub_8147EF06`: word at `0x8011EC90` = `(old & 0xFFFC000F) + 0xA0`.
+4. `sub_8147D13E`: u16 at `0x8011C000 + 11398` = 0; u32 at
+   `0x8011C000 + 0x2000 + 3208` = TD cal version (global `0x81C222B0`).
+5. `sub_811ECF7C`, then if `0x81C3C2C8 == 1`: `dsp_dl_start` @ `0x8119941E`:
+   - first time only, `sub_80F3F6B8` fills the parameter block:
+     image `+0x48` = 187 (`0xBB`), `0x80120044` = 0, `0x801B8000` = 0;
+     zero 1784 bytes at `0x80119670`, then (u32 index into the block)
+     `[398]` = 0, `[399]` = 0, `[443]` = TCXO/DCXO flag (NV item `0x1B1`:
+     `0xFFFF` -> 1, else lookup; global `0x81C27A24` if `0x81C27A00`),
+     `[445]` = 0, `[477]` = current RF band (`0x81C22064`),
+     `[441]` = RF-output value (u16) | switch_on << 16 (REF_ioctl GET_RFOUTPUT,
+     `sub_81118B36`), and `[0]` = 1 (ready word);
+   - DSP reset/boot as the Linux driver already does (24/24 proven in emulation),
+     including `0x402E006C |= 0x9620` (`sub_815B90D8(1)`).
+6. Register the mailbox handlers (`sub_811ECF80(sub_8117F9A4, sub_8117F9F6)`,
+   mailbox core 2).
+7. `sub_810EEB6C` (`downloadparam.c`): read NV items into AP RAM:
+   `0xA44` (3632 B), `2` (3736 B), `1` (1232 B), `0xA45` (436 B), and more
+   (read the rest of the function).
+8. `sub_8147BFA2`: **poll the run word `0x80119CA4` every tick, up to 5000**
+   ("GSM DSP not Run after Mode Change!!"); then read RF open/close times;
+   then clear `parameter block + 1588`.
+9. `sub_80EB175A(0)`: send AP->DSP command 53 (section 5).
+
+**What our driver does differently:** steps 3, 4, the parameter-block fill
+of step 5 (only the ready word is written), and steps 7-9 are missing.
+
+### Next experiments, in order (all with `gsmdspd -i`, `wr32 ram OFF VAL` etc.)
+
+1. Before `start`, fill the parameter block like step 5 (`ram` offsets are
+   from `0x80100000`: block `0x19670`, `[443]` = `0x19670 + 4*443`). TCXO flag:
+   read NV `0x1B1` from `dump/nv-backup/` (guess: 1 = TCXO). RF band: 1
+   (the DSP already showed 1 at `+1908`, **guess**). RF output: 0 then try
+   `0x10000`. Also do steps 3 and 4. Start, then `rd ram 0x19ca0 8` until
+   non-zero.
+2. If the run word stays 0: send command 53 (step 9) and the parameter
+   kick (section 5, mode 0) through the AP->DSP command queue, then kick
+   mailbox core 0 with message 2 (driver `KICK`).
+3. When the run word is set: queue idle frames again and watch
+   `dp 0x3a8` move (docs/44 "First phone tests" step 3).
+
+## 5. AP -> DSP command queue (dual-port `0x70C`)
+
+Writer `sub_81478EA8` (40 wrappers `sub_80EB02CA..sub_80EB112E` build the
+messages). Slot layout, 12 bytes, copied from a message struct `m`:
+
+| Slot offset | From | Meaning |
+|---|---|---|
+| +0 u32 | `m+0` | command number |
+| +4 u16 | `m+4` | parameter 0 |
+| +6 u16 | `m+6` | parameter 1 |
+| +8 u16 | `m+8` | parameter 2 |
+| +10 u16 | `m+10` | parameter 3 |
+
+After the index write: mailbox kick of core 0 with message 2
+(`sub_811ECF64` -> `mbox_kick_core(0, 2)`). If the queue is full or
+`0x81C3BFB6 != 0x81C3BFB4`, stock parks the message in a pending list
+(`sub_81478E2E`) and sets dual-port `+3536` = 1.
+
+Which wrapper sends which command: read `sub_80EB02CA..sub_80EB112E`
+(each a few lines); the struct field order on the stack is a decompiler
+guess, check it in the disassembly before relying on it.
+
+### Parameter tables: DSP asks, AP answers
+
+DSP response **15** in RespQ carries a request index in its u16 at byte
+offset 6. `sub_8147CFB4` maps it to a mode: index 0 -> mode 0, 1..16 ->
+index+1, 17 -> mode 9, and calls `dsp_kick_sharedmem(mode)` @ `0x8147B9EC`,
+which copies tables to `0x8011C000 + off` and answers with command 0
+(`sub_80EB02CA(mode, flag, 0)`):
+
+| Mode | Copies to `0x8011C000 +` | Source (`downloadparam.c` buffers) |
+|---|---|---|
+| 0, 2 | +0 (1232 B), +1232 (436 B), +1668 (696 B) | NV 1, NV `0xA45`, third buffer (`sub_810EEE34`) |
+| 1 | (frees a buffer) | |
+| 3, 4 | +2364 (128 B) | `sub_810EEE60` |
+| 5 | +5932 (908 B), +2492 (860 B), +9564 (16 B) | |
+| 6.. | more (read the rest of `0x8147B9EC`) | |
+
+## 6. Caution: two different layer-1 families in the stock image
+
+`L1c_*` / `l1c_*` (strings "L1C:8800g", RRC config, `l1_exp_set_umts_rat`)
+is the TD-SCDMA/W style layer and uses a **different** command queue
+(`l1c_push_normal_cmd` @ `0x80FEE36A`: 12 slots at control block `+0x830`,
+indices `+0x8C0`/`+0x8C4`, kick core 0 message 2). The GSM layer is
+`PS/layer1/glayer1` (`frameinstrutil.c`, `sharedmem_proc.c`,
+`dspintisr.c`, `cellsyncinfo.c`, `mphhandle.c`, `datacnfproc.c`). Do not mix
+them up; this phone needs GSM (and LTE later), not TD-SCDMA.
+
+## 7. Frame instructions and responses (from docs/44, proven in emulation)
+
+36 bytes, starts as zeros with `0xFF` in bytes `0x0E..0x1D`. Word 0 bits
+4:0 = kind; bits 15:9 = "ask more" mark (`0x41`/`0x42`). Word 1 bits 15:9 =
+frame number bits 22:16; word 2 = frame number low 16 bits (modulo
+`0x297000` = 2715648). Words 7..11 for kind 11: carrier and gain per
+measurement. Six extension bytes at `0x18..0x1D`. Word 17 flags.
+
+Decoded kinds: **0 idle**, **11 power measurement (up to 6 carriers)**.
+Not decoded (105 writers): `0x8148B4EA..0x8149441C` (frameinstrutil.c, ~70),
+`0x80FE8E58..0x80FED7A4` (12), `0x80ED502C..0x80EF367E` (3).
+Research leads already in the notes (pass 2 names):
+- `l1_fi_build_rx_frame(q, sub_count, type)`: type 9 = PCH/idle, type 8 = AGCH (sub_count 5).
+- `sub_8148D076(cell, frame, type, search)`: type 9 with search 5, 13 or 2;
+  type 10 with search 0 is the filler; "the search frame is type 9 with search 13".
+- `gfg_cell_schedule` @ `0x81002A7C` (4 enqueues of type 1 per cell),
+  `gfg_pch_schedule` @ `0x81002C8C` (type 9).
+- These "types" are frame-generator record types, **not necessarily** the
+  5-bit DSP kind in word 0: confirm in `frameinstrutil.c` which kind each
+  writes.
+
+RespQ entry: u32 word0 (response number = low byte), four u16 parameters.
+Handler `sub_8117F9F6` (`dspintisr.c`) switches on the response number
+(cases 0..39); 15 = parameter request (section 5). Event codes the L1c ISR
+posts (24598..24616) are in `clean2/0117_t0_L1c_DSPIsr_0.md`.
+
+## 8. Call path: what is needed and where to look
+
+| Step (OsmocomBB name) | Stock source to read | Notes files | State |
+|---|---|---|---|
+| DSP run handshake | `l1_init`, `dsp_dl_start`, `sub_8147BFA2`, `downloadparam.c` | this doc §4-5 | **blocker** |
+| Power measurement (PM) | kind 11 (decoded), `mphhandle` power sweep | `0024_t0_mphhandle_1`, `0031_t0_mphhandle_8` | decoded, untested |
+| FCCH/SCH sync (FB/SB) | `cellsyncinfo.c`, search frames (type 9 / search 13) | `0013_t0_cellsyncinfo_0` (only one) | **gap**: least researched |
+| BCCH / CCCH read | `cellsyncinfo.c`, `gfg_*_schedule`, `datacnfproc.c` | `0017`-`0020` cellsyncinfo, `mphhandle_1/3/7/8` | partial |
+| RACH / access burst | `L1c_FrameUnit`, `datacnfproc.c` | `0093`, `0094`, `0142` | partial |
+| SDCCH / SACCH | `mphhandle` | | thin |
+| TCH + speech | `layer1_audio*.c`, "SDCCHTCH" plot, VBC audio | `layer1_audio_0/2`, `layer1_audio_codec_0` | thin |
+| Ciphering A5 | `mphhandle_0` | `0023_t0_mphhandle_0` | partial |
+| RF tuning (SR3532) | `drv_rf_ic*.c`: writes via `0xE041AFB4` (`data | 0x1AC0000`), RFIC type `0x81C3D8C8`, NV 301/304 | `drv_rf_ic_*` | partial, likely done by the DSP per frame |
+| SIM | `usim_drv*.c`: MMIO `0x70F00000`/`0x71000000`, clocks `0x402E10B0` | `usim_drv_*` | partial |
+
+OsmocomBB mapping to aim for: its Calypso `layer1` (TDMA scheduler,
+`l1s_pm`, `l1s_fbsb`, `l1s_nb`, `l1s_rach`, `l1s_tch`) becomes a Linux-side
+scheduler that writes one FrameInst per frame and reads RespQ; `mobile`
+talks to it over L1CTL (unix socket). Calypso DSP fields it uses (db_w
+`d_task_md/d/u/ra`, ndb `d_fb_det`, `a_sync_demod`, `a_cd`, db_r `a_pm`,
+`a_serv_demod`) are the things to find equivalents for in the FrameInst
+words and RespQ parameters.
+
+## 9. USB receive bug (affects how you talk to the phone)
+
+Measured: the phone's RX FIFO gives a wrong **last byte** for packets whose
+length is 2 or 3 mod 4 (byte reads; lengths 0/1 mod 4 are fine). It broke
+the USB network (ARP never answered, ICMP checksum errors) and made serial
+commands fail at random. Fix built and pushed, **not flashed**:
+`ums9117-musb.c` reads such tails with one 32-bit access, switchable at
+run time in `/sys/module/ums9117_musb/parameters/tail_mode` (0 bytes,
+1 word, 2 half+byte). Image `/mnt/data/agent-scratch/linux/user-linux-f68a3751.bin`.
+After the owner flashes it, test with packets of length 6, 7, 10, 11 in each
+mode, then the network (`ping 192.168.7.2`). Also open: the phone's serial
+output sometimes waits for the next input (TX interrupt missed; a 1 ms poll
+was added and did not fully cure it).

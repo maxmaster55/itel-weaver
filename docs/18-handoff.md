@@ -1,8 +1,11 @@
 # Latest handoff — 2026-11-13 (USB on the phone: first test results, fix)
 
 - GSM DSP BOOTS UNDER LINUX on the phone (ready word 2 after 1 ms), see
-  docs/44 "Phone results". Next: idle frames, then power measurement and
-  cell sync (FCCH/SCH: research notes nearly empty there).
+  docs/44 "Phone results". Idle frames are queued but NOT consumed: the
+  DSP never sets its "run" word (0x80119CA4). docs/46-gsm-dsp-spec.md is
+  the hand-off spec: stock bring-up order, what our driver skips, the
+  AP->DSP command queue (dp 0x70C) and parameter-table protocol, the
+  experiments to try next, and where each call step is in the research.
 
 - Image d87b568f ran on the phone: boots, SD mounted, serial shell on
   ttyACM0 works, usb0 up at 192.168.7.2, gsmdspd running.
