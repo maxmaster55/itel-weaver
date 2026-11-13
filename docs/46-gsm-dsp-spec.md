@@ -422,3 +422,47 @@ Next suspects: the DSP's power/sleep control (`pmu_sleep 0x66`: what stock
 writes there and when), what the 3 doorbells ask for (the GSM ISR's
 pre-handler reads `dp+0xDD4`), and whether a DSP-side clock (26 MHz RF
 reference, `[441] = 0x10003` = RF output on, value 3) must be on.
+
+## 14. Other UMS9117 projects, and three more suspects ruled out (2026-11-14)
+
+**Other projects on the same chip** (read 2026-11-14; nobody has calls,
+SMS or data outside stock):
+
+| Project | What it has for us |
+|---|---|
+| [openfeaturephone/ruio-f286](https://github.com/openfeaturephone/ruio-f286) `docs/radio.md`, [f286-bringup](https://github.com/openfeaturephone/f286-bringup) `docs/bringup-status.md`, `docs/radio-driver.md` | Ruio F286 (UMS9117), Linux ("FPLinux") on the phone. Same GSM boot as ours (AON `0x130` bit 17, `0x254` bit 0, `0x06C |= 0x9620`, `0x250 = 0x40090040`). PMU/AON map: PMU `0x038` GSM DSP power, `0x0B0` CP soft reset, `0x0C0` power state, `0x0CC` sleep (bit 17 DSP, bit 21 CM4); AON `0x004 |= 0x16BE0000` (DSP INTC and mailbox enables), `0x010 |= 0x30400`, `0x134 = 0x200`. Their **LTE** DSP stalls after release just like our GSM DSP (no VERSION reply, AP hangs ~1.1 s later); their open suspects: missing LTE calibration at `0x80678000`, CM4 not started, XDSP follow-up config (`0xE041B2F4`, `0xE041AF80`, `0xE041B328/C`, `0xE0418CF4`, `0xE0498D08`), and ECC bit-flips in their DSP images. LTE rings in on-chip RAM `0xE400..0x10BFF` (command ring `0xE400`, 8 slots; response ring `0xE478`, 12; types 5 VERSION, 0 downlink, 7 assert). Driver source (fplinux branch) is 404. |
+| [lovelytingy/Nokia-2660-Emulator](https://github.com/lovelytingy/Nokia-2660-Emulator) | Unicorn emulator of the Nokia 2660's MOCOR build. The DSP is **faked**: it writes the run word (param block `+0x634`) and RF times (`+0x770`/`+0x772`) itself, i.e. the same handshake as our §4 step 8. Hints: modem GPTA / free-running counter at `0xE0020000` (counter at `+0x10`/`+0x14`, status `+0x40` bit 6), RF SPI at `0x40070000` (RF chip id at `+0x248` = `0x743`, SR3532). Firmware addresses are the Nokia build's, not ours. |
+| [lovelytingy/Nokia-2660-RE](https://github.com/lovelytingy/Nokia-2660-RE) | Unsourced DSP notes (CEVA cores, partition ids). |
+| [ELISTE770/nokia-3210-mod](https://github.com/ELISTE770/nokia-3210-mod), [lovelytingy/OpenFeatureOS](https://github.com/lovelytingy/OpenFeatureOS) | Nothing on the modem. |
+
+**Ruled out on this phone:**
+
+- **ECC-corrupted firmware** (ruio's problem): the vendor PAC's
+  `GSMDSPCODE_NEMOL_DM_DSP.bin` (2 654 208 bytes, `/tmp/opencode/rt/a/`) is
+  byte-identical to the first 2 654 208 bytes of our `gsmdsp.bin` dump.
+- **A clock, power or interrupt enable left off**: read under Linux:
+  AON `0x004 = 0x16BE0185` (all of `0x16BE0000`), `0x010 = 0x386FF`
+  (has `0x30400`), `0x06C = 0x80009620`, `0x134 = 0x3E300` (has `0x200`),
+  `0x244 = 0x10100` (as stock's radio-on); PMU `0x038 = 0x10501`
+  (bits 25:24 clear = on), `0x0C0 = 0x0E039C07` (GSM field 9:5 = 0 = on),
+  `0x0CC = 0xC0` (bit 17 clear; ruio saw stock write `0xC2`, bit 1 is the
+  only difference, meaning unknown), `0x0D4 = 0x66`, `0x0B0 = 2`.
+- **The `0xFF` padding past the image**: loaded only the real 2 654 208
+  bytes and zeroed DSP RAM `0x2A8000..0x320000` (block B and everything up
+  to the old 3 MB end), then start: ready 2 in 1 ms, run word 0, the five
+  stock startup commands + kicks: command read index stays 0 (write 5), no
+  events, FrameInst/RespQ indices 0. DSP stopped afterwards.
+
+So static configuration matches a running stock phone, and stock's own
+DSP also stops when stock's ARM side stops (§13). What is left is
+**dynamic**: something the stock ARM does around and after the start.
+Candidates, in order: (1) the parameter block / table download done in the
+exact stock order with NV data (§4 steps 3, 4, 7), (2) mode word `0xAA`,
+(3) PMU `0x0CC` bit 1, (4) the GPTA timing engine at `0xE0020000` (who
+programs it, and does the GSM DSP need it running). A stock-side trace
+(hosted build + usbdbg, or a longer Unicorn run of `l1_init` through the
+first frames) is the reliable way to get (1) and (4).
+
+Tool note: gsmdspd reads numbers as hex, so `loadtcp 4730` listens on
+port `0x4730`. `scripts/phone-dsp.py` now converts the same way (it used
+to connect to decimal 4730 and hang the daemon in `accept`).

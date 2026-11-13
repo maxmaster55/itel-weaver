@@ -1,3 +1,14 @@
+# Latest handoff — 2026-11-14 later (GSM DSP: other projects, 3 suspects ruled out)
+
+- Owner: continue RE on calls/driver/LTE, look at similar online projects.
+- docs/46 §14: ruio-f286 / f286-bringup (same SoC, Linux, their LTE DSP
+  stalls like our GSM DSP), Nokia-2660-Emulator (fakes the DSP; GPTA
+  `0xE0020000`, RF SPI `0x40070000`). Ruled out: ECC-corrupted image (PAC
+  identical), clock/power/INTC enables (all as stock), `0xFF` tail
+  (zeroed, still no progress). Next: stock-order table download, mode
+  `0xAA`, PMU `0x0CC` bit 1, GPTA; a stock-side trace is the reliable way.
+- phone-dsp.py: port numbers now hex like gsmdspd.
+
 # Latest handoff — 2026-11-14 (fastest calls + internet: dual boot built)
 
 - Owner: "find out how to get internet and calls working fast", "add any

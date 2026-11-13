@@ -87,7 +87,7 @@ def main(argv):
         phys, length, path = argv[1], argv[2], argv[3]
         t = threading.Thread(target=d.recv_to, args=(4731, path))
         t.start()
-        ok, out = d.cmd(f"psave {phys} {length} 4731", timeout=120)
+        ok, out = d.cmd(f"psave {phys} {length} #4731", timeout=120)  # gsmdspd reads hex; # = decimal
         t.join()
         print("\n".join(out))
         return 0 if ok else 1
@@ -100,7 +100,8 @@ def main(argv):
     for c in argv:
         print(f"> {c}")
         if c.startswith("loadtcp") and fw:
-            port = int(c.split()[1])
+            arg = c.split()[1]   # gsmdspd numbers: hex, or decimal after "#"
+            port = int(arg[1:]) if arg.startswith("#") else int(arg, 16)
             t = threading.Thread(target=lambda: print(f"  sent {d.send_file(fw, port)} bytes"))
             t.start()
             ok, out = d.cmd(c, timeout=120)
