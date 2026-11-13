@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * itel IT9220 (Unisoc UMS9117) under the WeaverOS Linux loader.
+ * Addresses and interrupt numbers come from the stock KernelImg
+ * (docs/40-linux.md). Built twice by scripts/build-linux.sh:
+ *   -DTIMER_SPRD  Unisoc AP timer (the stock kernel's own system timer)
+ *   -DTIMER_ARCH  Cortex-A7 generic timer (fallback; the stock kernel never
+ *                 uses it, so it may not count)
+ * The loader measures which one runs, picks that tree and writes the
+ * measured rate over the 0xf7ee0001 placeholder.
+ */
+/dts-v1/;
+
+/ {
+	model = "itel IT9220 (Unisoc UMS9117)";
+	compatible = "itel,it9220", "sprd,ums9117";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	chosen {
+		bootargs = "console=itellcd console=tty0 loglevel=7 rdinit=/init panic=0 fbcon=font:6x10 lpj=20000000";
+	};
+
+	/*
+	 * Only RAM the stock AP kernel owned (code, data, bss): the modem side
+	 * keeps running after the hand-off and may use the rest.
+	 */
+	memory@81000000 {
+		device_type = "memory";
+		reg = <0x81000000 0x01600000>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a7";
+			reg = <0>;
+		};
+	};
+
+	gic: interrupt-controller@12001000 {
+		compatible = "arm,cortex-a7-gic";
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+		interrupt-controller;
+		reg = <0x12001000 0x1000>, <0x12002000 0x2000>;
+	};
+
+	timer_clk: timer-clock {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <0xf7ee0001>;	/* loader writes the measured rate */
+	};
+
+#ifdef TIMER_SPRD
+	timer@40220000 {
+		compatible = "sprd,sc9860-timer";
+		reg = <0x40220000 0x20>;
+		interrupts = <0 29 4>;		/* TB_AP_TMR0_INT */
+		clocks = <&timer_clk>;
+	};
+
+	timer@40220020 {
+		compatible = "sprd,sc9860-suspend-timer";
+		reg = <0x40220020 0x20>;
+		clocks = <&timer_clk>;
+	};
+#endif
+
+#ifdef TIMER_ARCH
+	timer {
+		compatible = "arm,armv7-timer";
+		interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;
+		clock-frequency = <0xf7ee0001>;
+		always-on;
+	};
+#endif
+
+	lcd@20800000 {
+		compatible = "itel,ums9117-lcd";
+		reg = <0x20800000 0x1000>,	/* LCDC */
+		      <0x70b00000 0x1000>,	/* SPI1 */
+		      <0x20e00000 0x3000>,	/* AHB enable/reset */
+		      <0x402e0000 0x3000>,	/* APB enable/reset, panel reset pin */
+		      <0x20a00000 0x100>,	/* LCM */
+		      <0x21500000 0x100>,	/* SPI1 clock select */
+		      <0x71300000 0x3000>;	/* SPI1 reset */
+	};
+
+	keypad@40250000 {
+		compatible = "itel,ums9117-keypad";
+		reg = <0x40250000 0x100>,	/* keypad controller */
+		      <0x402e0000 0x3000>,	/* APB enable/reset */
+		      <0x40600000 0x10000>;	/* ADI (PMIC: power key) */
+	};
+};

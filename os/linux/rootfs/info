@@ -1,0 +1,9 @@
+#!/bin/sh
+# System summary that fits a 40x32 screen.
+echo "== $(uname -sr) $(uname -m)"
+echo "up $(cut -d. -f1 /proc/uptime) s, load $(cut -d' ' -f1-3 /proc/loadavg)"
+grep -E '^(model name|BogoMIPS|Features|CPU part)' /proc/cpuinfo | sed 's/[[:space:]]*:/:/' | cut -c1-40
+free -k | sed 's/  */ /g'
+echo "clocksource: $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
+echo "lcd: $(cat /sys/bus/platform/devices/20800000.lcd/stats 2>/dev/null)"
+grep -c . /proc/interrupts >/dev/null && sed -n '1,12p' /proc/interrupts | cut -c1-40

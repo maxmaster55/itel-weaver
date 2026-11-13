@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * itel IT9220 (Unisoc UMS9117) LCD framebuffer.
+ *
+ * The panel is an ST7789 (240x320) on SPI1. The UMS9117 LCD controller
+ * (LCDC) reads an RGB565 image from RAM and streams it into SPI1's TX FIFO,
+ * so a frame is "point the image layer at the buffer, start a refresh".
+ * The set-up is WeaverOS's proven path (os/userimg/src/lcd_own.c, itself
+ * fpdoom's UMS9117 LCD code cut down to this one panel).
+ *
+ * The WeaverOS Linux loader (os/linux/loader) has normally set the panel up
+ * already and left a marker in the LCDC background colour; then this driver
+ * only pushes frames. Without the marker (or with itel_lcd.reinit=1) it
+ * resets and programs the panel itself.
+ *
+ * There is no vsync and no interrupt use: a kernel thread pushes the
+ * framebuffer whenever fbcon (or a write) changed it, and every 200 ms for
+ * mmap users, and polls the LCDC's raw "frame done" bit.
+ */
+#include <linux/console.h>
+#include <linux/delay.h>
+#include <linux/dma-mapping.h>
+#include <linux/fb.h>
+#include <linux/io.h>
+#include <linux/kthread.h>
+#include <linux/module.h>
+#include <linux/of.h>
+#include <linux/panic_notifier.h>
+#include <linux/platform_device.h>
+#include <linux/spinlock.h>
+
+#define LCD_W 240
+#define LCD_H 320
+#define LCD_MARKER 0x00010203u	/* LCDC bg_color once set up (loader or us) */
+#define LCD_HZ 48000000u
+#define SPI_CLK 192000000u
+#define SPI1_PHYS 0x70b00000u
+
+/* SPI (fpdoom lcd_spi.h), byte offsets */
+#define SPI_TXD		0x00
+#define SPI_CLKD	0x04
+#define SPI_CTL0	0x08
+#define SPI_CTL1	0x0c
+#define SPI_CTL2	0x10
+#define SPI_CTL4	0x18
+#define SPI_CTL5	0x1c
+#define SPI_INT_EN	0x20
+#define SPI_INT_CLR	0x24
+#define SPI_INT_RAW	0x28
+#define SPI_STS2	0x34
+#define SPI_CTL7	0x4c
+#define SPI_CTL8	0x54
+#define SPI_CTL9	0x58
+#define SPI_CTL12	0x64
+
+/* LCDC */
+#define LCDC_CTRL	0x000
+#define LCDC_DISP_SIZE	0x004
+#define LCDC_LCM_START	0x008
+#define LCDC_LCM_SIZE	0x00c
+#define LCDC_BG_COLOR	0x010
+#define LCDC_IMG_CTRL	0x020
+#define LCDC_IMG_YBASE	0x024
+#define LCDC_IMG_SIZE	0x02c
+#define LCDC_IMG_PITCH	0x030
+#define LCDC_IMG_DISP	0x034
+#define LCDC_CAP_CTRL	0x0e0
+#define LCDC_CAP_BASE	0x0e4
+#define LCDC_IRQ_EN	0x110
+#define LCDC_IRQ_CLR	0x114
+#define LCDC_IRQ_RAW	0x11c
+
+static bool reinit;
+module_param(reinit, bool, 0444);
+MODULE_PARM_DESC(reinit, "always reset and set up the panel");
+
+struct ulcd {
+	struct device *dev;
+	void __iomem *lcdc, *spi, *ahb, *apb, *lcm, *spiclk, *rst;
+	struct fb_info *info;
+	void *fb;
+	dma_addr_t fb_dma;
+	struct task_struct *thread;
+	atomic_t dirty;
+	spinlock_t hw_lock;	/* LCDC/SPI programming: thread vs. console/panic */
+	bool busy;		/* a frame is in flight */
+	unsigned long timeouts, frames, sync_frames;
+	unsigned long con_seen, con_stall;
+	bool ready;
+	struct console con;
+	struct notifier_block panic_nb;
+	u32 pseudo_palette[16];
+};
+
+/* ---- bounded waits (never hang the kernel on a stuck bus) ---------- */
+
+/* Bounded by time and, in case the clocksource is not running yet (or at
+ * all: this is a new board), by a loop count too. */
+#define WAIT_US(l, cond, us) ({ \
+	ktime_t t_ = ktime_add_us(ktime_get(), (us)); int ok_ = 1; \
+	unsigned long n_ = 0; \
+	while (cond) { \
+		if (++n_ > 4000000ul || ktime_after(ktime_get(), t_)) { \
+			(l)->timeouts++; ok_ = 0; break; } \
+		cpu_relax(); \
+	} ok_; })
+
+static inline u32 rd(void __iomem *b, u32 o) { return readl_relaxed(b + o); }
+static inline void wr(void __iomem *b, u32 o, u32 v) { writel_relaxed(v, b + o); }
+static inline void rmw(void __iomem *b, u32 o, u32 clr, u32 set)
+{
+	wr(b, o, (rd(b, o) & ~clr) | set);
+}
+
+/* ---- SPI ------------------------------------------------------------ */
+
+static void spi_set_chnl_len(struct ulcd *l, unsigned int v)
+{
+	rmw(l->spi, SPI_CTL0, 0x1fu << 2, (v & 0x1fu) << 2);
+}
+
+static void spi_set_mode(struct ulcd *l, unsigned int v)
+{
+	rmw(l->spi, SPI_CTL7, 7u << 3, v << 3);
+}
+
+static void spi_set_cd(struct ulcd *l, unsigned int data)
+{
+	rmw(l->spi, SPI_CTL8, 1u << 15, data << 15);
+}
+
+static void spi_set_tx_len(struct ulcd *l, unsigned int len, unsigned int dummy)
+{
+	u32 a = rd(l->spi, SPI_CTL8) & ~0x3ffu, b = rd(l->spi, SPI_CTL9) & ~0xffffu;
+
+	wr(l->spi, SPI_CTL8, a | dummy << 4 | len >> 16);
+	wr(l->spi, SPI_CTL9, b | (len & 0xffffu));
+}
+
+static void spi_wait_tx(struct ulcd *l)
+{
+	WAIT_US(l, !(rd(l->spi, SPI_INT_RAW) & BIT(8)), 100000);
+	rmw(l->spi, SPI_INT_CLR, 0, BIT(8));
+	WAIT_US(l, rd(l->spi, SPI_STS2) & BIT(8), 100000);
+	WAIT_US(l, !(rd(l->spi, SPI_STS2) & BIT(7)), 100000);
+}
+
+/* idx 0 = command byte, 1 = data byte */
+static void spi_send(struct ulcd *l, unsigned int idx, unsigned int v)
+{
+	if (!idx)
+		spi_set_cd(l, 0);
+	spi_set_tx_len(l, 1, 0);
+	rmw(l->spi, SPI_CTL12, 0, 2);
+	wr(l->spi, SPI_TXD, v);
+	spi_wait_tx(l);
+	if (!idx)
+		spi_set_cd(l, 1);
+}
+
+static void spi_init(struct ulcd *l)
+{
+	unsigned int clkd;
+	u32 t;
+
+	wr(l->apb, 0x1134, 0x200);		/* SPI1 enable */
+	wr(l->spiclk, 0x54, 3);			/* SPI1 clock: 192 MHz */
+	udelay(10);
+	wr(l->rst, 0x1004, 0x40);		/* SPI1 reset */
+	udelay(50);
+	wr(l->rst, 0x2004, 0x40);
+	udelay(50);
+	wr(l->spi, SPI_INT_EN, 0);
+	wr(l->spi, SPI_CTL0, 0xf00u | 2u | 8u << 2);
+	rmw(l->spi, SPI_CTL1, 0x3000u, 0);
+	wr(l->spi, SPI_CTL4, 0x8000);
+	wr(l->spi, SPI_CTL5, 0);
+	wr(l->spi, SPI_CLKD, 19);
+	spi_set_mode(l, 5);
+	spi_set_chnl_len(l, 16);
+	rmw(l->spi, SPI_CTL2, 0x1fu, 7u);
+	rmw(l->spi, SPI_CTL1, 0, 3u << 12);
+	spi_set_cd(l, 0);
+	t = rd(l->spi, SPI_CTL0) | BIT(8);
+	wr(l->spi, SPI_CTL0, t & ~BIT(8));	/* chip select 0 */
+	clkd = SPI_CLK / (LCD_HZ << 1);
+	if (clkd)
+		clkd--;
+	wr(l->spi, SPI_CLKD, clkd);
+	spi_set_chnl_len(l, 8);
+	spi_set_mode(l, 1);
+}
+
+/* ---- panel (ST7789, fpdoom cmd8966) ---------------------------------- */
+
+#define C(cmd, n) (0x80u | (n)), (cmd)
+#define D(ms) (0x40u | ((ms) >> 8 & 0x1fu)), ((ms) & 0xffu)
+static const u8 panel_init[] = {
+	C(0x11, 0), D(120),
+	C(0xb2, 5), 0x0c, 0x0c, 0x00, 0x33, 0x33,
+	C(0x35, 1), 0x00,
+	C(0x3a, 1), 0x05,
+	C(0xb7, 1), 0x75,
+	C(0xbb, 1), 0x37,
+	C(0xc0, 1), 0x2c,
+	C(0xc2, 1), 0x01,
+	C(0xc3, 1), 0x0f,
+	C(0xc4, 1), 0x20,
+	C(0xc6, 1), 0x0f,
+	C(0xd0, 2), 0xa7, 0xa1,
+	C(0xd0, 2), 0xa4, 0xa1,
+	C(0xd6, 1), 0xa1,
+	C(0xe0, 14), 0xd0, 0x05, 0x0f, 0x14, 0x15, 0x2f, 0x33, 0x33, 0x44, 0x0f, 0x16, 0x14, 0x15, 0x18,
+	C(0xe1, 14), 0xd0, 0x01, 0x07, 0x08, 0x09, 0x23, 0x33, 0x44, 0x45, 0x35, 0x15, 0x16, 0x18, 0x1c,
+	C(0x29, 0), D(120),
+	C(0x36, 1), 0x00,
+	C(0x2a, 4), 0, 0, (LCD_W - 1) >> 8, (LCD_W - 1) & 0xff,
+	C(0x2b, 4), 0, 0, (LCD_H - 1) >> 8, (LCD_H - 1) & 0xff,
+	C(0x2c, 0),
+	0
+};
+
+static void panel_exec(struct ulcd *l, const u8 *p)
+{
+	for (;;) {
+		u32 a = *p++, len;
+
+		if (!a)
+			break;
+		len = a & 0x1fu;
+		a >>= 5;
+		if (a == 4) {
+			spi_send(l, 0, *p++);
+			a = 0;
+		}
+		if (a == 0) {
+			while (len--)
+				spi_send(l, 1, *p++);
+		} else if (a == 2) {
+			msleep(len << 8 | *p++);
+		} else {
+			break;
+		}
+	}
+}
+
+static void panel_reset(struct ulcd *l)
+{
+	unsigned int m = 0;
+	int i;
+
+	/* fpdoom lcm_reset: 0x402e160c, +0x1000 set, +0x2000 clear */
+	for (i = 0; i < 3; i++) {
+		wr(l->apb, 0x060c + (m << 12) + 0x1000, 1);
+		m ^= 1;
+		msleep(20);
+	}
+}
+
+/* ---- LCDC ------------------------------------------------------------- */
+
+static void lcdc_init(struct ulcd *l)
+{
+	u32 a;
+
+	wr(l->ahb, 0x1000, 0x800);	/* LCDC enable */
+	wr(l->ahb, 0x1004, 2);		/* soft reset */
+	msleep(10);
+	wr(l->ahb, 0x2004, 2);
+	rmw(l->lcdc, LCDC_CTRL, 0, 1);
+	rmw(l->lcdc, LCDC_CTRL, 0, 2);	/* fmark mode */
+	rmw(l->lcdc, LCDC_CTRL, 4, 0);
+	wr(l->lcdc, LCDC_BG_COLOR, LCD_MARKER);
+	wr(l->lcdc, LCDC_DISP_SIZE, LCD_W | LCD_H << 16);
+	wr(l->lcdc, LCDC_LCM_START, 0);
+	wr(l->lcdc, LCDC_LCM_SIZE, LCD_W | LCD_H << 16);
+	/* refresh init: TX hold, data, RGB565 on a 17-bit channel (spi mode 1) */
+	rmw(l->spi, SPI_CTL7, 0, 0x80u);
+	spi_set_cd(l, 1);
+	rmw(l->spi, SPI_CTL7, 0, BIT(14));
+	spi_set_chnl_len(l, 17);
+	rmw(l->lcdc, LCDC_CAP_CTRL, 0, 0x20u);
+	rmw(l->lcdc, LCDC_CAP_CTRL, 3u << 6, 0);	/* output to SPI */
+	rmw(l->lcdc, LCDC_CTRL, 7u << 5, 0);
+	wr(l->lcdc, LCDC_CAP_BASE, (SPI1_PHYS + SPI_TXD) >> 2);
+	rmw(l->lcdc, LCDC_IRQ_EN, 1, 0);		/* we poll the raw bit */
+	a = rd(l->lcdc, LCDC_IMG_CTRL);
+	a &= ~2u;				/* no colour key */
+	a = (a & ~(15u << 4)) | 5u << 4;	/* RGB565 */
+	a = (a & ~(3u << 8)) | 2u << 8;		/* little endian */
+	wr(l->lcdc, LCDC_IMG_CTRL, a);
+	wr(l->lcdc, LCDC_IMG_PITCH, LCD_W);
+	wr(l->lcdc, LCDC_IMG_SIZE, LCD_W | LCD_H << 16);
+	wr(l->lcdc, LCDC_IMG_DISP, 0);
+}
+
+static void ulcd_setup(struct ulcd *l)
+{
+	wr(l->ahb, 0x1000, 0x1000);	/* LCM enable */
+	wr(l->lcm, 0x00, 0);
+	wr(l->lcm, 0x10, 1);
+	wr(l->lcm, 0x14, 0xa50100u);
+	panel_reset(l);
+	spi_init(l);
+	panel_exec(l, panel_init);
+	lcdc_init(l);
+}
+
+static bool ulcd_marked(struct ulcd *l)
+{
+	return rd(l->lcdc, LCDC_BG_COLOR) == LCD_MARKER &&
+	       rd(l->lcdc, LCDC_CAP_BASE) == (SPI1_PHYS >> 2) &&
+	       (rd(l->spi, SPI_CTL7) & BIT(14));
+}
+
+/* Start pushing the framebuffer (hw_lock held). A frame still in flight
+ * is waited for first (bounded). */
+static void ulcd_start(struct ulcd *l)
+{
+	if (l->busy) {
+		WAIT_US(l, !(rd(l->lcdc, LCDC_IRQ_RAW) & 1), 150000);
+		rmw(l->lcdc, LCDC_IRQ_CLR, 0, 1);
+		l->busy = false;
+	}
+	WAIT_US(l, !(rd(l->spi, SPI_STS2) & BIT(7)), 20000);
+	WAIT_US(l, rd(l->spi, SPI_STS2) & BIT(8), 20000);
+	/* page reset: RAMWR again at 8 bits, then back to 17-bit RGB565 */
+	rmw(l->spi, SPI_CTL7, BIT(14), 0);
+	spi_set_chnl_len(l, 8);
+	spi_send(l, 0, 0x2c);
+	rmw(l->spi, SPI_CTL7, 0, BIT(14));
+	spi_set_chnl_len(l, 17);
+	wr(l->lcdc, LCDC_IMG_YBASE, (u32)l->fb_dma >> 2);
+	rmw(l->lcdc, LCDC_IMG_CTRL, 0, 1);
+	WAIT_US(l, !(rd(l->spi, SPI_STS2) & BIT(7)), 20000);
+	WAIT_US(l, rd(l->spi, SPI_STS2) & BIT(8), 20000);
+	spi_set_tx_len(l, LCD_W * LCD_H, 0);
+	rmw(l->spi, SPI_CTL12, 0, 2);
+	rmw(l->lcdc, LCDC_IRQ_CLR, 0, 1);
+	wmb();
+	rmw(l->lcdc, LCDC_CTRL, 0, 8);		/* start refresh */
+	l->busy = true;
+	l->frames++;
+}
+
+/* Is the frame in flight done? (hw_lock held) */
+static bool ulcd_done(struct ulcd *l)
+{
+	if (l->busy && (rd(l->lcdc, LCDC_IRQ_RAW) & 1)) {
+		rmw(l->lcdc, LCDC_IRQ_CLR, 0, 1);
+		l->busy = false;
+	}
+	return !l->busy;
+}
+
+/* Push one frame from any context and busy-wait for it (console stall,
+ * panic). Never sleeps; bounded. */
+static void ulcd_push_sync(struct ulcd *l)
+{
+	unsigned long flags;
+
+	if (!l->ready)
+		return;
+	spin_lock_irqsave(&l->hw_lock, flags);
+	ulcd_start(l);
+	WAIT_US(l, !(rd(l->lcdc, LCDC_IRQ_RAW) & 1), 150000);
+	ulcd_done(l);
+	l->busy = false;
+	l->sync_frames++;
+	spin_unlock_irqrestore(&l->hw_lock, flags);
+}
+
+/* Push one frame from the thread: start under the lock, then sleep while
+ * the LCDC's DMA runs. */
+static void ulcd_push(struct ulcd *l)
+{
+	unsigned long flags;
+	ktime_t end;
+	bool done;
+
+	spin_lock_irqsave(&l->hw_lock, flags);
+	ulcd_start(l);
+	spin_unlock_irqrestore(&l->hw_lock, flags);
+
+	end = ktime_add_ms(ktime_get(), 150);
+	for (;;) {
+		usleep_range(2000, 4000);
+		spin_lock_irqsave(&l->hw_lock, flags);
+		done = ulcd_done(l);
+		spin_unlock_irqrestore(&l->hw_lock, flags);
+		if (done)
+			break;
+		if (ktime_after(ktime_get(), end)) {
+			l->timeouts++;
+			break;
+		}
+	}
+}
+
+static int ulcd_thread(void *data)
+{
+	struct ulcd *l = data;
+	unsigned long last = jiffies;
+
+	while (!kthread_should_stop()) {
+		if (atomic_xchg(&l->dirty, 0) ||
+		    time_after(jiffies, last + msecs_to_jiffies(200))) {
+			if (!ulcd_marked(l)) {
+				dev_warn(l->dev, "panel set-up lost, setting it up again\n");
+				l->ready = false;
+				ulcd_setup(l);
+				l->busy = false;
+				l->ready = true;
+			}
+			ulcd_push(l);
+			last = jiffies;
+		}
+		msleep(20);
+	}
+	return 0;
+}
+
+/* ---- fbdev ------------------------------------------------------------ */
+
+static void ulcd_touch(struct fb_info *info)
+{
+	struct ulcd *l = info->par;
+
+	atomic_set(&l->dirty, 1);
+}
+
+static void ulcd_fillrect(struct fb_info *info, const struct fb_fillrect *r)
+{
+	sys_fillrect(info, r);
+	ulcd_touch(info);
+}
+
+static void ulcd_copyarea(struct fb_info *info, const struct fb_copyarea *a)
+{
+	sys_copyarea(info, a);
+	ulcd_touch(info);
+}
+
+static void ulcd_imageblit(struct fb_info *info, const struct fb_image *i)
+{
+	sys_imageblit(info, i);
+	ulcd_touch(info);
+}
+
+static ssize_t ulcd_write(struct fb_info *info, const char __user *buf,
+			  size_t count, loff_t *ppos)
+{
+	ssize_t r = fb_sys_write(info, buf, count, ppos);
+
+	ulcd_touch(info);
+	return r;
+}
+
+static int ulcd_mmap(struct fb_info *info, struct vm_area_struct *vma)
+{
+	struct ulcd *l = info->par;
+
+	return dma_mmap_coherent(l->dev, vma, l->fb, l->fb_dma, info->fix.smem_len);
+}
+
+static int ulcd_setcolreg(unsigned int regno, unsigned int red,
+			  unsigned int green, unsigned int blue,
+			  unsigned int transp, struct fb_info *info)
+{
+	u32 *pal = info->pseudo_palette;
+
+	if (regno >= 16)
+		return -EINVAL;
+	pal[regno] = (red >> 11) << 11 | (green >> 10) << 5 | (blue >> 11);
+	return 0;
+}
+
+static int ulcd_blank(int blank, struct fb_info *info)
+{
+	return 0;	/* backlight stays as the stock kernel left it */
+}
+
+static const struct fb_ops ulcd_ops = {
+	.owner		= THIS_MODULE,
+	.fb_read	= fb_sys_read,
+	.fb_write	= ulcd_write,
+	.fb_fillrect	= ulcd_fillrect,
+	.fb_copyarea	= ulcd_copyarea,
+	.fb_imageblit	= ulcd_imageblit,
+	.fb_mmap	= ulcd_mmap,
+	.fb_setcolreg	= ulcd_setcolreg,
+	.fb_blank	= ulcd_blank,
+};
+
+/*
+ * Safety net for a board nobody has booted Linux on: if the refresh thread
+ * stops making progress (no timer interrupt, a hang), kernel messages would
+ * sit in the framebuffer unseen. This console (console=itellcd on the
+ * command line) watches printk; after 20 messages without a thread frame it
+ * pushes one itself, busy-waiting. The panic notifier does the same.
+ */
+static void ulcd_con_write(struct console *con, const char *s, unsigned int n)
+{
+	struct ulcd *l = container_of(con, struct ulcd, con);
+
+	if (l->frames != l->con_seen) {
+		l->con_seen = l->frames;
+		l->con_stall = 0;
+		return;
+	}
+	if (++l->con_stall >= 20) {
+		l->con_stall = 0;
+		ulcd_push_sync(l);
+		l->con_seen = l->frames;
+	}
+}
+
+static int ulcd_panic(struct notifier_block *nb, unsigned long ev, void *p)
+{
+	struct ulcd *l = container_of(nb, struct ulcd, panic_nb);
+
+	/* let fbcon draw the panic text first: it prints after the notifiers,
+	 * so push now and again from the console hook */
+	l->con_stall = 19;
+	ulcd_push_sync(l);
+	return NOTIFY_DONE;
+}
+
+static void __iomem *map_reg(struct platform_device *pdev, int i)
+{
+	struct resource *r = platform_get_resource(pdev, IORESOURCE_MEM, i);
+	void __iomem *b;
+
+	/* plain ioremap, no request: the clock/reset blocks are shared with
+	 * the keypad driver */
+	if (!r)
+		return IOMEM_ERR_PTR(-EINVAL);
+	b = devm_ioremap(&pdev->dev, r->start, resource_size(r));
+	return b ? b : IOMEM_ERR_PTR(-ENOMEM);
+}
+
+static int ulcd_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct fb_info *info;
+	struct ulcd *l;
+	int ret;
+
+	info = framebuffer_alloc(sizeof(*l), dev);
+	if (!info)
+		return -ENOMEM;
+	l = info->par;
+	l->dev = dev;
+	l->info = info;
+	spin_lock_init(&l->hw_lock);
+
+	l->lcdc = map_reg(pdev, 0);
+	l->spi = map_reg(pdev, 1);
+	l->ahb = map_reg(pdev, 2);
+	l->apb = map_reg(pdev, 3);
+	l->lcm = map_reg(pdev, 4);
+	l->spiclk = map_reg(pdev, 5);
+	l->rst = map_reg(pdev, 6);
+	if (IS_ERR(l->lcdc) || IS_ERR(l->spi) || IS_ERR(l->ahb) || IS_ERR(l->apb) ||
+	    IS_ERR(l->lcm) || IS_ERR(l->spiclk) || IS_ERR(l->rst)) {
+		ret = -ENOMEM;
+		goto err;
+	}
+
+	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+	if (ret)
+		goto err;
+	l->fb = dma_alloc_coherent(dev, PAGE_ALIGN(LCD_W * LCD_H * 2), &l->fb_dma, GFP_KERNEL);
+	if (!l->fb) {
+		ret = -ENOMEM;
+		goto err;
+	}
+	memset(l->fb, 0, LCD_W * LCD_H * 2);
+
+	strscpy(info->fix.id, "ums9117-lcd", sizeof(info->fix.id));
+	info->fix.type = FB_TYPE_PACKED_PIXELS;
+	info->fix.visual = FB_VISUAL_TRUECOLOR;
+	info->fix.line_length = LCD_W * 2;
+	info->fix.smem_start = l->fb_dma;
+	info->fix.smem_len = PAGE_ALIGN(LCD_W * LCD_H * 2);
+	info->fix.accel = FB_ACCEL_NONE;
+	info->var.xres = info->var.xres_virtual = LCD_W;
+	info->var.yres = info->var.yres_virtual = LCD_H;
+	info->var.bits_per_pixel = 16;
+	info->var.red = (struct fb_bitfield){ 11, 5, 0 };
+	info->var.green = (struct fb_bitfield){ 5, 6, 0 };
+	info->var.blue = (struct fb_bitfield){ 0, 5, 0 };
+	info->var.activate = FB_ACTIVATE_NOW;
+	info->var.width = 37;	/* mm, 2.4" panel */
+	info->var.height = 49;
+	info->var.vmode = FB_VMODE_NONINTERLACED;
+	info->screen_buffer = l->fb;
+	info->screen_size = LCD_W * LCD_H * 2;
+	info->fbops = &ulcd_ops;
+	info->flags = FBINFO_VIRTFB;
+	info->pseudo_palette = l->pseudo_palette;
+
+	if (reinit || !ulcd_marked(l)) {
+		dev_info(dev, "setting up the panel\n");
+		ulcd_setup(l);
+	} else {
+		dev_info(dev, "panel already set up by the loader\n");
+	}
+
+	l->ready = true;
+	ret = register_framebuffer(info);
+	if (ret)
+		goto err_dma;
+	platform_set_drvdata(pdev, l);
+	ulcd_push_sync(l);	/* fbcon's first screen, even if no thread runs */
+
+	atomic_set(&l->dirty, 1);
+	l->thread = kthread_run(ulcd_thread, l, "ums9117-lcd");
+	if (IS_ERR(l->thread)) {
+		ret = PTR_ERR(l->thread);
+		unregister_framebuffer(info);
+		goto err_dma;
+	}
+
+	strscpy(l->con.name, "itellcd", sizeof(l->con.name));
+	l->con.write = ulcd_con_write;
+	l->con.flags = CON_PRINTBUFFER;
+	l->con.index = -1;
+	register_console(&l->con);
+	l->panic_nb.notifier_call = ulcd_panic;
+	atomic_notifier_chain_register(&panic_notifier_list, &l->panic_nb);
+
+	dev_info(dev, "fb%d: %dx%d RGB565 at %pad\n", info->node, LCD_W, LCD_H, &l->fb_dma);
+	return 0;
+
+err_dma:
+	dma_free_coherent(dev, PAGE_ALIGN(LCD_W * LCD_H * 2), l->fb, l->fb_dma);
+err:
+	framebuffer_release(info);
+	return ret;
+}
+
+static ssize_t stats_show(struct device *dev, struct device_attribute *a, char *buf)
+{
+	struct ulcd *l = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "frames %lu sync %lu timeouts %lu\n",
+			  l->frames, l->sync_frames, l->timeouts);
+}
+static DEVICE_ATTR_RO(stats);
+
+static struct attribute *ulcd_attrs[] = { &dev_attr_stats.attr, NULL };
+ATTRIBUTE_GROUPS(ulcd);
+
+static const struct of_device_id ulcd_of_match[] = {
+	{ .compatible = "itel,ums9117-lcd" },
+	{ }
+};
+
+static struct platform_driver ulcd_driver = {
+	.probe = ulcd_probe,
+	.driver = {
+		.name = "ums9117-lcd",
+		.of_match_table = ulcd_of_match,
+		.dev_groups = ulcd_groups,
+		.suppress_bind_attrs = true,
+	},
+};
+builtin_platform_driver(ulcd_driver);

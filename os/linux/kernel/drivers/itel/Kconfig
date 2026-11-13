@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config ITEL_UMS9117
+	bool "itel IT9220 (Unisoc UMS9117) board support"
+	depends on ARM && OF
+	select ARM_GIC
+	select HAVE_ARM_ARCH_TIMER
+	select TIMER_OF
+	select FB_SYSMEM_HELPERS if FB
+	help
+	  LCD framebuffer (ST7789 over the UMS9117 LCDC + SPI1) and keypad
+	  for the itel IT9220 feature phone (WeaverOS project, os/linux).

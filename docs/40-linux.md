@@ -1,0 +1,116 @@
+# Linux on the IT9220 (2026-11-13)
+
+The owner asked for Linux on the phone. This replaces the desk study in
+docs/26 with hardware facts taken from the stock firmware and a first
+bootable image. Nothing here has run on the phone yet.
+
+## Verdict
+
+Linux fits. The AP is a single Cortex-A7 with an MMU (normal ARMv7 Linux, not
+uClinux), the interrupt controller is a plain ARM GICv2, and the system timer
+is the Unisoc timer block that mainline already drives (`timer-sprd.c`). The
+two phone-specific pieces, the LCD and the keypad, are small drivers ported
+from code that already works on the phone (WeaverOS). Like the WeaverOS-only
+build, Linux runs alone after the stock kernel has set up the hardware, so
+there are no calls, SMS or mobile data in it.
+
+## Hardware facts (from the stock KernelImg)
+
+Source: `KernelImg` from the stock .pac (`Itel_IT9220_UMS9117_LS2404_EG_20240919_FSPD.zip`),
+file offset 0 = VA `0x80E65E00`. The initialised RAM is lzdec2-compressed:
+scatter table at file `0xbcb560`, `0x81a59254` -> `0x81c20000`, length
+`0x6e8e0` (same decoder as docs/19's `src/re/scatter.py`).
+
+| Thing | Value | Evidence |
+|---|---|---|
+| Interrupt controller | GICv2, GICD `0x12001000`, GICC `0x12002000` | `gic_phy.c`: base word `0x81c222d4` = `0x12000000` (+0x1000/+0x2000); enable writes GICD+0x100 bit n+32; crash-dump register list at `0x81a913c4` has `0x12002000/4` |
+| GIC set-up by stock | targets, level/edge, priority 0xa0, all disabled, no IGROUPR writes | init at `0x80eab942` (same as Linux's `gic_dist_init`) |
+| IRQ names | SPI table at `0x81c222dc`, 128 x 28 bytes | see below |
+| AP timer | `0x40220000` (SPI 29), `0x40220020` (SPI 118) | timer_phy struct at `0x81c25930`; register use LOAD lo/hi 0/4, CTL 0x10, INT 0x14, shadow 0x18 = Linux `sprd,sc9860-timer` |
+| 1 kHz counter | `0x4023000c` (AP syst, SPI 31) | fpdoom `sys_timer_ms` |
+| Generic timer | never used by stock (no CNTFRQ/CNTPCT access anywhere) | instruction scan of KernelImg, BOOT0/1, TF_LOAD, FDL1/2 |
+| Keypad map | u16[64] at file `0xaeb940` (VA `0x81951740`), index col*8+row | same table fphelper_t117 extracts |
+| Stock AP RAM | code `0x80E66000..~0x81A92000`, page pool `0x81B00000` (1 MB), data `0x81C20000`, bss to `0x826B7340`; also zeroes `0x80000000+128K` and `0x83FE0000+128K` | scatter table zero entries |
+
+Useful SPIs: UART1 3, SPI0 7, SPI1 8, I2C0 11, I2C1 12, UART2 17, UART0 18,
+LCDC 19, AUD 20, ADI 25, AON_TMR 28, AP_TMR0 29, AP_SYST 31, GPIO 35, KPD 36,
+EIC 37, ANA 38, DMA 50, OTG 55, SDIO0 57, SDIO1 58, NANDC 59, MBOX_TAR_AP 69,
+AP_TMR1..4 118..121, AP_WDG 123, CA7_WDG 124. The A7's timer outputs are also
+wired as SPIs (NCNTVIRQ 102, NCNTPNSIRQ 110, NCNTPSIRQ 114).
+
+## How it boots
+
+```
+stock BOOT0/BOOT1/KernelImg (unchanged)
+  -> UserImg launcher (os/userimg/src/launch.c, same as WeaverOS-only, docs/28)
+     copies the embedded image to 0x81000000, MMU/caches off, jumps to +0x200
+  -> os/linux/loader
+     1 stops the PMIC and AP watchdogs
+     2 resets and sets up the panel (lcd_own.c path), shows a boot screen
+     3 measures the AP timer and the A7 generic timer against the 1 kHz counter,
+       picks it9220-sprd.dtb (preferred) or it9220-arch.dtb, writes the rate
+     4 copies zImage to 0x81c00000 and the tree to 0x82500000
+     5 waits for the last LCD frame, jumps (r0 = 0, r1 = ~0, r2 = tree)
+  -> zImage decompressor: AUTO_ZRELADDR gives 0x80000000, which is not in the
+     tree's memory, so fdt_check_mem_start moves the kernel to 0x81008000
+  -> Linux 6.12: GIC, sprd timer, ums9117-lcd (fbcon, Tux), ums9117-keypad
+  -> /init (busybox): t9keys + a shell on tty1
+```
+
+Linux gets only `0x81000000..0x82600000` (22 MB), the RAM the stock AP kernel
+used for itself. The modem side keeps running after the hand-off and its RAM
+is not mapped out yet, so the rest stays untouched until we know more.
+
+The loader's boot screen numbers its steps. If the phone stops on
+"5 starting Linux", the kernel hung before its framebuffer came up (most
+likely the timer or the GIC); the screen shows which timer and rate it chose.
+
+## Pieces
+
+| Path | What |
+|---|---|
+| `os/linux/kernel/it9220.dts` | device tree (built twice: `-DTIMER_SPRD`, `-DTIMER_ARCH`) |
+| `os/linux/kernel/itel.config` | config fragment over `allnoconfig` |
+| `os/linux/kernel/drivers/itel/ums9117-lcd.c` | fbdev: dma-coherent RGB565 buffer pushed by a kthread when fbcon draws (and every 200 ms for mmap users); sets the panel up itself if the loader's marker is missing; `/sys/bus/platform/devices/20800000.lcd/stats` |
+| `os/linux/kernel/drivers/itel/ums9117-keypad.c` | polled input device (20 ms), stock keymap, red key via EIC over ADI |
+| `os/linux/loader/` | the loader above |
+| `os/linux/rootfs/` | `/init`, shell loop, `info`, motd, applet list, `src/t9keys.c` |
+| `scripts/build-linux.sh` | builds everything into `user-linux.bin` |
+| `src/re/linux_loader_emu.py` | Unicorn check of the loader, and with `--decompress` of the zImage decompressor |
+
+## Keys (t9keys)
+
+| Key | Does |
+|---|---|
+| 2..9, 0, 1 | multi-tap letters (`1` = `. , - / _ : = ~`), hold for the digit |
+| `*` | multi-tap symbols `* \| > & ; $ " ' ( ) < ! ? # % + @ \ [ ] { } ^ \` ,` |
+| `#` | mode abc -> ABC -> 123 (badge in the top-right corner) |
+| OK | Enter |
+| left soft / right soft | Backspace / Space |
+| green | Tab (completion) |
+| red | Ctrl-C |
+| arrows | arrows (up/down = history) |
+
+## Build
+
+```sh
+nix build --inputs-from . nixpkgs#gcc-arm-embedded --print-out-paths   # loader + launcher
+apt install gcc-arm-linux-gnueabihf flex bison bc libssl-dev libelf-dev device-tree-compiler cpio
+# busybox: Ubuntu busybox-static_*_armhf.deb, usr/bin/busybox -> tools/busybox-armhf
+ARM_EABI=<that path>/bin scripts/build-linux.sh
+python3 src/re/linux_loader_emu.py "$OUT" --decompress
+```
+
+QEMU check of kernel + userland (same config plus `ARCH_VIRT` and PL011):
+boots to the shell with `tty=ttyAMA0` on the command line, which moves the
+shell to the serial port.
+
+## Not done yet / next
+
+- Phone test of the first image.
+- SD card (SDIO0, fpdoom `sdio.c` + `os/phone/storage.c` show the sequence),
+  battery and charger (PMIC ADC, docs/30), backlight control, vibrator.
+- USB gadget (serial console, ethernet) on the MUSB at `0x20200000`
+  (docs/38): the most useful next driver, since it gives a real terminal.
+- More RAM once the modem's region is known; or stop the modem.
+- Radio is out of reach without the stock kernel (docs/26).

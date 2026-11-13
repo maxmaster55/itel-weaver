@@ -1,0 +1,6 @@
+#!/bin/sh
+# Keep a shell on the LCD console forever.
+while true; do
+    setsid sh -c 'exec /bin/sh -l <"$CONSOLE_TTY" >"$CONSOLE_TTY" 2>&1'
+    sleep 1
+done

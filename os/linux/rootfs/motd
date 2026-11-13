@@ -1,0 +1,6 @@
+Linux on the itel IT9220 (WeaverOS)
+ OK      Enter     green  Tab
+ left    delete    right  space
+ #       mode: abc / ABC / 123
+ *       symbols   red    Ctrl-C
+ Try: info, top, dmesg, ls /sys
