@@ -52,10 +52,21 @@ pub struct Sys {
     pub power_request: Option<PowerRequest>,
 }
 
+/// Hosts with a text terminal (the Linux build) call this once at start;
+/// the Power page then offers it, and picking it calls
+/// [`Platform::open_terminal`].
+pub fn set_has_terminal(on: bool) {
+    HAS_TERMINAL.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) static HAS_TERMINAL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PowerRequest {
     Off,
     Restart,
+    /// Leave the interface for a text terminal (Linux build only).
+    Terminal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -271,9 +282,14 @@ impl Shell {
             let ok = match r {
                 PowerRequest::Off => p.power_off(),
                 PowerRequest::Restart => p.restart(),
+                PowerRequest::Terminal => p.open_terminal(),
             };
             if !ok {
-                self.sys.say("Not in this build: power off and restart need the stock kernel.");
+                self.sys.say(if r == PowerRequest::Terminal {
+                    "Not in this build: there is no terminal here."
+                } else {
+                    "Not in this build: power off and restart need the stock kernel."
+                });
             }
         }
     }

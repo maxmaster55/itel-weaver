@@ -1,0 +1,27 @@
+# WeaverOS on Linux: the shell (os/shell) as a Linux program that draws on
+# /dev/fb0 and reads the keypad from /dev/input/event0. Built by
+# scripts/build-linux.sh for armv7-unknown-linux-gnueabihf (static), not by
+# the host workspace. Runs on a PC too, against plain files (see main.rs).
+[package]
+name = "weaveros-linux"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "weaveros"
+path = "src/main.rs"
+
+[dependencies]
+wp-shell = { path = "../../shell" }
+wp-living = { path = "../../living" }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

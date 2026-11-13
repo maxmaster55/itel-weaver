@@ -402,26 +402,36 @@ pub fn hardware_test() -> Page {
 }
 
 /// Power off / restart. Also opened by holding the red key.
+/// The Power page (hold the red key). Also offers the host's text
+/// terminal when it has one (the Linux build, `set_has_terminal`).
 pub fn power() -> Page {
-    Page::new(
-        "Power",
-        alloc::vec![
-            item(
-                "Power off",
-                "switch the phone off",
-                Kind::Open(|| Box::new(Confirm::new("Switch the phone off?", "Power off", |s| {
-                    s.power_request = Some(PowerRequest::Off);
-                }))),
-            ),
-            item(
-                "Restart",
-                "switch off and on again",
-                Kind::Open(|| Box::new(Confirm::new("Restart the phone?", "Restart", |s| {
-                    s.power_request = Some(PowerRequest::Restart);
-                }))),
-            ),
-        ],
-    )
+    let terminal = crate::HAS_TERMINAL.load(core::sync::atomic::Ordering::Relaxed);
+    let mut items = alloc::vec![
+        item(
+            "Power off",
+            "switch the phone off",
+            Kind::Open(|| Box::new(Confirm::new("Switch the phone off?", "Power off", |s| {
+                s.power_request = Some(PowerRequest::Off);
+            }))),
+        ),
+        item(
+            "Restart",
+            "switch off and on again",
+            Kind::Open(|| Box::new(Confirm::new("Restart the phone?", "Restart", |s| {
+                s.power_request = Some(PowerRequest::Restart);
+            }))),
+        ),
+    ];
+    if terminal {
+        items.push(item(
+            "Terminal",
+            "Linux shell; type exit to come back",
+            Kind::Open(|| Box::new(Confirm::new("Open the terminal?", "Open", |s| {
+                s.power_request = Some(PowerRequest::Terminal);
+            }))),
+        ));
+    }
+    Page::new("Power", items)
 }
 
 fn display() -> Page {

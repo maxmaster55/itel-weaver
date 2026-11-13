@@ -297,6 +297,9 @@ pub trait Platform {
     fn power_off(&mut self) -> bool { false }
     /// Restart the phone. Same contract as `power_off`.
     fn restart(&mut self) -> bool { false }
+    /// Leave the interface for the text terminal (see `set_has_terminal`).
+    /// False when there is none.
+    fn open_terminal(&mut self) -> bool { false }
 
     /// Current tuned FM frequency in kHz (e.g. 94900 for 94.9 MHz), or None if FM is off/unsupported.
     fn fm_freq(&self) -> Option<u32> { None }
