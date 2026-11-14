@@ -7,6 +7,24 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**Follow-up probes, 2026-11-14:** `lte-clean/post.log` captures state after
+12 seconds: loading byte at 0x81C8E494 remains 1, LTE response ring at
+0xE478 remains empty, handshake 0x80467E14 remains 0x55555555, boot vector
+0x402E0248 remains 0x40234200. Read of 0x81C8E496 is a 32-bit word spanning
+other fields; do not interpret the whole word as the ready byte.
+
+IDA confirmed stock's full boot calls domain initializer 0x81064FB4 before
+0x80F33EF2. Adding that initializer in `lte-clean/stock-power.sh` did not
+produce VERSION: `stock-power.log` still shows LCONTROL state 6 and an empty
+response ring after 12 seconds. Do not add this experimentally tested but
+ineffective change to the normal run scripts.
+
+Two other runs do not establish an LTE result: `power.log` stalled in stock
+startup and timed out at 200 s; `isolated.log` entered LTE init directly
+after a pristine reload but was interrupted by GSM DSP's own assert response
+(dspintisr.c:587, response kind 6, verified in IDA at 0x8117F9F6).
+Antigravity Opus 5.5 High is independently reviewing the startup prerequisites.
+
 **Clean reload test, 2026-11-14:** With the previous GSM mocord stopped,
 `0x812DAF50(0)` disabled LTE boot and `0x812DAF44(1)` held reset. We then
 loaded the first `0x49e000` bytes of the phone's own `ltedsp.bin` into

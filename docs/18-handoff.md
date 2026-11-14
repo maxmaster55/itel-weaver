@@ -1,5 +1,11 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- Follow-up: post-start queue is empty; adding stock's missing power-domain
+  initializer did not fix LTE. Details and logs in docs/55 §0. IDA database
+  `/mnt/data/agent-scratch/net-re/k/phonek.i64` opened through IDA MCP.
+  Antigravity CLI read-only investigation runs with Opus 5.5 High; collect
+  its findings before choosing another register experiment.
+
 - User asked to prioritize 4G. A clean reload of the phone's LTE DSP image
   with boot disabled and reset held did not make the DSP version response
   arrive; LCONTROL remained waiting. Details and limitations in docs/55 §0;
