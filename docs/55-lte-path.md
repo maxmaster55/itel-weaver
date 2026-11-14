@@ -29,6 +29,19 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
   being the main session. The reboot also wiped /tmp, and I restarted phoned by hand afterward (running again).
   The earlier s1 run also truncated (phone shell line limit about 4 KB: pass long mocord command lines through a
   script file, as snap.sh does).
+- **Offline PMU 0xC0 analysis (decompile, all of part0..3.c).** Stock only ever READS PMU 0xC0, and only its low field
+  (&0x1F == 0 / == 7: "HU3G/WTLCP power status", drv_bb_misc_wcdma.c 0x8106408C/0x8106422C, plus trace prints at
+  0x81063DB0/0x81064CE6). No code reads fields 1, 3, 5 or writes 0xC0, so 0xC0 is a read-only status register and the
+  other fields are never consulted by stock before or during LTE power-on. Fields 1/3/5 = 7 is therefore not evidence that
+  the LTE domain is off (they are probably unused domains, 7 = never powered). The only LTE-specific power writes are
+  0x81064F90(1) (PMU 0x44 clr bits 25,24; 0xCC clr 0x20000; 0x34 clr 0x3000000), already replayed. AON 0x244 is written
+  once (0x10100, radio power-on, 0x8106469A) and matches. AON 0x134 bit9 is only the SPI-hs clock enable
+  (0x80EB310A/0x80EB3122, SPI init at 0x21500054=3), not LTE. Conclusion: no unreplayed power/clock write found for the LTE
+  DSP; the 0xC0 lead is closed.
+- **Small dump test s8 (4 KiB per region, after start-up, before/after release; s8.log/s8.cmp).** DSP bss 0x80906000 and
+  0x80926000: identical (no DSP write). Rings 0xE400/0xF400 changed in 3356/2062 bytes and shared words 0x80467E00 in 4 bytes,
+  but the GSM DSP and stock tick share these areas, so this is not attributable to LTE (no stack LTE power-on in this run,
+  GSM DSP running). No reboot this time; phoned restarted.
 - Next: (1) dump DSP bss/ring regions before/after release (smaller, one at a time); (2) identify the PMU 0xC0 field
   order from stock sleep code (DsmDsc.c, 0x81063FC0) or by toggling a domain whose function is known; (3) check CM4
   actually runs (0x50800000 is unsafe to read: use stock calls); (4) NV type 55 mode config.
