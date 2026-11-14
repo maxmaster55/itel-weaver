@@ -867,8 +867,13 @@ static void txtest_entry(uint32_t id)
 	for (int i = 0; i < 5; i++) {
 		size_t n = strlen(txtest_log);
 
-		if (n + 4 < sizeof(txtest_log))
-			sprintf(txtest_log + n, "%c%d ", (int)id, i);
+		if (n + 12 < sizeof(txtest_log)) {
+			struct timespec t;
+
+			clock_gettime(CLOCK_MONOTONIC, &t);
+			sprintf(txtest_log + n, "%c%d@%ld ", (int)id, i,
+				(long)((t.tv_sec % 100) * 1000 + t.tv_nsec / 1000000));
+		}
 		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(id == 'A' ? 30 : 50);
 	}
 	txtest_done++;
