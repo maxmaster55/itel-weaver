@@ -1,3 +1,19 @@
+# Latest handoff — 2026-11-14 (night), GPRS attached once; PDP context defined on cid 2
+
+- **GPRS attach worked once** without a flash (+CGATT: 1, CGREG 2,1 on cell 8BF5, ARFCN 70):
+  mocord polls the GEA cipher engine on the tick (857c7e3), and the attach script replays MNC's
+  SIM-init handler so the AT side reports +CPIN: READY. Not reliable: later runs camped on ARFCN
+  878 (cell 8C76), where GMM auth runs but LLC ciphering never starts and T3310 keeps expiring.
+- **CGDCONT:** cid 1 (stock's IPV4V6 default) and cid 11 (IMS) are rejected by the ATC
+  parameter check (sub_88B4112C in user, code 3 "AT command type mismatch", found by logging
+  the caller of stock's Error printf). Use **cid 2**: `AT+CGDCONT=2,"IP","internet.vodafone.net"`
+  gives OK, then `AT+CGACT=1,2` (answers ^CEND ...,29 "PDP deactive" while not attached).
+- **Sessions die** to `dsp assert 0x1c20` (stock pages in the SD swap file) and once to an ADI
+  read assert in "NVM Idle task" (adi_phy.c, likely a race with Linux's PMIC driver). Testing
+  with `swapoff -a` before start. Flash 1bad9998 (zram) still needed; command below.
+- IDA: headless analysed DB /mnt/data/agent-scratch/ida-work/fresh/user.elf.i64 (bin/q). The ida
+  MCP needs `/mcp` reconnect (uv path fixed in .mcp.json).
+
 # Latest handoff — 2026-11-14 (late), GPRS goes over the air, image 1bad9998 awaiting flash
 
 - **Image 1bad9998** (`/mnt/data/agent-scratch/linux-blockb/user-linux-1bad9998.bin`, sha256

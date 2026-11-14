@@ -583,7 +583,11 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 	char line[400];
 
 	stock_format(line, sizeof(line), str(fmt), regs, 3);
-	printf("  stock: %s\n", line);
+	if (!strncmp(line, "Error", 5))	/* where stock reports it: caller's lr */
+		printf("  stock: %s (from %#x)\n", line,
+		       ((const uint32_t *)(uintptr_t)hook_caller_sp)[3]);
+	else
+		printf("  stock: %s\n", line);
 	return 0;
 }
 
