@@ -18,9 +18,12 @@
  *           trace:1 | trace:0    print every register access of later calls
  *                                (I/O below 0xC0000000 is then emulated too)
  *           physsum:PHYS:LEN     checksum physical memory per MiB (who still writes there?)
+ *           chain:ADDR:OFF:OFF.. print 4 words at ADDR, then at [ADDR]+OFF, ...
  *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds
+ *           threads              list stock's threads
+ *           park:NAME            never run that thread (spaces written as +)
  *           irqfwd               take stock's interrupt lines from Linux (/dev/mocirq)
  *           lines                list the handlers stock registered
  *           raise:LINE           pretend a line fired (before txrun)
@@ -78,6 +81,7 @@ static int memfd = -1;
 static const char *dir = "/sdcard/.weaveros/mocord";
 static sigjmp_buf abort_call;
 static volatile int in_call;
+void tx_dump_threads(void);
 static unsigned long emulated, mapped_pages;
 
 static void die(const char *fmt, ...)
@@ -185,6 +189,8 @@ static void it_advance(mcontext_t *mc)
 	mc->arm_cpsr = cpsr;
 }
 
+static unsigned long stray_accesses;
+
 static uint32_t low_rd(uint32_t a, int size)
 {
 	volatile uint8_t *p = (volatile uint8_t *)(IRAM_ALIAS + a);
@@ -217,6 +223,19 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 			*reg(mc, rt) = low_rd(a, size);
 		else
 			low_wr(a, *reg(mc, rt), size);
+		return;
+	}
+	if (a >= 0x20000 && a < 0x20000000u) {
+		/* nothing is there, in stock either. Stock reads such addresses
+		 * through null pointers before its logger is set up (0x81519c3c:
+		 * trace level of a null context) and gets away with it: reads
+		 * give 0, writes are dropped, both counted. */
+		stray_accesses++;
+		if (stray_accesses <= 8)
+			printf("  stray %s at %#x (pc %#lx): %s\n", load ? "read" : "write", a,
+			       mc->arm_pc & ~1ul, load ? "0" : "dropped");
+		if (load)
+			*reg(mc, rt) = 0;
 		return;
 	}
 	if (load) {
@@ -371,7 +390,7 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		mc->arm_pc = IRAM_ALIAS + fa;
 		return;
 	}
-	if (fa < 0x2000 || fa >= 0xC0000000u) {
+	if (fa < 0x2000 || fa >= 0xC0000000u || (fa >= 0x20000 && fa < 0x20000000u)) {
 		if (!emulate_ls(mc, fa))
 			return;
 	} else if (tracing && fa >= 0x20000000u && fa < 0x80000000u) {
@@ -388,11 +407,27 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	}
 	fprintf(stderr, "!! signal %d, fault at %#x, pc %#lx (%04x %04x)\n", si->si_signo, fa,
 		mc->arm_pc, *(uint16_t *)mc->arm_pc, *(uint16_t *)(mc->arm_pc + 2));
+	fprintf(stderr, "   lr %#lx sp %#lx r0 %#lx r1 %#lx r2 %#lx r3 %#lx, thread %#x\n",
+		mc->arm_lr, mc->arm_sp, mc->arm_r0, mc->arm_r1, mc->arm_r2, mc->arm_r3,
+		*(volatile uint32_t *)0x81C21F78u);
+	if (mc->arm_sp >= DATA_LO && mc->arm_sp < 0x84000000u - 64) {	/* return addresses */
+		uint32_t *sp = (uint32_t *)mc->arm_sp;
+
+		fprintf(stderr, "   stack:");
+		for (int i = 0, k = 0; i < 96 && k < 10; i++)
+			if ((sp[i] & 1) && sp[i] >= CODE_VA && sp[i] < 0x89180000u) {
+				fprintf(stderr, " %#x", sp[i]);
+				k++;
+			}
+		fprintf(stderr, "\n");
+	}
 	if (mc->arm_pc >= 0x90000000u && mc->arm_pc < 0xA0000000u)
 		fprintf(stderr, "   inside mocord, emulating stock pc %#x (lr %#x): %s of %u bytes at phys %#x\n",
 			last_stock_pc, last_stock_lr, last_load ? "read" : "write", last_size, last_pa);
 	if (in_call)
 		siglongjmp(abort_call, 1);
+	if (*(volatile uint32_t *)0x81C21F80u)
+		tx_dump_threads();
 	_exit(2);
 }
 
@@ -445,7 +480,9 @@ static int is_text(uint32_t p)
 
 static const char *str(uint32_t p)
 {
-	return is_text(p) || (p >= DATA_LO && p < DATA_HI) ? (const char *)p : "?";
+	/* text, data, bss, the pools (thread stacks live there), the user image */
+	return is_text(p) || (p >= DATA_LO && p < 0x84000000u) ||
+	       (p >= 0x88000000u && p < 0x89180000u) ? (const char *)p : "?";
 }
 
 static uint32_t h_zero(void) { return 0; }
@@ -464,7 +501,21 @@ static uint32_t h_sprintf(uint32_t buf)
 	return 0;
 }
 
-static volatile int tx_running_fwd;	/* set with tx_running (defined below) */
+static volatile int tx_running_fwd;
+static uint32_t h_sleep(uint32_t ms);
+
+/* SIO read 0x80f35bbc(port, buf, len, *got): stock's serial driver is not set
+ * up under Linux (the diagnostics task T_CM reads commands there). Nothing
+ * ever arrives: wait a second and report no data. Raw hook (it sleeps). */
+static uint32_t h_sio_read(uint32_t port, uint32_t buf, uint32_t len, uint32_t got)
+{
+	(void)port; (void)buf; (void)len;
+	h_sleep(1000);
+	if (got)
+		*(uint32_t *)(uintptr_t)got = 0;
+	return 0;
+}
+	/* set with tx_running (defined below) */
 
 /* SCI_Sleep. Raw hook (caller's stack): in a stock thread it is stock's own
  * tx_thread_sleep, which switches threads; 1 tick = 1 ms. */
@@ -477,9 +528,36 @@ static uint32_t h_sleep(uint32_t ms)
 	return 0;
 }
 
+extern uint32_t hook_caller_sp;
+
+/* likely return addresses on the stack of whoever called the current hook */
+static void hook_backtrace(void)
+{
+	uint32_t *sp = (uint32_t *)(uintptr_t)hook_caller_sp;
+
+	if (!sp)
+		return;
+	printf("   called from:");
+	for (int i = 3, k = 0; i < 160 && k < 12; i++)
+		if ((sp[i] & 1) && ((sp[i] >= CODE_VA && sp[i] < 0x81A91300u) ||
+				    (sp[i] >= 0x88000000u && sp[i] < 0x89180000u))) {
+			printf(" %#x", sp[i] & ~1u);
+			k++;
+		}
+	printf("\n");
+}
+
 static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
+	uint32_t cur = *(volatile uint32_t *)0x81C21F78u;
+
 	printf("!! stock assert: %s / %s / %#x / %#x\n", str(a), str(b), c, d);
+	hook_backtrace();
+	if (cur)
+		printf("   in thread %#x \"%s\", system state %#x\n", cur,
+		       str(*(uint32_t *)(uintptr_t)(cur + 0x28)), *(volatile uint32_t *)0x81C21F94u);
+	if (!in_call && *(volatile uint32_t *)0x81C21F80u)
+		tx_dump_threads();
 	if (in_call)
 		siglongjmp(abort_call, 1);
 	exit(4);
@@ -627,7 +705,9 @@ static uint32_t h_irq_disable(uint32_t irq);
 #define IRQ_TICK	1u
 
 volatile int in_hook;			/* used by hook_common (assembly) */
+uint32_t hook_caller_sp;		/* the hooked function's caller: sp at entry - 16 */
 volatile uint32_t irq_pending;
+static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
 static volatile int virq_off, tx_running;
 static volatile unsigned long tx_switches, tx_ticks, tx_irqs;
@@ -647,7 +727,7 @@ static void tgkill_self(int sig)
 
 void deliver_pending(void)		/* also called from hook_common */
 {
-	if (irq_pending && !virq_off && !in_hook && tx_running)
+	if (irq_pending && !virq_off && !in_hook && (tx_running || fwd_fd >= 0))
 		tgkill_self(SIG_IRQ);
 }
 
@@ -676,6 +756,47 @@ static void tx_save(ucontext_t *uc)
 	tx_now->live = 1;
 }
 
+/* Stock threads that must not run under Linux (the phone's own apps, serial
+ * diagnostics, ...): "park:NAME" before txrun. A parked thread's entry is
+ * swapped for a sleep loop the first time it is scheduled. */
+static char parked[48][24];
+static unsigned n_parked;
+
+static void parked_entry(uint32_t arg)
+{
+	(void)arg;
+	for (;;)
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
+}
+
+static const char *tx_name(uint32_t thread);
+
+void tx_dump_threads(void)
+{
+	uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head;
+	unsigned count = 0;
+
+	while (t && count < 300) {
+		uint32_t *w = (uint32_t *)(uintptr_t)t;
+
+		printf("  %#x prio %3u state %2u runs %5u \"%s\"%s\n", t, w[11], w[12], w[1],
+		       tx_name(t), t == *(volatile uint32_t *)0x81C21F78u ? "  <- current" : "");
+		count++;
+		t = w[42];
+		if (t == head)
+			break;
+	}
+	printf("  %u threads\n", count);
+	fflush(stdout);
+}
+
+static const char *tx_name(uint32_t thread)
+{
+	uint32_t p = *(uint32_t *)(uintptr_t)(thread + 0x28);
+
+	return p >= CODE_VA && p < 0x89180000u ? (const char *)(uintptr_t)p : "?";
+}
+
 /* Put the next context into @uc: the thread stock chose, or the idle loop. */
 static void tx_load(ucontext_t *uc)
 {
@@ -689,6 +810,10 @@ static void tx_load(ucontext_t *uc)
 
 		if (f[0] != 1)
 			die("thread %#x: unexpected first frame type %#x", next, f[0]);
+		for (unsigned k = 0; k < n_parked; k++)
+			if (!strcmp(parked[k], tx_name(next)))
+				*(uint32_t *)(uintptr_t)(next + 0x60) =
+					(uint32_t)(uintptr_t)parked_entry;
 		for (int i = 0; i < 13; i++)
 			c->regs[i] = f[2 + i];
 		c->regs[13] = (uint32_t)(uintptr_t)(f + 17);
@@ -739,7 +864,6 @@ static uint32_t stock_lisr(uint32_t line, uint32_t *index)
 #define MOCIRQ_IOC_CLAIM	_IOW('q', 2, int)
 #define MOCIRQ_IOC_ACK		_IOW('q', 3, unsigned int)
 #define SIG_HW		(SIGRTMIN + 3)
-static int fwd_fd = -1;
 static uint32_t fwd_line[16];		/* by the driver's bit number; 0 = none */
 static uint32_t fwd_off;		/* lines stock disabled: not unmasked */
 static unsigned long fwd_count[16];
@@ -844,7 +968,9 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 		if (read(fwd_fd, &mask, 4) == 4)
 			irq_pending |= (mask & 0xffff) << 1;
 	}
-	if (!tx_running || virq_off || in_hook)
+	/* before txrun (stock's init runs with interrupts on) only once the
+	 * hardware lines are ours */
+	if ((!tx_running && fwd_fd < 0) || virq_off || in_hook)
 		return;			/* delivered when the lock opens */
 	bits = irq_pending;
 	irq_pending = 0;
@@ -853,7 +979,7 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	virq_off = 1;			/* stock handlers run with interrupts off */
 	tx_service(bits);
 	virq_off = 0;
-	if (TX_CUR && !TX_PREEMPT_OFF && TX_EXEC != TX_CUR) {	/* preempt */
+	if (tx_running && TX_CUR && !TX_PREEMPT_OFF && TX_EXEC != TX_CUR) {	/* preempt */
 		tx_save(ctx);
 		TX_CUR = 0;
 		tx_load(ctx);
@@ -1028,6 +1154,8 @@ __asm__(
 "hook_common:\n"			/* ip = the C hook; r0..r3 its arguments */
 "	push {r4, r5, r6, lr}\n"
 "	mov r4, sp\n"
+"	ldr r5, =hook_caller_sp\n"
+"	str r4, [r5]\n"
 "	ldr r5, =in_hook\n"
 "	ldr r6, [r5]\n"
 "	cmp r6, #0\n"
@@ -1062,7 +1190,7 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "irq_off", h_zero, 0 }, { "irq_restore", h_zero, 0 },
 	{ "nv_size", h_nv_size, 0 }, { "nv_read", h_nv_read, 0 },
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
-	{ "mem_set", h_mem_set, 0 },
+	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
 	{ "alloc", h_alloc, 0 }, { "sci_alloc", h_sci_alloc, 0 }, { "free", h_zero, 0 }, { "os_fatal", h_os_fatal, 0 },
 };
@@ -1075,6 +1203,13 @@ static void hook(uint32_t at, void *fn)
 {
 	uint16_t *p = (uint16_t *)at;
 	uint32_t target = (uint32_t)(uintptr_t)fn;
+
+	if (!(at & 3) && *(uint32_t *)(uintptr_t)at == 0xE51FF004u) {
+		/* an ARM veneer "ldr pc, [pc, #-4]; .word target" (the kernel's
+		 * calls into the user image): swap its target */
+		memcpy((void *)(uintptr_t)(at + 4), &target, 4);
+		return;
+	}
 
 	if (at & 2) {
 		p[0] = 0xF8DF; p[1] = 0xF004; p[2] = 0xBF00;	/* literal at at + 6 */
@@ -1321,6 +1456,22 @@ static void run(char *cmd)
 			munmap(p, k);
 			printf("  %#x %08x\n", pa + o, h);
 		}
+	} else if (n >= 2 && !strcmp(f[0], "chain")) {	/* chain:ADDR:OFF:OFF..  follow pointers */
+		uint32_t p = num(f[1]);
+
+		for (int k = 1; k < n; k++) {
+			uint32_t *w;
+
+			if (k > 1)
+				p += num(f[k]);
+			if (p < 0x80000000u || p >= 0x89180000u || (p & 3)) {
+				printf("  %#x: not readable\n", p);
+				break;
+			}
+			w = (uint32_t *)(uintptr_t)p;
+			printf("  [%#x] = %08x %08x %08x %08x\n", p, w[0], w[1], w[2], w[3]);
+			p = w[0];
+		}
 	} else if (n == 2 && !strcmp(f[0], "native")) {	/* native:NAME  undo those hooks */
 		unsigned k = 0;
 
@@ -1340,6 +1491,16 @@ static void run(char *cmd)
 		tx_test();
 	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE before txrun */
 		tx_raise(num(f[1]));
+	} else if (n == 2 && !strcmp(f[0], "park")) {	/* park:NAME (spaces as +) */
+		if (n_parked < 48) {
+			snprintf(parked[n_parked], sizeof(parked[0]), "%s", f[1]);
+			for (char *c = parked[n_parked]; *c; c++)
+				if (*c == '+')
+					*c = ' ';
+			n_parked++;
+		}
+	} else if (n == 1 && !strcmp(f[0], "threads")) {	/* stock's thread list */
+		tx_dump_threads();
 	} else if (n == 1 && !strcmp(f[0], "irqfwd")) {	/* claim stock's lines from Linux */
 		fwd_open();
 	} else if (n == 1 && !strcmp(f[0], "lines")) {	/* stock's registered handlers */
