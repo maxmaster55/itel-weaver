@@ -1,5 +1,6 @@
 //! The screens.
 
+pub mod agent;
 pub mod call;
 pub mod calllog;
 pub mod clock;

@@ -20,6 +20,10 @@ miniz_oxide = "0.8"
 # wasm apps (src/wasm.rs): wasmi, with weaver-rt compiling modules off the UI thread
 wasmi = "0.47"
 weaver-rt = { path = "../../vendor/weaver-rt" }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
+# HTTPS for the Agent screen (src/net.rs): rustls on ring, Mozilla's roots
+# compiled in; busybox wget's TLS does not check certificates
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 # file viewers (src/apps/fview): pure Rust, no default features
 png = { version = "0.18", default-features = false }

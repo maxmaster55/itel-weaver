@@ -1,0 +1,187 @@
+{
+  "upstream": "https://github.com/google/material-design-icons",
+  "commit": "10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7",
+  "license": "Apache-2.0",
+  "icons": [
+    {
+      "symbol": "Terminal",
+      "file": "google-material/terminal.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/terminal/materialicons/24px.svg",
+      "sha256": "12aab7dac3adad1b0bce66a65752eb97459716b41ece5f2dd8591590583acc18"
+    },
+    {
+      "symbol": "Apps",
+      "file": "google-material/apps.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/navigation/apps/materialicons/24px.svg",
+      "sha256": "3b69e9b9d9e4eb98a9dde5600b9117d3e47806ccdc196c22f4e87e2a68073d3b"
+    },
+    {
+      "symbol": "Files",
+      "file": "google-material/folder.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/file/folder/materialicons/24px.svg",
+      "sha256": "f287ca4017ccbe8ff3c562acdd036a3ae88acb8637fb713f0c65b1b2f9a35b61"
+    },
+    {
+      "symbol": "Wifi",
+      "file": "google-material/wifi.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/notification/wifi/materialicons/24px.svg",
+      "sha256": "45c8ca5cd92527a8eceb017ab5ba85c746369e6ac500e745015de0911dbba71f"
+    },
+    {
+      "symbol": "Bluetooth",
+      "file": "google-material/bluetooth.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/device/bluetooth/materialicons/24px.svg",
+      "sha256": "eebb4d73c5433705523c53c0c4c4353c1afe0f21b5d8d38cee9ef532d01db3be"
+    },
+    {
+      "symbol": "Battery",
+      "file": "google-material/battery_std.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/device/battery_std/materialicons/24px.svg",
+      "sha256": "67f427dbaca071849dda06cbc2088097e27cb37a105611455ff25869a9656307"
+    },
+    {
+      "symbol": "Media",
+      "file": "google-material/music_note.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/image/music_note/materialicons/24px.svg",
+      "sha256": "02c754494d22c3b102fdb58e376221420001a55b7d231c99b590558621468058"
+    },
+    {
+      "symbol": "Settings",
+      "file": "google-material/settings.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/settings/materialicons/24px.svg",
+      "sha256": "86a35d4b8dd844c6a89f6b195b1600367cb52b8465847a0e7bbc8b3365c3983d"
+    },
+    {
+      "symbol": "Bell",
+      "file": "google-material/notifications.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/social/notifications/materialicons/24px.svg",
+      "sha256": "c43e401f607f9c98627a7c3d6fa5c5a959498adfd419c6d6272c15c559b6965d"
+    },
+    {
+      "symbol": "Chevron",
+      "file": "google-material/chevron_left.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/navigation/chevron_left/materialicons/24px.svg",
+      "sha256": "769c58359cc5578163565d7eefa87ff8c806e36b1fcd75e37e5aae1ae05e8623"
+    },
+    {
+      "symbol": "Check",
+      "file": "google-material/check.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/navigation/check/materialicons/24px.svg",
+      "sha256": "3f622661988927d85b134f07b0aa7842aeb404c71735d3c32f31de6c695b8d31"
+    },
+    {
+      "symbol": "Play",
+      "file": "google-material/play_arrow.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/av/play_arrow/materialicons/24px.svg",
+      "sha256": "39d601c1d4199c5cadddf5f96a1f57157147d1eedc7a147cdadc29805c6d5fea"
+    },
+    {
+      "symbol": "Pause",
+      "file": "google-material/pause.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/av/pause/materialicons/24px.svg",
+      "sha256": "e761b758c1062e3aed85186ded662bf63dc7ee7f2e495d5feddc5041fe9ccd73"
+    },
+    {
+      "symbol": "Next",
+      "file": "google-material/skip_next.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/av/skip_next/materialicons/24px.svg",
+      "sha256": "c4246c4e52522d93e5755a046b579f6aa29ca2968e4a36d9583802701ddc5665"
+    },
+    {
+      "symbol": "Prev",
+      "file": "google-material/skip_previous.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/av/skip_previous/materialicons/24px.svg",
+      "sha256": "76c11108a85e987b724c7e197c0be4df84ca184bdddd644c1835ddfa99d3b9de"
+    },
+    {
+      "symbol": "Clock",
+      "file": "google-material/access_time.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/device/access_time/materialicons/24px.svg",
+      "sha256": "22d5a7b0e4394b7d359436c6dbaefa72187ee3433867cf108cd2f4be31a1aa26"
+    },
+    {
+      "symbol": "Notes",
+      "file": "google-material/note.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/av/note/materialicons/24px.svg",
+      "sha256": "34ddf1a4ee8b66faed3a357fd664767b88c69b7634438f3a3fe053a5a0233334"
+    },
+    {
+      "symbol": "Agent",
+      "file": "google-material/smart_toy.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/hardware/smart_toy/materialicons/24px.svg",
+      "sha256": "8ae4aa90520fa34828ffa1c92907f03170cc54e98365980d0704cc0728c431d8"
+    },
+    {
+      "symbol": "Power",
+      "file": "google-material/power_settings_new.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/power_settings_new/materialicons/24px.svg",
+      "sha256": "45f719962b6d93657f0a6529f2bb5d182bc6cd2f4283c6d23b47ac24693a29fc"
+    },
+    {
+      "symbol": "Restart",
+      "file": "google-material/refresh.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/navigation/refresh/materialicons/24px.svg",
+      "sha256": "48954ebff577688aa2c6d5816133726035103938ab766f6f8763a5da6d0e5fb9"
+    },
+    {
+      "symbol": "Shield",
+      "file": "google-material/security.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/hardware/security/materialicons/24px.svg",
+      "sha256": "6556bb21f1c209cb6f2672f13cc4b04b15da6873408e4ac5cdd259ef61326cf7"
+    },
+    {
+      "symbol": "Download",
+      "file": "google-material/file_download.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/file/file_download/materialicons/24px.svg",
+      "sha256": "f36ef37a9435741781187cd25129ff3b74636806c4d19383a4dfe707b6046fa0"
+    },
+    {
+      "symbol": "Info",
+      "file": "google-material/info.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/info/materialicons/24px.svg",
+      "sha256": "5e3fe070eee9ca124d7591296c8052943d43d412aa25193284e7fde535180aa7"
+    },
+    {
+      "symbol": "Sun",
+      "file": "google-material/brightness_6.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/image/brightness_6/materialicons/24px.svg",
+      "sha256": "eaa6d8593ee163458a4adcfe9a95da4f48e553d9af89dc18136cfba706cbc3ec"
+    },
+    {
+      "symbol": "Volume",
+      "file": "google-material/volume_up.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/av/volume_up/materialicons/24px.svg",
+      "sha256": "0042b73f6a3a8ea2f61fdf0b54c0d4e9281b3c20a18fd94aa5bcd54b16fd7f88"
+    },
+    {
+      "symbol": "Moon",
+      "file": "google-material/brightness_3.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/image/brightness_3/materialicons/24px.svg",
+      "sha256": "276110fc8361f6aec4889334b9de3130d7c4353fbb752a6bd3db390dcadbfc54"
+    },
+    {
+      "symbol": "File",
+      "file": "google-material/description.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/description/materialicons/24px.svg",
+      "sha256": "ffe4041194ad06a93b1dd035c807578c85aa64262ba9e9892001d518a4f6521b"
+    },
+    {
+      "symbol": "Home",
+      "file": "google-material/home.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/action/home/materialicons/24px.svg",
+      "sha256": "99da329970f65dbf03ce2450ac8c613caac4ca53523fd2da1be4421a49f376a3"
+    },
+    {
+      "symbol": "Gesture",
+      "file": "google-material/gesture.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/content/gesture/materialicons/24px.svg",
+      "sha256": "80acb16b60411309b37744e47729c73e3457343ba6da912f9cf54c818dec8dfd"
+    },
+    {
+      "symbol": "Memory",
+      "file": "google-material/memory.svg",
+      "url": "https://raw.githubusercontent.com/google/material-design-icons/10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7/src/hardware/memory/materialicons/24px.svg",
+      "sha256": "204fa6341a4a9d4c2fdcab6e778a39aa06ea412ce043e780482c145438610dcd"
+    }
+  ]
+}

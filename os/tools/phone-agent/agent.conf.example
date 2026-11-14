@@ -1,0 +1,23 @@
+# /sdcard/.weaveros/agent.conf on the phone (never commit a filled copy).
+# The Agent screen reads it each time it opens. See docs/57-phone-agent.md.
+
+# routine: POST to a Claude Code routine's API trigger (claude.ai subscription)
+# issue:   open a GitHub issue labelled phone-agent (a routine with an
+#          "Issue opened" trigger, or the GitHub Action, picks it up)
+mode=routine
+
+# routine mode: the Fire URL and token from claude.ai/code/routines > the
+# routine > Trigger > API > Generate token (shown once)
+routine_url=https://api.anthropic.com/v1/claude_code/routines/trig_XXXXXXXX/fire
+routine_token=sk-ant-oat01-XXXXXXXX
+
+# the repo the agent pushes claude/phone-agent-<id> branches to
+repo=maxmaster55/itel-weaver
+# fine-grained GitHub token, this repo only: Contents read
+# (issue mode: also Issues read and write)
+github_token=github_pat_XXXXXXXX
+
+# optional
+#poll_s=20
+#branch_prefix=claude/phone-agent-
+#github_api=https://api.github.com

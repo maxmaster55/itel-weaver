@@ -1,0 +1,1 @@
+Vendored from github.com/maxmaster55/weaver-sdk (private) at ef527536e249ddee53a748a829b2f46f42bc23d0 so phone apps build anywhere the repo is checked out (cloud agents too); update by copying Cargo.toml, src/, assets/ and README.md.

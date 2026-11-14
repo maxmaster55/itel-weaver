@@ -1,0 +1,32 @@
+# Optional: the GitHub Action route (issue mode without a routine).
+# Copy to .github/workflows/phone-agent.yml and add the repo secret
+# CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) or ANTHROPIC_API_KEY.
+# Runs when the phone opens an issue labelled phone-agent. Uses Actions minutes.
+name: phone-agent
+on:
+  issues:
+    types: [opened]
+jobs:
+  build-app:
+    if: contains(github.event.issue.labels.*.name, 'phone-agent')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            Issue #${{ github.event.issue.number }} in ${{ github.repository }} is a phone request:
+
+            ${{ github.event.issue.body }}
+
+            Read os/tools/phone-agent/PROMPT.md and follow it. Comment the result on the issue.
+          claude_args: >-
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash(scripts/wapp-new.sh:*),Bash(scripts/wapp-build.sh:*),Bash(scripts/phone-agent-deliver.sh:*),Bash(cargo:*),Bash(gh api:*)"

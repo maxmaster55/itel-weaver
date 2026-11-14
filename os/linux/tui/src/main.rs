@@ -21,6 +21,7 @@ mod gfx;
 mod wasm;
 mod input;
 mod modem;
+mod net;
 mod t9;
 mod theme;
 mod ui;

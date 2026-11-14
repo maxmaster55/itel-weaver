@@ -2,7 +2,7 @@
 //!
 //! A small HTTP/1.0 server on TCP port 4760, reachable over the USB link
 //! (192.168.7.2) and the tailnet. Every request except `GET /` needs the
-//! header `X-Token: <token>`; the token is in `<data>/devlink.token` (made on
+//! header `X-Token: <token>` (or `Authorization: Bearer <token>`); the token is in `<data>/devlink.token` (made on
 //! first start) and on Settings > About.
 //!
 //! | Request | Does |
@@ -138,7 +138,9 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner:
             if k == "content-length" {
                 len = v.parse().unwrap_or(0);
             }
-            if k == "x-token" && v == tok {
+            // X-Token, or Authorization: Bearer (what proxies that inject
+            // secrets, such as cloud network secrets, send)
+            if (k == "x-token" && v == tok) || (k == "authorization" && v.strip_prefix("Bearer ").is_some_and(|b| b.trim() == tok)) {
                 auth = true;
             }
         }

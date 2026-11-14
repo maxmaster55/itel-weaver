@@ -62,8 +62,10 @@ rm -rf "$rd"; mkdir -p "$rd"
 # Rust (os/linux/tui) on the weaver libraries: weaver-motion springs, weaver-color
 # theme, weaver-icons baked at build time. The C version in rootfs/src/wtui keeps
 # the console fonts (font.h) the Rust build reads.
+# CC_/AR_: ring (rustls' crypto, for the Agent screen's HTTPS) has C and asm parts.
 (cd os/linux/tui &&
     CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
+    CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
     RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
     cargo build -q --release --target armv7-unknown-linux-gnueabihf)
 cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
