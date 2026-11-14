@@ -78,6 +78,55 @@ static int identity_mapped(uint32_t start, uint32_t len) {
     return va_to_pa(start + len - 1u) == start + len - 1u;
 }
 
+/*
+ * LTE bring-up evidence (docs/55): at the moment of hand-off, while the
+ * stock kernel still owns the hardware, copy the LTE power/clock registers
+ * (research/lte/power.md section 3, minus the unsafe 0x878 and memory
+ * controller blocks), the shared handshake words 0x80467E00..0x80467FFF and
+ * the head of the DSP ring at IRAM 0xE400 into the last page below
+ * 0x84000000. Linux's RAM ends at 0x83FE0000 and the loader stays below it,
+ * so the page survives into Linux:
+ *   dd if=/dev/mem bs=4096 skip=$((0x83FFF)) count=1 | od -An -tx4
+ * Layout (words): 'LTES', version 1, n, then n (address, value) pairs, then
+ * 128 words of 0x80467E00.., then 32 words of 0xE400... An address that is
+ * not identity-mapped under stock is skipped (value 0xBADADD00) and never
+ * read. Reads only; nothing here writes the hardware.
+ */
+#define SNAP_PAGE 0x83fff000u
+static const uint32_t snap_regs[] = {
+    /* PMU */
+    0x402B0000, 0x402B0028, 0x402B002C, 0x402B0030, 0x402B0034, 0x402B0038, 0x402B003C,
+    0x402B0040, 0x402B0044, 0x402B0048, 0x402B004C, 0x402B0050, 0x402B00B0, 0x402B00C0,
+    0x402B00C4, 0x402B00C8, 0x402B00CC, 0x402B00D0, 0x402B00D4, 0x402B0210, 0x402B0230,
+    /* AON */
+    0x402E0000, 0x402E0004, 0x402E0010, 0x402E006C, 0x402E00B0, 0x402E0114, 0x402E0130,
+    0x402E0134, 0x402E0140, 0x402E0144, 0x402E0240, 0x402E0244, 0x402E0248, 0x402E024C,
+    0x402E0250, 0x402E0254, 0x402E0524, 0x402E05E4,
+    /* AHB */
+    0x20E00010, 0x20E0000C, 0x20E00088, 0x20E0008C, 0x20E00090, 0x20E00094, 0x20E00098,
+    0x20E0009C, 0x20E000A0,
+};
+
+static uint32_t snap_read(uint32_t a) {
+    if (va_to_pa(a & ~0xfffu) != (a & ~0xfffu)) return 0xBADADD00u;
+    return *(volatile uint32_t *)a;
+}
+
+static void lte_snapshot(void) {
+    if (!identity_mapped(SNAP_PAGE, 0x1000u)) return;
+    volatile uint32_t *o = (volatile uint32_t *)SNAP_PAGE;
+    uint32_t n = sizeof(snap_regs) / sizeof(snap_regs[0]), k = 3;
+    o[0] = 0x4c544553u;   /* 'LTES' */
+    o[1] = 1u;
+    o[2] = n;
+    for (uint32_t i = 0; i < n; i++) {
+        o[k++] = snap_regs[i];
+        o[k++] = snap_read(snap_regs[i]);
+    }
+    for (uint32_t i = 0; i < 128u; i++) o[k++] = snap_read(0x80467e00u + 4u * i);
+    for (uint32_t i = 0; i < 32u; i++) o[k++] = snap_read(0x0000e400u + 4u * i);
+}
+
 static int overlaps(uint32_t a, uint32_t alen, uint32_t b, uint32_t blen) {
     return a < b + blen && b < a + alen;
 }
@@ -188,6 +237,7 @@ int wos_entry_mmi_update(int argument) {
                      "mcr p15, 0, %0, c7, c5, 0\n\t"   /* ICIALLU */
                      "mcr p15, 0, %0, c7, c5, 6\n\t"   /* BPIALL */
                      "dsb\n\tisb" :: "r"(0) : "memory");
+    lte_snapshot();   /* written back by the hand-off's full cache clean */
     go(s, LOAD_ADDR, size);
     for (;;) {}
 }
