@@ -37,8 +37,7 @@ HOOKS = {
     0x815224AC: "sprintf",
     0x810DFD04: "zero",              # osa_exit
     0x80E6B666: "nv_size", 0x80E6BCCC: "nv_read",
-    0x811EAACA: "isr_reg",           # 0x811eab44 loads r2 and branches here
-    0x811EAB48: "isr_reg",
+    # stock's ISR registration 0x811eaaca / 0x811eab48 only fills its tables: native
     0x81518D36: "alloc",             # osa_mem_alloc core (OSA heap not set up); size in r3
     0x81519838: "alloc",             # its checked entry points (read the OSA tables first)
     0x81518DB4: "alloc",

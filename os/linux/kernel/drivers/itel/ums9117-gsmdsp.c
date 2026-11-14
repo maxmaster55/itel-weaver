@@ -274,9 +274,20 @@ static int gdsp_open(struct inode *inode, struct file *file)
 {
 	struct gdsp *g = gdsp_of(file);
 
+	int ret;
+
 	if (test_and_set_bit(0, &g->open))
 		return -EBUSY;
-	return 0;
+	/* requested but off: nothing is touched until a program starts the DSP */
+	ret = request_irq(g->irq_tx, gdsp_tx_irq, IRQF_NO_AUTOEN, "gsmdsp-mbox-tx", g);
+	if (!ret) {
+		ret = request_irq(g->irq_rx, gdsp_rx_irq, IRQF_NO_AUTOEN, "gsmdsp-mbox-rx", g);
+		if (ret)
+			free_irq(g->irq_tx, g);
+	}
+	if (ret)
+		clear_bit(0, &g->open);		/* -EBUSY: /dev/mocirq has the mailbox */
+	return ret;
 }
 
 static int gdsp_release(struct inode *inode, struct file *file)
@@ -288,6 +299,9 @@ static int gdsp_release(struct inode *inode, struct file *file)
 	if (g->st.running)
 		gdsp_stop(g);
 	mutex_unlock(&g->lock);
+	gdsp_irqs(g, false);
+	free_irq(g->irq_rx, g);
+	free_irq(g->irq_tx, g);
 	clear_bit(0, &g->open);
 	return 0;
 }
@@ -548,14 +562,8 @@ static int gdsp_probe(struct platform_device *pdev)
 	g->irq_rx = platform_get_irq(pdev, 1);
 	if (g->irq_tx < 0 || g->irq_rx < 0)
 		return -ENODEV;
-	/* requested but off: nothing is touched until a program starts the DSP */
-	ret = devm_request_irq(dev, g->irq_tx, gdsp_tx_irq, IRQF_NO_AUTOEN,
-			       "gsmdsp-mbox-tx", g);
-	if (!ret)
-		ret = devm_request_irq(dev, g->irq_rx, gdsp_rx_irq, IRQF_NO_AUTOEN,
-				       "gsmdsp-mbox-rx", g);
-	if (ret)
-		return ret;
+	/* the mailbox lines are requested at open: mocord (/dev/mocirq, docs/48)
+	 * takes them when stock's own mailbox driver runs instead of this one */
 	g->mbox_depth = (gd_r32(&g->hw, GD_MBO, GD_MB_FIFO_DEPTH) & 0xff) + 1;
 
 	g->misc.minor = MISC_DYNAMIC_MINOR;

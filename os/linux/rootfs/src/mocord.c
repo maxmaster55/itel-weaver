@@ -19,6 +19,9 @@
  *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds
+ *           irqfwd               take stock's interrupt lines from Linux (/dev/mocirq)
+ *           lines                list the handlers stock registered
+ *           raise:LINE           pretend a line fired (before txrun)
  *           txtest               self-test: two threads, sleeps, tick
  *           dump:ADDR:LEN:FILE   write process memory (DSP RAM, on-chip RAM) to a file
  *           sleep:MS             wait
@@ -54,6 +57,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <ucontext.h>
@@ -590,18 +594,8 @@ static uint32_t h_isr_reg(uint32_t irq, uint32_t handler, uint32_t c, uint32_t d
 	return 0;
 }
 
-static uint32_t h_irq_enable(uint32_t irq)
-{
-	printf("  IRQ enable %u\n", irq);
-	return 0;
-}
-
-static uint32_t h_irq_disable(uint32_t irq)
-{
-	printf("  IRQ disable %u\n", irq);
-	return 0;
-}
-
+static uint32_t h_irq_enable(uint32_t irq);
+static uint32_t h_irq_disable(uint32_t irq);
 
 /* ---- stock's scheduler (ThreadX) in this process: docs/48 ----
  *
@@ -721,8 +715,76 @@ static void on_switch(int sig, siginfo_t *si, void *ctx)
 	tx_load(ctx);
 }
 
-/* stock's line table (int_hal.c): 128 entries of 28 bytes */
-#define ISR_TABLE	0x81C222A4u
+/* stock's line table (int_hal.c): 128 entries of 28 bytes; stock's own
+ * registration 0x811eaaca fills it (it touches no hardware) */
+#define ISR_TABLE	0x81C202A4u
+
+static uint32_t stock_lisr(uint32_t line, uint32_t *index)
+{
+	for (uint32_t i = 0; i < 128; i++) {
+		uint32_t *e = (uint32_t *)(uintptr_t)(ISR_TABLE + 28 * i);
+
+		if (e[1] == line) {
+			*index = i;
+			return e[4] ? e[4] : e[6];
+		}
+	}
+	return 0;
+}
+
+/* /dev/mocirq (ums9117-irqfwd.c): Linux hands these lines to this process */
+#define MOCIRQ_IOC_SIGNAL	_IOW('q', 1, int)
+#define MOCIRQ_IOC_CLAIM	_IOW('q', 2, int)
+#define MOCIRQ_IOC_ACK		_IOW('q', 3, unsigned int)
+#define SIG_HW		(SIGRTMIN + 3)
+static int fwd_fd = -1;
+static uint32_t fwd_line[16];		/* by the driver's bit number; 0 = none */
+static uint32_t fwd_off;		/* lines stock disabled: not unmasked */
+static unsigned long fwd_count[16];
+
+static void fwd_open(void)
+{
+	static const int lines[] = { 68, 69, 113, 115 };
+	int sig = SIG_HW;
+
+	fwd_fd = open("/dev/mocirq", O_RDWR | O_NONBLOCK);
+	if (fwd_fd < 0) {
+		printf("  /dev/mocirq: %s (no hardware interrupts)\n", strerror(errno));
+		return;
+	}
+	ioctl(fwd_fd, MOCIRQ_IOC_SIGNAL, &sig);
+	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+		uint32_t index = 128;
+		int line = lines[i], bit;
+
+		stock_lisr(line, &index);
+		if (index >= 128 || !*(uint32_t *)(uintptr_t)(ISR_TABLE + 28 * index + 0x10)) {
+			printf("  line %d: stock has no handler, not claimed\n", line);
+			continue;
+		}
+		bit = ioctl(fwd_fd, MOCIRQ_IOC_CLAIM, &line);
+		if (bit < 0 || bit > 15) {
+			printf("  line %d: claim failed: %s\n", line, strerror(errno));
+			continue;
+		}
+		fwd_line[bit] = line;
+		printf("  line %d claimed (bit %d)\n", line, bit);
+	}
+}
+
+static void run_line(uint32_t line)
+{
+	uint32_t index, h = stock_lisr(line, &index);
+
+	if (!h)
+		return;
+	tx_irqs++;
+	if (((uint32_t (*)(uint32_t))(uintptr_t)(h | 1))(line) == LISR_WANTS_HISR)
+		((void (*)(uint32_t))HISR_QUEUE)(index);
+}
+
+/* bit 0 = ThreadX timer; bit 1 + n = /dev/mocirq line n; bits 17.. = raise: */
+static uint32_t raised_line[14];
 
 static void tx_service(uint32_t bits)
 {
@@ -731,21 +793,40 @@ static void tx_service(uint32_t bits)
 		tx_ticks++;
 		((void (*)(void))TX_TICK)();
 	}
-	for (int k = 0; k < n_isrs; k++) {
-		uint32_t bit = 2u << k;
+	for (int n = 0; n < 16; n++)
+		if ((bits & (2u << n)) && fwd_line[n]) {
+			unsigned int ack = 1u << n;
 
-		if (!(bits & bit))
-			continue;
-		tx_irqs++;
-		if (((uint32_t (*)(uint32_t))(uintptr_t)(isrs[k].handler | 1))(isrs[k].irq) ==
-		    LISR_WANTS_HISR)
-			for (uint32_t i = 0; i < 128; i++)
-				if (*(uint32_t *)(ISR_TABLE + 28 * i + 4) == isrs[k].irq) {
-					((void (*)(uint32_t))HISR_QUEUE)(i);
-					break;
-				}
-	}
+			fwd_count[n]++;
+			run_line(fwd_line[n]);
+			if (!(fwd_off & ack))
+				ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+		}
+	for (int n = 0; n < 14; n++)
+		if (bits & (0x20000u << n))
+			run_line(raised_line[n]);
 	TX_STATE--;
+}
+
+/* stock's interrupt enable 0x80eab854 / disable 0x80eab8b8 (GIC in stock) */
+static uint32_t h_irq_enable(uint32_t irq)
+{
+	for (int n = 0; n < 16; n++)
+		if (fwd_line[n] == irq && (fwd_off & (1u << n))) {
+			unsigned int ack = 1u << n;
+
+			fwd_off &= ~ack;
+			ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+		}
+	return 0;
+}
+
+static uint32_t h_irq_disable(uint32_t irq)
+{
+	for (int n = 0; n < 16; n++)
+		if (fwd_line[n] == irq)
+			fwd_off |= 1u << n;
+	return 0;
 }
 
 static void on_irq(int sig, siginfo_t *si, void *ctx)
@@ -755,6 +836,12 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	(void)si;
 	if (sig == SIG_TICK)
 		irq_pending |= IRQ_TICK;
+	if (sig == SIG_HW && fwd_fd >= 0) {
+		uint32_t mask = 0;
+
+		if (read(fwd_fd, &mask, 4) == 4)
+			irq_pending |= (mask & 0xffff) << 1;
+	}
 	if (!tx_running || virq_off || in_hook)
 		return;			/* delivered when the lock opens */
 	bits = irq_pending;
@@ -771,10 +858,13 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	}
 }
 
-/* raise an interrupt line stock registered (mailbox, modem timers): by index */
-static void tx_raise(int k)
+/* raise:LINE  pretend the line fired (tests) */
+static void tx_raise(uint32_t line)
 {
-	irq_pending |= 2u << k;
+	static unsigned next;
+
+	raised_line[next % 14] = line;
+	irq_pending |= 0x20000u << (next++ % 14);
 	deliver_pending();
 }
 
@@ -853,6 +943,7 @@ static void tx_run(unsigned ms)
 	sigemptyset(&async);
 	sigaddset(&async, SIG_TICK);
 	sigaddset(&async, SIG_IRQ);
+	sigaddset(&async, SIG_HW);
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	TX_STATE = 0;
 	virq_off = 0;
@@ -880,6 +971,9 @@ static void tx_run(unsigned ms)
 	TX_STATE = TX_INIT_STATE;	/* later single calls are "initialisation" again */
 	printf("  ran %u ms: %lu switches, %lu ticks, %lu interrupts\n", ms, tx_switches,
 	       tx_ticks, tx_irqs);
+	for (int n = 0; n < 16; n++)
+		if (fwd_line[n])
+			printf("  line %u: %lu\n", fwd_line[n], fwd_count[n]);
 }
 
 /* PC self-test: two threads made by stock's own tx_thread_create */
@@ -1056,6 +1150,7 @@ static void setup(const char *fake)
 	sigaddset(&sa.sa_mask, SIG_SWITCH);
 	sigaddset(&sa.sa_mask, SIG_IRQ);
 	sigaddset(&sa.sa_mask, SIG_TICK);
+	sigaddset(&sa.sa_mask, SIG_HW);
 	sigaddset(&sa.sa_mask, SIGALRM);
 	char path[512];
 	struct stat st;
@@ -1125,6 +1220,7 @@ static void setup(const char *fake)
 	sa.sa_sigaction = on_irq;
 	sigaction(SIG_IRQ, &sa, NULL);
 	sigaction(SIG_TICK, &sa, NULL);
+	sigaction(SIG_HW, &sa, NULL);
 	load_hooks();
 }
 
@@ -1172,13 +1268,13 @@ static void run(char *cmd)
 		       (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6,
 		       emulated, mapped_pages);
 	} else if (n >= 2 && !strcmp(f[0], "isr")) {	/* isr:LINE  run its handler once */
-		for (int k = 0; k < n_isrs; k++)
-			if (isrs[k].irq == num(f[1])) {
-				char c[32];
+		uint32_t index, h = stock_lisr(num(f[1]), &index);
+		char c[40];
 
-				snprintf(c, sizeof(c), "call:%#x:%u", isrs[k].handler & ~1u, isrs[k].irq);
-				run(c);
-			}
+		if (!h)
+			die("line %s: stock registered no handler", f[1]);
+		snprintf(c, sizeof(c), "call:%#x:%u", h & ~1u, num(f[1]));
+		run(c);
 	} else if (n == 3 && !strcmp(f[0], "load")) {	/* load:FILE:ADDR */
 		int fd = open(f[1], O_RDONLY);
 		struct stat st;
@@ -1212,10 +1308,17 @@ static void run(char *cmd)
 		tx_run(num(f[1]));
 	} else if (n == 1 && !strcmp(f[0], "txtest")) {
 		tx_test();
-	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE while txrun is... */
-		for (int k = 0; k < n_isrs; k++)
-			if (isrs[k].irq == num(f[1]))
-				tx_raise(k);
+	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE before txrun */
+		tx_raise(num(f[1]));
+	} else if (n == 1 && !strcmp(f[0], "irqfwd")) {	/* claim stock's lines from Linux */
+		fwd_open();
+	} else if (n == 1 && !strcmp(f[0], "lines")) {	/* stock's registered handlers */
+		for (uint32_t i = 0; i < 128; i++) {
+			uint32_t *e = (uint32_t *)(uintptr_t)(ISR_TABLE + 28 * i);
+
+			if (e[4] || e[6])
+				printf("  line %u: handler %#x / %#x\n", e[1], e[4], e[6]);
+		}
 	} else if (n == 4 && !strcmp(f[0], "dump")) {	/* dump:ADDR:LEN:FILE */
 		int fd = open(f[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		uint32_t a = num(f[1]), len = num(f[2]);

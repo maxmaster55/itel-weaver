@@ -36,11 +36,11 @@ Frames on a thread's stack (`[thread+8]` points at them):
 
 - Reads the GIC acknowledge register (`0x80EA94D0`), calls
   `[0x81C231A0]+24` (timer hook), looks the line (`IAR - 32`) up in a table of
-  128 entries of 28 bytes at `0x81C222A4` (`+4` line, `+0x10` handler,
+  128 entries of 28 bytes at `0x81C202A4` (`+4` line, `+0x10` handler,
   `+0x18` second handler).
 - Calls the handler with the line number. If it returns `0xE05A05A5`, calls
   `0x80EA3024(index)`: queue the line's HISR (table of 20-byte entries at
-  `0x81CB6590`, three priority lists `0x81C222C8..`) and wake the HISR
+  `0x81CBA090`, three priority lists `0x81C222C8..`) and wake the HISR
   thread (`0x80EA2E7E(81|82|83)`).
 - Ends the interrupt (`0x80EAB916`).
 - Under Linux the GIC belongs to Linux, so mocord must not run this
