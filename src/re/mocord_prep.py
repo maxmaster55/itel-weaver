@@ -33,6 +33,14 @@ HOOKS = {
     0x80E6B666: "nv_size", 0x80E6BCCC: "nv_read",
     0x811EAACA: "isr_reg",           # 0x811eab44 loads r2 and branches here
     0x811EAB48: "isr_reg",
+    0x81518D36: "alloc",             # osa_mem_alloc core (OSA heap not set up); size in r3
+    0x81519838: "alloc",             # its checked entry points (read the OSA tables first)
+    0x81518DB4: "alloc",
+    0x81518E4E: "free",
+    0x8151E5D0: "sci_alloc",         # threadx_mem.c SCI_ALLOC variants: size in r0
+    0x8151E878: "sci_alloc",
+    0x8151EBAA: "free",              # SCI_FREE
+    0x81707CF8: "os_fatal",          # OSA fatal error (msg, code, err, file)
     0x80EAB854: "irq_enable", 0x80EAB8B8: "irq_disable",   # via 0x811eab84 / 0x811eab88
 }
 

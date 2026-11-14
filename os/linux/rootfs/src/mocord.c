@@ -14,6 +14,7 @@
  *           pr:PHYS              32-bit physical read through /dev/mem
  *           isr:LINE             run the handler stock registered for LINE once
  *           load:FILE:ADDR       copy a file into the process at ADDR
+ *           timeout:SECONDS      abort later calls that run longer (default 5)
  *     --fake FILE  use a sparse file as "physical memory" instead of /dev/mem
  *                  (PC test under qemu-arm; nothing reaches hardware)
  *
@@ -26,6 +27,7 @@
  *   0x80E65000..            private: code.bin (stock image, copy-on-write)
  *   0x81A92000..0x826B7000  private: RW data (rw.bin at 0x81C20000) and BSS
  *   0x83FE0000..0x84000000  private: zeroed (stock scatter record)
+ *   0x84100000..0x84900000  private: pool for stock's OSA allocations
  *   other I/O below 0xC0000000: mapped page by page on first touch
  *   I/O at 0xC0000000 and up (modem blocks): each access is emulated in the
  *   SIGSEGV handler through a /dev/mem alias (Linux user space ends there).
@@ -187,8 +189,11 @@ static void low_wr(uint32_t a, uint32_t v, int size)
 		*(volatile uint32_t *)p = v;
 }
 
+static uint32_t last_pa, last_size, last_load, last_stock_pc, last_stock_lr;	/* for fault reports */
+
 static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uint32_t a)
 {
+	last_pa = a; last_size = size; last_load = load; last_stock_pc = mc->arm_pc; last_stock_lr = mc->arm_lr;
 	if (a < 0x2000) {
 		if (load)
 			*reg(mc, rt) = low_rd(a, size);
@@ -350,8 +355,11 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 			return;
 		}
 	}
-	fprintf(stderr, "!! fault at %#x, pc %#lx (%04x %04x)\n", fa, mc->arm_pc,
-		*(uint16_t *)mc->arm_pc, *(uint16_t *)(mc->arm_pc + 2));
+	fprintf(stderr, "!! signal %d, fault at %#x, pc %#lx (%04x %04x)\n", si->si_signo, fa,
+		mc->arm_pc, *(uint16_t *)mc->arm_pc, *(uint16_t *)(mc->arm_pc + 2));
+	if (mc->arm_pc >= 0x90000000u && mc->arm_pc < 0xA0000000u)
+		fprintf(stderr, "   inside mocord, emulating stock pc %#x (lr %#x): %s of %u bytes at phys %#x\n",
+			last_stock_pc, last_stock_lr, last_load ? "read" : "write", last_size, last_pa);
 	if (in_call)
 		siglongjmp(abort_call, 1);
 	_exit(2);
@@ -380,6 +388,21 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 	if (in_call)
 		siglongjmp(abort_call, 1);
 	_exit(3);
+}
+
+/* a stock wait loop that never ends: say where it spins, abort the call */
+static unsigned call_timeout = 5;
+
+static void on_alarm(int sig, siginfo_t *si, void *uc_)
+{
+	ucontext_t *uc = uc_;
+
+	(void)sig; (void)si;
+	printf("!! call timed out after %u s at pc %#lx lr %#lx\n", call_timeout,
+	       uc->uc_mcontext.arm_pc, uc->uc_mcontext.arm_lr);
+	if (in_call)
+		siglongjmp(abort_call, 1);
+	_exit(5);
 }
 
 /* ---- the replaced stock OS functions ---- */
@@ -419,6 +442,40 @@ static uint32_t h_sleep(uint32_t ms)
 static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
 	printf("!! stock assert: %s / %s / %#x / %#x\n", str(a), str(b), c, d);
+	if (in_call)
+		siglongjmp(abort_call, 1);
+	exit(4);
+}
+
+/* stock's OSA heap (osa_threadx_mem_mgr.c) is set up by ThreadX start-up, which
+ * mocord skips: allocations come from a bump pool instead, frees are ignored */
+#define POOL_VA 0x84100000u
+#define POOL_SIZE 0x00800000u
+static uint32_t pool_next = POOL_VA;
+
+static uint32_t h_alloc(uint32_t ent, uint32_t id, uint32_t type, uint32_t size)
+{
+	uint32_t p = (pool_next + 7) & ~7u;
+
+	(void)ent; (void)id; (void)type;
+	if (p + size > POOL_VA + POOL_SIZE) {
+		printf("!! stock heap pool full (%#x bytes asked)\n", size);
+		if (in_call)
+			siglongjmp(abort_call, 1);
+		exit(4);
+	}
+	pool_next = p + size;
+	return p;
+}
+
+static uint32_t h_sci_alloc(uint32_t size)
+{
+	return h_alloc(0, 0, 0, size);
+}
+
+static uint32_t h_os_fatal(uint32_t msg, uint32_t a, uint32_t b, uint32_t file)
+{
+	printf("!! stock OSA fatal: %s / %s / %#x / %#x\n", str(msg), str(file), a, b);
 	if (in_call)
 		siglongjmp(abort_call, 1);
 	exit(4);
@@ -497,6 +554,7 @@ static const struct { const char *name; void *fn; } impls[] = {
 	{ "sprintf", h_sprintf }, { "sleep", h_sleep }, { "assert", h_assert },
 	{ "irq_off", h_zero }, { "irq_restore", h_zero },
 	{ "nv_size", h_nv_size }, { "nv_read", h_nv_read },
+	{ "alloc", h_alloc }, { "sci_alloc", h_sci_alloc }, { "free", h_zero }, { "os_fatal", h_os_fatal },
 };
 
 /* Patch a Thumb function entry with "ldr.w pc, [pc, #k]" and the address. */
@@ -584,6 +642,8 @@ static void setup(const char *fake)
 	load_file("rw.bin", RW_VA, 0x6F000);
 	map_fixed(0x83FE0000u, 0x20000, PROT_READ | PROT_WRITE,
 		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	map_fixed(POOL_VA, POOL_SIZE, PROT_READ | PROT_WRITE,
+		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 
 	snprintf(path, sizeof(path), "%s/nv.bin", dir);
 	fd = open(path, O_RDONLY);
@@ -600,6 +660,8 @@ static void setup(const char *fake)
 	sigaction(SIGBUS, &sa, NULL);
 	sa.sa_sigaction = on_ill;
 	sigaction(SIGILL, &sa, NULL);
+	sa.sa_sigaction = on_alarm;
+	sigaction(SIGALRM, &sa, NULL);
 	load_hooks();
 }
 
@@ -630,13 +692,16 @@ static void run(char *cmd)
 		emulated = mapped_pages = 0;
 		clock_gettime(CLOCK_MONOTONIC, &t0);
 		if (sigsetjmp(abort_call, 1)) {
+			alarm(0);
 			in_call = 0;
 			printf("  aborted\n");
 			return;
 		}
 		in_call = 1;
+		alarm(call_timeout);
 		uint32_t r = fn(a[0], a[1], a[2], a[3]);
 
+		alarm(0);
 		in_call = 0;
 		clock_gettime(CLOCK_MONOTONIC, &t1);
 		printf("  returns %#x (%.1f ms, %lu emulated accesses, %lu I/O pages mapped)\n", r,
@@ -666,6 +731,8 @@ static void run(char *cmd)
 		}
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
+	} else if (n == 2 && !strcmp(f[0], "timeout")) {	/* timeout:SECONDS */
+		call_timeout = num(f[1]);
 	} else if (n == 3 && !strcmp(f[0], "set")) {
 		*(volatile uint32_t *)(uintptr_t)num(f[1]) = num(f[2]);
 	} else if (n == 2 && !strcmp(f[0], "get")) {
