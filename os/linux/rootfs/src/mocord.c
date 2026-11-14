@@ -950,10 +950,34 @@ static uint32_t stock_lisr(uint32_t line, uint32_t *index)
 #define MOCIRQ_IOC_SIGNAL	_IOW('q', 1, int)
 #define MOCIRQ_IOC_CLAIM	_IOW('q', 2, int)
 #define MOCIRQ_IOC_ACK		_IOW('q', 3, unsigned int)
+#define MOCIRQ_IOC_INDEX	_IOW('q', 4, int)
 #define SIG_HW		(SIGRTMIN + 3)
 static uint32_t fwd_line[16];		/* by the driver's bit number; 0 = none */
 static uint32_t fwd_off;		/* lines stock disabled: not unmasked */
 static unsigned long fwd_count[16], fwd_held;
+
+/* Messages left in the DSP -> AP mailbox from before (the CM4 and the LTE
+ * DSP keep running under Linux, earlier runs): stock's receive handler
+ * stashes at most 32 messages for cores without a callback and asserts on
+ * the next (mbox_phy.c:329). Pop them before the line is ours. Register use
+ * as stock 0x81525088. */
+static void mbox_drain(void)
+{
+	const uint32_t out = 0x400A8000u;
+	uint32_t depth = (prd(out + 0x24, 4) & 0xff) + 1, n = 0;
+
+	for (;;) {
+		uint32_t sts = prd(out + 0x14, 4), wr = (sts >> 16) & 0xff, rd = (sts >> 24) & 0xff;
+		uint32_t left = wr == rd ? ((sts & 4) ? depth : 0) : wr > rd ? wr - rd : depth - rd + wr;
+
+		if (!left || n >= 512)
+			break;
+		pwr(out + 0x0C, 1, 4);		/* next message */
+		n++;
+	}
+	pwr(out + 0x18, (prd(out + 0x14, 4) & 0xff00) | 1, 4);	/* interrupt status */
+	printf("  mailbox: %u old messages dropped\n", n);
+}
 
 static void fwd_open(void)
 {
@@ -966,6 +990,7 @@ static void fwd_open(void)
 		return;
 	}
 	ioctl(fwd_fd, MOCIRQ_IOC_SIGNAL, &sig);
+	mbox_drain();
 	for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
 		uint32_t index = 128;
 		int line = lines[i], bit;
@@ -974,12 +999,20 @@ static void fwd_open(void)
 		 * (layer-1 init does that later); an early interrupt gets
 		 * stock's default handler */
 		(void)index;
-		bit = ioctl(fwd_fd, MOCIRQ_IOC_CLAIM, &line);
+		/* the bit number first: a line that is already asserted fires
+		 * inside the claim, and must find its entry (else the hit is
+		 * dropped and the line stays masked for good) */
+		bit = ioctl(fwd_fd, MOCIRQ_IOC_INDEX, &line);
 		if (bit < 0 || bit > 15) {
-			printf("  line %d: claim failed: %s\n", line, strerror(errno));
+			printf("  line %d: not in the mocirq node\n", line);
 			continue;
 		}
 		fwd_line[bit] = line;
+		if (ioctl(fwd_fd, MOCIRQ_IOC_CLAIM, &line) < 0) {
+			printf("  line %d: claim failed: %s\n", line, strerror(errno));
+			fwd_line[bit] = 0;
+			continue;
+		}
 		printf("  line %d claimed (bit %d)\n", line, bit);
 	}
 }

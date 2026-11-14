@@ -1,3 +1,24 @@
+# Latest handoff — 2026-11-14, AT commands work against stock's stack under Linux
+
+- Read docs/48 (how stock runs in mocord), docs/50 (control interface), docs/51
+  (modem timers), docs/49 (trace decoding). Owner: get calls and internet
+  working; Sonnet agents allowed, phone only through `scripts/with-phone.sh`
+  (agent rules: `/mnt/data/agent-scratch/research/README.md`).
+- Phone: image e8c24538 (48 MB RAM, /dev/mocirq, swap, watchdog). One command
+  runs everything: `scripts/with-phone.sh scripts/phone-mocord-run.sh MS
+  [at:MS:AT+CMD] [later:MS:ADDR:ARGS]` (stock's normal start-up 0x80F33EF2,
+  109 threads, AT task). Build first: `scripts/build-mocord.sh`.
+- Works: `AT` -> OK, `AT+CGMR` -> stock version, `AT+CFUN?` -> 1,
+  `AT+CFUN=1` -> OK, `AT+CREG?` -> 2,0, `AT+CSQ` -> 0,99, `AT+SFUN=?` -> (0-5).
+  Not yet: `AT+CPIN?` -> CME ERROR 14 (SIM busy), `AT+SFUN=2/4` -> CME ERROR 3.
+- Blocker now: the SIM is not powered on / read, so no network search and
+  GSM layer 1 is not activated (its frame ISR is installed only on
+  activation, docs/51). A Sonnet agent is on the SIM power-on
+  (`/mnt/data/agent-scratch/research/sim-poweron.md` when done).
+- Keep lines 113/115 claimed but never serviced or unmasked (unmasking 113
+  froze the phone; mocord holds them). Stale mailbox messages are dropped
+  before the mailbox line is taken.
+
 # Latest handoff — 2026-11-14, stock's modem start-up runs on the phone; image e8c24538 built
 
 - Read docs/48 first. Owner: "do whatever you want, get calls and internet".
