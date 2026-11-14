@@ -649,3 +649,17 @@ disassembler for this core is the missing tool.
   Left: what stock does between ready = 2 and the first frame (the layer-1
   task's start-up commands and parameter download, OS-driven), and the
   DSP's own wait (needs TL4 decoding).
+- **The modem frame timer does not run under Linux (2026-11-14).** After
+  `phone-radio-on.py --l1all` (radio power-on done, so the block is readable;
+  owner ran the read): `0xE0020010` = `0x01718C08` twice, frozen, non-zero
+  (it ran during the stock boot). `+0x40 = 0x20`, `+0x44 = 0x2100A` (stock
+  init values). Stock's start `0x812D2A8E(n)` (period n-1 in `+0x44` bits
+  11:0, `|0x30000`, wait, then `&~0x20000 |0x2000`; called from `0x815F35BC`,
+  period from the mode table at `0x821E6DF0`) replayed with period 0xA:
+  `+0x44` reads `0x4300A` (bit 18 set by hardware), counter still frozen.
+  Stock's snapshot `0x812D2B1E` (`+0x40 |= 0x33`, clear bit 0, wait bit 6,
+  read `+0x54/58/5C`): bit 6 never sets, snapshot 0. So the timer's clock is
+  off. Candidate: the 26 MHz / RF clock enable that the stock boot gives the
+  modem side (possibly through the PMIC over ADI, which the MULT/MODE table
+  lists at `0x40600000`). Reads of `0xE0020000` are safe only after the
+  radio power-on.
