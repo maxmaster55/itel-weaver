@@ -14,6 +14,7 @@ mod smspdu;
 mod devlink;
 mod usbbanner;
 mod audio;
+mod pcm;
 mod sound;
 mod apps;
 mod gfx;

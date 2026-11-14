@@ -99,9 +99,12 @@ impl Wapps {
     }
 }
 
-/// Load a .wasm file and make its run screen (devlink, Files).
-pub fn open_file(p: &std::path::Path, cx: &Cx) -> Result<Box<dyn Screen>, String> {
-    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+/// Files hands a .wasm here: compile it and run it as the Apps runner would.
+pub fn open_file(path: &std::path::Path, cx: &Cx) -> Result<Box<dyn Screen>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.len() > 8 << 20 {
+        return Err("app is bigger than 8 MB".into());
+    }
     let engine = wasm::engine();
     let module = Module::new(&engine, &bytes[..]).map_err(|e| e.to_string())?;
     let data = cx.path("wapps").to_string_lossy().into_owned();
