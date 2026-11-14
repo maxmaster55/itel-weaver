@@ -5,6 +5,7 @@
   scripts/phone-at.py 'AT+CSQ' 'AT+CREG?'        each command, then its answer
   scripts/phone-at.py --wait 20 'AT+COPS=?'      wait longer for a slow answer
   scripts/phone-at.py --listen 30                just print what the modem says
+  scripts/phone-at.py '!call:0x8150AF88:0'       live mocord command (!call, !get, !set)
 
 Never dial or send SMS to a real number unless the owner expects it.
 """
@@ -38,7 +39,7 @@ def main(argv):
             buf += chunk
             sys.stdout.write(chunk.decode(errors="replace").replace("\r", ""))
             sys.stdout.flush()
-            if stop_on_final and (b"OK\r" in buf or b"ERROR" in buf):
+            if stop_on_final and (b"OK\r" in buf or b"ERROR" in buf or b"! " in buf):
                 time.sleep(0.3)
                 try:
                     more = s.recv(4096)

@@ -1385,6 +1385,56 @@ static void later_start(void)
  * Linux calls must not block inside a stock thread.
  */
 static int srv_fd = -1, cli_fd = -1;
+static uint32_t num(const char *s);
+
+/*
+ * Live commands on the serve socket (a line starting with '!'):
+ *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
+ *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
+ * The result goes to the log and back to the client as "! ..." text.
+ */
+static void serve_cmd(char *s)
+{
+	char *f[6], out[120];
+	int n = 0;
+
+	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
+		f[n++] = t;
+	out[0] = 0;
+	if (n >= 2 && !strcmp(f[0], "call")) {
+		uint32_t a[4] = { 0 }, fn = num(f[1]), r;
+
+		for (int i = 2; i < n; i++)
+			a[i - 2] = num(f[i]);
+		virq_off = 1;
+		printf("> live call %#x(%#x, %#x, %#x, %#x)\n", fn, a[0], a[1], a[2], a[3]);
+		fflush(stdout);
+		virq_off = 0;
+		deliver_pending();
+		r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(fn | 1))(
+			a[0], a[1], a[2], a[3]);
+		snprintf(out, sizeof(out), "! %#x returned %#x\r\n", fn, r);
+	} else if (n == 2 && !strcmp(f[0], "get")) {
+		uint32_t a = num(f[1]);
+
+		snprintf(out, sizeof(out), "! [%#x] = %#x\r\n", a, *(volatile uint32_t *)(uintptr_t)a);
+	} else if (n == 3 && !strcmp(f[0], "set")) {
+		uint32_t a = num(f[1]);
+
+		*(volatile uint32_t *)(uintptr_t)a = num(f[2]);
+		snprintf(out, sizeof(out), "! [%#x] := %#x\r\n", a, num(f[2]));
+	} else {
+		snprintf(out, sizeof(out), "! bad command\r\n");
+	}
+	virq_off = 1;
+	printf("  %s", out);
+	fflush(stdout);
+	virq_off = 0;
+	deliver_pending();
+	if (cli_fd >= 0 && write(cli_fd, out, strlen(out)) < 0) {
+		/* client went away; serve_entry notices on its next read */
+	}
+}
 
 static void serve_entry(uint32_t arg)
 {
@@ -1412,6 +1462,12 @@ static void serve_entry(uint32_t arg)
 			if (c != '\n') {
 				if (len + 2 < sizeof(line))
 					line[len++] = c;
+				continue;
+			}
+			line[len] = 0;
+			if (line[0] == '!') {	/* live mocord command, from this stock thread */
+				serve_cmd(line + 1);
+				len = 0;
 				continue;
 			}
 			line[len++] = '\r';
@@ -1994,6 +2050,46 @@ static void run(char *cmd)
 	fflush(stdout);
 }
 
+/*
+ * Keep stock's pages in RAM. The GSM DSP needs layer 1 to answer within its
+ * 4.6 ms frame; a major page fault (a code page re-read from the SD card or an
+ * anonymous page from swap) takes longer, and the DSP then reports its own
+ * assert (dspintisr.c:0x24B, "dsp assert 0x1c20/0x1c61,..."). Measured on the
+ * phone: 27 major faults in the second after the stack power-on, then the
+ * assert. Locking everything (mlockall) needs about 35 MB and the OOM killer
+ * ends mocord (43 MB of RAM in all), so only the stock kernel image and its
+ * RAM (CODE_VA..DATA_HI) are locked, each page when first touched
+ * (MLOCK_ONFAULT); the pools and the user image can still be paged.
+ * MOCORD_LOCK=0 turns this off; MOCORD_LOCK=all uses mlockall instead.
+ * MOCORD_PREFAULT=1 also touches every page of the stock kernel image now
+ * (12.7 MB), so layer 1 never faults on first use either.
+ */
+static void lock_memory(void)
+{
+	const char *e = getenv("MOCORD_LOCK");
+
+	if (e && !strcmp(e, "0"))
+		return;
+	if (e && !strcmp(e, "all")) {
+		if (mlockall(MCL_CURRENT | MCL_FUTURE | 4 /* MCL_ONFAULT */))
+			printf("mlockall: %s\n", strerror(errno));
+		else
+			printf("memory locked on fault (all)\n");
+	} else if (syscall(SYS_mlock2, CODE_VA, DATA_HI - CODE_VA, 1 /* MLOCK_ONFAULT */)) {
+		printf("mlock2: %s\n", strerror(errno));
+	} else {
+		printf("stock kernel image and RAM locked on fault\n");
+	}
+	e = getenv("MOCORD_PREFAULT");
+	if (e && !strcmp(e, "1")) {
+		volatile uint8_t sum = 0;
+
+		for (uint32_t a = CODE_VA; a < 0x81A92000u; a += PG)
+			sum += *(volatile uint8_t *)(uintptr_t)a;
+		printf("stock kernel image prefaulted\n");
+	}
+}
+
 int main(int argc, char **argv)
 {
 	const char *fake = NULL;
@@ -2009,6 +2105,7 @@ int main(int argc, char **argv)
 			die("usage: mocord [--fake FILE] [-d DIR] call:ADDR[:ARG..] set:A:V get:A pw:P:V pr:P ...");
 	}
 	setup(fake);
+	lock_memory();
 	for (; i < argc; i++)
 		run(argv[i]);
 	return 0;
