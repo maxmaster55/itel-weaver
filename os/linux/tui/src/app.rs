@@ -168,6 +168,9 @@ pub struct ClockState {
     pub ring_since: Option<Instant>,
 }
 
+/// Pitch that shakes the speaker-vibrator hardest (tested on the phone).
+pub const VIB_HZ: u32 = 175;
+
 pub struct Cx {
     pub t: Theme,
     /// the current settings (a copy of cfg's)
@@ -190,6 +193,8 @@ pub struct Cx {
     pub last_key: Instant,
     /// the speaker (ringtone, message tone, alarm)
     pub snd: crate::audio::Player,
+    /// vibration running (see `vibrate`)
+    pub vib_on: std::cell::Cell<bool>,
 }
 
 extern "C" {
@@ -321,16 +326,20 @@ impl Cx {
     /// A short buzz (key feedback), if the settings want it.
     pub fn tick_vibe(&self) {
         if self.prefs.vib_keys && !self.prefs.silent && !self.host {
-            let _ = std::fs::write("/sys/class/leds/vibrator/brightness", "5");
-            std::thread::spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                let _ = std::fs::write("/sys/class/leds/vibrator/brightness", "0");
-            });
+            self.snd.buzz(VIB_HZ, 40);
         }
     }
+    /// Vibration. The speaker is a multi-function device: a low tone shakes
+    /// it (stock vibrates the same way, MMISRVAUD_StartVibrate). The PMIC
+    /// motor output is driven too, for boards that have a motor on it.
+    /// Callers may say `on` every frame; the buzz runs 250 ms past the last.
     pub fn vibrate(&self, on: bool) {
-        if !self.host {
-            let _ = std::fs::write("/sys/class/leds/vibrator/brightness", if on { "7" } else { "0" });
+        if self.host || (!on && !self.vib_on.get()) {
+            return;
+        }
+        self.snd.buzz(VIB_HZ, if on { 250 } else { 0 });
+        if on != self.vib_on.replace(on) {
+            let _ = std::fs::write("/sys/class/leds/vibrator/brightness", if on { "1" } else { "0" });
         }
     }
 }

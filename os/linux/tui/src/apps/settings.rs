@@ -451,9 +451,7 @@ fn hardware() -> Page {
         "Hardware test",
         vec![
             it("Vibrate", "half a second", "", Kind::Act(|cx| {
-                if !cx.host {
-                    spawn("echo 7 > /sys/class/leds/vibrator/brightness; sleep 0.5; echo 0 > /sys/class/leds/vibrator/brightness");
-                }
+                cx.snd.buzz(crate::app::VIB_HZ, 500);
                 Nav::Stay
             })),
             it("Torch blink", "flash LED three times", "", Kind::Act(|cx| {

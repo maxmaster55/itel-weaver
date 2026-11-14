@@ -62,6 +62,36 @@ pub struct Mixer {
     key: Option<Voice>,
     /// a decoded file being played (the Files audio viewer)
     stream: Option<Stream>,
+    /// vibration: this phone has no separate motor driver in use; its
+    /// speaker is a multi-function device that shakes on a low tone (stock
+    /// MMISRVAUD_StartVibrate plays it as audio)
+    buzz: Option<Buzz>,
+}
+
+struct Buzz {
+    /// phase step per sample, 2^32 = one cycle
+    step: u32,
+    phase: u32,
+    /// samples left
+    left: u32,
+    at: u32,
+}
+
+/// Fade in and out over 5 ms so the buzz starts and stops without a click.
+const BUZZ_FADE: u32 = SAMPLE_RATE / 200;
+
+impl Buzz {
+    fn next(&mut self) -> Option<i32> {
+        if self.left == 0 {
+            return None;
+        }
+        let x = (self.phase as f32 / 4294967296.0) * std::f32::consts::TAU;
+        self.phase = self.phase.wrapping_add(self.step);
+        let env = (self.at.min(self.left).min(BUZZ_FADE) as f32) / BUZZ_FADE as f32;
+        self.at += 1;
+        self.left -= 1;
+        Some((x.sin() * env * 30000.0) as i32)
+    }
 }
 
 struct Stream {
@@ -114,7 +144,20 @@ impl Mixer {
     }
 
     pub fn idle(&self) -> bool {
-        self.alert.is_none() && self.key.is_none() && self.stream.is_none()
+        self.alert.is_none() && self.key.is_none() && self.stream.is_none() && self.buzz.is_none()
+    }
+
+    /// Shake at `hz` for `ms` (0 = stop).
+    pub fn buzz(&mut self, hz: u32, ms: u32) {
+        let step = ((hz as u64) << 32) / SAMPLE_RATE as u64;
+        let left = (ms as u64 * SAMPLE_RATE as u64 / 1000) as u32;
+        match self.buzz.as_mut() {
+            // already shaking at this pitch: just run longer (no new fade-in)
+            Some(b) if ms > 0 && b.step == step as u32 => b.left = b.left.max(left),
+            // stop with a fade-out instead of a click
+            Some(b) if ms == 0 => b.left = b.left.min(BUZZ_FADE),
+            _ => self.buzz = (ms > 0 && hz > 0).then_some(Buzz { step: step as u32, phase: 0, left, at: 0 }),
+        }
     }
 
     pub fn stream(&mut self, src: Box<dyn PcmSource>, st: Arc<StreamState>) {
@@ -138,6 +181,12 @@ impl Mixer {
             }
         }
         let mut sample = sample * GAIN;
+        if let Some(b) = self.buzz.as_mut() {
+            match b.next() {
+                Some(v) => sample += v,
+                None => self.buzz = None,
+            }
+        }
         if let Some(s) = self.stream.as_mut() {
             if s.st.stop.load(std::sync::atomic::Ordering::Relaxed) {
                 self.stream = None;
@@ -303,6 +352,7 @@ impl Drop for Pcm {
 enum Cmd {
     Play(Sound),
     Stop,
+    Buzz(u32, u32),
     Stream(Box<dyn PcmSource>, Arc<StreamState>),
 }
 
@@ -359,6 +409,14 @@ impl Player {
         let _ = self.tx.send(Cmd::Stop);
     }
 
+    /// Vibrate: a `hz` tone for `ms` (0 stops it). False without a device.
+    pub fn buzz(&self, hz: u32, ms: u32) -> bool {
+        if self.device.as_ref().is_some_and(|d| !d.exists()) {
+            return false;
+        }
+        self.tx.send(Cmd::Buzz(hz, ms)).is_ok()
+    }
+
     /// Play a decoded file (22050 Hz mono). False when this build has no
     /// sound device (the stream is dropped); the screen says so.
     pub fn stream(&self, src: Box<dyn PcmSource>, st: Arc<StreamState>) -> bool {
@@ -373,6 +431,7 @@ fn apply(mixer: &mut Mixer, cmd: Cmd) {
     match cmd {
         Cmd::Play(s) => mixer.play(s),
         Cmd::Stop => mixer.stop(),
+        Cmd::Buzz(hz, ms) => mixer.buzz(hz, ms),
         Cmd::Stream(src, st) => mixer.stream(src, st),
     }
 }

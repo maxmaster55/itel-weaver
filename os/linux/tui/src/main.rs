@@ -303,6 +303,34 @@ fn run_external(argv: &[String], input: &Input, lcd: &mut Lcd, cx: &mut Cx) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // `wtui play FILE.wav|.mp3 [VOL 0..8]`: play one file and exit (scripts,
+    // hardware tests). The device must be free (wtui closes it 2 s after its
+    // last sound).
+    if args.get(1).map(String::as_str) == Some("play") {
+        let Some(f) = args.get(2) else {
+            eprintln!("wtui play FILE [VOL]");
+            std::process::exit(2)
+        };
+        let p = std::path::Path::new(f);
+        let (src, _) = pcm::open(p, f.to_ascii_lowercase().ends_with(".mp3")).unwrap_or_else(|e| {
+            eprintln!("wtui play: {e}");
+            std::process::exit(1)
+        });
+        let st = pcm::StreamState::new();
+        if let Some(v) = args.get(3).and_then(|v| v.parse().ok()) {
+            st.vol.store(v, std::sync::atomic::Ordering::Relaxed);
+        }
+        let snd = audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p"));
+        if !snd.stream(src, st.clone()) {
+            eprintln!("wtui play: no sound device");
+            std::process::exit(1)
+        }
+        while !st.done.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        return;
+    }
     let host = args.iter().any(|a| a == "--host");
     let fake = args.iter().any(|a| a == "--fake");
     let data = PathBuf::from(arg(&args, "--data").unwrap_or_else(|| "/sdcard/.weaveros".into()));
@@ -343,6 +371,7 @@ fn main() {
         asleep: false,
         last_key: Instant::now(),
         snd: audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")),
+        vib_on: std::cell::Cell::new(false),
     };
     cx.apply_tz();
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
