@@ -1,3 +1,32 @@
+# Latest handoff — 2026-11-14, SIM read under Linux; LTE power-on confirm is the next blocker
+
+- Phone: image **5151593f** (owner flashed; lines 10/13 forwarded). Everything
+  through `scripts/with-phone.sh scripts/phone-mocord-run.sh MS ...`.
+- **SIM works:** `later:1000:0x80F19004:0:0` powers the SIM (vddsim0 stays
+  1.8 V), line 10 fires several hundred times, stock logs
+  `Merge SIM delta nv: card:0 mcc:602 mnc:2` (the SIM's home network).
+  Needed two stubs: freq_hal.c set/restore ARM clock (0x812DA8AC, 0x812DAAFA).
+- **Do not call 0x8150AF88** after that: it power-cycles the SIM (CPIN then
+  says "not inserted", CME ERROR 10). 0x81505DCC and 0x815E12A6 return 0 and
+  show no effect.
+- After `later:5000:0x8150B3EE:0` (stack power-on): GSM layer-1 traces appear
+  (`MOCORD_TRACE=96`: layer1_main.c, mphhandle.c), SIM files are read, IMS
+  confirms, then about 20 s later stock asserts in "MM Task":
+  `NAM_IND_AS_AL_powerOn_Confirm failure` (nam.c:14331). The LTE access
+  stratum never confirms power-on: the LTE DSP path is not served under
+  Linux (stock also registers lines 71 and 93, not forwarded; LTE DSP image
+  and its mailbox core unverified).
+- `AT^SYSCONFIG?` -> `17,5,1,2`; `AT^SYSCONFIG=13,3,2,4` (GSM only) ->
+  CME ERROR 65536014. `AT+CPIN?` stays CME ERROR 14, `AT+CREG?` 2,0.
+- Next: (1) get the stack into GSM-only mode before power-on (find the
+  accepted ^SYSCONFIG / +SPTESTMODEM form or the work-mode NV/API:
+  "lte GetWorkMode is 2", `MNPHONE_GetWorkMode` near 0x80F3949E), or
+  (2) serve the LTE side: forward lines 71 and 93, check the LTE DSP image
+  in RAM (0x80468000) and its mailbox. Then expect RR to activate GSM layer 1
+  (frame ISR 0x80FDE2CE installed, mailbox line 69 counting up).
+- Unknown start-up hangs: about 1 run in 6 freezes during start-up and the
+  watchdog reboots the phone.
+
 # Latest handoff — 2026-11-14, image 5151593f built (SIM interrupt lines)
 
 - SIM finding (docs/52): stock's SIM driver starts with
