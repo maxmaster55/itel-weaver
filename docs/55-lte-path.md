@@ -25,6 +25,21 @@ after a pristine reload but was interrupted by GSM DSP's own assert response
 (dspintisr.c:587, response kind 6, verified in IDA at 0x8117F9F6).
 Antigravity Opus 5.5 High is independently reviewing the startup prerequisites.
 
+**Fresh Linux boot, shared handshake cleared:** `fresh-zero.log` is a valid
+12-second run after a forced Linux restart (uptime verified at 13 seconds).
+With LTE boot disabled/reset held, reloaded the clean image and cleared
+0x80467E14 from its old 0x55555555 to zero before stock power-on. Afterward it
+remained zero, loading byte stayed 1 and response ring stayed empty. Thus the
+stale handshake word alone is also insufficient to explain the stall. The
+earlier `shared-zero.log` was interrupted by a GSM DSP assert and is inconclusive.
+
+Read-only power sample after the isolated run: PMU 0x28=0x02010204,
+0x2C=0, 0xC0=0x0E038000, 0xC4=0, 0xD4=0x66, 0xA0=0x133;
+0x403E0008=0x051ABEFD; AON 0x114=0, 0x134=0x3E300.
+These are observations, not established working target values.
+Opus investigation terminated at an Antigravity account quota error before
+its final report; an Argon High read-only investigation was started next.
+
 **Clean reload test, 2026-11-14:** With the previous GSM mocord stopped,
 `0x812DAF50(0)` disabled LTE boot and `0x812DAF44(1)` held reset. We then
 loaded the first `0x49e000` bytes of the phone's own `ltedsp.bin` into

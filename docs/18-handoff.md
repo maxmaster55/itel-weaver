@@ -1,5 +1,9 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- Fresh Linux boot + clean LTE firmware + cleared shared handshake word also
+  failed to elicit VERSION (`lte-clean/fresh-zero.log`), with no GSM assert.
+  Opus hit quota; Antigravity Argon High research was started. No LTE success.
+
 - Follow-up: post-start queue is empty; adding stock's missing power-domain
   initializer did not fix LTE. Details and logs in docs/55 §0. IDA database
   `/mnt/data/agent-scratch/net-re/k/phonek.i64` opened through IDA MCP.
