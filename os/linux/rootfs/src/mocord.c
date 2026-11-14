@@ -22,6 +22,7 @@
  *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds
+ *           later:MS:ADDR[:ARG..] call a stock function from a stock thread, MS into txrun
  *           threads              list stock's threads
  *           park:NAME            never run that thread (spaces written as +)
  *           irqfwd               take stock's interrupt lines from Linux (/dev/mocirq)
@@ -488,9 +489,71 @@ static const char *str(uint32_t p)
 static uint32_t h_zero(void) { return 0; }
 static uint32_t h_trace(void) { return 0; }
 
-static uint32_t h_printf(uint32_t fmt)
+extern uint32_t hook_caller_sp;
+static const char *str(uint32_t p);
+
+/* printf for stock's format strings: arguments come from r1..r3 and the
+ * caller's stack; a %s whose pointer is not stock memory prints as "?" */
+static void stock_format(char *out, size_t cap, const char *fmt, const uint32_t *regs, int nregs)
 {
-	printf("  stock: %s\n", str(fmt));
+	const uint32_t *stack = (const uint32_t *)(uintptr_t)(hook_caller_sp + 16);
+	size_t n = 0;
+	int ai = 0;
+
+#define NEXT() (ai < nregs ? regs[ai++] : stack[ai++ - nregs])
+	for (const char *f = fmt; *f && n + 40 < cap; f++) {
+		char spec[16], one[40];
+		int k = 0;
+
+		if (*f != '%') {
+			out[n++] = *f;
+			continue;
+		}
+		spec[k++] = *f++;
+		while (*f && strchr("-+ #0123456789.lh", *f) && k < 12) {
+			if (*f != 'l' && *f != 'h')
+				spec[k++] = *f;
+			f++;
+		}
+		if (!*f)
+			break;
+		spec[k++] = *f;
+		spec[k] = 0;
+		switch (*f) {
+		case '%':
+			out[n++] = '%';
+			break;
+		case 's': {
+			const char *sp = str(NEXT());
+
+			n += snprintf(out + n, cap - n, "%.80s", sp);
+			break;
+		}
+		case 'd': case 'i': case 'u': case 'x': case 'X': case 'c': case 'p':
+			if (*f == 'p')
+				strcpy(spec, "%#x");
+			snprintf(one, sizeof(one), spec, NEXT());
+			n += snprintf(out + n, cap - n, "%s", one);
+			break;
+		default:
+			n += snprintf(out + n, cap - n, "%s", spec);
+		}
+		if (n >= cap)
+			n = cap - 1;
+	}
+#undef NEXT
+	while (n && (out[n - 1] == '\n' || out[n - 1] == '\r'))
+		n--;
+	out[n] = 0;
+}
+
+static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
+{
+	uint32_t regs[3] = { a1, a2, a3 };
+	char line[400];
+
+	stock_format(line, sizeof(line), str(fmt), regs, 3);
+	printf("  stock: %s\n", line);
 	return 0;
 }
 
@@ -1062,6 +1125,8 @@ static void tx_init(void)
 	       *(uint32_t *)0x81C21FA4u);
 }
 
+static void later_start(void);
+
 /* Run stock's threads for @ms milliseconds of wall time (0 = until idle). */
 static void tx_run(unsigned ms)
 {
@@ -1072,6 +1137,7 @@ static void tx_run(unsigned ms)
 	sigaddset(&async, SIG_TICK);
 	sigaddset(&async, SIG_IRQ);
 	sigaddset(&async, SIG_HW);
+	later_start();
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	TX_STATE = 0;
 	virq_off = 0;
@@ -1102,6 +1168,58 @@ static void tx_run(unsigned ms)
 	for (int n = 0; n < 16; n++)
 		if (fwd_line[n])
 			printf("  line %u: %lu\n", fwd_line[n], fwd_count[n]);
+}
+
+/*
+ * later:MS:ADDR[:ARG..]  call a stock function from a stock thread MS after
+ * txrun starts (requests to the protocol stack must come from a thread).
+ * One helper thread, made with stock's tx_thread_create; calls run in the
+ * order given.
+ */
+static struct { uint32_t ms, fn, a[4]; } later[16];
+static unsigned n_later;
+
+static void later_entry(uint32_t arg)
+{
+	uint32_t now = 0;
+
+	(void)arg;
+	for (unsigned i = 0; i < n_later; i++) {
+		uint32_t r;
+
+		if (later[i].ms > now) {
+			((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(later[i].ms - now);
+			now = later[i].ms;
+		}
+		virq_off = 1;
+		printf("> at %u ms: %#x(%#x, %#x)\n", now, later[i].fn, later[i].a[0], later[i].a[1]);
+		fflush(stdout);
+		virq_off = 0;
+		deliver_pending();
+		r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)
+			(later[i].fn | 1))(later[i].a[0], later[i].a[1], later[i].a[2], later[i].a[3]);
+		virq_off = 1;
+		printf("  %#x returned %#x\n", later[i].fn, r);
+		fflush(stdout);
+		virq_off = 0;
+		deliver_pending();
+	}
+	for (;;)
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
+}
+
+static void later_start(void)
+{
+	typedef uint32_t (*create_fn)(void *, const char *, void (*)(uint32_t), uint32_t,
+				      void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+	static uint8_t cb[0x200], stack[0x8000];
+	static int made;
+
+	if (made || !n_later)
+		return;
+	made = 1;
+	((create_fn)TX_THREAD_CREATE)(cb, "mocord calls", later_entry, 0, stack, sizeof(stack),
+				      220, 220, 0, 1);
 }
 
 /* PC self-test: two threads made by stock's own tx_thread_create */
@@ -1491,6 +1609,14 @@ static void run(char *cmd)
 		tx_test();
 	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE before txrun */
 		tx_raise(num(f[1]));
+	} else if (n >= 3 && !strcmp(f[0], "later")) {	/* later:MS:ADDR[:ARG..] */
+		if (n_later < 16) {
+			later[n_later].ms = num(f[1]);
+			later[n_later].fn = num(f[2]);
+			for (int i = 3; i < n && i < 7; i++)
+				later[n_later].a[i - 3] = num(f[i]);
+			n_later++;
+		}
 	} else if (n == 2 && !strcmp(f[0], "park")) {	/* park:NAME (spaces as +) */
 		if (n_parked < 48) {
 			snprintf(parked[n_parked], sizeof(parked[0]), "%s", f[1]);
