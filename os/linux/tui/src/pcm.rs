@@ -402,7 +402,7 @@ impl Mp3Src {
             let (used, info) = self.dec.decode(&self.buf, &mut self.pcm);
             let used = used.min(self.buf.len());
             self.buf.drain(..used);
-            if let Some(i) = info {
+            if let Ok(i) = info {
                 let ch = i.channels.num() as usize;
                 self.mono.clear();
                 self.at = 0;

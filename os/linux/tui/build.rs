@@ -12,7 +12,9 @@ const ICONS: &[(&str, &str)] = &[
     ("ALARM", "alarm-clock"), ("TIMER", "timer"), ("TORCH", "flashlight"), ("SIGNAL", "antenna"), ("TERMINAL", "square-terminal"),
     ("SETTINGS", "settings"), ("POWER", "power"), ("LOCK", "lock"), ("CLOCK", "clock"), ("GLOBE", "globe"), ("SUN", "sun"),
     ("KEYBOARD", "keyboard"), ("TRASH", "trash-2"), ("USER", "user"), ("CHEVRON", "chevron-right"), ("BATTERY", "battery"),
-    ("BOLT", "zap"), ("SEND", "send"), ("MIC_OFF", "mic-off"), ("PAUSE", "pause"), ("GRID", "grid-3x3"),
+    ("BOLT", "zap"), ("SEND", "send"), ("MIC_OFF", "mic-off"), ("PAUSE", "pause"), ("GRID", "grid-3x3"), ("MUSIC", "music"), ("RADIO", "radio"), ("CALC", "calculator"), ("CALENDAR", "calendar"),
+    ("NOTES", "notebook-pen"), ("MIC", "mic"), ("RULER", "ruler"), ("BOOK", "book-open"), ("SIMCARD", "smartphone"), ("GAME", "gamepad-2"),
+    ("PLAY", "play"), ("NOTE", "music-2"), ("COMPASS", "compass"), ("PUZZLE", "puzzle"), ("WORLD", "earth"),
     ("AGENT", "bot"),
 ];
 

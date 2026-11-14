@@ -1,6 +1,7 @@
 //! The screens.
 
 pub mod agent;
+pub mod allapps;
 pub mod call;
 pub mod calllog;
 pub mod clock;
@@ -10,7 +11,9 @@ pub mod dial;
 pub mod files;
 pub mod fview;
 pub mod home;
+pub mod kit;
 pub mod lock;
+pub mod music;
 pub mod msgs;
 pub mod power;
 pub mod settings;
@@ -18,6 +21,18 @@ pub mod term;
 pub mod torch;
 pub mod usbhid;
 pub mod wapps;
+pub mod browser;
+pub mod calc;
+pub mod calendar;
+pub mod games;
+pub mod notes;
+pub mod radio;
+pub mod reader;
+pub mod recorder;
+pub mod simtools;
+pub mod textview;
+pub mod units;
+pub mod worldclock;
 
 use crate::gfx::Canvas;
 use crate::input::{Ev, Key};
