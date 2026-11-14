@@ -1,3 +1,16 @@
+# Latest handoff — 2026-11-14, GSM DSP boots fully under Linux
+
+- Phone runs Linux image **0cd64906** (owner flashed it). Watchdog proven
+  (starve test: back in 23 s). `echo 10 > /sys/devices/platform/40600000.pmic/watchdog`
+  before risky tests.
+- `scripts/phone-mocord-driverstart.sh` now boots the GSM DSP completely:
+  both markers, run word 0x5a5a, version string, two responses (0x4d, 0x72),
+  no freeze (docs/47 §9). Needs mocord + hooks.txt in /tmp first (see below).
+- Next: feed frame instructions = run stock layer 1 for real: interrupt
+  forwarding to mocord (SPI 68/69/113/115) and stock's ThreadX scheduler.
+- Note: this image's kernel is 6.12.0 (default LINUX_SRC ../linux), the
+  previous flashed one was 6.12.16; it boots and USB/PMIC/SD work.
+
 # Latest handoff — 2026-11-14 late night (watchdog + ready-word image built)
 
 - Owner agreed to the docs/47 route (stock modem code inside Linux) and said

@@ -290,3 +290,34 @@ PMIC's own counter (the one `reboot` already uses):
   17 s on the phone (2026-11-14, image 5bdc8bd2).
 - Not proven yet: that the PMIC counter keeps running in the freeze the DSP
   causes. If the freeze stops the 32 kHz domain too, this will not fire.
+
+## 9. The GSM DSP boots fully under Linux (2026-11-14, image 0cd64906)
+
+Owner flashed `user-linux-0cd64906.bin` (ready-word fix, watchdog).
+
+- **Watchdog:** armed at 8 s and fed for 20 s: no reset. `watchdog_starve`:
+  the phone left the USB network after 8 s and was back in Linux 23 s after
+  the starve command, untouched.
+- **DSP:** `scripts/phone-mocord-driverstart.sh` (firmware load, stock radio
+  power-on and layer-1 init through mocord, then the Linux driver's own
+  `start`), watchdog armed at 10 s:
+  - image+0x50 = 0xa5a51111 and image+0x54 = 0x87654321;
+  - run word 0x80119ca4 = 0x5a5a (0 in every earlier test);
+  - ready word 0x801b8000 = 0 and the version string after it
+    (`FM_BASE_V2_G...`), as in stock's memory dump (docs/46);
+  - response queue: two responses, types 0x4d (`0000 0cf4 0000 0000`) and
+    0x72 (`0000 0001 0000 0000`); mailbox: 5 from the DSP, 12 from other
+    cores (not seen before);
+  - driver status afterwards: reset register 0, vector register reads
+    0x18000200 (before: 0x10000 and 0x40090040; not explained yet);
+  - **no freeze**: stable for more than 10 s, the watchdog stayed fed.
+
+So M1's test is met from Linux's own driver: stock's layer-1 init (mocord)
+plus a cold start with the ready word at 0. The earlier freezes followed
+stock's start with nobody serving the mailbox; with the driver's handlers
+live there is none (the sleep-vote suspicion is not needed to explain it,
+and is not tested).
+
+Next: the DSP now waits for frame instructions (frame queue idle, `frames
+written 0`). Feeding it is stock layer 1's job every 4.6 ms: interrupt
+delivery to mocord and stock's scheduler (section 4, phase 2).
