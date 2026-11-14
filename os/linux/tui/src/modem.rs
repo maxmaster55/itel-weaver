@@ -119,7 +119,7 @@ pub struct Modem {
 }
 
 impl Modem {
-    pub fn start(fake: bool) -> Modem {
+    pub fn start(fake: bool, data: std::path::PathBuf) -> Modem {
         let sh = Arc::new(Mutex::new(Shared::default()));
         let (tx, rx) = channel();
         let s2 = sh.clone();
@@ -127,7 +127,7 @@ impl Modem {
             if fake {
                 Fake::default().run(s2, rx)
             } else {
-                Worker { sh: s2, rx, conn: None, buf: Vec::new(), fast: false, mref: 0 }.run()
+                Worker { sh: s2, rx, conn: None, buf: Vec::new(), fast: false, mref: 0, store: data.join("sms.txt") }.run()
             }
         });
         Modem { sh, tx }
@@ -167,6 +167,60 @@ struct Worker {
     fast: bool,
     /// concatenated-SMS reference
     mref: u8,
+    /// the phone's own message store (see sms_list)
+    store: std::path::PathBuf,
+}
+
+/// The phone's message store: one message per line, oldest first,
+/// "in|out <TAB> number <TAB> date <TAB> text" (text with \\, \n, \t escaped).
+fn store_load(p: &std::path::Path) -> Vec<Sms> {
+    let txt = std::fs::read_to_string(p).unwrap_or_default();
+    txt.lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            let dir = f.next()?;
+            let (num, date, text) = (f.next()?, f.next()?, f.next()?);
+            Some(Sms { idx: 0, mine: dir == "out", num: num.into(), date: date.into(), text: unesc(text) })
+        })
+        .enumerate()
+        .map(|(i, mut m)| {
+            m.idx = i as u32 + 1;
+            m
+        })
+        .collect()
+}
+fn esc(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t")
+}
+fn unesc(s: &str) -> String {
+    let mut o = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            o.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => o.push('\n'),
+            Some('t') => o.push('\t'),
+            Some(x) => o.push(x),
+            None => {}
+        }
+    }
+    o
+}
+/// Append messages to the store and flush them to the card. Ok only when
+/// they are on the card, so a SIM copy can be deleted after.
+fn store_add(p: &std::path::Path, have: &[Sms], add: &[Sms]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+    for m in add {
+        if have.iter().any(|h| h.mine == m.mine && h.num == m.num && h.date == m.date && h.text == m.text) {
+            continue; // already moved (a delete that did not happen)
+        }
+        writeln!(f, "{}\t{}\t{}\t{}", if m.mine { "out" } else { "in" }, esc(&m.num), esc(&m.date), esc(&m.text))?;
+    }
+    f.sync_all()
 }
 
 const FINAL: [&str; 6] = ["OK", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER", "NO DIALTONE"];
@@ -342,13 +396,17 @@ impl Worker {
         self.fast = !calls.is_empty();
         self.sh.lock().unwrap().calls = calls;
     }
+    /// All messages, oldest first. Messages on the SIM move to the phone's
+    /// store (<data>/sms.txt) and are then deleted from the SIM, so the SIM
+    /// (30 slots) never fills and refuses new ones. The newest received
+    /// message is the received one with the highest idx (= line in the store).
     fn sms_list(&mut self) -> Option<Vec<Sms>> {
         // PDU mode: text-mode AT+CMGL is refused by this modem (+CMS ERROR: 302)
         self.at("AT+CMGF=0", 2000, None).ok()?;
         let lines = self.at("AT+CMGL=4", 15000, None).ok()?;
-        let mut out: Vec<Sms> = Vec::new();
+        let mut sim: Vec<(Vec<u32>, Sms)> = Vec::new();
         // split messages: (num, ref, total) -> parts
-        let mut split: std::collections::BTreeMap<(String, u16, u8), (u32, bool, String, Vec<(u8, String)>)> = Default::default();
+        let mut split: std::collections::BTreeMap<(String, u16, u8), (Vec<u32>, bool, String, Vec<(u8, String)>)> = Default::default();
         let mut it = lines.into_iter().peekable();
         while let Some(l) = it.next() {
             let Some(v) = l.strip_prefix("+CMGL:") else { continue };
@@ -360,17 +418,49 @@ impl Worker {
             let mine = stat >= 2 || g.sent;
             match g.part {
                 Some((r, n, k)) if n > 1 => {
-                    let e = split.entry((g.num.clone(), r, n)).or_insert((idx, mine, g.date.clone(), Vec::new()));
+                    let e = split.entry((g.num.clone(), r, n)).or_insert((Vec::new(), mine, g.date.clone(), Vec::new()));
+                    e.0.push(idx);
                     e.3.push((k, g.text));
                 }
-                _ => out.push(Sms { idx, mine, num: g.num, date: g.date, text: g.text }),
+                _ => sim.push((vec![idx], Sms { idx, mine, num: g.num, date: g.date, text: g.text })),
             }
         }
-        for ((num, _, _), (idx, mine, date, mut parts)) in split {
+        for ((num, _, n), (ids, mine, date, mut parts)) in split {
+            if parts.len() < n as usize {
+                // parts still coming: leave them on the SIM, show what came
+                let idx = ids[0];
+                parts.sort_by_key(|p| p.0);
+                sim.push((Vec::new(), Sms { idx, mine, num, date, text: parts.into_iter().map(|p| p.1).collect() }));
+                continue;
+            }
             parts.sort_by_key(|p| p.0);
-            out.push(Sms { idx, mine, num, date, text: parts.into_iter().map(|p| p.1).collect() });
+            let idx = ids[0];
+            sim.push((ids, Sms { idx, mine, num, date, text: parts.into_iter().map(|p| p.1).collect() }));
         }
-        out.sort_by_key(|m| m.idx);
+        sim.sort_by_key(|m| m.1.idx);
+        let have = store_load(&self.store);
+        let moving: Vec<Sms> = sim.iter().filter(|m| !m.0.is_empty()).map(|m| m.1.clone()).collect();
+        let saved = moving.is_empty() || store_add(&self.store, &have, &moving).is_ok();
+        if !moving.is_empty() && saved {
+            for (ids, _) in &sim {
+                for i in ids {
+                    // "AT+CMGD=1" fails here ("AT command type mismatch",
+                    // +CME ERROR 65536014) while "AT+CMGD=01" works
+                    let _ = self.at(&format!("AT+CMGD={i:02}"), 5000, None);
+                }
+            }
+        }
+        let mut out = store_load(&self.store);
+        if !saved {
+            // the store could not be written: show the SIM's copies
+            out.extend(moving);
+        }
+        // incomplete split messages, after everything else
+        let base = out.len() as u32;
+        out.extend(sim.into_iter().filter(|m| m.0.is_empty()).enumerate().map(|(i, mut m)| {
+            m.1.idx = base + 1 + i as u32;
+            m.1
+        }));
         Some(out)
     }
     /// The SIM's contacts. Names come as SIM UCS-2 (80 + UTF-16BE hex).
@@ -409,6 +499,9 @@ impl Worker {
         for (len, pdu) in crate::smspdu::encode(num, text, self.mref) {
             self.at(&format!("AT+CMGS={len}"), 60000, Some(&pdu))?;
         }
+        // sent messages are not kept on the SIM: keep them in the store
+        let m = Sms { idx: 0, mine: true, num: num.into(), date: crate::clock_str("%y/%m/%d,%H:%M:%S"), text: text.into() };
+        let _ = store_add(&self.store, &store_load(&self.store), &[m]);
         Ok(())
     }
     fn push(&self, e: Event) {
@@ -544,5 +637,26 @@ impl Fake {
             }
             sh.lock().unwrap().calls = self.call.iter().map(|c| c.0.clone()).collect();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn store_roundtrip() {
+        let p = std::env::temp_dir().join(format!("wtui-sms-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        let a = Sms { idx: 0, mine: false, num: "+20100".into(), date: "26/11/15,01:00".into(), text: "two\nlines\twith \\ tab".into() };
+        let b = Sms { idx: 0, mine: true, num: "+20100".into(), date: "26/11/15,01:01".into(), text: "ok".into() };
+        store_add(&p, &[], &[a.clone(), b.clone()]).unwrap();
+        // the same message again (a SIM delete that failed) is not added twice
+        store_add(&p, &store_load(&p), &[a.clone()]).unwrap();
+        let l = store_load(&p);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].text, a.text);
+        assert!(!l[0].mine && l[1].mine);
+        assert_eq!((l[0].idx, l[1].idx), (1, 2));
+        let _ = std::fs::remove_file(&p);
     }
 }

@@ -369,7 +369,7 @@ fn main() {
         t: theme::Theme::new(prefs.theme_idx()),
         prefs,
         cfg,
-        modem: modem::Modem::start(fake),
+        modem: modem::Modem::start(fake, data.clone()),
         st: Default::default(),
         calls: Vec::new(),
         data,
