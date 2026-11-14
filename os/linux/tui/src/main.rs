@@ -23,6 +23,7 @@ use gfx::{Canvas, Rect, H, W};
 use input::{Ev, Input, Key};
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use ui::{spring_screen, BODY_H, BODY_Y, KEYBAR_H, STATUS_H};
@@ -35,9 +36,11 @@ fn arg(args: &[String], name: &str) -> Option<String> {
 // ---------------------------------------------------------------- output
 
 enum Out {
-    /// the framebuffer mapped (writes to the mapping are what the LCD
-    /// driver's deferred I/O picks up, as in the C version)
-    Fb { _f: File, map: *mut u8, len: usize, stride: usize },
+    /// The framebuffer, mapped for the copy. The LCD driver (ums9117-lcd)
+    /// pushes a frame to the panel 20 ms after a write() marks it dirty, but
+    /// only every 200 ms for changes made through the mapping alone; so each
+    /// frame also writes its first two bytes back, which marks it.
+    Fb { f: File, map: *mut u8, len: usize, stride: usize, vsync: bool },
     File(PathBuf),
 }
 
@@ -48,6 +51,10 @@ struct Lcd {
 }
 
 const KDSETMODE: libc::c_ulong = 0x4B3A;
+const FBIO_WAITFORVSYNC: libc::c_ulong = 0x4004_4620;
+/// Frame period while something moves: the SPI panel takes about 30 ms a
+/// frame, so drawing faster only shows half-pushed frames.
+const FRAME_MS: i32 = 33;
 
 impl Lcd {
     fn open(fb: &str, tty: Option<&str>) -> std::io::Result<Lcd> {
@@ -59,7 +66,7 @@ impl Lcd {
             return Err(std::io::Error::last_os_error());
         }
         let tty = tty.and_then(|p| OpenOptions::new().read(true).write(true).open(p).ok());
-        let l = Lcd { out: Out::Fb { _f: f, map: map as *mut u8, len, stride }, last: vec![1; (W * H) as usize], tty };
+        let l = Lcd { out: Out::Fb { f, map: map as *mut u8, len, stride, vsync: true }, last: vec![1; (W * H) as usize], tty };
         l.graphics(true);
         Ok(l)
     }
@@ -81,7 +88,15 @@ impl Lcd {
         let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else { return };
         self.last.copy_from_slice(px);
         match &mut self.out {
-            Out::Fb { map, len, stride, .. } => {
+            Out::Fb { f, map, len, stride, vsync } => {
+                // wait for the panel push in progress (kernels whose driver
+                // has FBIO_WAITFORVSYNC), so a frame is not drawn under it
+                if *vsync {
+                    let mut z: u32 = 0;
+                    if unsafe { libc::ioctl(f.as_raw_fd(), FBIO_WAITFORVSYNC as _, &mut z) } != 0 {
+                        *vsync = false;
+                    }
+                }
                 for y in first..=last {
                     let off = y * *stride;
                     if off + w * 2 > *len {
@@ -89,6 +104,8 @@ impl Lcd {
                     }
                     unsafe { std::ptr::copy_nonoverlapping(px[y * w..].as_ptr() as *const u8, map.add(off), w * 2) };
                 }
+                let off = first * *stride;
+                let _ = f.write_all_at(&px[first * w].to_le_bytes(), off as u64);
             }
             Out::File(p) => {
                 let b: Vec<u8> = px.iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -155,7 +172,11 @@ impl Shell {
                 }
             }
         }
-        self.trans.snap(0.0);
+        if ui::calm() {
+            self.trans.snap(1.0);
+        } else {
+            self.trans.snap(0.0);
+        }
         self.trans.set_target(1.0);
     }
     fn has(&self, k: Kind) -> bool {
@@ -174,12 +195,12 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str) {
         g.vline(tw + i, i, STATUS_H - 2 * i, t.accent);
     }
     // right: signal, radio, battery, clock
-    let tm = clock_str("%H:%M");
+    let tm = cx.hm();
     let mut x = W - 4 - 6 * tm.len() as i32;
     g.text(x, 2, &tm, t.ink);
     x -= 22;
     ui::battery(g, t, x, 3, cx.batt.0, cx.batt.1);
-    if let Some(p) = cx.batt.0 {
+    if let Some(p) = cx.batt.0.filter(|_| cx.prefs.batt_pct) {
         let s = format!("{p}%");
         x -= 6 * s.len() as i32 + 3;
         g.text(x, 2, &s, if cx.batt.1 { t.ok } else { t.dim });
@@ -212,6 +233,13 @@ fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
         g.text_right(W - 8, y + 2, &k.2, t.ink);
         g.glyph(W - 7, y + 2, 0x10, t.accent, &gfx::Font::Small);
     }
+}
+
+fn wake(cx: &mut Cx, lcd: &mut Lcd) {
+    cx.asleep = false;
+    cx.last_key = Instant::now();
+    cx.apply_display();
+    lcd.invalidate();
 }
 
 pub fn clock_str(f: &str) -> String {
@@ -280,10 +308,12 @@ fn main() {
     let mut input = Input::open(dev.as_deref(), Some(&fifo));
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
 
-    let prefs = Cx::load_prefs(&data);
+    let cfg = Cx::open_settings(&data);
+    let prefs = (*cfg.get()).clone();
     let mut cx = Cx {
-        t: theme::Theme::new(prefs.theme),
+        t: theme::Theme::new(prefs.theme_idx()),
         prefs,
+        cfg,
         modem: modem::Modem::start(fake),
         st: Default::default(),
         calls: Vec::new(),
@@ -295,7 +325,10 @@ fn main() {
         ext: None,
         locked: false,
         reqid: 0,
+        asleep: false,
+        last_key: Instant::now(),
     };
+    cx.apply_tz();
     apps::clock::load_alarm(&mut cx);
     cx.apply_display();
 
@@ -314,13 +347,18 @@ fn main() {
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     let mut last_batt = Instant::now();
     let mut animating = true;
+    let debug = std::env::var_os("WTUI_DEBUG").is_some();
+    let mut swallow = false;
+    let mut prev_frame = Instant::now();
+    let mut roam_cut = false;
+    let mut stats = (0u64, 0u64, 0u64, 0u64);
 
     loop {
         // wait for keys, or the next frame / tick
         let now_ms = |i: Instant| i.elapsed().as_millis() as u64;
         let t0 = Instant::now();
         let due = input.timers(now_ms(START.with(|s| *s)));
-        let mut timeout: i32 = if animating { 16 } else { 250 };
+        let mut timeout: i32 = if animating { (FRAME_MS - last.elapsed().as_millis() as i32).max(1) } else { 250 };
         if let Some(d) = due {
             timeout = timeout.min(d as i32);
         }
@@ -353,6 +391,22 @@ fn main() {
 
         // keys
         for e in std::mem::take(&mut input.queue) {
+            if let Ev::Press(_) = e {
+                cx.last_key = Instant::now();
+                if cx.asleep {
+                    // the first key only wakes the screen
+                    wake(&mut cx, &mut lcd);
+                    swallow = true;
+                    continue;
+                }
+                cx.tick_vibe();
+            }
+            if swallow {
+                if let Ev::Release(_) = e {
+                    swallow = false;
+                }
+                continue;
+            }
             let kind = sh.top().kind();
             // red: home from anywhere but a call, the terminal and the lock
             if let Ev::Press(Key::End) = e {
@@ -389,6 +443,36 @@ fn main() {
             if last_batt.elapsed() >= Duration::from_secs(5) {
                 last_batt = Instant::now();
                 cx.batt = battery(host);
+                // battery saver on by itself when low
+                if let (Some(p), false) = cx.batt {
+                    let at = cx.prefs.auto_saver;
+                    if at > 0 && (p as u32) <= at && !cx.prefs.saver {
+                        cx.set_prefs(|p| p.saver = true);
+                        cx.apply_display();
+                        cx.say("Battery low: saver on");
+                    }
+                }
+                // no data abroad unless roaming is allowed
+                if cx.st.creg == Some(5) && !cx.prefs.roaming && cx.st.cgatt == Some(true) && !roam_cut && !host {
+                    roam_cut = true;
+                    apps::spawn(&format!("{} data off", apps::data::PHONED));
+                    cx.say("Roaming: mobile data off");
+                }
+            }
+            // screen off after the timeout (not in a call or while ringing)
+            let busy = !cx.calls.is_empty() || cx.clock.ringing != 0;
+            let tmo = cx.prefs.timeout_s as u64;
+            if busy && cx.asleep {
+                wake(&mut cx, &mut lcd);
+            } else if !busy && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {
+                cx.asleep = true;
+                if !host {
+                    let _ = std::fs::write("/sys/class/backlight/ums9117-bl/brightness", "0");
+                    let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", "0");
+                }
+                if cx.prefs.keylock || !cx.prefs.lock_pin.is_empty() {
+                    cx.locked = true;
+                }
             }
         }
         if cx.locked && !sh.has(Kind::Lock) {
@@ -396,7 +480,11 @@ fn main() {
         }
 
         // animate
-        let dt = last.elapsed().as_secs_f64().min(0.1);
+        // After an idle wait (no animation) the first step is one frame, not
+        // the whole wait: a key then starts a motion from its beginning
+        // instead of jumping into it. Later steps are capped at two frames.
+        let frame = FRAME_MS as f64 / 1000.0;
+        let dt = if animating { last.elapsed().as_secs_f64().min(2.0 * frame) } else { frame };
         last = Instant::now();
         let mut moving = sh.trans.advance(dt);
         for s in sh.stack.iter_mut() {
@@ -417,7 +505,13 @@ fn main() {
             sh.toast = None;
         }
 
+        ui::set_calm(cx.prefs.is_calm());
+        if cx.asleep && !moving {
+            animating = false;
+            continue;
+        }
         // draw
+        let t_draw = Instant::now();
         g.reset();
         g.clear(cx.t.ground);
         let p = sh.trans.value().clamp(0.0, 1.2);
@@ -469,8 +563,23 @@ fn main() {
             g.rbox(x, y, w, 18, cx.t.accent_soft);
             g.text_fit(x + 7, y + 4, t, ((w - 14) / 6) as usize, cx.t.ink);
         }
+        let drawn = t_draw.elapsed();
+        let was_animating = animating;
         lcd.show(&g.px);
         animating = moving || sh.trans.is_active();
+        if debug && animating {
+            stats.0 += 1;
+            stats.1 += drawn.as_micros() as u64;
+            stats.2 += t_draw.elapsed().as_micros() as u64;
+            if was_animating {
+                stats.3 = stats.3.max(t_draw.duration_since(prev_frame).as_millis() as u64);
+            }
+            if stats.0 == 30 {
+                eprintln!("frames: draw {} us, draw+show {} us, worst gap {} ms", stats.1 / 30, stats.2 / 30, stats.3);
+                stats = (0, 0, 0, 0);
+            }
+        }
+        prev_frame = t_draw;
     }
 }
 

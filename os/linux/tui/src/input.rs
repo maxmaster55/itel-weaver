@@ -103,6 +103,12 @@ impl Input {
         }
         let fifo = fifo.and_then(|p| {
             let c = std::ffi::CString::new(p).ok()?;
+            // a plain file there (written before the FIFO existed) would
+            // poll readable forever and keep the loop spinning
+            use std::os::unix::fs::FileTypeExt;
+            if std::fs::metadata(p).is_ok_and(|m| !m.file_type().is_fifo()) {
+                let _ = std::fs::remove_file(p);
+            }
             unsafe { libc::mkfifo(c.as_ptr(), 0o600) };
             std::fs::OpenOptions::new().read(true).write(true).open(p).ok()
         });

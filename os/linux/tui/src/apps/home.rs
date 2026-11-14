@@ -48,7 +48,7 @@ pub fn open(i: usize) -> Box<dyn Screen> {
         7 => Box::new(super::files::Files::new()),
         8 => Box::new(super::clock::Clock::new()),
         9 => Box::new(super::torch::Torch::new()),
-        10 => Box::new(super::settings::Settings::new()),
+        10 => Box::new(super::settings::main_page()),
         _ => Box::new(super::power::Power::new()),
     }
 }
@@ -114,6 +114,7 @@ impl Screen for Home {
         // clock panel
         ui::panel(g, t, 2, 6, W - 4, 74, &crate::clock_str("%a %d %b").to_lowercase());
         let (h, m, s) = crate::local_hm();
+        let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
         let txt = format!("{h:02}:{m:02}");
         let cell = 6;
         let tw = 4 * (3 * cell + 3) + cell + 2;
@@ -124,7 +125,7 @@ impl Screen for Home {
             let x = sx + i * 2;
             g.fill(x, 56, 1, if i % 15 == 0 { 3 } else { 2 }, if (i as u8) <= s { t.accent_soft } else { t.faint });
         }
-        let date = crate::clock_str("%Y-%m-%d");
+        let date = cx.date();
         g.text_center(W / 2, 63, &date, t.dim);
 
         // status line
@@ -158,6 +159,10 @@ impl Screen for Home {
         let (tx, ty) = Home::cell(self.sel);
         self.hx.set_target(tx as f64);
         self.hy.set_target(ty as f64);
+        if ui::calm() {
+            self.hx.snap(tx as f64);
+            self.hy.snap(ty as f64);
+        }
         let (hx, hy) = (self.hx.value().round() as i32, self.hy.value().round() as i32);
         g.rfill(hx + 2, hy + 2, CW - 4, CH - 4, t.sel);
         g.rbox(hx + 2, hy + 2, CW - 4, CH - 4, t.accent);

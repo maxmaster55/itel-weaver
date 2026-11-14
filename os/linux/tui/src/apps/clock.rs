@@ -55,7 +55,8 @@ pub fn tick(cx: &mut Cx) -> Option<Box<dyn Screen>> {
             c.ringing = 0;
         }
         let ring = c.ringing != 0;
-        cx.vibrate(ring && on);
+        let buzz = cx.prefs.vib_alarm || !cx.prefs.silent;
+        cx.vibrate(ring && on && buzz);
         if ring {
             return Some(Box::new(Clock::ringing()));
         }

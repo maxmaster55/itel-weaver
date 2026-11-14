@@ -14,6 +14,7 @@ pub mod power;
 pub mod settings;
 pub mod term;
 pub mod torch;
+pub mod usbhid;
 pub mod wapps;
 
 use crate::gfx::Canvas;

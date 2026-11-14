@@ -13,6 +13,8 @@ license = "MIT"
 weaver-motion = { git = "https://github.com/maxmaster55/weave-motion", rev = "7c2bdf256fdd50215c74625e4e36cb95482b7ead" }
 weaver-layout = { git = "https://github.com/maxmaster55/weaver-layout", rev = "ee31de115b774b94cbec8ed3c18f993c3fd4a5d6" }
 weaver-color = { git = "https://github.com/maxmaster55/weaver-color", rev = "9daa544e6a44feb49c3402ebd934e827594c6ed9" }
+weaver-settings = { git = "https://github.com/maxmaster55/weaver-settings", rev = "f2b397dc14f939953b5bcac47f078c065e446ba7" }
+serde = { version = "1", features = ["derive"] }
 libc = "0.2"
 
 [build-dependencies]

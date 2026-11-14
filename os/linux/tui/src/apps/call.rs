@@ -20,6 +20,7 @@ pub struct CallScreen {
     seen: bool,
     ended: Option<(Instant, String)>,
     pulse: f64,
+    redials: u8,
 }
 
 impl CallScreen {
@@ -37,6 +38,7 @@ impl CallScreen {
             seen: false,
             ended: None,
             pulse: 0.0,
+            redials: 0,
         }
     }
     fn finish(&mut self, cx: &mut Cx, why: &str) {
@@ -98,6 +100,8 @@ impl Screen for CallScreen {
         let ringing = cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5);
         match e {
             Ev::Press(Key::Call) | Ev::Press(Key::Ok) if ringing => cx.modem.send(Req::Answer),
+            // "any key answers": digits, * and # too
+            Ev::Press(Key::Digit(_) | Key::Star | Key::Hash | Key::Up | Key::Down) if ringing && cx.prefs.any_key => cx.modem.send(Req::Answer),
             Ev::Press(Key::End) | Ev::Press(Key::SoftL) => {
                 cx.modem.send(Req::Hangup);
                 self.finish(cx, "ended");
@@ -135,7 +139,7 @@ impl Screen for CallScreen {
                     self.connected_at = Some(Instant::now());
                 }
                 // buzz while it rings
-                if c.stat == 4 {
+                if c.stat == 4 && cx.prefs.vib_ring && !cx.prefs.silent {
                     cx.vibrate(self.started.elapsed().as_millis() % 1500 < 700);
                 } else {
                     cx.vibrate(false);
@@ -145,6 +149,18 @@ impl Screen for CallScreen {
                 let waited = self.started.elapsed().as_secs();
                 // the modem drops the call from the list when it ends; the
                 // dialling side gets a few seconds for the call to appear
+                // auto redial: an outgoing call that never connected, up to 3 times
+                if self.seen && cx.prefs.redial && !self.incoming && self.connected_at.is_none() && self.redials < 3 {
+                    if let Some(n) = self.dial.clone() {
+                        self.redials += 1;
+                        self.seen = false;
+                        self.started = Instant::now();
+                        cx.say(format!("Busy: redial {}/3", self.redials));
+                        cx.modem.send(Req::Fast(true));
+                        cx.modem.send(Req::Dial(n));
+                        return Nav::Stay;
+                    }
+                }
                 if self.seen || (self.dial.is_some() && waited > 25) || (self.dial.is_none() && waited > 4) {
                     cx.vibrate(false);
                     self.finish(cx, if self.seen { "call ended" } else { "no answer" });

@@ -57,10 +57,94 @@ pub trait Screen {
     }
 }
 
+/// The settings, kept by weaver-settings in <data>/settings.toml: only the
+/// values that differ from these defaults are written, saves are atomic.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Prefs {
-    pub theme: usize,
-    pub bright: u8,
+    pub theme: String,
+    pub brightness: u32,
     pub keylight: bool,
+    /// screen off after this many seconds without keys (0 = never)
+    pub timeout_s: u32,
+    pub keylock: bool,
+    pub calm: bool,
+    pub batt_pct: bool,
+    pub silent: bool,
+    pub vib_ring: bool,
+    pub vib_keys: bool,
+    pub vib_alarm: bool,
+    pub call_vol: u32,
+    pub auto_time: bool,
+    /// minutes east of UTC
+    pub tz_min: i32,
+    pub clock24: bool,
+    pub datefmt: u8, // 0 d/m/y 1 m/d/y 2 y-m-d
+    pub airplane: bool,
+    pub data: bool,
+    pub roaming: bool,
+    pub call_wait: bool,
+    pub caller_id: u8, // 0 network 1 show 2 hide
+    pub any_key: bool,
+    pub redial: bool,
+    pub lock_pin: String,
+    pub saver: bool,
+    /// battery saver comes on at this percent (0 = never)
+    pub auto_saver: u32,
+    pub usb: String,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            theme: "Ember".into(),
+            brightness: 80,
+            keylight: true,
+            timeout_s: 30,
+            keylock: false,
+            calm: false,
+            batt_pct: true,
+            silent: false,
+            vib_ring: true,
+            vib_keys: false,
+            vib_alarm: true,
+            call_vol: 4,
+            auto_time: true,
+            tz_min: 120,
+            clock24: true,
+            datefmt: 0,
+            airplane: false,
+            data: true,
+            roaming: false,
+            call_wait: true,
+            caller_id: 0,
+            any_key: false,
+            redial: false,
+            lock_pin: String::new(),
+            saver: false,
+            auto_saver: 15,
+            usb: "net".into(),
+        }
+    }
+}
+
+impl Prefs {
+    pub fn theme_idx(&self) -> usize {
+        crate::theme::ACCENTS.iter().position(|a| a.0 == self.theme).unwrap_or(0)
+    }
+    /// Brightness in use (the battery saver caps it).
+    pub fn bright(&self) -> u32 {
+        let b = self.brightness.clamp(5, 100);
+        if self.saver {
+            b.min(30)
+        } else {
+            b
+        }
+    }
+    /// Calm motion: asked for, or the battery saver.
+    pub fn is_calm(&self) -> bool {
+        self.calm || self.saver
+    }
 }
 
 /// Alarm and timer live here so they ring with any screen open.
@@ -79,7 +163,9 @@ pub struct ClockState {
 
 pub struct Cx {
     pub t: Theme,
+    /// the current settings (a copy of cfg's)
     pub prefs: Prefs,
+    pub cfg: weaver_settings::Settings<Prefs>,
     pub modem: Modem,
     pub st: Status,
     pub calls: Vec<Call>,
@@ -92,6 +178,13 @@ pub struct Cx {
     pub ext: Option<Vec<String>>,
     pub locked: bool,
     pub reqid: u32,
+    /// the screen is off (timeout); the next key only wakes it
+    pub asleep: bool,
+    pub last_key: Instant,
+}
+
+extern "C" {
+    fn tzset();
 }
 
 impl Cx {
@@ -105,38 +198,41 @@ impl Cx {
         self.reqid += 1;
         self.reqid
     }
-    pub fn load_prefs(data: &std::path::Path) -> Prefs {
-        let mut p = Prefs { theme: 0, bright: 80, keylight: true };
-        if let Ok(s) = std::fs::read_to_string(data.join("prefs.txt")) {
-            for l in s.lines() {
-                if let Some(v) = l.strip_prefix("theme=") {
-                    if let Some(i) = crate::theme::ACCENTS.iter().position(|a| a.0 == v.trim()) {
-                        p.theme = i;
+    /// Open <data>/settings.toml; the old prefs.txt (theme, brightness,
+    /// keylight) is taken over the first time.
+    pub fn open_settings(data: &std::path::Path) -> weaver_settings::Settings<Prefs> {
+        let file = data.join("settings.toml");
+        let fresh = !file.exists();
+        let cfg = weaver_settings::Settings::<Prefs>::builder()
+            .file(&file)
+            .no_env()
+            .load()
+            .unwrap_or_else(|e| {
+                eprintln!("wtui: {}: {e}; defaults in use", file.display());
+                weaver_settings::Settings::in_memory(Prefs::default())
+            });
+        if fresh {
+            if let Ok(old) = std::fs::read_to_string(data.join("prefs.txt")) {
+                let _ = cfg.update(|p| {
+                    for l in old.lines() {
+                        match l.split_once('=') {
+                            Some(("theme", v)) => p.theme = v.trim().into(),
+                            Some(("brightness", v)) => p.brightness = v.trim().parse().unwrap_or(80),
+                            Some(("keylight", v)) => p.keylight = v.trim() != "0",
+                            _ => {}
+                        }
                     }
-                }
-                if let Some(v) = l.strip_prefix("brightness=") {
-                    p.bright = v.trim().parse().unwrap_or(80u8).clamp(10, 100);
-                }
-                if let Some(v) = l.strip_prefix("keylight=") {
-                    p.keylight = v.trim() != "0";
-                }
+                });
             }
         }
-        p
+        cfg
     }
-    pub fn save_prefs(&mut self) {
-        let f = self.path("prefs.txt");
-        let keep: String = std::fs::read_to_string(&f)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| !l.starts_with("theme=") && !l.starts_with("brightness=") && !l.starts_with("keylight="))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let s = format!("{keep}theme={}\nbrightness={}\nkeylight={}\n", crate::theme::ACCENTS[self.prefs.theme].0, self.prefs.bright, self.prefs.keylight as u8);
-        match std::fs::write(&f, s) {
-            Ok(_) => self.say("Saved"),
-            Err(e) => self.say(format!("Cannot save: {e}")),
+    /// Change settings and save them.
+    pub fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
+        if let Err(e) = self.cfg.update(f) {
+            self.say(format!("Not saved: {e}"));
         }
+        self.prefs = (*self.cfg.get()).clone();
     }
     /// Backlight and keypad light from the settings.
     pub fn apply_display(&self) {
@@ -146,13 +242,70 @@ impl Cx {
         let bl = "/sys/class/backlight/ums9117-bl/";
         if let Ok(m) = std::fs::read_to_string(format!("{bl}max_brightness")) {
             if let Ok(m) = m.trim().parse::<u32>() {
-                let _ = std::fs::write(format!("{bl}brightness"), format!("{}", (m * self.prefs.bright as u32 + 50) / 100));
+                let _ = std::fs::write(format!("{bl}brightness"), format!("{}", (m * self.prefs.bright() + 50) / 100));
             }
         }
         let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", if self.prefs.keylight { "15" } else { "0" });
     }
+    /// Time zone from the settings (minutes east of UTC) for this process
+    /// and the programs it starts.
+    pub fn apply_tz(&self) {
+        let m = self.prefs.tz_min;
+        let (sign, a) = if m >= 0 { ('-', m) } else { ('+', -m) };
+        std::env::set_var("TZ", format!("WOS{sign}{:02}:{:02}", a / 60, a % 60));
+        unsafe { tzset() };
+    }
+    /// "14:05" or "2:05 PM" as the settings say.
+    pub fn hm(&self) -> String {
+        if self.prefs.clock24 {
+            crate::clock_str("%H:%M")
+        } else {
+            crate::clock_str("%l:%M%p").trim().to_string()
+        }
+    }
+    pub fn date(&self) -> String {
+        crate::clock_str(match self.prefs.datefmt {
+            1 => "%m/%d/%Y",
+            2 => "%Y-%m-%d",
+            _ => "%d/%m/%Y",
+        })
+    }
+    /// Send an AT command; the answer comes back as Event::Done(id, ..).
+    pub fn at(&mut self, cmd: &str, ms: u64) -> u32 {
+        let id = self.next_id();
+        self.modem.send(crate::modem::Req::Raw(id, cmd.into(), ms));
+        id
+    }
+    /// Set KEY=value in <data>/modem.conf (read by phoned when it starts).
+    pub fn modem_conf(&self, key: &str, val: &str) -> bool {
+        let f = self.path("modem.conf");
+        let mut out: String = std::fs::read_to_string(&f)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{key}=")))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        out.push_str(&format!("{key}={val}\n"));
+        std::fs::write(f, out).is_ok()
+    }
+    pub fn modem_conf_get(&self, key: &str) -> Option<String> {
+        std::fs::read_to_string(self.path("modem.conf"))
+            .ok()?
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")).map(|v| v.trim().trim_matches('"').to_string()))
+    }
     pub fn name_of(&self, num: &str) -> Option<String> {
         crate::apps::contacts::name_of(self, num)
+    }
+    /// A short buzz (key feedback), if the settings want it.
+    pub fn tick_vibe(&self) {
+        if self.prefs.vib_keys && !self.prefs.silent && !self.host {
+            let _ = std::fs::write("/sys/class/leds/vibrator/brightness", "5");
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let _ = std::fs::write("/sys/class/leds/vibrator/brightness", "0");
+            });
+        }
     }
     pub fn vibrate(&self, on: bool) {
         if !self.host {

@@ -13,6 +13,15 @@ pub const BODY_Y: i32 = STATUS_H;
 pub const BODY_H: i32 = crate::gfx::H - STATUS_H - KEYBAR_H;
 pub const ROW: i32 = 14; // list row height
 
+static CALM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Reduce motion (setting or battery saver): things jump to place.
+pub fn calm() -> bool {
+    CALM.load(std::sync::atomic::Ordering::Relaxed)
+}
+pub fn set_calm(on: bool) {
+    CALM.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn spring_ui() -> SpringConfig {
     SpringConfig::from_duration_bounce(0.26, 0.12).unwrap()
 }
@@ -150,6 +159,10 @@ impl List {
         }
         self.scroll.set_target((new_scroll as i32 * rh) as f64);
         self.hl.set_target((self.sel as i32 * rh) as f64);
+        if calm() {
+            self.scroll.snap((new_scroll as i32 * rh) as f64);
+            self.hl.snap((self.sel as i32 * rh) as f64);
+        }
         let sc = self.scroll.value().round() as i32;
         let hy = y + self.hl.value().round() as i32 - sc;
         let old = g.clip_local(x, y, w + 3, h);
