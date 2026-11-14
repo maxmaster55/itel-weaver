@@ -14,6 +14,7 @@
  *           pr:PHYS              32-bit physical read through /dev/mem
  *           isr:LINE             run the handler stock registered for LINE once
  *           load:FILE:ADDR       copy a file into the process at ADDR
+ *           sleep:MS             wait
  *           timeout:SECONDS      abort later calls that run longer (default 5)
  *     --fake FILE  use a sparse file as "physical memory" instead of /dev/mem
  *                  (PC test under qemu-arm; nothing reaches hardware)
@@ -731,6 +732,9 @@ static void run(char *cmd)
 		}
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
+	} else if (n == 2 && !strcmp(f[0], "sleep")) {	/* sleep:MS */
+		usleep(num(f[1]) * 1000);
+		printf("  slept %u ms\n", num(f[1]));
 	} else if (n == 2 && !strcmp(f[0], "timeout")) {	/* timeout:SECONDS */
 		call_timeout = num(f[1]);
 	} else if (n == 3 && !strcmp(f[0], "set")) {

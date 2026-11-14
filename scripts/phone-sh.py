@@ -4,6 +4,8 @@ os/linux/rootfs/init) and print their output.
 
   scripts/phone-sh.py 'uname -a'
   scripts/phone-sh.py --timeout 300 'cd /sdcard && ls'
+  scripts/phone-sh.py --live 'slow command'     print output as it arrives
+                                                (use for tests that may freeze the phone)
 
 Each argument is one command; output ends at a marker the script echoes.
 """
@@ -39,9 +41,14 @@ def strip_telnet(data, sock):
 
 def main(argv):
     timeout = 60.0
-    if argv[:1] == ["--timeout"]:
-        timeout = float(argv[1])
-        argv = argv[2:]
+    live = False
+    while argv[:1] in (["--timeout"], ["--live"]):
+        if argv[0] == "--live":
+            live = True
+            argv = argv[1:]
+        else:
+            timeout = float(argv[1])
+            argv = argv[2:]
     s = socket.create_connection((HOST, PORT), timeout=10)
     s.settimeout(0.5)
     time.sleep(0.5)
@@ -58,7 +65,8 @@ def main(argv):
         done = re.compile(re.escape(marker).encode() + rb" (\d+)\r?\n")
         while not done.search(buf):
             if time.time() > end:
-                print(buf.decode(errors="replace"))
+                if not live:
+                    print(buf.decode(errors="replace"))
                 raise SystemExit(f"timeout after {timeout} s: {cmd}")
             try:
                 chunk = s.recv(65536)
@@ -66,7 +74,17 @@ def main(argv):
                 continue
             if not chunk:
                 break
-            buf += strip_telnet(chunk, s)
+            new = strip_telnet(chunk, s)
+            buf += new
+            if live:
+                sys.stdout.write(new.decode(errors="replace").replace("\r", ""))
+                sys.stdout.flush()
+        if live:
+            last = [ln for ln in buf.decode(errors="replace").replace("\r", "").split("\n")
+                    if ln.startswith(marker)]
+            if last:
+                rc = int(last[-1].split()[-1])
+            continue
         text = buf.decode(errors="replace").replace("\r", "")
         lines = text.split("\n")
         # drop the echoed command line and the prompt noise

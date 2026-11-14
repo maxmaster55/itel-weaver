@@ -169,7 +169,19 @@ Results:
 | layer-1 init 0x8104b65e, all 22 steps | all run (0x81267dc8/0x81267ecc needed the allocator hooks) |
 | NV loaders 0x811f86e0..0x811f8f7a | run (0x811f8c84 alone asserts; it runs fine inside 0x81077f3c) |
 | GSM l1_init steps, without mailbox init | 0x810eeb6c asserted in SCI_ALLOC (now hooked), 0x80eb175a needs mailbox init, 0x8147bfa2 waits for the DSP |
-| + mailbox init 0x815252c2, DSP start 0x8119941e, calibration 0x810eeb6c | **phone froze**, step not known yet |
+| + mailbox init 0x815252c2, DSP start 0x8119941e, calibration 0x810eeb6c | every call returned (DSP start 38 ms, calibration 0.5 ms), then the **phone froze** a few ms later, during the next call 0x8147650c, which is an empty function |
 
 0x80f79cc6 is only a config flag (u16 at +8 of a table); it returned 0, so
 l1_init skipped its DSP start, and the step list calls 0x8119941e directly.
+
+The freeze is therefore asynchronous, some milliseconds after stock's DSP
+start. Not the cause: 0x8147650c and the on-chip routine 0xbc4 (both `bx lr`);
+Linux's mailbox interrupts (the gsmdsp driver had them disabled after `stop`,
+and stock's interrupt enables are only recorded by mocord). Open: the DSP
+itself, now started after stock's full init, doing something that stops the
+AP (compare f286-bringup, §6); or NV item 0x1b1 (TCXO/DCXO type), which is
+missing from the NV backup, so stock's DSP start used an unset value.
+
+Next test: `scripts/phone-mocord-dspstart.sh A` (then B, C). It reads the DSP
+run word 0x80119ca4 and the image markers at 1, 5, 20 and 100 ms after the
+start with live output (`phone-sh.py --live`).

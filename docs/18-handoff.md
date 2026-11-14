@@ -12,9 +12,9 @@
   `src/re/data/mocord-l1init.cmd`, `src/re/data/mocord-gsml1.cmd`.
 - The next run (layer-1 init + stock mailbox init 0x815252c2 + GSM l1_init
   steps with stock DSP start 0x8119941e and calibration 0x810eeb6c) FROZE the
-  phone; the culprit step is unknown (output was piped through sed). The
-  owner must reboot it. Next: rerun unpiped, one suspect at a time
-  (mailbox init first, it reconfigures the mailbox Linux also uses).
+  phone. Every call returned; the freeze came a few ms after stock's DSP
+  start (docs/47 §7). The owner must reboot it. Next: push the new mocord
+  (`sleep:` command) and run `scripts/phone-mocord-dspstart.sh A`, then B, C.
 
 # Latest handoff — 2026-11-14 evening (MOCOR route: hosted image rebuilt and checked)
 
