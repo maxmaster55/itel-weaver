@@ -24,6 +24,8 @@ pub struct CallScreen {
     /// next time the ringtone starts again (it plays once per call to play)
     ring_at: Option<Instant>,
     hushed: bool,
+    /// a message call (devlink /notify): the text shown, hang up by itself
+    note: Option<String>,
 }
 
 impl CallScreen {
@@ -44,7 +46,15 @@ impl CallScreen {
             redials: 0,
             ring_at: None,
             hushed: false,
+            note: None,
         }
+    }
+    /// Call the owner to tell them something: shows `text`, hangs up 15 s
+    /// after they answer, or after 45 s of ringing.
+    pub fn notify(number: String, text: String) -> Self {
+        let mut c = CallScreen::new(Some(number));
+        c.note = Some(text);
+        c
     }
     fn hush(&mut self, cx: &mut Cx) {
         if self.ring_at.take().is_some() {
@@ -145,6 +155,16 @@ impl Screen for CallScreen {
         if let Some((at, _)) = &self.ended {
             return if at.elapsed().as_millis() > 1800 { Nav::Pop } else { Nav::Stay };
         }
+        // a message call ends by itself
+        if self.note.is_some() {
+            let talked = self.connected_at.is_some_and(|t| t.elapsed().as_secs() >= 15);
+            let unanswered = self.connected_at.is_none() && self.started.elapsed().as_secs() >= 45;
+            if talked || unanswered {
+                cx.modem.send(Req::Hangup);
+                self.finish(cx, if talked { "message delivered" } else { "no answer" });
+                return Nav::Stay;
+            }
+        }
         let c = cx.calls.first().cloned();
         match c {
             Some(c) => {
@@ -182,7 +202,7 @@ impl Screen for CallScreen {
                 // the modem drops the call from the list when it ends; the
                 // dialling side gets a few seconds for the call to appear
                 // auto redial: an outgoing call that never connected, up to 3 times
-                if self.seen && cx.prefs.redial && !self.incoming && self.connected_at.is_none() && self.redials < 3 {
+                if self.seen && cx.prefs.redial && self.note.is_none() && !self.incoming && self.connected_at.is_none() && self.redials < 3 {
                     if let Some(n) = self.dial.clone() {
                         self.redials += 1;
                         self.seen = false;
@@ -241,6 +261,30 @@ impl Screen for CallScreen {
         }
         g.text_center(W / 2, 128, &state, col);
 
+        if let Some(n) = &self.note {
+            ui::panel(g, t, 2, 168, W - 4, BODY_H - 176, "message");
+            let words: Vec<&str> = n.split_whitespace().collect();
+            let mut line = String::new();
+            let mut y = 180;
+            for w in words {
+                if line.chars().count() + w.chars().count() + 1 > 36 && !line.is_empty() {
+                    g.text(10, y, &line, t.ink);
+                    y += 12;
+                    line.clear();
+                    if y > BODY_H - 20 {
+                        break;
+                    }
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(w);
+            }
+            if y <= BODY_H - 20 {
+                g.text(10, y, &line, t.ink);
+            }
+            return;
+        }
         // details
         ui::panel(g, t, 2, 168, W - 4, 58, "line");
         ui::kv(g, t, 10, 178, "network", &format!("{} {}", cx.st.oper, cx.st.radio()), t.ink);

@@ -123,7 +123,7 @@ impl Modem {
             if fake {
                 Fake::default().run(s2, rx)
             } else {
-                Worker { sh: s2, rx, conn: None, buf: Vec::new(), fast: false }.run()
+                Worker { sh: s2, rx, conn: None, buf: Vec::new(), fast: false, mref: 0 }.run()
             }
         });
         Modem { sh, tx }
@@ -152,6 +152,8 @@ struct Worker {
     conn: Option<TcpStream>,
     buf: Vec<u8>,
     fast: bool,
+    /// concatenated-SMS reference
+    mref: u8,
 }
 
 const FINAL: [&str; 6] = ["OK", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER", "NO DIALTONE"];
@@ -328,31 +330,44 @@ impl Worker {
         self.sh.lock().unwrap().calls = calls;
     }
     fn sms_list(&mut self) -> Option<Vec<Sms>> {
-        self.at("AT+CMGF=1", 2000, None).ok()?;
-        let lines = self.at("AT+CMGL=\"ALL\"", 10000, None).ok()?;
-        let mut out = Vec::new();
+        // PDU mode: text-mode AT+CMGL is refused by this modem (+CMS ERROR: 302)
+        self.at("AT+CMGF=0", 2000, None).ok()?;
+        let lines = self.at("AT+CMGL=4", 15000, None).ok()?;
+        let mut out: Vec<Sms> = Vec::new();
+        // split messages: (num, ref, total) -> parts
+        let mut split: std::collections::BTreeMap<(String, u16, u8), (u32, bool, String, Vec<(u8, String)>)> = Default::default();
         let mut it = lines.into_iter().peekable();
         while let Some(l) = it.next() {
-            if let Some(v) = l.strip_prefix("+CMGL:") {
-                let idx = v.trim().split(',').next().and_then(|s| s.parse().ok()).unwrap_or(0);
-                let stat = quoted(v, 0).unwrap_or("");
-                let num = quoted(v, 1).unwrap_or("").to_string();
-                let date = quoted(v, 3).or(quoted(v, 2)).unwrap_or("").to_string();
-                let mut text = String::new();
-                while let Some(n) = it.peek() {
-                    if n.starts_with("+CMGL:") {
-                        break;
-                    }
-                    if !text.is_empty() {
-                        text.push('\n');
-                    }
-                    text.push_str(n);
-                    it.next();
+            let Some(v) = l.strip_prefix("+CMGL:") else { continue };
+            let mut f = v.trim().split(',');
+            let idx: u32 = f.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            let stat: u8 = f.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+            let Some(pdu) = it.next() else { break };
+            let Some(g) = crate::smspdu::decode(&pdu) else { continue };
+            let mine = stat >= 2 || g.sent;
+            match g.part {
+                Some((r, n, k)) if n > 1 => {
+                    let e = split.entry((g.num.clone(), r, n)).or_insert((idx, mine, g.date.clone(), Vec::new()));
+                    e.3.push((k, g.text));
                 }
-                out.push(Sms { idx, mine: stat.starts_with("STO"), num, date, text });
+                _ => out.push(Sms { idx, mine, num: g.num, date: g.date, text: g.text }),
             }
         }
+        for ((num, _, _), (idx, mine, date, mut parts)) in split {
+            parts.sort_by_key(|p| p.0);
+            out.push(Sms { idx, mine, num, date, text: parts.into_iter().map(|p| p.1).collect() });
+        }
+        out.sort_by_key(|m| m.idx);
         Some(out)
+    }
+    /// Send in PDU mode (7-bit or UCS-2, split when long). Err = the modem's answer.
+    fn sms_send(&mut self, num: &str, text: &str) -> Result<(), String> {
+        self.at("AT+CMGF=0", 2000, None).map_err(|e| format!("CMGF: {e}"))?;
+        self.mref = self.mref.wrapping_add(1);
+        for (len, pdu) in crate::smspdu::encode(num, text, self.mref) {
+            self.at(&format!("AT+CMGS={len}"), 60000, Some(&pdu))?;
+        }
+        Ok(())
     }
     fn push(&self, e: Event) {
         self.sh.lock().unwrap().events.push(e);
@@ -424,8 +439,7 @@ impl Worker {
                 self.push(Event::Sms(l.unwrap_or_default()));
             }
             Req::SmsSend(num, text) => {
-                let _ = self.at("AT+CMGF=1", 2000, None);
-                let r = self.at(&format!("AT+CMGS=\"{num}\""), 60000, Some(&text));
+                let r = self.sms_send(&num, &text);
                 self.push(Event::SmsSent(r.is_ok(), r.err().unwrap_or_default()));
             }
             Req::Fast(f) => self.fast = f,

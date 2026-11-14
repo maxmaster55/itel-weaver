@@ -10,6 +10,7 @@
 //! modem or the next quarter second.
 
 mod app;
+mod smspdu;
 mod devlink;
 mod usbbanner;
 mod audio;
@@ -418,6 +419,18 @@ fn main() {
                     }
                 }
                 devlink::Dev::Home => sh.apply(Nav::Home, &mut cx),
+                devlink::Dev::Notify(num, text) => {
+                    if cx.asleep {
+                        wake(&mut cx, &mut lcd);
+                    }
+                    // not over a call in progress: say it on screen instead
+                    if !cx.calls.is_empty() || sh.has(Kind::Call) {
+                        cx.say(text);
+                    } else {
+                        cx.locked = false;
+                        sh.apply(Nav::Push(Box::new(apps::call::CallScreen::notify(num, text))), &mut cx);
+                    }
+                }
                 devlink::Dev::Shot(tx) => {
                     if cx.asleep {
                         wake(&mut cx, &mut lcd);

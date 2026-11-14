@@ -17,6 +17,7 @@
 //! | `GET /screen` | PNG of the screen (240x320, the logical canvas; `?half` = 120x160) |
 //! | `GET /log` | the last 8 KB of wtui's log (app errors land here) |
 //! | `POST /home` | back to the home screen |
+//! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen |
 //!
 //! The server thread does the I/O; anything that touches the screen goes to
 //! the main loop as a [`Dev`] request.
@@ -34,6 +35,8 @@ pub enum Dev {
     /// open the app stored at this path
     Run(PathBuf),
     Home,
+    /// call the owner (number in <data>/owner.number) and show this text
+    Notify(String, String),
     /// the next frame's pixels (RGB565, W x H)
     Shot(Sender<Vec<u16>>),
 }
@@ -64,6 +67,7 @@ pub fn token(data: &Path) -> String {
 /// `log` = wtui's log file.
 pub fn start(data: &Path, apps: PathBuf, keys: String, log: String) -> Option<Link> {
     let token = token(data);
+    let owner_file = data.join("owner.number");
     let l = match TcpListener::bind(("0.0.0.0", PORT)) {
         Ok(l) => l,
         Err(e) => {
@@ -77,7 +81,7 @@ pub fn start(data: &Path, apps: PathBuf, keys: String, log: String) -> Option<Li
         for s in l.incoming().flatten() {
             let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
-            if let Err(e) = serve(s, &tok, &apps, &keys, &log, &tx) {
+            if let Err(e) = serve(s, &tok, &apps, &keys, &log, &owner_file, &tx) {
                 eprintln!("devlink: {e}");
             }
         }
@@ -115,7 +119,7 @@ fn app_name(seg: &str) -> Option<String> {
     (!n.is_empty() && n.len() <= 48 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| n.to_string())
 }
 
-fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, tx: &Sender<Dev>) -> std::io::Result<()> {
+fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner: &Path, tx: &Sender<Dev>) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
@@ -222,6 +226,15 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, tx: &S
                 }
             }
             text(&mut s, 200, "ok")
+        }
+        ("POST", ["notify"]) => {
+            let num = std::fs::read_to_string(owner).unwrap_or_default().trim().to_string();
+            if num.len() < 3 || !num.chars().all(|c| c.is_ascii_digit() || c == '+') {
+                return text(&mut s, 400, &format!("no owner number in {}", owner.display()));
+            }
+            let t = String::from_utf8_lossy(&body).trim().chars().take(400).collect::<String>();
+            let _ = tx.send(Dev::Notify(num, if t.is_empty() { "A task is done.".into() } else { t }));
+            text(&mut s, 200, "calling the owner")
         }
         ("POST", ["home"]) => {
             let _ = tx.send(Dev::Home);
