@@ -607,3 +607,12 @@ disassembler for this core is the missing tool.
   `0x404D0008 = 0x38C`. So on a Linux boot the radio is NOT powered on;
   the earlier replays were partial and in other boots. Next test: the whole
   sequence above in stock order, then load and start the DSP, in one boot.
+- **Result (5bdc8bd2, `scripts/phone-radio-on.py --start`):** the full
+  power-on ran without a freeze. The DSP then behaves differently: the
+  `+0x50` marker appears about 1.3 s after release (was at once), and it
+  sends no mailbox messages (was 3). It still stops there: nothing at
+  `+0x54`, no version string, queues idle, RF times not written. So the
+  radio power state matters to the DSP's start, but is not the whole
+  answer. Next: the rest of stock's layer-1 init after the power-on
+  (`0x8104B65E`: `0x81077F3C` NV/RF regs, `0x8117F286`, `0x810D74E4`,
+  `0x810693B4` FRC/GPTA set-up, `0x8123B6F2`...), recorded in Unicorn first.
