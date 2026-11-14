@@ -1,3 +1,30 @@
+# Latest handoff — 2026-11-14, stock's scheduler runs in mocord; irqfwd image built
+
+- Owner: "do whatever you want, just get the phone working: calls and
+  internet". Plan and facts: **docs/48** (read it first), docs/47 §9.
+- Done: mocord runs stock's ThreadX scheduler (`txinit`, `txrun:MS`,
+  `txtest`; PC and phone), stock's own allocators and SCI/OSA init natively
+  (`native:alloc native:sci_alloc native:free call:0x810105A4 txinit
+  call:0x8151A9AA call:0x80F473F8 ...`). Build: `scripts/build-mocord.sh`;
+  PC runs: `qemu-arm -B 0x100000000 OUT/bin/mocord --fake OUT/fakemem -d OUT CMD...`
+  in `.#kernel`.
+- Built, **not flashed**: `/mnt/data/agent-scratch/linux-blockb/user-linux-32448001.bin`
+  (sha256 324480014122876bbaa72f6e8cdc73935cf7df74a778b3d303f049d9b1ab96e1):
+  image 0cd64906 plus `/dev/mocirq` (ums9117-irqfwd.c: lines 68, 69, 113,
+  115 to mocord) and gsmdsp taking the mailbox lines at open. Launch emu ALL
+  PASS, loader 9 PASS, dual-boot 8/8, driver check 29/29. The irqfwd driver
+  has never run.
+- Next, in order: (1) owner flashes 32448001; `cat /sys/devices/platform/mocirq/lines`.
+  (2) On the phone: gsmdspd `close` (frees the mailbox lines), then mocord:
+  stock init list from docs/48 with real hardware, `call:0x815252C2`
+  (mailbox), `irqfwd`, stock's own DSP start, `txrun`. Watchdog armed.
+  (3) Map stock's user image (`dump/backup-20261106-093440/user.bin`,
+  RAM `0x88000200` up): `0x813EF820` in the init list jumps into it
+  (`0x88A575F1`). (4) An ARM-mode `call`. (5) Then follow what the tasks
+  assert on.
+- Phone now: image 0cd64906, mocord and hooks.txt pushed to /tmp (lost on
+  reboot), SD FAT damaged (read-only after the first delete).
+
 # Latest handoff — 2026-11-14, GSM DSP boots fully under Linux
 
 - Phone runs Linux image **0cd64906** (owner flashed it). Watchdog proven
