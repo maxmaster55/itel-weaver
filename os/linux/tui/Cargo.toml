@@ -20,6 +20,13 @@ libc = "0.2"
 wasmi = "0.47"
 weaver-rt = { path = "../../vendor/weaver-rt" }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
 
+# file viewers (src/apps/fview): pure Rust, no default features
+png = { version = "0.18", default-features = false }
+jpeg-decoder = { version = "0.3", default-features = false }
+gif = { version = "0.13", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+nanomp3 = "0.1"
+
 [build-dependencies]
 weaver-icons = { git = "https://github.com/maxmaster55/weaver-icons", rev = "841ef1aefe275b92144481496b0f34a0b985709b", default-features = false, features = ["lucide"] }
 

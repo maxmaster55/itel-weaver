@@ -7,6 +7,7 @@ pub mod contacts;
 pub mod data;
 pub mod dial;
 pub mod files;
+pub mod fview;
 pub mod home;
 pub mod lock;
 pub mod msgs;

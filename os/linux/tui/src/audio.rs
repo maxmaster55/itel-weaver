@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 
+use crate::pcm::{PcmSource, StreamState};
 use crate::sound::{Sound, SoundKind, SAMPLE_RATE};
 
 /// Frames per period: 960 bytes, a whole number of the driver's 320-byte
@@ -59,6 +60,46 @@ impl Voice {
 pub struct Mixer {
     alert: Option<Voice>,
     key: Option<Voice>,
+    /// a decoded file being played (the Files audio viewer)
+    stream: Option<Stream>,
+}
+
+struct Stream {
+    src: Box<dyn PcmSource>,
+    st: Arc<StreamState>,
+    buf: Vec<i16>,
+    at: usize,
+}
+
+impl Stream {
+    fn next(&mut self) -> i32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let jump = self.st.seek_to.swap(0, Relaxed);
+        if jump > 0 {
+            if self.src.seek(jump - 1) {
+                self.st.frames.store((jump as u64 - 1) * SAMPLE_RATE as u64, Relaxed);
+            }
+            self.buf.clear();
+            self.at = 0;
+        }
+        if self.st.paused.load(Relaxed) {
+            return 0;
+        }
+        if self.at >= self.buf.len() {
+            self.buf.resize(1024, 0);
+            let n = self.src.read(&mut self.buf);
+            self.buf.truncate(n);
+            self.at = 0;
+            if n == 0 {
+                self.st.done.store(true, Relaxed);
+                return i32::MIN;
+            }
+        }
+        let v = self.buf[self.at] as i32;
+        self.at += 1;
+        self.st.frames.fetch_add(1, Relaxed);
+        v * self.st.vol.load(Relaxed).min(8) as i32 / 8
+    }
 }
 
 impl Mixer {
@@ -73,8 +114,20 @@ impl Mixer {
     }
 
     pub fn idle(&self) -> bool {
-        self.alert.is_none() && self.key.is_none()
+        self.alert.is_none() && self.key.is_none() && self.stream.is_none()
     }
+
+    pub fn stream(&mut self, src: Box<dyn PcmSource>, st: Arc<StreamState>) {
+        self.stream = Some(Stream { src, st, buf: Vec::new(), at: 0 });
+    }
+
+    /// The device failed: tell the screen the sound is over.
+    fn end_stream(&mut self) {
+        if let Some(s) = self.stream.take() {
+            s.st.done.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
 
     fn next(&mut self) -> i16 {
         let mut sample = 0i32;
@@ -84,7 +137,20 @@ impl Mixer {
                 None => *slot = None,
             }
         }
-        (sample * GAIN).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+        let mut sample = sample * GAIN;
+        if let Some(s) = self.stream.as_mut() {
+            if s.st.stop.load(std::sync::atomic::Ordering::Relaxed) {
+                self.stream = None;
+            } else {
+                let v = s.next();
+                if v == i32::MIN {
+                    self.stream = None; // the file ended
+                } else {
+                    sample += v;
+                }
+            }
+        }
+        sample.clamp(i16::MIN as i32, i16::MAX as i32) as i16
     }
 
     /// Fill `out` (S16_LE mono) with the next samples; silence once idle.
@@ -237,6 +303,7 @@ impl Drop for Pcm {
 enum Cmd {
     Play(Sound),
     Stop,
+    Stream(Box<dyn PcmSource>, Arc<StreamState>),
 }
 
 type Sink = Box<dyn Write + Send>;
@@ -291,12 +358,22 @@ impl Player {
     pub fn stop(&self) {
         let _ = self.tx.send(Cmd::Stop);
     }
+
+    /// Play a decoded file (22050 Hz mono). False when this build has no
+    /// sound device (the stream is dropped); the screen says so.
+    pub fn stream(&self, src: Box<dyn PcmSource>, st: Arc<StreamState>) -> bool {
+        if self.device.as_ref().is_some_and(|d| !d.exists()) || self.failed.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.tx.send(Cmd::Stream(src, st)).is_ok()
+    }
 }
 
 fn apply(mixer: &mut Mixer, cmd: Cmd) {
     match cmd {
         Cmd::Play(s) => mixer.play(s),
         Cmd::Stop => mixer.stop(),
+        Cmd::Stream(src, st) => mixer.stream(src, st),
     }
 }
 
@@ -321,6 +398,7 @@ fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool)
                 if !failed.swap(true, Ordering::Relaxed) {
                     eprintln!("weaveros: sound device: {e}");
                 }
+                mixer.end_stream();
                 mixer = Mixer::default();
                 continue;
             }
@@ -340,6 +418,7 @@ fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool)
                 if !failed.swap(true, Ordering::Relaxed) {
                     eprintln!("weaveros: sound write: {e}");
                 }
+                mixer.end_stream();
                 mixer = Mixer::default();
                 break;
             }
@@ -364,6 +443,40 @@ mod tests {
 
     fn samples(bytes: &[u8]) -> Vec<i16> {
         bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    }
+
+    struct Ramp(i16, usize);
+    impl PcmSource for Ramp {
+        fn read(&mut self, out: &mut [i16]) -> usize {
+            let n = out.len().min(self.1);
+            out[..n].fill(self.0);
+            self.1 -= n;
+            n
+        }
+    }
+
+    #[test]
+    fn stream_plays_pauses_and_ends() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let st = StreamState::new();
+        st.vol.store(8, Relaxed);
+        let mut m = Mixer::default();
+        m.stream(Box::new(Ramp(1000, 100)), st.clone());
+        assert!(!m.idle());
+        let mut out = vec![0u8; 40 * 2];
+        m.render(&mut out);
+        assert_eq!(samples(&out)[0], 1000);
+        assert_eq!(st.frames.load(Relaxed), 40);
+        st.paused.store(true, Relaxed);
+        m.render(&mut out);
+        assert_eq!(samples(&out)[0], 0);
+        assert_eq!(st.frames.load(Relaxed), 40);
+        st.paused.store(false, Relaxed);
+        let mut rest = vec![0u8; 100 * 2];
+        m.render(&mut rest);
+        assert!(m.idle());
+        assert!(st.done.load(Relaxed));
+        assert_eq!(st.frames.load(Relaxed), 100);
     }
 
     #[test]
