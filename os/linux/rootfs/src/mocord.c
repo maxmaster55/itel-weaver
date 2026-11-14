@@ -22,6 +22,7 @@
  *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds (0 = until killed)
+ *           tun:CID              bridge PDP context CID to the Linux interface mdm0 (docs/54)
  *           serve:PORT           AT commands over TCP while stock runs (scripts/phone-at.py)
  *           later:MS:ADDR[:ARG..] call a stock function from a stock thread, MS into txrun
  *           at:MS:COMMAND        send an AT command line to stock's AT task, MS into txrun;
@@ -67,6 +68,8 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <linux/if.h>
+#include <linux/if_tun.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -1292,6 +1295,9 @@ static void tx_run(unsigned ms)
 	TX_STATE = TX_INIT_STATE;	/* later single calls are "initialisation" again */
 	printf("  ran %u ms: %lu switches, %lu ticks, %lu interrupts\n", ms, tx_switches,
 	       tx_ticks, tx_irqs);
+	if (tun_fd >= 0)
+		printf("  data bridge: %lu packets up, %lu down, %lu down dropped\n", tun_up,
+		       tun_down, tun_down_dropped);
 	for (int n = 0; n < 16; n++)
 		if (fwd_line[n])
 			printf("  line %u: %lu%s\n", fwd_line[n], fwd_count[n],
@@ -1427,6 +1433,85 @@ static void serve_start(unsigned port)
 	printf("  AT commands on TCP port %u\n", port);
 }
 
+/*
+ * Mobile data: stock's DSM layer <-> a Linux TUN interface (docs/54). Stock's
+ * own TCP/IP stack is bypassed: uplink IP packets read from the TUN device go
+ * into 0x80faae24(sim, buf, len, cid) from a stock thread; downlink packets,
+ * which all radio technologies deliver through 0x80fa89b4 (and 0x81063566),
+ * are written to the TUN device. "tun:CID" before txrun; the interface is
+ * mdm0, configured by the caller once the context is active (AT+CGPADDR).
+ */
+#define DSM_UPLINK	0x80FAAE25u
+#define DSM_FREE_CHAIN	0x812D4C0Fu
+
+static void tun_deliver(uint32_t first)
+{
+	for (uint32_t p = first; p; p = *(uint32_t *)(uintptr_t)p) {
+		uint32_t data = *(uint32_t *)(uintptr_t)(p + 8), len = *(uint32_t *)(uintptr_t)(p + 0xC);
+
+		if (tun_fd >= 0 && data && len && write(tun_fd, (void *)(uintptr_t)data, len) == (ssize_t)len)
+			tun_down++;
+		else
+			tun_down_dropped++;
+	}
+	if (first)
+		((void (*)(uint32_t))DSM_FREE_CHAIN)(first);
+}
+
+/* raw hooks (they call stock's free, which may wait): caller's stack */
+static uint32_t h_dsm_down(uint32_t msg)		/* 0x80fa89b4(msg) */
+{
+	tun_deliver(*(uint32_t *)(uintptr_t)(msg + 8));
+	return 0;
+}
+
+static uint32_t h_dsm_down_chain(uint32_t sim, uint32_t cid, uint32_t chain)	/* 0x81063566 */
+{
+	(void)sim; (void)cid;
+	tun_deliver(chain);
+	return 0;
+}
+
+static void tun_entry(uint32_t arg)
+{
+	static uint8_t pkt[2048];
+
+	(void)arg;
+	for (;;) {
+		ssize_t n = read(tun_fd, pkt, sizeof(pkt));
+
+		if (n > 0) {
+			tun_up++;
+			((uint32_t (*)(uint32_t, void *, uint32_t, uint32_t))DSM_UPLINK)(0, pkt, n, tun_cid);
+			continue;
+		}
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(10);
+	}
+}
+
+static void tun_start(uint32_t cid)
+{
+	typedef uint32_t (*create_fn)(void *, const char *, void (*)(uint32_t), uint32_t,
+				      void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+	static uint8_t cb[0x200], stack[0x8000];
+	struct ifreq ifr = { .ifr_flags = IFF_TUN | IFF_NO_PI };
+
+	strcpy(ifr.ifr_name, "mdm0");
+	tun_fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK);
+	if (tun_fd < 0 || ioctl(tun_fd, TUNSETIFF, &ifr)) {
+		printf("  /dev/net/tun: %s (no data bridge; needs a kernel with CONFIG_TUN)\n",
+		       strerror(errno));
+		if (tun_fd >= 0)
+			close(tun_fd);
+		tun_fd = -1;
+		return;
+	}
+	tun_cid = cid;
+	((create_fn)TX_THREAD_CREATE)(cb, "mocord tun", tun_entry, 0, stack, sizeof(stack),
+				      190, 190, 0, 1);
+	printf("  data bridge: PDP context %u <-> Linux interface mdm0\n", cid);
+}
+
 /* PC self-test: two threads made by stock's own tx_thread_create */
 static volatile int txtest_done;
 static char txtest_log[256];
@@ -1507,6 +1592,12 @@ extern void hook_common(void);
 
 #include "mocord_trace.h"
 
+static uint32_t h_dsm_down(uint32_t msg);
+static uint32_t h_dsm_down_chain(uint32_t sim, uint32_t cid, uint32_t chain);
+static int tun_fd = -1;			/* data bridge (tun:CID), below */
+static uint32_t tun_cid = 1;
+static unsigned long tun_up, tun_down, tun_down_dropped;
+
 static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "isr_reg", h_isr_reg, 0 }, { "irq_enable", h_irq_enable, 0 },
 	{ "irq_disable", h_irq_disable, 0 },
@@ -1518,6 +1609,7 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "tr_e", h_tr_e, 0 }, { "tr_r", h_tr_r, 0 },
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
 	{ "mux_write", h_mux_write, 0 },
+	{ "dsm_down", h_dsm_down, 1 }, { "dsm_down_chain", h_dsm_down_chain, 1 },
 	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
 	{ "alloc", h_alloc, 0 }, { "sci_alloc", h_sci_alloc, 0 }, { "free", h_zero, 0 }, { "os_fatal", h_os_fatal, 0 },
@@ -1819,6 +1911,8 @@ static void run(char *cmd)
 		tx_test();
 	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE before txrun */
 		tx_raise(num(f[1]));
+	} else if (n == 2 && !strcmp(f[0], "tun")) {	/* tun:CID  data bridge to mdm0 */
+		tun_start(num(f[1]));
 	} else if (n == 2 && !strcmp(f[0], "serve")) {	/* serve:PORT, then txrun:0 */
 		serve_start(num(f[1]));
 	} else if (n == 3 && !strcmp(f[0], "at")) {	/* at:MS:COMMAND  e.g. at:2000:AT+CPIN? */
