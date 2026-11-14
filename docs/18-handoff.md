@@ -1,5 +1,10 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- **Phone currently unresponsive:** CM4 vector read attempt at 0x50800000
+  timed out; watchdog request did not restore networking. Battery reinsertion
+  requested. No further hardware probes until recovery. Treat this range as
+  unsafe under Linux (docs/55 §0). Argon High research process still running.
+
 - Fresh Linux boot + clean LTE firmware + cleared shared handshake word also
   failed to elicit VERSION (`lte-clean/fresh-zero.log`), with no GSM assert.
   Opus hit quota; Antigravity Argon High research was started. No LTE success.

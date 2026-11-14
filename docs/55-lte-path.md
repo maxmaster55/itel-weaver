@@ -7,6 +7,14 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**Unsafe CM4 probe, 2026-11-14:** A read-only attempt through mocord to read
+`0x50800000`/`0x50800004` (the CM4 vector destination used by stock) timed out
+and the phone stopped answering pings. The watchdog had been requested via
+`echo 10 > .../watchdog`, but networking did not return during subsequent
+checks. No vector value was obtained. Do not retry this range under Linux;
+stock writing there does not establish safe Linux read access. Owner battery
+reinsertion requested. Hardware probes stopped; offline analysis may continue.
+
 **Follow-up probes, 2026-11-14:** `lte-clean/post.log` captures state after
 12 seconds: loading byte at 0x81C8E494 remains 1, LTE response ring at
 0xE478 remains empty, handshake 0x80467E14 remains 0x55555555, boot vector
