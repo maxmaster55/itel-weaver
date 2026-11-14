@@ -86,10 +86,10 @@ def radio_on(p):
 
 def l1_init(p):
     """Stock layer-1 init writes after the radio power-on, up to the frame-timer
-    wait (work/stock-l1init-writes.json, recorded in Unicorn with the phone's NV).
+    wait (src/re/data/stock-l1init-writes.json, recorded in Unicorn with the phone's NV).
     Timer blocks, sequence tables, GPTA start, modem interrupt controller."""
     import json
-    w = json.load(open(Path(__file__).parent.parent / "work/stock-l1init-writes.json"))["writes"]
+    w = json.load(open(Path(__file__).parent.parent / "src/re/data/stock-l1init-writes.json"))["writes"]
     for a, v, pc in w:
         a, v = int(a, 16), int(v, 16)
         if 0xE0020000 <= a < 0xE0021000 or not (0xE0014000 <= a < 0xE0019000):

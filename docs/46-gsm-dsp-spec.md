@@ -626,7 +626,7 @@ disassembler for this core is the missing tool.
   RF SPI `0x40070000`, `0xD15C2000`. The init reaches the GPTA start
   (`0xE0020040 = 0x20`, `0xE0020044 = 0x2100A`) and then polls the frame
   counter `0xE0020010` (frozen in Unicorn, so the run ends there). The 660
-  writes from `0xE0026004` to that poll are in `work/stock-l1init-writes.json`.
+  writes from `0xE0026004` to that poll are in `src/re/data/stock-l1init-writes.json`.
 - **Phone (5bdc8bd2):** `scripts/phone-radio-on.py --l1 --start` (radio
   power-on, then those 660 writes, then load and start): every write went
   through, no freeze, but the DSP still stalls at `+0x50`. Next: make the
