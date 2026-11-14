@@ -127,6 +127,17 @@
 	};
 
 	/*
+	 * SPI NAND controller (ums9117-nand.c, docs/62): /dev/userimg reads
+	 * the UserImg partition for OTA. Nothing is touched at probe; the
+	 * AHB block is only used for the controller's clock gate (bit 9).
+	 */
+	nand@21a00000 {
+		compatible = "itel,ums9117-nand";
+		reg = <0x21a00000 0x1000>,	/* SPI NAND controller */
+		      <0x20e00000 0x3000>;	/* AHB enable (set/clear) */
+	};
+
+	/*
 	 * SDIO1: the same controller, wired to the Marlin2 Wi-Fi/BT/FM chip
 	 * (docs/45). The host driver powers the chip up (vddwcn, 32 kHz,
 	 * chip enable GPIO 14, reset GPIO 17); ums9117-wcn.c then reads the

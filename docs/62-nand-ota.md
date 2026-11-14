@@ -1,0 +1,189 @@
+# 62. OTA: Linux reads (and later rewrites) its own UserImg
+
+Goal: WeaverOS updates itself. Linux on the phone reads the UserImg
+partition from the SPI NAND, and later writes a new image there, without
+USB download mode. This page has what the NAND looks like, how the driver
+is kept from damaging anything else, and the test plan.
+
+State (2026-11-15): read-only driver and tool built, **not phone-tested**.
+Writes are not compiled into the image.
+
+| Piece | File |
+|---|---|
+| kernel driver, `/dev/userimg` | `os/linux/kernel/drivers/itel/ums9117-nand.c` |
+| register sequences (shared with the PC check) | `os/linux/kernel/drivers/itel/ums9117-nand-seq.h` |
+| user API | `os/linux/kernel/drivers/itel/ums9117-nand-uapi.h` |
+| tool `wota` (card: `/sdcard/.weaveros/bin/wota`) | `os/linux/rootfs/src/wota.c` |
+| stock FDL2 NAND code in Unicorn | `src/re/nand_ota_emu.py` |
+| driver vs stock, write for write | `src/re/nand_ota_check.py` + `.c` |
+| config | `CONFIG_ITEL_UMS9117_NAND=y`, `CONFIG_ITEL_UMS9117_NAND_WRITE` not set |
+| DT | `nand@21a00000` in `os/linux/kernel/it9220.dts` |
+
+## 1. Where the facts come from
+
+- **FDL2** (`work/loaders/fdl2.bin`, payload at `0x80100200`) is the loader
+  that wrote, and read back, every UserImg so far. It carries the whole NAND
+  stack: controller driver, chip table, bad-block layer, FTL. Its code is the
+  reference for every register write the driver makes.
+- **BOOT1** and the **stock kernel** (`nfc_drv`, Thumb, same sequences;
+  `[_NandcEnable]` at `0x80eb2bc6`) confirm the clock gate and the layout.
+- Read-backs of UserImg over USB (`/mnt/data/agent-scratch/userimg-verify-*.bin`)
+  confirm the partition sizes.
+
+Verified (by emulation or read-back): everything in sections 2-4 unless
+marked *inferred*.
+
+## 2. Controller and chip
+
+SPI-NAND controller at `0x21a00000`, AHB clock gate bit 9 of
+`0x20e00000` (stock: `0x20e01000 = 0x200` before, `0x20e02000 = 0x200`
+after; set/clear aliases).
+
+| Register | Use |
+|---|---|
+| `0x000` | START: ECC code (`0x2000` = 12-bit BCH) \| 1 = go; 2 = abort |
+| `0x004` / `0x008` / `0x00c` | per-op configuration (values in `ums9117-nand-seq.h`) |
+| `0x010` | bit 24 done, bit 27 error; `\|= 0xf00` clears |
+| `0x0f8`, `0x190` | mode (`2` / `0x3a`), chip select (bit 30) |
+| `0x19c`/`0x19d` | bytes read by micro-op `0x1000` (id, feature value) |
+| `0x200..0x214` | DMA: main, spare, ECC status (hi word, address) |
+| `0x220..` | micro-program: 16-bit ops, two per word, at most 32 |
+
+Micro-ops: `0x00xx` send byte, `0x1000` receive byte, `0xe000` end of SPI
+transaction, `0xe001` repeat until ready, `0xe201` same after program,
+`0x6000` dummy, `0x3200`/`0x5200` main/spare read x4, `0x2200`/`0x4200`
+main/spare write x4, `0xf000` done. Wait: poll `0x010` up to 5 s.
+
+Chip table: FDL2 `0x80110940`, 14 SPI entries keyed MID/DID (`c8c1 c821
+c841 c881 c8f4 efba e521 ba21 c290 c811 a1a5 a1c1 cd61 cd60`). All have the
+same geometry: page 2048 + 64 as 2 x (1024 + 32), 64 pages/block (128 KiB),
+12-bit BCH (21 parity bytes/sector), 43 reserved top blocks, refresh at 4
+corrected bits; 0x400 blocks (0x3ff for `c8c1`, 0x200 for `cd60`). The
+phone's actual chip id is **not known yet**: `wota info` prints it. The
+driver refuses any id outside this list.
+
+Spare layout per 32-byte sector: `[0]` bad-block marker, `[1..2]` software
+ECC of the info bytes, `[3]` info, `[4..24]` BCH parity (controller),
+`[25..31]` info. For a raw partition like UserImg the stock HAL writes no
+info, so the spare it hands the controller is `ff d4 40 ff ff..` per sector.
+
+## 3. Layout
+
+FDL2 partition table (`0x80111070`, 128 KiB blocks), on the chip as the
+`VBM_BOOT` record:
+
+| Partition | id | blocks (first..last, or first + count) |
+|---|---|---|
+| BOOT0 / BOOT1 | 1 / 2 | 0-1 / 2-3 |
+| NV (IMEI, calibration) | 0x10000001 | 4-11 |
+| gsmdsp | 0x10000006 | 0x15 + 0x19 |
+| ltedsp | 0x10000005 | 0x2e + 0x3e |
+| KernelImg (hold-key recovery) | 3 | 0xf0 + 0x70 |
+| **UserImg** | **4, attr 0x100 (raw)** | **0x160..0x1eb (140 blocks, 0x1180000 bytes)** |
+| MMIRes | 0x10000004 | 0x1ec + 0xc0 |
+| file system | 8 | 0x2ee.. |
+
+`VBM_BOOT` (in one page of one of the top 43 blocks): `"VBM_BOOT"`, u32
+version 258 at +8, u16 boot count 43 at +12, map blocks at +18/+20, part
+count at +22, entries of 10 bytes from +24 (u32 id, u16 attr, u16 start,
+u16 end). Bad blocks: `"_MAP"` pages in the two map blocks (u32 258, u16
+sequence number, u16 count, pairs bad -> replacement), newest page wins.
+A raw partition reads physical `start + n`, through that map. FDL2 erases
+the whole partition before a download and pads it with 0xff pages, so every
+UserImg page is programmed.
+
+*Inferred*: whether `end` is inclusive (the driver accepts 0x1eb or 0x1ec).
+
+## 4. The driver's sequences = stock's
+
+`ums9117-nand-seq.h` mirrors FDL2 function by function: read id
+(`0x80100c60`), get/set feature (`0x80100d3c`/`0x80100df0`), status
+(`0x80100bbc`), page read with and without ECC (`0x80101918`), the HAL page
+write the FTL uses for UserImg (`0x8010cd08`), block erase (`0x80100fe0`).
+
+```
+.tools/uv/bin/uv run -q --no-project --with unicorn python3 src/re/nand_ota_check.py work/loaders/fdl2.bin
+```
+
+runs FDL2 in Unicorn and the driver's header on the PC and compares: 16/16
+pass. Register writes are equal in order and value, the micro-program at
+every start is equal, the spare buffer equals the stock HAL's, and the range
+lock refuses every row/block outside UserImg without a single register
+access.
+
+One deliberate difference: before a read, stock sends "set feature A0 = 0"
+(block protection off). The driver's read skips it (checked: the rest is
+equal), so a read-only kernel never changes the chip's protection. It still
+sends "B0 = 9" (configuration: controller ECC, quad), as stock does before
+every read.
+
+The controller's timings and clocks are left as the stock kernel set them
+(*inferred* to still be valid after the hand-off to Linux: the stock kernel
+paged code from this partition through the same controller until the
+launcher ran). The driver never runs the controller init.
+
+## 5. Safety design
+
+Layers, outer to inner:
+
+1. **Probe touches nothing.** It maps the registers and allocates DMA
+   memory. The first hardware access is the first open of `/dev/userimg`. A
+   hang there costs one `wota` run, not the boot.
+2. **No write(2).** `/dev/userimg` is mode 0400, open needs
+   `CAP_SYS_RAWIO` and refuses a writable fd.
+3. **Write code not compiled.** Program/erase ioctls exist only with
+   `CONFIG_ITEL_UMS9117_NAND_WRITE` (default n; not set in `itel.config`).
+   In the shipped image the program/erase sequences are not even in the
+   object (`nm`: no `un_status`, no program/erase code).
+4. **Write gate at run time** (write builds): parameter
+   `ums9117_nand.allow_write` (default 0) must be 1, the chip id must be in
+   the stock table, `VBM_BOOT` must say UserImg is id 4, 0x160..0x1eb, attr
+   0x100, version 258, 43 boot blocks, and no bad-block replacement may touch
+   0x160..0x1eb. Erase also needs the block's bad-block marker to say good.
+5. **Range lock at the lowest level.** `un_program_page()` and
+   `un_erase_block()` check the block against the compiled constants
+   0x160..0x1eb before they touch a register. Nothing else in the driver
+   sends a program (`0x10`) or erase (`0xd8`) command. BOOT0, BOOT1,
+   KernelImg, NV, FDL areas, DSP images, MMIRes and the file system cannot be
+   written through this driver, whatever user space does.
+6. **Read-back.** Every programmed page is read back with ECC and compared
+   in the driver; `wota write` rewrites only the blocks that differ and
+   compares the whole partition again at the end.
+
+What stays a risk with writes (later):
+
+- Power loss or a crash during `wota write`: UserImg is half old, half new;
+  the stock kernel's pager then faults. Recovery is the usual one: hold key +
+  USB, flash with `itel-flash` (KernelImg, BOOT, FDL are untouched).
+- A wrong spare/ECC layout would make pages the stock kernel cannot read.
+  Mitigation: `wota rawdump` on the current partition first, check that the
+  spare bytes are `ff d4 40 ff` + parity, as the driver writes.
+
+## 6. Test plan
+
+Image: `/mnt/data/agent-scratch/nand-ota-out/user-linux.bin`, sha256
+`d158ca3f71b4edfb27ddf4fc5ac39db12743968d726a4ba53a7c92e0db87aab5`
+(current tree incl. `/dev/wcn`; read-only NAND driver). Already on the card:
+`/sdcard/.weaveros/bin/wota` and `/sdcard/ota/user-linux-d158ca3f.bin`.
+
+After the owner flashes it:
+
+1. `dmesg | grep -i nand` - expect `/dev/userimg: UserImg blocks 0x160..0x1eb, read only; hardware untouched until first open`.
+2. `wota info` - chip id (must be in the stock table), features, `VBM_BOOT`
+   found, `UserImg id 4: 0x160..0x1eb(0x1ec) attr 0x100 -> as expected`,
+   bad-block map. Write: `not built`.
+3. `wota verify /sdcard/ota/user-linux-d158ca3f.bin` - expect `MATCH` and
+   partition sha256 `d158ca3f...`. Zero uncorrectable sectors.
+4. `wota read /sdcard/ota/readback.bin` - the same sha256 (a second pass).
+5. `wota page 0x160 0` and `wota page 0x160 0 raw` - spare bytes for the
+   write design; `wota rawdump 0x160 0x161 /sdcard/ota/raw.bin` for the PC.
+
+If step 2 or 3 fails: nothing was written (the image cannot write); report
+the `wota info` output and `dmesg`. If the phone hangs at the first open,
+power-cycle; the next boot is unaffected (probe does not touch the
+hardware).
+
+Only after step 3 matches: build with `CONFIG_ITEL_UMS9117_NAND_WRITE=y`,
+flash that once over USB, then test `wota write` with an image that differs
+in one block (for example a rebuilt image with one changed card-independent
+file), `echo 1 > /sys/module/ums9117_nand/parameters/allow_write` first.

@@ -7,3 +7,4 @@ obj-$(CONFIG_ITEL_UMS9117_MUSB) += ums9117-musb.o
 obj-$(CONFIG_ITEL_UMS9117_AUDIO) += ums9117-audio.o
 obj-$(CONFIG_ITEL_UMS9117_GSMDSP) += ums9117-gsmdsp.o
 obj-$(CONFIG_ITEL_UMS9117_GSMDSP) += ums9117-irqfwd.o
+obj-$(CONFIG_ITEL_UMS9117_NAND) += ums9117-nand.o

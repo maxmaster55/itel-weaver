@@ -71,3 +71,27 @@ config ITEL_UMS9117_GSMDSP
 	  instruction and response queues and the mailbox interrupt, for a
 	  GSM stack in user space (docs/44-linux-gsm.md). It touches nothing
 	  until a program opens /dev/gsmdsp and asks.
+
+config ITEL_UMS9117_NAND
+	tristate "itel IT9220 SPI NAND: UserImg read (/dev/userimg) for OTA"
+	depends on ITEL_UMS9117 && HAS_DMA
+	default y
+	help
+	  /dev/userimg reads the phone's own UserImg partition (SPI NAND
+	  blocks 0x160..0x1eb, 0x1180000 bytes) as the stock firmware does:
+	  the stock FDL2 register sequences, 12-bit BCH, the stock bad-block
+	  map (docs/62-nand-ota.md). Read only. Probe touches nothing; the
+	  first open reads the chip id and the stock format record.
+
+config ITEL_UMS9117_NAND_WRITE
+	bool "Allow UserImg program/erase (OTA) - DANGEROUS"
+	depends on ITEL_UMS9117_NAND
+	default n
+	help
+	  Adds the program and erase ioctls of /dev/userimg. They work only
+	  while the parameter ums9117_nand.allow_write is 1, and only for
+	  blocks 0x160..0x1eb: every other block (BOOT0/BOOT1, KernelImg with
+	  the hold-key recovery, NV with the IMEI and calibration, the DSP
+	  images, the file system) is refused before the controller is
+	  touched. Leave this off until `wota verify` has matched the
+	  flashed image byte for byte on the phone.

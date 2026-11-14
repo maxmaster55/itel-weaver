@@ -89,6 +89,10 @@ cp "$rd/gsmdspd" "$out/card/.weaveros/bin/gsmdspd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnctl" os/linux/rootfs/src/wcnctl.c
 "${CROSS}strip" "$rd/wcnctl"
 cp "$rd/wcnctl" "$out/card/.weaveros/bin/wcnctl"
+# wota: read/verify (and, in a write-enabled kernel, rewrite) UserImg through /dev/userimg (docs/62)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wota" os/linux/rootfs/src/wota.c
+"${CROSS}strip" "$rd/wota"
+cp "$rd/wota" "$out/card/.weaveros/bin/wota"
 # the chip's firmware and the phone's own calibration block: on the card, not in RAM
 [ -f dump/backup-20261106-093440/wcn.bin ] && scripts/wcn-card-files.sh "$out/card" >/dev/null
 list="$out/initramfs.list"
@@ -108,6 +112,7 @@ list="$out/initramfs.list"
     echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"
     echo "slink /bin/gsmdspd /sdcard/.weaveros/bin/gsmdspd 0777 0 0"
     echo "slink /bin/wcnctl /sdcard/.weaveros/bin/wcnctl 0777 0 0"
+    echo "slink /bin/wota /sdcard/.weaveros/bin/wota 0777 0 0"
     # wasm apps for wtui's Apps screen (os/linux/wapps)
     echo "dir /usr/share 0755 0 0"
     echo "dir /usr/share/weaveros 0755 0 0"
