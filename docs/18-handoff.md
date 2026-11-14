@@ -1,5 +1,11 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- mocord now logs NV-load, hook-installation and ready stages, plus a marker
+  before `get`/`pr` accesses, to distinguish setup stalls from probe failures.
+  Built `af54433ef2514bc9…`; fake-memory QEMU run reached all stages and read
+  both a DSP RAM word and a physical register alias. Not deployed to phone.
+  Existing build warnings in mocord_trace.h and hook-name truncation remain.
+
 - Offline IDA work identified the IRAM clock initialization behind
   0x813EF180; disassembly and candidate comparison registers in docs/55 §0.
   This is a lead, not a verified LTE fix. Phone still offline at last check.

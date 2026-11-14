@@ -1769,6 +1769,7 @@ static void setup(const char *fake)
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 
 	snprintf(path, sizeof(path), "%s/nv.bin", dir);
+	printf("setup: loading %s\n", path);
 	fd = open(path, O_RDONLY);
 	if (fd < 0 || fstat(fd, &st))
 		die("%s: %s", path, strerror(errno));
@@ -1777,6 +1778,7 @@ static void setup(const char *fake)
 	if (!nv || pread(fd, nv, nv_len, 0) != (ssize_t)nv_len)
 		die("nv.bin: read failed");
 	close(fd);
+	printf("setup: NV loaded (%zu bytes)\n", nv_len);
 
 	sa.sa_sigaction = on_segv;
 	sigaction(SIGSEGV, &sa, NULL);
@@ -1791,7 +1793,9 @@ static void setup(const char *fake)
 	sigaction(SIG_IRQ, &sa, NULL);
 	sigaction(SIG_TICK, &sa, NULL);
 	sigaction(SIG_HW, &sa, NULL);
+	printf("setup: installing hooks\n");
 	load_hooks();
+	printf("setup: ready\n");
 }
 
 static uint32_t num(const char *s)
@@ -1971,10 +1975,12 @@ static void run(char *cmd)
 	} else if (n == 3 && !strcmp(f[0], "set")) {
 		*(volatile uint32_t *)(uintptr_t)num(f[1]) = num(f[2]);
 	} else if (n == 2 && !strcmp(f[0], "get")) {
+		printf("> get %#x\n", num(f[1]));
 		printf("  [%#x] = %#x\n", num(f[1]), *(volatile uint32_t *)(uintptr_t)num(f[1]));
 	} else if (n == 3 && !strcmp(f[0], "pw")) {
 		pwr(num(f[1]), num(f[2]), 4);
 	} else if (n == 2 && !strcmp(f[0], "pr")) {
+		printf("> pr %#x\n", num(f[1]));
 		printf("  phys %#x = %#x\n", num(f[1]), prd(num(f[1]), 4));
 	} else {
 		die("bad command %s", f[0]);
