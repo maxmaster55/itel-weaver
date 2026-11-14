@@ -9,6 +9,10 @@
 //! * types symbols (tap again for the next: | > & ; $ " ' ...). The right
 //! soft key deletes (hold: clear). Up/Down walk the history. Red sends
 //! Ctrl-C (or clears the line); hold red to leave.
+//!
+//! Quick (left soft key on an empty word): a list of saved commands
+//! (<data>/term_snippets.txt, one per line, editable) and the recent history.
+//! OK puts the command on the line to edit, green runs it, 1-9 jump.
 
 use super::{arrow, blink};
 use crate::app::{Cx, Kind, Nav, Screen};
@@ -47,7 +51,26 @@ pub struct Term {
     hpos: usize,
     data: std::path::PathBuf,
     scroll: usize,
+    /// the Quick list when open: (commands, selected, first shown)
+    quick: Option<(Vec<String>, usize, usize)>,
 }
+
+const SNIPPETS: &str = "phoned status
+atc AT+CSQ
+atc AT+COPS?
+tail -n 30 /tmp/mocord.log
+tail -n 30 /tmp/phoned.log
+dmesg | tail -n 30
+free
+df -h
+ip addr
+ping -c 3 8.8.8.8
+cat /sys/class/power_supply/battery/capacity
+ls -l /sdcard/
+wota info
+wcnctl info
+uptime
+";
 
 impl Term {
     pub fn new() -> Self {
@@ -70,6 +93,7 @@ impl Term {
             hpos: 0,
             data: Default::default(),
             scroll: 0,
+            quick: None,
         }
     }
 
@@ -259,6 +283,49 @@ impl Term {
         self.hpos = self.hist.len();
         let _ = cx;
     }
+    fn open_quick(&mut self) {
+        let f = self.data.join("term_snippets.txt");
+        let txt = match std::fs::read_to_string(&f) {
+            Ok(t) => t,
+            Err(_) => {
+                let _ = std::fs::write(&f, SNIPPETS);
+                SNIPPETS.to_string()
+            }
+        };
+        let mut v: Vec<String> = Vec::new();
+        let saved = txt.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+        // the newest few history lines, the saved commands, then older history
+        let recent = self.hist.iter().rev().map(String::as_str);
+        for l in recent.clone().take(6).chain(saved).chain(recent.skip(6).take(30)) {
+            if !v.iter().any(|x| x == l) {
+                v.push(l.to_string());
+            }
+        }
+        if !v.is_empty() {
+            self.quick = Some((v, 0, 0));
+        }
+    }
+    fn quick_key(&mut self, e: Ev, cx: &mut Cx) {
+        let Some((v, sel, _)) = self.quick.as_mut() else { return };
+        let n = v.len();
+        match e {
+            Ev::Press(Key::Up) | Ev::Repeat(Key::Up) => *sel = (*sel + n - 1) % n,
+            Ev::Press(Key::Down) | Ev::Repeat(Key::Down) => *sel = (*sel + 1) % n,
+            Ev::Press(Key::Digit(d)) if d >= 1 && (d as usize) <= n => *sel = d as usize - 1,
+            Ev::Press(Key::Ok) | Ev::Press(Key::Call) => {
+                let c = v[*sel].clone();
+                self.quick = None;
+                self.seq.clear();
+                self.cands.clear();
+                self.line = c;
+                if e == Ev::Press(Key::Call) {
+                    self.run(cx);
+                }
+            }
+            Ev::Press(Key::SoftR) | Ev::Press(Key::End) | Ev::Press(Key::SoftL) => self.quick = None,
+            _ => {}
+        }
+    }
     fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::T9 => "T9",
@@ -291,7 +358,10 @@ impl Screen for Term {
         Kind::Term
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
-        let l = if self.mode == Mode::T9 && !self.seq.is_empty() { "Take" } else { "" };
+        if self.quick.is_some() {
+            return ("".into(), "Edit".into(), "Close".into());
+        }
+        let l = if self.mode == Mode::T9 && !self.seq.is_empty() { "Take" } else { "Quick" };
         let r = if self.line.is_empty() && self.seq.is_empty() { "" } else { "Del" };
         (l.into(), "Run".into(), r.into())
     }
@@ -308,6 +378,10 @@ impl Screen for Term {
         }
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        if self.quick.is_some() {
+            self.quick_key(e, cx);
+            return Nav::Stay;
+        }
         // symbols on *, in every mode
         if let Ev::Press(Key::Star) = e {
             if !self.seq.is_empty() {
@@ -377,6 +451,8 @@ impl Screen for Term {
             Ev::Press(Key::SoftL) => {
                 if !self.seq.is_empty() {
                     self.commit(false);
+                } else {
+                    self.open_quick();
                 }
                 return Nav::Stay;
             }
@@ -543,6 +619,27 @@ impl Screen for Term {
         g.text(x, input_y + 1, &restv, t.faint);
         if blink() && self.seq.is_empty() {
             g.fill(x, input_y + 1, 5, 10, t.accent);
+        }
+        // the Quick list, over the output
+        if let Some((v, sel, top)) = self.quick.as_mut() {
+            let rows = ((cand_y - 34) / 12) as usize;
+            if *sel < *top {
+                *top = *sel;
+            } else if *sel >= *top + rows {
+                *top = *sel + 1 - rows;
+            }
+            g.fill(0, 0, W, cand_y - 2, t.ground);
+            ui::panel(g, t, 2, 6, W - 4, cand_y - 10, "quick commands");
+            for i in *top..(*top + rows).min(v.len()) {
+                let y = 14 + (i - *top) as i32 * 12;
+                if i == *sel {
+                    g.rfill(5, y - 1, W - 10, 12, t.sel);
+                }
+                let tag = if i < 9 { format!("{}", i + 1) } else { " ".into() };
+                g.text(8, y, &tag, t.faint);
+                g.text_fit(20, y, &v[i], COLS - 5, if i == *sel { t.accent } else { t.ink });
+            }
+            g.text(8, cand_y - 14, "OK edit  green run", t.faint);
         }
     }
 }
