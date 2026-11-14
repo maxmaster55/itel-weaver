@@ -981,7 +981,9 @@ static void mbox_drain(void)
 
 static void fwd_open(void)
 {
-	static const int lines[] = { 68, 69, 113, 115 };
+	/* 10 / 13: stock's SIM controllers (usim_drv.c 0x80f31f5c), in the mocirq
+	 * node from image 2026-11-14c on; an older image just reports them missing */
+	static const int lines[] = { 68, 69, 113, 115, 10, 13 };
 	int sig = SIG_HW;
 
 	fwd_fd = open("/dev/mocirq", O_RDWR | O_NONBLOCK);

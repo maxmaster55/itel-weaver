@@ -198,10 +198,12 @@
 	 */
 	mocirq {
 		compatible = "itel,ums9117-irqfwd";
-		itel,lines = <68 69 113 115>;
+		itel,lines = <68 69 113 115 10 13>;
 		interrupts = <0 68 4>,		/* MBOX_SRC_AP */
 			     <0 69 4>,		/* MBOX_TAR_AP */
-			     <0 113 4>,		/* WCDMA_INT (modem timers) */
-			     <0 115 4>;		/* WCDMA_SLP_INT */
+			     <0 113 4>,		/* WCDMA_INT (3G searcher; held masked) */
+			     <0 115 4>,		/* WCDMA_SLP_INT (held masked) */
+			     <0 10 4>,		/* SIM controller, slot 1 (0x70f00000) */
+			     <0 13 4>;		/* SIM controller, slot 2 (0x71000000) */
 	};
 };

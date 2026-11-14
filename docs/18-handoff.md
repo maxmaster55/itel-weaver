@@ -1,3 +1,19 @@
+# Latest handoff — 2026-11-14, image 5151593f built (SIM interrupt lines)
+
+- SIM finding (docs/52): stock's SIM driver starts with
+  `later:1000:0x8150B3EE:0 later:3000:0x80F19004:0:0` and switches vddsim0
+  1.8 V / 3.0 V / 1.8 V, but the card's answer comes by SIM controller
+  interrupts 10 (slot 1) and 13 (slot 2), which Linux did not forward.
+- **Built, not flashed:** `/mnt/data/agent-scratch/linux-blockb/user-linux-5151593f.bin`
+  (sha256 5151593f89712a5f21e8c6477c39cb8f9977dc00e65eb837bcd63994725cdc25):
+  e8c24538 plus lines 10 and 13 in the mocirq node. Launch emu ALL PASS,
+  loader 9 PASS, dual-boot 8/8. mocord already claims 10 and 13.
+- After the flash: `scripts/with-phone.sh scripts/phone-mocord-run.sh 15000
+  later:1000:0x8150B3EE:0 later:3000:0x80F19004:0:0 at:8000:AT+CPIN?
+  at:10000:AT+CREG? at:12000:AT+CSQ`; expect lines 10/13 to count and
+  +CPIN to change. An agent's SIM-polling mocord was refused by the
+  permission system; do not run it.
+
 # Latest handoff — 2026-11-14, AT commands work against stock's stack under Linux
 
 - Read docs/48 (how stock runs in mocord), docs/50 (control interface), docs/51
