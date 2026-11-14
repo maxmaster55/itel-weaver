@@ -23,6 +23,8 @@
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds
  *           later:MS:ADDR[:ARG..] call a stock function from a stock thread, MS into txrun
+ *           at:MS:COMMAND        send an AT command line to stock's AT task, MS into txrun;
+ *                                answers are printed as "AT< ..." (docs/50)
  *           threads              list stock's threads
  *           park:NAME            never run that thread (spaces written as +)
  *           irqfwd               take stock's interrupt lines from Linux (/dev/mocirq)
@@ -670,6 +672,28 @@ static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
 	return dst;
 }
 
+/* MUX_Write 0x81790360(data, len, link): everything stock's AT task answers
+ * (and PPP bytes later) goes out here; under Linux there is no serial port. */
+static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
+{
+	const uint8_t *p = (const uint8_t *)(uintptr_t)data;
+	char line[200];
+	size_t k = 0;
+
+	for (uint32_t i = 0; i < len && k + 5 < sizeof(line); i++) {
+		if (p[i] >= 0x20 && p[i] < 0x7f)
+			line[k++] = (char)p[i];
+		else if (p[i] == '\r' || p[i] == '\n') {
+			if (k && line[k - 1] != ' ')
+				line[k++] = ' ';
+		} else
+			k += snprintf(line + k, sizeof(line) - k, "\\x%02x", p[i]);
+	}
+	line[k] = 0;
+	printf("  AT< link %u: %s\n", link, line);
+	return len;
+}
+
 static uint32_t h_sci_alloc(uint32_t size)
 {
 	return h_alloc(0, 0, 0, size);
@@ -929,7 +953,7 @@ static uint32_t stock_lisr(uint32_t line, uint32_t *index)
 #define SIG_HW		(SIGRTMIN + 3)
 static uint32_t fwd_line[16];		/* by the driver's bit number; 0 = none */
 static uint32_t fwd_off;		/* lines stock disabled: not unmasked */
-static unsigned long fwd_count[16];
+static unsigned long fwd_count[16], fwd_held;
 
 static void fwd_open(void)
 {
@@ -985,6 +1009,16 @@ static void tx_service(uint32_t bits)
 		if ((bits & (2u << n)) && fwd_line[n]) {
 			unsigned int ack = 1u << n;
 
+			/* 113/115 (3G searcher, sleep-clock measurement) are claimed so
+			 * Linux keeps them quiet, but never serviced or unmasked:
+			 * unmasking 113 after start-up froze the phone, and stock's
+			 * handler asserts during start-up (docs/51). GSM does not
+			 * need them. */
+			if (fwd_line[n] == 113 || fwd_line[n] == 115) {
+				fwd_held++;
+				continue;
+			}
+
 			fwd_count[n]++;
 			run_line(fwd_line[n]);
 			if (!(fwd_off & ack))
@@ -1000,7 +1034,7 @@ static void tx_service(uint32_t bits)
 static uint32_t h_irq_enable(uint32_t irq)
 {
 	for (int n = 0; n < 16; n++)
-		if (fwd_line[n] == irq && (fwd_off & (1u << n))) {
+		if (fwd_line[n] == irq && irq != 113 && irq != 115 && (fwd_off & (1u << n))) {
 			unsigned int ack = 1u << n;
 
 			fwd_off &= ~ack;
@@ -1175,7 +1209,9 @@ static void tx_run(unsigned ms)
  * One helper thread, made with stock's tx_thread_create; calls run in the
  * order given.
  */
-static struct { uint32_t ms, fn, a[4]; } later[16];
+#define ATC_RECEIVE	0x88B3E52Fu	/* user image: ATC receive callback (link, len, data), docs/50 */
+#define AT_LINK		1		/* not an app channel: answers go out through MUX_Write */
+static struct { uint32_t ms, fn, a[4]; char at[100]; } later[16];
 static unsigned n_later;
 
 static void later_entry(uint32_t arg)
@@ -1189,6 +1225,17 @@ static void later_entry(uint32_t arg)
 		if (later[i].ms > now) {
 			((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(later[i].ms - now);
 			now = later[i].ms;
+		}
+		if (later[i].at[0]) {	/* an AT command line for stock's AT task */
+			virq_off = 1;
+			printf("> at %u ms: %s\n", now, later[i].at);
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
+			strcat(later[i].at, "\r");
+			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(
+				AT_LINK, strlen(later[i].at), later[i].at);
+			continue;
 		}
 		virq_off = 1;
 		printf("> at %u ms: %#x(%#x, %#x)\n", now, later[i].fn, later[i].a[0], later[i].a[1]);
@@ -1311,6 +1358,7 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "tr_d", h_tr_d, 0 }, { "tr_f", h_tr_f, 0 }, { "tr_0", h_tr_0, 0 }, { "tr_w", h_tr_w, 0 },
 	{ "tr_e", h_tr_e, 0 }, { "tr_r", h_tr_r, 0 },
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
+	{ "mux_write", h_mux_write, 0 },
 	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
 	{ "alloc", h_alloc, 0 }, { "sci_alloc", h_sci_alloc, 0 }, { "free", h_zero, 0 }, { "os_fatal", h_os_fatal, 0 },
@@ -1612,6 +1660,12 @@ static void run(char *cmd)
 		tx_test();
 	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE before txrun */
 		tx_raise(num(f[1]));
+	} else if (n == 3 && !strcmp(f[0], "at")) {	/* at:MS:COMMAND  e.g. at:2000:AT+CPIN? */
+		if (n_later < 16) {
+			later[n_later].ms = num(f[1]);
+			snprintf(later[n_later].at, sizeof(later[0].at) - 2, "%s", f[2]);
+			n_later++;
+		}
 	} else if (n >= 3 && !strcmp(f[0], "later")) {	/* later:MS:ADDR[:ARG..] */
 		if (n_later < 16) {
 			later[n_later].ms = num(f[1]);
