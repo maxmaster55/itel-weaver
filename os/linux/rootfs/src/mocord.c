@@ -946,11 +946,10 @@ static void fwd_open(void)
 		uint32_t index = 128;
 		int line = lines[i], bit;
 
-		stock_lisr(line, &index);
-		if (index >= 128 || !*(uint32_t *)(uintptr_t)(ISR_TABLE + 28 * index + 0x10)) {
-			printf("  line %d: stock has no handler, not claimed\n", line);
-			continue;
-		}
+		/* claimed whether or not stock has registered a handler yet
+		 * (layer-1 init does that later); an early interrupt gets
+		 * stock's default handler */
+		(void)index;
 		bit = ioctl(fwd_fd, MOCIRQ_IOC_CLAIM, &line);
 		if (bit < 0 || bit > 15) {
 			printf("  line %d: claim failed: %s\n", line, strerror(errno));
