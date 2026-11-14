@@ -17,6 +17,7 @@ mod audio;
 mod pcm;
 mod media;
 mod sound;
+mod speech;
 mod apps;
 mod gfx;
 mod wasm;

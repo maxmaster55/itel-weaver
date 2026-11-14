@@ -17,7 +17,8 @@
 //! | `GET /screen` | PNG of the screen (240x320, the logical canvas; `?half` = 120x160) |
 //! | `GET /log` | the last 8 KB of wtui's log (app errors land here) |
 //! | `POST /home` | back to the home screen |
-//! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen |
+//! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen; the text is spoken into the call (docs/59) |
+//! | `PUT /say` | the speech for the next `/notify` (raw 8 kHz mono S16LE, rendered on the computer); without it the phone renders the text itself |
 //!
 //! The server thread does the I/O; anything that touches the screen goes to
 //! the main loop as a [`Dev`] request.
@@ -237,6 +238,13 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner:
             let t = String::from_utf8_lossy(&body).trim().chars().take(400).collect::<String>();
             let _ = tx.send(Dev::Notify(num, if t.is_empty() { "A task is done.".into() } else { t }));
             text(&mut s, 200, "calling the owner")
+        }
+        ("PUT", ["say"]) => {
+            if body.len() < 1600 || body.len() > 2 << 20 {
+                return text(&mut s, 400, "want 0.1 to 130 s of raw 8 kHz mono S16LE");
+            }
+            std::fs::write(crate::speech::PC_PCM, &body)?;
+            text(&mut s, 200, &format!("stored {} ms of speech for the next /notify", body.len() / 16))
         }
         ("POST", ["home"]) => {
             let _ = tx.send(Dev::Home);

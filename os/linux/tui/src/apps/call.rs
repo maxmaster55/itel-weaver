@@ -26,7 +26,14 @@ pub struct CallScreen {
     hushed: bool,
     /// a message call (devlink /notify): the text shown, hang up by itself
     note: Option<String>,
+    /// ... and spoken to the far end (docs/59): the rendering, and when the
+    /// playback (twice) ends
+    speech: Option<crate::speech::Speech>,
+    spoken_by: Option<Instant>,
 }
+
+/// pause between the two readings of a message
+const SAY_GAP_MS: u64 = 1200;
 
 impl CallScreen {
     /// Some(number) dials it; None shows the call the modem has (incoming).
@@ -47,12 +54,16 @@ impl CallScreen {
             ring_at: None,
             hushed: false,
             note: None,
+            speech: None,
+            spoken_by: None,
         }
     }
-    /// Call the owner to tell them something: shows `text`, hangs up 15 s
-    /// after they answer, or after 45 s of ringing.
+    /// Call the owner to tell them something: shows `text` and says it
+    /// twice from 1 s after they answer, then hangs up (15 s after the answer
+    /// when there is no speech), or after 45 s of ringing.
     pub fn notify(number: String, text: String) -> Self {
         let mut c = CallScreen::new(Some(number));
+        c.speech = Some(crate::speech::Speech::render(text.clone()));
         c.note = Some(text);
         c
     }
@@ -63,6 +74,9 @@ impl CallScreen {
     }
     fn finish(&mut self, cx: &mut Cx, why: &str) {
         self.hush(cx);
+        if self.spoken_by.take().is_some() {
+            crate::speech::stop();
+        }
         if self.ended.is_some() {
             return;
         }
@@ -157,7 +171,22 @@ impl Screen for CallScreen {
         }
         // a message call ends by itself
         if self.note.is_some() {
-            let talked = self.connected_at.is_some_and(|t| t.elapsed().as_secs() >= 15);
+            // say it: 1 s after the answer, twice
+            let ready = self.speech.as_ref().map(|s| s.ready());
+            if self.spoken_by.is_none() && self.connected_at.is_some_and(|t| t.elapsed().as_millis() >= 1000) {
+                match ready {
+                    Some(Some(Some(ms))) => match crate::speech::play(2, SAY_GAP_MS as u32) {
+                        Ok(_) => self.spoken_by = Some(Instant::now() + std::time::Duration::from_millis(2 * ms + SAY_GAP_MS + 1500)),
+                        Err(_) => self.speech = None,
+                    },
+                    Some(Some(None)) => self.speech = None,
+                    _ => {}
+                }
+            }
+            let talked = match self.spoken_by {
+                Some(end) => Instant::now() >= end,
+                None => self.connected_at.is_some_and(|t| t.elapsed().as_secs() >= if self.speech.is_some() { 25 } else { 15 }),
+            };
             let unanswered = self.connected_at.is_none() && self.started.elapsed().as_secs() >= 45;
             if talked || unanswered {
                 cx.modem.send(Req::Hangup);
