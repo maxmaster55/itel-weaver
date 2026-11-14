@@ -1,3 +1,26 @@
+# Latest handoff — 2026-11-14, REGISTERED on the GSM network under Linux
+
+- `scripts/with-phone.sh scripts/phone-mocord-serve.sh start`, wait 30 s, then
+  `scripts/phone-at.py 'AT+CREG?' 'AT+COPS?' 'AT+CSQ'` -> `+CREG: 2,1,...`,
+  `+COPS: 0,2,"60202",3`, `+CSQ: 24,5` (image 5151593f, reproduced twice).
+  Fix that made it work: docs/56 (mailbox HAL state + DoIdleOnPage timer, now
+  in both run scripts as $MBOXHAL). GSM-only mode by default (docs/53).
+- **Next 1, data:** `AT+CGATT=1` answers OK but `+CGATT?` stays 0 and
+  `+CGREG: 2,0`; `AT+CGDCONT=2,"IP","internet.vodafone.net"` OK;
+  `AT+CGACT=1,2` -> `^CEND: 2,,29,16,2`, no address. So GPRS attach does not
+  complete yet: find why (GMM/GRR/GRLC traces, line 93 = GPRS LLC cipher
+  engine is not forwarded, docs/55). Data bridge is coded in mocord
+  (`tun:CID`, interface mdm0, docs/54) and needs the kernel with CONFIG_TUN:
+  image `/mnt/data/agent-scratch/linux-blockb/user-linux-fc0886a6.bin`
+  (sha256 fc0886a69faf8c7ba29655422caca4f7b4d7a402fe66c9bc2c1dcb02e2e02413),
+  built, checks pass, NOT flashed, alert not yet sounded
+  (`scripts/alert-flash.sh`). Consider adding line 93 to the mocirq node
+  before asking for the flash.
+- **Next 2, calls:** ATD/ATA through the AT channel; only to the test number
+  and only when the owner expects it. Audio: T_AUDIO is parked; plan in docs/54.
+- `AT+CPIN?` still answers CME ERROR 14 although the SIM is read and the
+  phone registers. About 1 run in 6 hangs in start-up (watchdog reboots).
+
 # Latest handoff — 2026-11-14, GSM layer 1 activates but the DSP's answers are never read
 
 - Tools: `scripts/phone-mocord-serve.sh start|log|stop` + `scripts/phone-at.py`
