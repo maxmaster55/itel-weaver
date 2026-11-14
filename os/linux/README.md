@@ -55,7 +55,7 @@ network (192.168.7.2), always through `scripts/with-phone.sh`.
 
 ## Typing
 
-- In wtui's Terminal, `#` switches between T9 (with suggestions from commands, files and history), multi-tap and digits. `*` gives symbols.
+- In wtui's Terminal, `#` switches between T9 (with suggestions from commands, files and history), multi-tap and digits. `*` gives symbols. The left soft key (Quick) lists recent commands and saved ones from `/sdcard/.weaveros/term_snippets.txt`: OK puts one on the line to edit, green runs it.
 - From a computer: `scripts/phone-sh.py` over USB, or set USB mode to `keyboard` so the phone types into the computer.
 
 ## Safety
