@@ -84,6 +84,23 @@ sim_and_radio_on() {
     at '!call:0x8150B3EE:0' >/dev/null		# protocol stack power-on
 }
 
+# SMS and SIM phonebook (docs/56-sim-sms-phonebook.md): stock's MNSIM file-init
+# chain (EF SMS/SMSP/ADN ...) is started by the MMI at boot, which does not run
+# here. 0x8101CFEE(dual) is its entry: it posts step 19 to the MNSIM task, the
+# chain reads the SIM files and ends in 0x8101808E, which sets the status byte
+# at P+40357 to 2 (P = word at 0x81C3B3AC); mnsms then sends SMS ready to the
+# ATC. Only reads the SIM.
+SIMINIT=0x81C3B3AC
+sim_files_ready() { p=$(val $SIMINIT); [ "$p" != 0 ] && [ $(( $(val $((p + 40356))) >> 8 & 255 )) = 2 ]; }
+sim_files() {
+    sim_files_ready && return 0
+    at '!call:0x8101CFEE:0' >/dev/null
+    for _ in $(seq 1 15); do
+        sleep 2; sim_files_ready && return 0
+    done
+    return 1
+}
+
 registered() { at 'AT+CREG?' | grep -q 'CREG: [0-9],[15]'; }
 
 # GPRS attach with the local gates forced open (scripts/phone-gprs-attach.sh
@@ -171,6 +188,7 @@ run() {
         if registered; then
             fails=0
             state "ready: $(at 'AT+COPS?' | sed -n 's/.*"\(.*\)".*/\1/p')"
+            sim_files && say "sim files read (SMS, phonebook ready)" || say "sim file init did not finish"
             if [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ]; then
                 if attach && data_up; then state "ready: data $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
                 else say "data failed"; fi
