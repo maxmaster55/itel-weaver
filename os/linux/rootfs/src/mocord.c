@@ -1664,6 +1664,79 @@ static int say_start(const char *path, unsigned repeat, unsigned gap_ms, uint32_
 }
 
 /*
+ * Incoming calls: ALERTING to the network (docs/43, "Incoming calls:
+ * confirming to the network"). On a mobile-terminated SETUP the kernel's MN
+ * layer answers CALL CONFIRMED by itself, puts the call in state 4 and posts
+ * APP_MN_SETUP_IND and APP_MN_ALERTING_IND (type 1 = "alert the user") to the
+ * app. The app must then send MNCALL_IndicateAlert 0x8174CC94(sim, call_id)
+ * (request 8195 -> MN 0x80FCC810 -> MNCC alert request 2074 -> CC sends
+ * ALERTING). Stock's call app does that in its ALERTING_IND handler
+ * (ccapp 0x880E41FC); it is parked here, and the ATC sends it only in some
+ * modes (the gate byte at *(0x81C3B370)+120 is 0 on this phone), so without
+ * this the caller heard silence and the network dropped the call.
+ *
+ * mocord replaces 0x8174CC94 with the same request built here (so every
+ * alert, from the ATC or from mocord, is logged and counted), and the serve
+ * thread alerts any MN call that sits in state 4 and has not been alerted.
+ */
+#define MN_SEND_APP	0x80FB950Du	/* (sim, request, msg): post an app request to MN */
+#define SCI_ALLOC_SIG	0x81518B47u	/* (size, 0, 1, owner): signal buffer */
+#define MN_CALLS(sim)	(*(volatile uint32_t *)(uintptr_t)(0x81C3A9A8u + 4 * (sim)))	/* 7 x 304 bytes */
+#define MN_UP(sim)	(*(volatile uint32_t *)(uintptr_t)(0x81C3B2D4u + 4 * (sim)))
+#define MN_CALL_SIZE	304u
+#define MN_CALL_MT	4u		/* entry +16: mobile-terminated call, not yet connected */
+static uint8_t mt_alerted[2][7], mt_seen[2][7];
+
+static uint32_t mn_alert(uint32_t sim, uint32_t id, const char *who)
+{
+	uint32_t up = sim < 2 ? MN_UP(sim) : 0, m = 0;
+
+	if (id < 7 && up && *(volatile uint32_t *)(uintptr_t)up)
+		m = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))SCI_ALLOC_SIG)(152, 0, 1, 641);
+	if (m) {
+		*(volatile uint8_t *)(uintptr_t)(m + 8) = (uint8_t)id;
+		((void (*)(uint32_t, uint32_t, uint32_t))MN_SEND_APP)(sim, 8195, m);
+		mt_alerted[sim][id] = 1;
+	}
+	virq_off = 1;
+	printf("  incoming call: alert request sim %u call %u from %s%s\n", sim, id, who,
+	       m ? "" : " (refused: MN not up or bad call)");
+	fflush(stdout);
+	virq_off = 0;
+	deliver_pending();
+	return m ? 0 : 1;
+}
+
+/* raw hook on MNCALL_IndicateAlert 0x8174CC94 (caller's stack: it sends a signal) */
+static uint32_t h_mn_alert(uint32_t sim, uint32_t id)
+{
+	return mn_alert(sim, id, "stock");
+}
+
+/* serve thread, every pass: alert a ringing call that nobody alerted */
+static void mt_alert_poll(void)
+{
+	for (uint32_t sim = 0; sim < 2; sim++) {
+		uint32_t calls = MN_CALLS(sim);
+
+		if (calls < 0x80000000u || calls >= 0x84000000u)
+			continue;
+		for (uint32_t i = 0; i < 7; i++) {
+			uint32_t e = calls + i * MN_CALL_SIZE;
+
+			if (*(volatile uint32_t *)(uintptr_t)(e + 16) != MN_CALL_MT ||
+			    *(volatile uint8_t *)(uintptr_t)(e + 33) != i) {
+				mt_alerted[sim][i] = mt_seen[sim][i] = 0;
+				continue;
+			}
+			/* give stock's own request ~100 ms to come first */
+			if (!mt_alerted[sim][i] && ++mt_seen[sim][i] >= 5)
+				mn_alert(sim, i, "mocord");
+		}
+	}
+}
+
+/*
  * Live commands on the serve socket (a line starting with '!'):
  *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
  *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
@@ -1829,6 +1902,7 @@ static void serve_entry(uint32_t arg)
 			ready[i] = 0;
 			len[i] = 0;
 		}
+		mt_alert_poll();
 		/* the speech ran out: stop the uplink player (a stock thread must send that) */
 		if (say_on && say_done) {
 			say_stop();
@@ -2097,6 +2171,7 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
 	{ "mux_write", h_mux_write, 0 },
 	{ "dsm_down", h_dsm_down, 1 }, { "dsm_down_chain", h_dsm_down_chain, 1 },
+	{ "mn_alert", h_mn_alert, 1 },
 	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
 	{ "adi_read", h_adi_read, 0 },

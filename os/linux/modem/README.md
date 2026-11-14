@@ -45,6 +45,11 @@ Copy `mocord`, `hooks.txt` and `phoned` to `/sdcard/.weaveros/mocord/`, keeping
 
 ## Hooks worth knowing
 
+- `mn_alert` (stock 0x8174CC94, MNCALL_IndicateAlert): without the parked
+  call app nobody sent ALERTING for an incoming call, so the caller heard
+  silence and the network dropped it after ~7 s. mocord now sends it for
+  every call in MN state 4 and logs `incoming call: alert request`
+  (docs/43, "Incoming calls: confirming to the network").
 - `adi_read` (stock 0x8102F91E): stock's raw analog-die read asserts
   (`ANA Read: addr = ...`) when the kernel's own ADI access interleaves with
   it. mocord retries the read up to 50 times instead. Without this hook,

@@ -34,6 +34,7 @@ HOOKS = {
     0x80FA89B4: "dsm_down",          # DSM downlink delivery (all RATs) -> Linux TUN (docs/54)
     0x81063566: "dsm_down_chain",
     0x81790360: "mux_write",         # MUX_Write: AT answers and PPP bytes (docs/50)
+    0x8174CC94: "mn_alert",          # MNCALL_IndicateAlert: logged; mocord alerts incoming calls itself (docs/43)
     0x80F35BBC: "sio_read",          # serial read: never any data (diagnostics task T_CM)
     0x8151FE14: "mem_set",           # osa_mem_set: page-dropping zero fill for the big pools
     0x80E67230: "tx_timer_set",      # one-shot hardware timer for ThreadX's timer thread

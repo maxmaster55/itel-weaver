@@ -395,6 +395,78 @@ Build with the line above (the key is on by default), check with
 3. Power off, power on holding `0` down the whole time. Send back which
    system started: it tells whether a held key counts.
 
+## Incoming calls: confirming to the network (Linux + mocord, 2026-11-15)
+
+**Symptom** (2026-11-14 22:31:47, `/sdcard/callwatch.log` and
+`/tmp/mocord.log`): an incoming call rings on the phone (`+SIND: 5,1`,
+`^DSCI: 1,1,4,...`, `+CRING: VOICE`, `+CLIP`, `+CLCC` state 4), but the
+caller hears no ringback, and about 7 s later the network clears it
+(`^DSCI: 1,1,6,...,16`, `+SPERRLOG ... 16`, `^CEND: 1,,29,16`); the
+operator then sends a missed-call SMS. Outgoing calls were fine.
+
+**What stock does on an incoming call** (kernel MN = `mncall_module.c`,
+user = `user.bin`):
+
+1. CC hands the network's SETUP to MN; MN's handler `0x80FC901A` puts the
+   call in **state 4** (entry `+16` in the 7 x 304-byte call table at
+   `*(0x81C3A9A8 + 4*sim)`, written by `0x80FC542A`; `+33` = call id), sends
+   request 4217 (`0x8160C514`) itself, and posts `APP_MN_SETUP_IND` (event
+   0x806 = signal 0xA165, `0x80FD44C6`). It then sets the flags
+   `ctx[3113] = ctx[3115] = 1` (`0x80FC65A8(0,1,1,id)`) and at once posts
+   `APP_MN_ALERTING_IND` with **type 1** (`0x80FD42EE(sim, 1, id, 0)`,
+   event 0x801 = 0xA160): "alert the user now". MN does not send ALERTING
+   to the network on its own.
+2. Stock's call app answers that signal: ccapp's ALERTING_IND handler
+   `0x880E4128`, for type 1 and the call it holds from SETUP_IND, calls
+   **`MNCALL_IndicateAlert` `0x8174CC94(sim, call_id)`** at `0x880E41FC`
+   and only then opens the incoming-call window (`0x880E2178`). That is the
+   only network request ccapp makes for an incoming call before the user
+   answers (every veneer call from `0x880D....0x880E....` into
+   `mncall_api.c` was listed; the other requests are dial, connect,
+   release, DTMF, hold, codec).
+3. `0x8174CC94` posts request **8195** to MN (152-byte signal, call id at
+   `+8`, `0x80FB950C`); MN's handler `0x80FCC810` (dispatcher `0x80FC02A6`,
+   8195 - 3303 = 4892) sends the MNCC alert request 2074 (`0x8160C5AA(4)`)
+   when the call is in state 4, and CC sends **ALERTING**. The network then
+   plays ringback to the caller and starts its no-answer timer instead of
+   clearing the call.
+
+**Why it was missing under Linux:** mocord parks T_P_APP, so step 2 never
+runs. The ATC (the only other subscriber) also calls `0x8174CC94`, but only
+in some modes: its SETUP_IND case (`0x88B434AC`, dispatcher table at
+`0x88B42B04`, index = signal - 0xA138) alerts only when `*(0x81E664FC +
+0x16C)` is set or `0x814F9844()` (byte `*(0x81C3B370) + 120`) is non-zero;
+on this phone both are 0 (read 2026-11-15). Its ALERTING_IND case
+(`0x88B43616` -> `0x886ADC60`, `0x886B00E4`) alerts only after more checks
+of its own call table (`0x81E5DA2C`), and `0x886ADC60` alone covers the
+call-waiting case. The caller hearing silence says none of them fired.
+No AT command was found that turns this on: the one setter of `+120`,
+`0x814F8F6E`, has no direct caller in either image and no user veneer; the
+writer of the ATC byte `+0x16C` was not traced (`+SPAUTO`,
+`+SPCALLSETTING`, `+SPMTCALLINFO` exist, but were not shown to control
+it). Doing what ccapp does is simpler and does not depend on ATC modes.
+
+**Fix (mocord):**
+
+- `0x8174CC94` is now a raw mocord hook (`mn_alert`, `src/re/mocord_prep.py`)
+  that builds the same 8195 request and logs
+  `incoming call: alert request sim S call N from stock`, so the log shows
+  whether stock ever alerts by itself.
+- The serve thread (every ~20 ms) looks at both SIMs' MN call tables; a call
+  in state 4 that has not been alerted for about 100 ms gets the request
+  (`... from mocord`). An entry leaving state 4 resets it, so each call is
+  alerted once; call waiting (a second call in state 4) is covered too.
+- By hand: `!call:0x8174CC94:0:CALLID` (call id = `^DSCI` index - 1).
+
+Nothing changes in wtui: the ring, `ATA` (the ATC's answer path enables the
+codec through `0x817574B0`, `0x886AF3A4`) and `ATH` stay as they were.
+
+**Owner test:** call the phone from +201029914996 and let it ring for
+20 s or more without answering. Expected: ringback on the calling phone, the
+call stays up until the network's no-answer timeout or until you hang up,
+and `/tmp/mocord.log` has an `incoming call: alert request` line. Then call
+again and answer on the phone: voice both ways.
+
 ## Open risks
 
 - The hosted build has not yet run cleanly on the phone; calls cannot work
