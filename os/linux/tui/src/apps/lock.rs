@@ -96,8 +96,27 @@ impl Screen for Lock {
         g.text_center(W / 2, 128, &crate::clock_str("%A %d %B"), t.ink);
         let net = if cx.st.registered() { cx.st.oper.clone() } else { "no network".into() };
         g.text_center(W / 2, 144, &net, t.dim);
-        let unread = "";
-        let _ = unread;
+        // unread alerts: up to three small cards (who, not what: the text
+        // of a message stays private until unlocked)
+        let unread: Vec<&crate::notif::Notif> = cx.notifs.list.iter().filter(|n| !n.read).take(3).collect();
+        for (i, n) in unread.iter().enumerate() {
+            let y = 158 + i as i32 * 19;
+            let c = n.kind.color(t);
+            g.rfill(16, y, W - 32, 17, t.panel);
+            g.fill(16, y + 3, 2, 11, c);
+            g.icon(22, y + 1, n.kind.icon(), c);
+            let what = match n.kind {
+                crate::notif::NKind::Sms => format!("Message: {}", n.title),
+                crate::notif::NKind::Missed => format!("Missed call: {}", n.body),
+                _ => n.title.clone(),
+            };
+            g.text_fit(40, y + 4, &what, ((W - 32 - 60) / 6) as usize, t.ink);
+            g.text_right(W - 20, y + 4, &super::calllog::when_str(n.when), t.dim);
+        }
+        let more = cx.notifs.unread().saturating_sub(3);
+        if more > 0 {
+            g.text_center(W / 2, 158 + 3 * 19, &format!("+{more} more"), t.dim);
+        }
         if !cx.prefs.lock_pin.is_empty() {
             let n = self.pin.len() as i32;
             for i in 0..n.max(4) {

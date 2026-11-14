@@ -15,6 +15,7 @@ pub mod kit;
 pub mod lock;
 pub mod music;
 pub mod msgs;
+pub mod notifs;
 pub mod power;
 pub mod settings;
 pub mod term;

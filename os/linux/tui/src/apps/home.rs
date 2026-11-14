@@ -21,7 +21,7 @@ pub struct Item {
     pub icon: &'static [u8],
 }
 
-pub const ITEMS: [Item; 13] = [
+pub const ITEMS: [Item; 14] = [
     Item { name: "Phone", icon: &ICON_PHONE },
     Item { name: "Messages", icon: &ICON_MESSAGE },
     Item { name: "Contacts", icon: &ICON_CONTACT },
@@ -35,6 +35,7 @@ pub const ITEMS: [Item; 13] = [
     Item { name: "Settings", icon: &ICON_SETTINGS },
     Item { name: "Power", icon: &ICON_POWER },
     Item { name: "Agent", icon: &ICON_AGENT },
+    Item { name: "Alerts", icon: &ICON_BELL },
 ];
 
 pub fn open(i: usize) -> Box<dyn Screen> {
@@ -51,6 +52,7 @@ pub fn open(i: usize) -> Box<dyn Screen> {
         9 => Box::new(super::torch::Torch::new()),
         10 => Box::new(super::settings::main_page()),
         12 => Box::new(super::agent::Agent::new()),
+        13 => Box::new(super::notifs::Alerts::new()),
         _ => Box::new(super::power::Power::new()),
     }
 }
@@ -178,6 +180,14 @@ impl Screen for Home {
             g.icon(x + (CW - 14) / 2, y + 7, it.icon, if sel { t.accent } else { t.ink });
             let n = it.name;
             g.text_center(x + CW / 2, y + 25, n, if sel { t.ink } else { t.dim });
+            // unread badge on Alerts
+            if i == 13 && cx.notifs.unread() > 0 {
+                let s = cx.notifs.unread().min(99).to_string();
+                let bw = 6 * s.len() as i32 + 6;
+                let bx = x + CW / 2 + 4;
+                g.rfill(bx, y + 3, bw, 11, t.danger);
+                g.text(bx + 3, y + 4, &s, 0xffffff);
+            }
         }
         // hint row
         let hy = GY + ROWS as i32 * CH + 4;

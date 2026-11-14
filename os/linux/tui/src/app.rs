@@ -195,6 +195,10 @@ pub struct Cx {
     pub snd: crate::audio::Player,
     /// vibration running (see `vibrate`)
     pub vib_on: std::cell::Cell<bool>,
+    /// notifications (missed calls, messages, ...): crate::notif
+    pub notifs: crate::notif::Store,
+    /// a new SMS arrived: post it when the next message list comes
+    pub sms_pending: bool,
 }
 
 extern "C" {

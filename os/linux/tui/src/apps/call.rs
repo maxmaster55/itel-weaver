@@ -89,6 +89,10 @@ impl CallScreen {
             'm'
         };
         super::calllog::log(cx, dir, &self.num, self.epoch, secs);
+        if dir == 'm' {
+            let who = if self.num.is_empty() { "Private number".to_string() } else { cx.name_of(&self.num).unwrap_or_else(|| self.num.clone()) };
+            cx.notifs.post(crate::notif::NKind::Missed, "Missed call", who, self.num.clone());
+        }
         cx.modem.send(Req::Fast(false));
         self.ended = Some((Instant::now(), why.to_string()));
     }

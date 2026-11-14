@@ -11,6 +11,7 @@
 
 mod app;
 mod smspdu;
+mod notif;
 mod devlink;
 mod usbbanner;
 mod audio;
@@ -145,6 +146,7 @@ struct Shell {
     toast_y: Spring,
     keybar_cache: (String, String, String),
     usb: usbbanner::UsbBanner,
+    banner: notif::Banner,
 }
 
 impl Shell {
@@ -206,8 +208,16 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str) {
         g.vline(tw + i, i, STATUS_H - 2 * i, t.accent);
     }
     // music keeps playing under other screens: a note (dim when paused)
+    let mut ix = tw + 10;
     if let Some(playing) = media::indicator() {
-        g.glyph(tw + 10, 2, 0x0e, if playing { t.accent } else { t.dim }, &gfx::Font::Small);
+        g.glyph(ix, 2, 0x0e, if playing { t.accent } else { t.dim }, &gfx::Font::Small);
+        ix += 10;
+    }
+    // unread notifications: a bell-coloured dot with the count
+    let n = cx.notifs.unread();
+    if n > 0 {
+        ui::dot(g, ix, 5, t.danger);
+        g.text(ix + 7, 2, &n.min(99).to_string(), t.ink);
     }
     // right: signal, radio, battery, clock
     let tm = cx.hm();
@@ -353,7 +363,9 @@ fn main() {
 
     let cfg = Cx::open_settings(&data);
     let prefs = (*cfg.get()).clone();
+    let notifs = notif::Store::open(&data);
     let mut cx = Cx {
+        notifs,
         t: theme::Theme::new(prefs.theme_idx()),
         prefs,
         cfg,
@@ -372,6 +384,7 @@ fn main() {
         last_key: Instant::now(),
         snd: audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")),
         vib_on: std::cell::Cell::new(false),
+        sms_pending: false,
     };
     cx.apply_tz();
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
@@ -389,6 +402,7 @@ fn main() {
         toast_y: Spring::resting(0.0, SpringConfig::from_duration_bounce(0.3, 0.15).unwrap()),
         keybar_cache: Default::default(),
         usb: usbbanner::UsbBanner::new(host),
+        banner: notif::Banner::new(),
     };
     sh.top().enter(&mut cx);
     let mut g = Canvas::new();
@@ -400,6 +414,7 @@ fn main() {
     let mut swallow = false;
     let mut prev_frame = Instant::now();
     let mut roam_cut = false;
+    let mut batt_warned = false;
     let mut stats = (0u64, 0u64, 0u64, 0u64);
 
     loop {
@@ -423,8 +438,23 @@ fn main() {
         cx.calls = cx.modem.calls();
         for e in cx.modem.events() {
             if let modem::Event::NewSms = e {
-                cx.say("New message");
+                cx.sms_pending = true;
                 cx.modem.send(modem::Req::SmsList);
+            }
+            if let modem::Event::Sms(l) = &e {
+                if std::mem::take(&mut cx.sms_pending) {
+                    // the newest received message is the one that just came
+                    if let Some(s) = l.iter().filter(|s| !s.mine).max_by_key(|s| s.idx) {
+                        let who = cx.name_of(&s.num).unwrap_or_else(|| s.num.clone());
+                        cx.notifs.post(notif::NKind::Sms, who, s.text.clone(), s.num.clone());
+                    } else {
+                        cx.notifs.post(notif::NKind::Sms, "New message", "", "");
+                    }
+                    cx.tone(sound::SoundKind::Message, cx.prefs.msg_tone);
+                    if !cx.prefs.silent || cx.prefs.vib_ring {
+                        cx.snd.buzz(app::VIB_HZ, 300);
+                    }
+                }
             }
             if let modem::Event::Done(0, false, t) = &e {
                 cx.say(t.clone());
@@ -457,6 +487,7 @@ fn main() {
                 }
                 devlink::Dev::Home => sh.apply(Nav::Home, &mut cx),
                 devlink::Dev::Notify(num, text) => {
+                    cx.notifs.post(notif::NKind::Info, "From your computer", text.clone(), "");
                     // a text too, so the message can be read later
                     cx.modem.send(modem::Req::SmsSend(num.clone(), text.clone()));
                     if cx.asleep {
@@ -504,6 +535,11 @@ fn main() {
                 }
                 continue;
             }
+            if let Ev::Press(Key::End) = e {
+                if sh.banner.dismiss() {
+                    continue;
+                }
+            }
             let kind = sh.top().kind();
             // red: home from anywhere but a call, the terminal and the lock
             if let Ev::Press(Key::End) = e {
@@ -541,6 +577,16 @@ fn main() {
             if last_batt.elapsed() >= Duration::from_secs(5) {
                 last_batt = Instant::now();
                 cx.batt = battery(host);
+                // battery low: one alert per discharge below 15 %
+                match cx.batt {
+                    (Some(p), false) if p <= 15 && !batt_warned => {
+                        batt_warned = true;
+                        cx.notifs.post(notif::NKind::Battery, "Battery low", format!("{p}% left: plug in the charger"), "");
+                    }
+                    (Some(p), _) if p > 20 => batt_warned = false,
+                    (_, true) => batt_warned = false,
+                    _ => {}
+                }
                 // battery saver on by itself when low
                 if let (Some(p), false) = cx.batt {
                     let at = cx.prefs.auto_saver;
@@ -600,6 +646,13 @@ fn main() {
         }
         moving |= sh.toast_y.advance(dt);
         moving |= sh.usb.active();
+        if let Some(n) = cx.notifs.fresh.take() {
+            if cx.asleep && !host {
+                wake(&mut cx, &mut lcd);
+            }
+            sh.banner.show(n);
+        }
+        moving |= sh.banner.active();
         if sh.toast_y.value() < 0.01 && sh.toast_y.target() == 0.0 {
             sh.toast = None;
         }
@@ -654,6 +707,7 @@ fn main() {
             sh.keybar_cache = k;
         }
         sh.usb.draw(&mut g, &cx.t);
+        sh.banner.draw(&mut g, &cx.t);
         if let Some((t, _)) = &sh.toast {
             let y = H - KEYBAR_H - (sh.toast_y.value() * 22.0) as i32;
             let w = (6 * t.chars().count() as i32 + 14).min(W - 8);
