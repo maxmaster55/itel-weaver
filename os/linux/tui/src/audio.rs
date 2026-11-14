@@ -1,0 +1,502 @@
+//! Sound for the Linux build: the shell's synthesized sounds (os/shell
+//! sound.rs, 22050 Hz mono) mixed like the simulator does and written to the
+//! phone's ALSA PCM (ums9117-audio.c, /dev/snd/pcmC0D0p) with plain ioctls
+//! and write(2): the program is static, so there is no alsa-lib.
+//!
+//! A thread owns the device. `Player::play` only sends it a message, so the
+//! interface never waits for the codec (its power-up sleeps about 50 ms) or
+//! for the device's buffer. The device is opened for the first sound and
+//! closed again after `LINGER_MS` of silence, which powers the codec and
+//! the speaker amplifier down (the driver does that on close).
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+
+use crate::sound::{Sound, SoundKind, SAMPLE_RATE};
+
+/// Frames per period: 960 bytes, a whole number of the driver's 320-byte
+/// DMA blocks, about 22 ms.
+pub const PERIOD_FRAMES: usize = 480;
+const PERIODS: u32 = 4;
+/// Keep the device open (playing silence) this long after the last sound,
+/// so key tones in a row do not power the amplifier up and down each time.
+const LINGER_MS: u32 = 2000;
+/// The shell leaves headroom for an echo and a second voice (a full-volume
+/// phrase peaks near a quarter of full scale); the phone's speaker is small.
+const GAIN: i32 = 2;
+
+// ------------------------------------------------------------ mixing
+
+#[derive(Clone, Copy)]
+struct Voice {
+    sound: Sound,
+    at: u32,
+}
+
+impl Voice {
+    fn next(&mut self) -> Option<i16> {
+        if self.at >= self.sound.samples() {
+            if self.sound.kind == SoundKind::Alarm {
+                self.at = 0; // alarms repeat until stop_sound
+            } else {
+                return None;
+            }
+        }
+        let v = self.sound.sample(self.at);
+        self.at += 1;
+        Some(v)
+    }
+}
+
+/// One alert (ringtone, message tone, alarm) and one keypad tone at a time,
+/// as in os/sim/src/audio.rs.
+#[derive(Default)]
+pub struct Mixer {
+    alert: Option<Voice>,
+    key: Option<Voice>,
+}
+
+impl Mixer {
+    pub fn play(&mut self, sound: Sound) {
+        let slot = if sound.kind == SoundKind::Keypad { &mut self.key } else { &mut self.alert };
+        *slot = Some(Voice { sound, at: 0 });
+    }
+
+    /// `Platform::stop_sound`: the alert stops, a key tone plays out.
+    pub fn stop(&mut self) {
+        self.alert = None;
+    }
+
+    pub fn idle(&self) -> bool {
+        self.alert.is_none() && self.key.is_none()
+    }
+
+    fn next(&mut self) -> i16 {
+        let mut sample = 0i32;
+        for slot in [&mut self.alert, &mut self.key] {
+            match slot.as_mut().and_then(Voice::next) {
+                Some(v) => sample += v as i32,
+                None => *slot = None,
+            }
+        }
+        (sample * GAIN).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+    }
+
+    /// Fill `out` (S16_LE mono) with the next samples; silence once idle.
+    pub fn render(&mut self, out: &mut [u8]) {
+        for frame in out.chunks_exact_mut(2) {
+            frame.copy_from_slice(&self.next().to_le_bytes());
+        }
+    }
+}
+
+// ------------------------------------------------------------ the PCM device
+
+/// `struct snd_interval` (sound/asound.h).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Interval {
+    min: u32,
+    max: u32,
+    /// bit 0 openmin, 1 openmax, 2 integer, 3 empty
+    flags: u32,
+}
+
+/// `struct snd_pcm_hw_params` (sound/asound.h): 604 bytes on 32-bit ARM.
+#[repr(C)]
+struct HwParams {
+    flags: u32,
+    /// access, format, subformat
+    masks: [[u32; 8]; 3],
+    mres: [[u32; 8]; 5],
+    /// sample bits, frame bits, channels, rate, period time, period size,
+    /// period bytes, periods, buffer time, buffer size, buffer bytes, tick
+    intervals: [Interval; 12],
+    ires: [Interval; 9],
+    rmask: u32,
+    cmask: u32,
+    info: u32,
+    msbits: u32,
+    rate_num: u32,
+    rate_den: u32,
+    fifo_size: std::ffi::c_ulong,
+    reserved: [u8; 64],
+}
+
+const MASK_ACCESS: usize = 0;
+const MASK_FORMAT: usize = 1;
+const ACCESS_RW_INTERLEAVED: u32 = 3;
+const FORMAT_S16_LE: u32 = 2;
+const IV_CHANNELS: usize = 2;
+const IV_RATE: usize = 3;
+const IV_PERIOD_SIZE: usize = 5;
+const IV_PERIODS: usize = 7;
+
+/// _IOWR('A', 0x11, struct snd_pcm_hw_params)
+const fn ioctl_hw_params() -> std::ffi::c_ulong {
+    ((3u32 << 30) | ((std::mem::size_of::<HwParams>() as u32) << 16) | (0x41 << 8) | 0x11) as std::ffi::c_ulong
+}
+const IOCTL_PREPARE: std::ffi::c_ulong = 0x4140; // _IO('A', 0x40)
+const IOCTL_DRAIN: std::ffi::c_ulong = 0x4144; // _IO('A', 0x44)
+const EPIPE: i32 = 32;
+
+/// What `weaveros` asks the device for: S16_LE, mono, the shell's rate.
+fn hw_params(rate: u32, period_frames: u32, periods: u32) -> HwParams {
+    let any = Interval { min: 0, max: u32::MAX, flags: 0 };
+    let exact = |v: u32| Interval { min: v, max: v, flags: 4 };
+    let mut p = HwParams {
+        flags: 0,
+        masks: [[u32::MAX; 8]; 3],
+        mres: [[u32::MAX; 8]; 5],
+        intervals: [any; 12],
+        ires: [any; 9],
+        rmask: u32::MAX,
+        cmask: 0,
+        info: u32::MAX,
+        msbits: 0,
+        rate_num: 0,
+        rate_den: 0,
+        fifo_size: 0,
+        reserved: [0; 64],
+    };
+    p.masks[MASK_ACCESS] = [0; 8];
+    p.masks[MASK_ACCESS][0] = 1 << ACCESS_RW_INTERLEAVED;
+    p.masks[MASK_FORMAT] = [0; 8];
+    p.masks[MASK_FORMAT][0] = 1 << FORMAT_S16_LE;
+    p.intervals[IV_CHANNELS] = exact(1);
+    p.intervals[IV_RATE] = exact(rate);
+    p.intervals[IV_PERIOD_SIZE] = exact(period_frames);
+    p.intervals[IV_PERIODS] = exact(periods);
+    p
+}
+
+/// The opened PCM. Dropping it lets the buffer play out and closes the
+/// device.
+struct Pcm {
+    file: File,
+}
+
+impl Pcm {
+    /// Open the device and set the format. This does not power the codec
+    /// (the driver does that in PREPARE), so it also serves as the check
+    /// that the node really is the phone's PCM.
+    fn configure(path: &Path) -> io::Result<File> {
+        let file = OpenOptions::new().write(true).open(path)?;
+        let mut p = hw_params(SAMPLE_RATE, PERIOD_FRAMES as u32, PERIODS);
+        // SAFETY: `p` is a live, correctly sized snd_pcm_hw_params.
+        if unsafe { libc::ioctl(file.as_raw_fd(), ioctl_hw_params() as _, &mut p as *mut HwParams) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(file)
+    }
+
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = Self::configure(path)?;
+        // SAFETY: PREPARE takes no argument.
+        if unsafe { libc::ioctl(file.as_raw_fd(), IOCTL_PREPARE as _) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { file })
+    }
+}
+
+impl Write for Pcm {
+    /// Whole frames only. After an underrun (EPIPE) the stream is prepared
+    /// again and the write repeated once.
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.file.write(buf) {
+            Err(e) if e.raw_os_error() == Some(EPIPE) => {
+                // SAFETY: PREPARE takes no argument.
+                if unsafe { libc::ioctl(self.file.as_raw_fd(), IOCTL_PREPARE as _) } < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                self.file.write(buf)
+            }
+            r => r,
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Pcm {
+    fn drop(&mut self) {
+        // SAFETY: DRAIN takes no argument; an error only means nothing was queued.
+        unsafe { libc::ioctl(self.file.as_raw_fd(), IOCTL_DRAIN as _) };
+    }
+}
+
+// ------------------------------------------------------------ the player
+
+enum Cmd {
+    Play(Sound),
+    Stop,
+}
+
+type Sink = Box<dyn Write + Send>;
+type Opener = Box<dyn FnMut() -> io::Result<Sink> + Send>;
+
+/// Handle held by the interface; the thread ends when it is dropped.
+pub struct Player {
+    tx: Sender<Cmd>,
+    /// Set by the thread when the device could not be opened or written.
+    failed: Arc<AtomicBool>,
+    device: Option<PathBuf>,
+}
+
+impl Player {
+    /// The phone's PCM device. It is opened once here to see that it takes
+    /// the format (the codec stays off), then again for the first sound.
+    pub fn new(device: &Path) -> Self {
+        let path = device.to_path_buf();
+        let mut p = Self::with_opener(Box::new(move || Pcm::open(&path).map(|p| Box::new(p) as Sink)), LINGER_MS);
+        p.device = Some(device.to_path_buf());
+        if device.exists() {
+            if let Err(e) = Pcm::configure(device) {
+                eprintln!("weaveros: sound device {}: {e}", device.display());
+                p.failed.store(true, Ordering::Relaxed);
+            }
+        }
+        p
+    }
+
+    fn with_opener(open: Opener, linger_ms: u32) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let failed = Arc::new(AtomicBool::new(false));
+        let flag = failed.clone();
+        let spawned = std::thread::Builder::new().name("sound".into()).spawn(move || run(rx, open, linger_ms, &flag));
+        if spawned.is_err() {
+            failed.store(true, Ordering::Relaxed);
+        }
+        Self { tx, failed, device: None }
+    }
+
+    /// Start a sound. False when this build has no working sound device:
+    /// no PCM node (older kernel, PC), or the last attempt to use it failed
+    /// (the sound is still tried, so a device that recovers plays again).
+    pub fn play(&self, sound: Sound) -> bool {
+        if self.device.as_ref().is_some_and(|d| !d.exists()) {
+            return false;
+        }
+        let was_ok = !self.failed.load(Ordering::Relaxed);
+        self.tx.send(Cmd::Play(sound)).is_ok() && was_ok
+    }
+
+    pub fn stop(&self) {
+        let _ = self.tx.send(Cmd::Stop);
+    }
+}
+
+fn apply(mixer: &mut Mixer, cmd: Cmd) {
+    match cmd {
+        Cmd::Play(s) => mixer.play(s),
+        Cmd::Stop => mixer.stop(),
+    }
+}
+
+/// The sound thread: sleep until a sound is asked for, open the device,
+/// write period after period (the device's buffer paces the loop), and
+/// close after `linger_ms` of silence.
+fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool) {
+    let mut mixer = Mixer::default();
+    let linger_frames = (linger_ms as u64 * SAMPLE_RATE as u64 / 1000) as usize;
+    let mut buf = [0u8; PERIOD_FRAMES * 2];
+    loop {
+        match rx.recv() {
+            Ok(cmd) => apply(&mut mixer, cmd),
+            Err(_) => return,
+        }
+        if mixer.idle() {
+            continue;
+        }
+        let mut sink = match open() {
+            Ok(s) => s,
+            Err(e) => {
+                if !failed.swap(true, Ordering::Relaxed) {
+                    eprintln!("weaveros: sound device: {e}");
+                }
+                mixer = Mixer::default();
+                continue;
+            }
+        };
+        let mut silent = 0usize;
+        while silent < linger_frames || !mixer.idle() {
+            loop {
+                match rx.try_recv() {
+                    Ok(cmd) => apply(&mut mixer, cmd),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return,
+                }
+            }
+            silent = if mixer.idle() { silent + PERIOD_FRAMES } else { 0 };
+            mixer.render(&mut buf);
+            if let Err(e) = sink.write_all(&buf) {
+                if !failed.swap(true, Ordering::Relaxed) {
+                    eprintln!("weaveros: sound write: {e}");
+                }
+                mixer = Mixer::default();
+                break;
+            }
+            failed.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    fn sound(kind: SoundKind, tone: u8) -> Sound {
+        Sound { kind, tone, volume: 7 }
+    }
+
+    fn expect(s: Sound, at: u32) -> i16 {
+        (s.sample(at) as i32 * GAIN).clamp(i16::MIN as i32, i16::MAX as i32) as i16
+    }
+
+    fn samples(bytes: &[u8]) -> Vec<i16> {
+        bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    }
+
+    #[test]
+    fn hw_params_matches_the_kernel_struct() {
+        // sound/asound.h: 604 bytes with a 32-bit unsigned long, 608 with 64-bit
+        let want = if std::mem::size_of::<std::ffi::c_ulong>() == 4 { 604 } else { 608 };
+        assert_eq!(std::mem::size_of::<HwParams>(), want);
+        assert_eq!(ioctl_hw_params() & 0xffff, 0x4111);
+        assert_eq!((ioctl_hw_params() >> 16) & 0x3fff, want as std::ffi::c_ulong);
+        let p = hw_params(22_050, 480, 4);
+        assert_eq!(p.masks[MASK_FORMAT][0], 4); // S16_LE only
+        assert_eq!(p.masks[MASK_ACCESS][0], 8); // RW_INTERLEAVED only
+        assert_eq!((p.intervals[IV_CHANNELS].min, p.intervals[IV_CHANNELS].max), (1, 1));
+        assert_eq!((p.intervals[IV_RATE].min, p.intervals[IV_RATE].max), (22_050, 22_050));
+        assert_eq!(p.intervals[IV_PERIOD_SIZE].min, 480);
+        assert_eq!(p.intervals[0].max, u32::MAX);
+        // the driver moves 320-byte DMA blocks: a period must be whole blocks
+        assert_eq!(PERIOD_FRAMES * 2 % 320, 0);
+    }
+
+    #[test]
+    fn mixer_renders_the_shell_sound_then_silence() {
+        let s = sound(SoundKind::Message, 1);
+        let mut m = Mixer::default();
+        m.play(s);
+        let n = s.samples() as usize;
+        let mut out = vec![0u8; (n + 100) * 2];
+        m.render(&mut out);
+        let got = samples(&out);
+        assert!(got[..n].iter().any(|&v| v != 0));
+        for at in [0usize, 1, 500, n / 2, n - 1] {
+            assert_eq!(got[at], expect(s, at as u32), "sample {at}");
+        }
+        assert!(got[n..].iter().all(|&v| v == 0));
+        assert!(m.idle());
+    }
+
+    #[test]
+    fn key_tone_mixes_with_the_alert_and_stop_keeps_it() {
+        let ring = sound(SoundKind::Ringtone, 0);
+        let key = sound(SoundKind::Keypad, 3);
+        let mut m = Mixer::default();
+        m.play(ring);
+        m.play(key);
+        let mut out = [0u8; 200];
+        m.render(&mut out);
+        let got = samples(&out);
+        for at in [1u32, 50, 99] {
+            let both = (ring.sample(at) as i32 + key.sample(at) as i32) * GAIN;
+            assert_eq!(got[at as usize] as i32, both.clamp(i16::MIN as i32, i16::MAX as i32));
+        }
+        m.stop();
+        assert!(!m.idle()); // the key tone plays out
+        let mut rest = vec![0u8; key.samples() as usize * 2];
+        m.render(&mut rest);
+        assert!(m.idle());
+    }
+
+    #[test]
+    fn alarm_repeats_until_stopped() {
+        let alarm = sound(SoundKind::Alarm, 2);
+        let mut m = Mixer::default();
+        m.play(alarm);
+        let n = alarm.samples() as usize;
+        let mut out = vec![0u8; (2 * n + 10) * 2];
+        m.render(&mut out);
+        let got = samples(&out);
+        assert!(!m.idle());
+        assert_eq!(got[n + 5], got[5]);
+        assert_eq!(got[n + 700], expect(alarm, 700));
+        m.stop();
+        assert!(m.idle());
+    }
+
+    struct Shared(Arc<Mutex<Vec<u8>>>, Arc<AtomicBool>);
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            self.1.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn wait(what: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !what() {
+            assert!(Instant::now() < end, "sound thread did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn player_writes_whole_periods_and_closes_when_done() {
+        let data = Arc::new(Mutex::new(Vec::new()));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (d, c) = (data.clone(), closed.clone());
+        let player = Player::with_opener(Box::new(move || Ok(Box::new(Shared(d.clone(), c.clone())) as Sink)), 0);
+        let s = sound(SoundKind::Message, 0);
+        assert!(player.play(s));
+        wait(|| closed.load(Ordering::SeqCst));
+        let bytes = data.lock().unwrap().clone();
+        assert_eq!(bytes.len() % (PERIOD_FRAMES * 2), 0);
+        let got = samples(&bytes);
+        let n = s.samples() as usize;
+        assert!(got.len() >= n && got.len() < n + 2 * PERIOD_FRAMES);
+        for at in [0usize, 333, n - 1] {
+            assert_eq!(got[at], expect(s, at as u32));
+        }
+        // a second sound opens the device again
+        closed.store(false, Ordering::SeqCst);
+        assert!(player.play(sound(SoundKind::Keypad, 1)));
+        wait(|| closed.load(Ordering::SeqCst));
+        assert!(data.lock().unwrap().len() > bytes.len());
+    }
+
+    #[test]
+    fn no_device_is_reported_not_faked() {
+        // no PCM node at all: false at once
+        let missing = std::env::temp_dir().join(format!("wos-no-pcm-{}", std::process::id()));
+        assert!(!Player::new(&missing).play(sound(SoundKind::Keypad, 0)));
+        // a node that is not a sound device (the ioctl fails): false too
+        let fake = std::env::temp_dir().join(format!("wos-fake-pcm-{}", std::process::id()));
+        std::fs::write(&fake, b"").unwrap();
+        let player = Player::new(&fake);
+        assert!(!player.play(sound(SoundKind::Keypad, 0)));
+        assert!(!player.play(sound(SoundKind::Message, 0)));
+        let _ = std::fs::remove_file(&fake);
+    }
+}

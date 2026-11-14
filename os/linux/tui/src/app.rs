@@ -75,6 +75,10 @@ pub struct Prefs {
     pub vib_keys: bool,
     pub vib_alarm: bool,
     pub call_vol: u32,
+    /// ringtone (sound::RINGTONES) and its volume 0..7
+    pub ring_tone: u8,
+    pub ring_vol: u32,
+    pub msg_tone: u8,
     pub auto_time: bool,
     /// minutes east of UTC
     pub tz_min: i32,
@@ -109,6 +113,9 @@ impl Default for Prefs {
             vib_keys: false,
             vib_alarm: true,
             call_vol: 4,
+            ring_tone: 0,
+            ring_vol: 6,
+            msg_tone: 0,
             auto_time: true,
             tz_min: 120,
             clock24: true,
@@ -181,6 +188,8 @@ pub struct Cx {
     /// the screen is off (timeout); the next key only wakes it
     pub asleep: bool,
     pub last_key: Instant,
+    /// the speaker (ringtone, message tone, alarm)
+    pub snd: crate::audio::Player,
 }
 
 extern "C" {
@@ -188,6 +197,18 @@ extern "C" {
 }
 
 impl Cx {
+    /// Play a ringtone/message tone with the user's volume; nothing in silent mode.
+    pub fn tone(&self, kind: crate::sound::SoundKind, tone: u8) {
+        use crate::sound::{Sound, SoundKind};
+        let volume = match kind {
+            SoundKind::Alarm => 7,
+            _ if self.prefs.silent => return,
+            _ => self.prefs.ring_vol.min(7) as u8,
+        };
+        if volume > 0 {
+            self.snd.play(Sound { kind, tone, volume });
+        }
+    }
     pub fn path(&self, f: &str) -> PathBuf {
         self.data.join(f)
     }

@@ -21,6 +21,9 @@ pub struct CallScreen {
     ended: Option<(Instant, String)>,
     pulse: f64,
     redials: u8,
+    /// next time the ringtone starts again (it plays once per call to play)
+    ring_at: Option<Instant>,
+    hushed: bool,
 }
 
 impl CallScreen {
@@ -39,9 +42,17 @@ impl CallScreen {
             ended: None,
             pulse: 0.0,
             redials: 0,
+            ring_at: None,
+            hushed: false,
+        }
+    }
+    fn hush(&mut self, cx: &mut Cx) {
+        if self.ring_at.take().is_some() {
+            cx.snd.stop();
         }
     }
     fn finish(&mut self, cx: &mut Cx, why: &str) {
+        self.hush(cx);
         if self.ended.is_some() {
             return;
         }
@@ -99,9 +110,15 @@ impl Screen for CallScreen {
         }
         let ringing = cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5);
         match e {
-            Ev::Press(Key::Call) | Ev::Press(Key::Ok) if ringing => cx.modem.send(Req::Answer),
+            Ev::Press(Key::Call) | Ev::Press(Key::Ok) if ringing => {
+                self.hush(cx);
+                cx.modem.send(Req::Answer)
+            }
             // "any key answers": digits, * and # too
-            Ev::Press(Key::Digit(_) | Key::Star | Key::Hash | Key::Up | Key::Down) if ringing && cx.prefs.any_key => cx.modem.send(Req::Answer),
+            Ev::Press(Key::Digit(_) | Key::Star | Key::Hash | Key::Up | Key::Down) if ringing && cx.prefs.any_key => {
+                self.hush(cx);
+                cx.modem.send(Req::Answer)
+            }
             Ev::Press(Key::End) | Ev::Press(Key::SoftL) => {
                 cx.modem.send(Req::Hangup);
                 self.finish(cx, "ended");
@@ -110,7 +127,11 @@ impl Screen for CallScreen {
                 cx.modem.send(Req::Hangup);
                 self.finish(cx, "ended");
             }
-            Ev::Press(Key::SoftR) if ringing => cx.vibrate(false),
+            Ev::Press(Key::SoftR) if ringing => {
+                self.hushed = true;
+                self.hush(cx);
+                cx.vibrate(false)
+            }
             Ev::Press(Key::Digit(d)) if !ringing => {
                 // DTMF during a call
                 let id = cx.next_id();
@@ -138,8 +159,19 @@ impl Screen for CallScreen {
                 if c.stat == 0 && self.connected_at.is_none() {
                     self.connected_at = Some(Instant::now());
                 }
+                // ring while it rings (the tone plays once; start it again after a pause)
+                if c.stat == 4 && !self.hushed && !cx.prefs.silent {
+                    let now = Instant::now();
+                    if self.ring_at.map_or(true, |t| now >= t) {
+                        let s = crate::sound::Sound { kind: crate::sound::SoundKind::Ringtone, tone: cx.prefs.ring_tone, volume: 0 };
+                        cx.tone(crate::sound::SoundKind::Ringtone, cx.prefs.ring_tone);
+                        self.ring_at = Some(now + std::time::Duration::from_millis(s.duration_ms() as u64 + 700));
+                    }
+                } else {
+                    self.hush(cx);
+                }
                 // buzz while it rings
-                if c.stat == 4 && cx.prefs.vib_ring && !cx.prefs.silent {
+                if c.stat == 4 && cx.prefs.vib_ring && !cx.prefs.silent && !self.hushed {
                     cx.vibrate(self.started.elapsed().as_millis() % 1500 < 700);
                 } else {
                     cx.vibrate(false);

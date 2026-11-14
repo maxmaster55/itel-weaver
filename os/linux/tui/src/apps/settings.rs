@@ -248,6 +248,14 @@ fn fx_vol(cx: &mut Cx) {
     let v = cx.prefs.call_vol;
     cx.at(&format!("AT+CLVL={v}"), 5000);
 }
+fn fx_ring(cx: &mut Cx) {
+    cx.snd.stop();
+    cx.tone(crate::sound::SoundKind::Ringtone, cx.prefs.ring_tone);
+}
+fn fx_msg(cx: &mut Cx) {
+    cx.snd.stop();
+    cx.tone(crate::sound::SoundKind::Message, cx.prefs.msg_tone);
+}
 fn fx_tz(cx: &mut Cx) {
     cx.apply_tz();
 }
@@ -329,7 +337,9 @@ fn sound() -> Page {
             it("Vibrate on keys", "a short buzz per key", "vib_keys", Kind::Toggle(|p| p.vib_keys, |p, v| p.vib_keys = v)).gate(|cx| cx.prefs.silent.then_some("Silent mode is on")),
             it("Alarm vibrates", "even when silent", "vib_alarm", Kind::Toggle(|p| p.vib_alarm, |p, v| p.vib_alarm = v)),
             it("Call volume", "earpiece, in calls", "call_vol", Kind::Level { get: |p| p.call_vol as i32, set: |p, v| p.call_vol = v as u32, min: 0, max: 7, step: 1, fmt: |v| v.to_string() }).then(fx_vol),
-            it("Ringtones", "", "", Kind::Info(|_| "no speaker driver yet".into())),
+            it("Ringtone", "", "ring_tone", Kind::Choice(|p| p.ring_tone as usize, |p, i| p.ring_tone = i as u8, &crate::sound::RINGTONES)).then(fx_ring),
+            it("Ring volume", "speaker", "ring_vol", Kind::Level { get: |p| p.ring_vol as i32, set: |p, v| p.ring_vol = v as u32, min: 0, max: 7, step: 1, fmt: |v| v.to_string() }).then(fx_ring),
+            it("Message tone", "", "msg_tone", Kind::Choice(|p| p.msg_tone as usize, |p, i| p.msg_tone = i as u8, &crate::sound::MESSAGE_TONES)).then(fx_msg),
         ],
     )
 }

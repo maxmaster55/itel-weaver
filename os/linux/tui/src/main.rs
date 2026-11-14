@@ -10,6 +10,8 @@
 //! modem or the next quarter second.
 
 mod app;
+mod audio;
+mod sound;
 mod apps;
 mod gfx;
 mod wasm;
@@ -328,6 +330,7 @@ fn main() {
         reqid: 0,
         asleep: false,
         last_key: Instant::now(),
+        snd: audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")),
     };
     cx.apply_tz();
     apps::clock::load_alarm(&mut cx);
