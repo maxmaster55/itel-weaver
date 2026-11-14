@@ -7,6 +7,15 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**CPU kept awake, 2026-11-14:** `lte-clean/awake-confirmed.log` reached LTE
+init with a continuously runnable shell loop. Its /proc/133/stat user ticks
+increased from 3643 to 5809 across the run; it was then killed and `ps`
+confirmed no worker remained. LTE loading stayed 1 and response ring 0.
+Keeping the Linux CPU runnable did not fix startup. Earlier `awake.log`,
+`fresh-awake.log` and `verified-awake.log` were interrupted by GSM asserts;
+their LTE conclusions are invalid. The setsid launcher forked, so its initial
+shell $! was not the actual worker PID; the confirmed run used observed PID 133.
+
 **Assert details recovered:** 0x815224AC is stock's varargs assert formatter
 (IDA-confirmed), not sprintf(dst, ...). Its old mocord hook zeroed the format
 string and returned zero, losing the DSP diagnostic arguments. Corrected

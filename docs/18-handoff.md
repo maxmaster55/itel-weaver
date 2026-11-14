@@ -1,5 +1,10 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- Phone recovered after owner reconnected it; setup diagnostic passed.
+  Verified CPU-awake LTE test still produced no VERSION (docs/55 §0).
+  Temporary busy-loop worker killed; phone responsive. Continue LTE hardware
+  investigation, with no probe of CM4 vectors until setup/run markers are clear.
+
 - Fixed assert formatter hook 0x815224AC: IDA shows `fmt, ...` returning
   buffer 0x81C90751, whereas the old hook cleared its first argument as if
   it were sprintf's destination. Hook now formats into stock's buffer;
