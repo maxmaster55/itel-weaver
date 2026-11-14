@@ -7,6 +7,20 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**Offline clock trace (IDA):** stock full boot 0x80F4E31C -> 0x80F3C564
+calls 0x813EF180 (thunk to IRAM 0x8F0), then clock-object initialization
+0x812A9414. IRAM 0x8F0 calls 0x6E0 and 0x878. The former sets AHB aliases
+0x20E01010=0x1803, 0x20E01088..0x20E010A0=0x20000 (step 4),
+0x20E0100C=1, AON 0x402E1140=0x10000, 0x402E1524=3 and PMU
+0x402B1230=0x1F0000, then clears bit 0 at IRAM 0xE4DC. The latter programs
+0x71301000 and 0x71400008..0x71700008, clears PMU bit 27 at 0x402B2000,
+sets AON 0x402E0000 bit 15, clears 0x402E05E4 and sets bus configuration
+bits at 0x40200008/0x40500008/0x404C0008..0x404F0008.
+These are candidates for a read-only comparison after recovery, not proof
+of a missing LTE dependency; do not invoke the whole initializer blindly.
+Disassembly saved at `lte-clean/iram-clock.txt`, IDA database at
+`/mnt/data/agent-scratch/mocord/iram.bin.i64` (32-bit ARM, Thumb at 0x8F0).
+
 **Unsafe CM4 probe, 2026-11-14:** A read-only attempt through mocord to read
 `0x50800000`/`0x50800004` (the CM4 vector destination used by stock) timed out
 and the phone stopped answering pings. The watchdog had been requested via

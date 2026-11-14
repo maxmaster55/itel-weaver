@@ -1,5 +1,9 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- Offline IDA work identified the IRAM clock initialization behind
+  0x813EF180; disassembly and candidate comparison registers in docs/55 §0.
+  This is a lead, not a verified LTE fix. Phone still offline at last check.
+
 - **Phone currently unresponsive:** CM4 vector read attempt at 0x50800000
   timed out; watchdog request did not restore networking. Battery reinsertion
   requested. No further hardware probes until recovery. Treat this range as
