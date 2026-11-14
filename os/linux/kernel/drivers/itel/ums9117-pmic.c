@@ -9,6 +9,7 @@
  *   leds white:kbd_backlight  keypad light, 1..15
  *   leds vibrator             vibration motor, drive 1..7, auto-off
  *   poweroff, reboot          PMIC power-down bit, PMIC watchdog
+ *   watchdog (sysfs)          freeze watchdog, off at boot (docs/47 section 8)
  *
  * Every sequence is the one the bare-metal WeaverOS build uses on this
  * phone: os/phone/pmic.c (RTC, ADC, efuse, charger; docs/30), torch.c
@@ -116,6 +117,10 @@ struct upmic {
 
 	struct led_classdev torch, kbd, vibra;
 	struct delayed_work vibra_off;
+
+	struct delayed_work wdg_feed;	/* freeze watchdog */
+	unsigned int wdg_s;		/* its timeout in seconds, 0 = off */
+	bool wdg_starve;		/* test: stop feeding, let it reset */
 };
 
 /* the 16-bit register value, or -ETIMEDOUT: a failed read is never data */
@@ -601,10 +606,142 @@ static void outputs_off(struct upmic *p)
 	ums9117_adi_update(&p->adi, ANA_KPLED_CTRL, 0, KPLED_PD);
 }
 
+/*
+ * Freeze watchdog. Modem bring-up can hang the whole phone (docs/46, docs/47);
+ * with this armed the PMIC restarts it, and the stock boot chain brings Linux
+ * back in about 17 s. Off at boot (the loader stops the watchdog), so a
+ * broken feed can never make a boot loop:
+ *
+ *   echo 8 > /sys/devices/platform/40600000.pmic/watchdog    arm, 8 s
+ *   echo 0 > .../watchdog                                    off
+ *   echo 1 > .../watchdog_starve                             test: stop feeding
+ *
+ * A kernel work item reloads the counter four times per timeout, so only a
+ * dead kernel (or stopped clocks) lets it run out. Register use as
+ * upmic_restart below and os/linux/loader wdg_stop.
+ */
+#define WDG_HZ		0x8000u
+#define WDG_MAX_S	120u
+
+static void wdg_load(struct upmic *p, u32 ticks)
+{
+	wr(p, WDG_LOCK, WDG_UNLOCK_KEY);
+	wr(p, WDG_LOAD_LOW, ticks & 0xffff);
+	wr(p, WDG_LOAD_HIGH, ticks >> 16);
+	wr(p, WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
+}
+
+static void wdg_off(struct upmic *p)
+{
+	wr(p, WDG_LOCK, WDG_UNLOCK_KEY);
+	wr(p, WDG_LOAD_LOW, 0xffff);
+	wr(p, WDG_LOAD_HIGH, 0xffff);
+	ums9117_adi_update(&p->adi, WDG_CTRL, 0xb, 0);	/* stop, no irq, no reset */
+	wr(p, WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
+}
+
+static int wdg_on(struct upmic *p, unsigned int secs)
+{
+	int ret = set_bits(p, ANA_MODULE_EN, 4);
+
+	if (!ret)
+		ret = set_bits(p, ANA_RTC_EN, 4);
+	if (ret)
+		return ret;
+	wr(p, WDG_LOCK, WDG_UNLOCK_KEY);
+	udelay(100);
+	ret = set_bits(p, WDG_CTRL, 9);			/* irq + reset enable */
+	if (!ret)
+		ret = set_bits(p, WDG_CTRL, 4);
+	wr(p, WDG_LOAD_LOW, (secs * WDG_HZ) & 0xffff);
+	wr(p, WDG_LOAD_HIGH, (secs * WDG_HZ) >> 16);
+	if (!ret)
+		ret = set_bits(p, WDG_CTRL, 2);		/* run */
+	wr(p, WDG_LOCK, ~WDG_UNLOCK_KEY & 0xffff);
+	if (ret)
+		wdg_off(p);
+	return ret;
+}
+
+static void upmic_wdg_feed(struct work_struct *work)
+{
+	struct upmic *p = container_of(to_delayed_work(work), struct upmic, wdg_feed);
+
+	mutex_lock(&p->lock);
+	if (p->wdg_s && !p->wdg_starve) {
+		wdg_load(p, p->wdg_s * WDG_HZ);
+		schedule_delayed_work(&p->wdg_feed, msecs_to_jiffies(p->wdg_s * 250));
+	}
+	mutex_unlock(&p->lock);
+}
+
+static ssize_t watchdog_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct upmic *p = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", p->wdg_s);
+}
+
+static ssize_t watchdog_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t len)
+{
+	struct upmic *p = dev_get_drvdata(dev);
+	unsigned int secs;
+	int ret = kstrtouint(buf, 0, &secs);
+
+	if (ret)
+		return ret;
+	if (secs == 1 || secs > WDG_MAX_S)
+		return -EINVAL;
+	cancel_delayed_work_sync(&p->wdg_feed);
+	mutex_lock(&p->lock);
+	p->wdg_starve = false;
+	if (secs) {
+		ret = wdg_on(p, secs);
+		p->wdg_s = ret ? 0 : secs;
+		if (!ret)
+			schedule_delayed_work(&p->wdg_feed, msecs_to_jiffies(secs * 250));
+	} else {
+		wdg_off(p);
+		p->wdg_s = 0;
+	}
+	mutex_unlock(&p->lock);
+	dev_info(dev, "freeze watchdog: %u s%s\n", p->wdg_s, ret ? " (arming failed)" : "");
+	return ret ? ret : len;
+}
+static DEVICE_ATTR_RW(watchdog);
+
+static ssize_t watchdog_starve_store(struct device *dev, struct device_attribute *attr,
+				     const char *buf, size_t len)
+{
+	struct upmic *p = dev_get_drvdata(dev);
+	bool on;
+	int ret = kstrtobool(buf, &on);
+
+	if (ret)
+		return ret;
+	mutex_lock(&p->lock);
+	p->wdg_starve = on;
+	mutex_unlock(&p->lock);
+	if (!on && p->wdg_s)
+		schedule_delayed_work(&p->wdg_feed, 0);
+	return len;
+}
+static DEVICE_ATTR_WO(watchdog_starve);
+
+static struct attribute *upmic_attrs[] = {
+	&dev_attr_watchdog.attr,
+	&dev_attr_watchdog_starve.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(upmic);
+
 static int upmic_power_off(struct sys_off_data *data)
 {
 	struct upmic *p = data->cb_data;
 
+	if (p->wdg_s)
+		wdg_off(p);
 	outputs_off(p);
 	ums9117_adi_update(&p->adi, ANA_POWER_PD, 0, 1);
 	mdelay(1000);
@@ -695,6 +832,10 @@ static int upmic_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	ret = devm_delayed_work_autocancel(dev, &p->wdg_feed, upmic_wdg_feed);
+	if (ret)
+		return ret;
+
 	/* power off and restart */
 	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
 					    SYS_OFF_PRIO_DEFAULT, upmic_power_off, p);
@@ -722,6 +863,7 @@ static struct platform_driver upmic_driver = {
 	.driver = {
 		.name = "ums9117-pmic",
 		.of_match_table = upmic_of_match,
+		.dev_groups = upmic_groups,
 		.suppress_bind_attrs = true,
 	},
 };

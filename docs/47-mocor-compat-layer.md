@@ -270,3 +270,23 @@ So a ready word of 1 at release sends the DSP into the restart handshake
 (answer 2, then wait), and a cold boot needs it at 0. The driver fix is
 006b7cc (not on the phone yet: needs a new Linux image). Still open: the
 freeze 1 to 5 ms after the full boot.
+
+## 8. Freeze watchdog (2026-11-14)
+
+Tests that boot the DSP fully freeze the phone, and each freeze needed the
+owner to reset it by hand. `ums9117-pmic.c` now has an opt-in watchdog on the
+PMIC's own counter (the one `reboot` already uses):
+
+    echo 8 > /sys/devices/platform/40600000.pmic/watchdog     # arm, 8 s
+    echo 0 > /sys/devices/platform/40600000.pmic/watchdog     # off
+    echo 1 > /sys/devices/platform/40600000.pmic/watchdog_starve   # test: stop feeding
+
+- A kernel work item reloads the counter four times per timeout, so it runs
+  out only when the kernel is dead or the clocks have stopped.
+- Off at boot: the loader stops the watchdog, and nothing arms it until the
+  sysfs write, so a broken feed cannot cause a boot loop.
+- After the reset the stock boot chain starts Linux again without a key
+  press: `reboot -f` (same reset) was back on the USB network after about
+  17 s on the phone (2026-11-14, image 5bdc8bd2).
+- Not proven yet: that the PMIC counter keeps running in the freeze the DSP
+  causes. If the freeze stops the 32 kHz domain too, this will not fire.

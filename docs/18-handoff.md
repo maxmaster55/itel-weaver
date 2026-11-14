@@ -1,3 +1,23 @@
+# Latest handoff — 2026-11-14 late night (watchdog + ready-word image built)
+
+- Owner agreed to the docs/47 route (stock modem code inside Linux) and said
+  "ok start" to: one new Linux image with the DSP ready-word fix and a freeze
+  watchdog, flashed once by the owner.
+- Built: `/mnt/data/agent-scratch/linux-blockb/user-linux-0cd64906.bin`
+  (sha256 0cd64906166bbc4497807fc600c34a9d5d54f37515276b9695e80caf123f69c5).
+  Contains: ready-word fix 006b7cc, block B clear 8f70e4d, gsmdspd's
+  0xE0020000 refusal, PMIC freeze watchdog (docs/47 §8). Launch emu ALL
+  PASS, loader emu 9 PASS, dual-boot 8/8, gsmdsp_driver_check 29/29.
+  **Not flashed.** Owner flashes with `scripts/userimg-write.sh`.
+- After the flash: (1) `echo 8 > /sys/devices/platform/40600000.pmic/watchdog`,
+  then `echo 1 > .../watchdog_starve`: the phone must restart by itself and
+  come back on 192.168.7.2 in about 25 s. (2) `scripts/phone-mocord-driverstart.sh`
+  with the watchdog armed: expect marker 2 (0x87654321 at ram 0x20054) from
+  the driver's own start, then probably the known freeze and an automatic
+  restart. (3) Work on the freeze (sleep vote suspect).
+- mocord lives in /tmp after each boot (push `/mnt/data/agent-scratch/mocord/bin/mocord`
+  and hooks.txt, bind-mount hooks.txt): the SD card's FAT is damaged.
+
 # Latest handoff — 2026-11-14 night (mocord: stock modem code running inside Linux)
 
 - Owner goal: "get the mocor driver ready to use and make internet working",
