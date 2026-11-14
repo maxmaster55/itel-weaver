@@ -10,7 +10,8 @@
 #   - [[0x81C3B4C8]+164] = 1: GSM RAT, so GMM does not hand the attach to the
 #     (dead) LTE EMM
 # Interrupt line 93 (GPRS cipher engine): forwarded on image 1bad9998+, else
-# mocord polls the engine (6caea2b+). RESULT 2026-11-14: +CGATT: 1, CGREG 2,1.
+# mocord polls the engine (6caea2b+). RESULT 2026-11-14: +CGATT: 1, CGREG 2,1, every
+# time once the app-present byte is restored after the SIM-ready replay (below).
 # Was: needs the image with interrupt line 93 (GPRS cipher engine) forwarded,
 # 1bad9998 or later; without it the attach goes out but ciphered replies fail.
 #   scripts/phone-gprs-attach.sh        then AT+CGATT? / AT+CGREG?
@@ -34,6 +35,10 @@ if ! python3 scripts/phone-at.py 'AT+CPIN?' 2>/dev/null | grep -q READY; then
        "!set:0x81C26A54:$(hex $(( $(val 0x81C26A54) | 0x10000 )))"
     at "!call:0x80FACF3E:$m"
     sleep 2
+    # put the byte back: while it is set, the SIM layer's GMM auth entry
+    # 0x80F177E0 answers every PS authentication with a failure (signal 0x244A,
+    # result 0) and GMM drops the attach without replying to the network
+    at "!set:0x81C26A54:$(hex $(( $(val 0x81C26A54) & ~0x10000 )))"
 fi
 p=$(val 0x81C3B374); w=$(val $((p + 12)))
 g=$(val 0x81C49E40); x=$(val 0x81C3B4C8); f=$(val $((g + 2224)))
