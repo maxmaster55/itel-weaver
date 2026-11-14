@@ -7,6 +7,7 @@
 #   - calls/SMS:    standard AT (ATD/ATA/ATH, AT+CMGS ...), audio is handled
 #                   by stock (earpiece + main mic) during a call
 #   - mobile data:  network interface mdm0 with address, default route and DNS
+#   - battery:      charging (stock charge manager: CC/CV 4.2 V, temperature cut-off)
 #
 #   phoned start | stop | restart | status | data on | data off | log
 #   phoned run         (foreground supervisor; what init starts)
@@ -52,6 +53,11 @@ start_mocord() {
     echo 10 > /sys/devices/platform/40600000.pmic/watchdog 2>/dev/null
     audio="" park="park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG"
     if [ "$AUDIO" = 1 ]; then audio="call:0x80EA3602 call:0x88B738C5"; else park="$park park:T_AUDIO"; fi
+    # Battery charging is stock's charge manager (CHGMNG, charge.c): ADC init
+    # 0x81042760 (efuse calibration; without it the battery NTC reads 0 V =
+    # 65 C and charging is blocked) during start-up, then CHGMNG_Init
+    # 0x80EA7DC0 from a stock thread (it waits on the tick counter): CC/CV to
+    # 4200 mV, 120 mA end current, temperature and OVP protection.
     # mailbox HAL slots (i=0 GSM, i=2 LTE) and the idle timer that stock's full
     # boot sets up (docs/56); GSM-only mode at 3 s (LTE DSP is not up yet)
     mbox="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665324:0x11D08 set:0x82665328:0x11D0C set:0x8266532C:0 set:0x82665330:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
@@ -60,6 +66,7 @@ start_mocord() {
     setsid "$M/mocord" -d "$M" timeout:20 native:alloc native:sci_alloc native:free \
         call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA $audio call:0x80F473F8 \
         call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $mbox $park \
+        call:0x81042760 later:2000:0x80EA7DC0 \
         at:3000:AT+SPTESTMODEM=10,254 $tun serve:4750 txrun:0 \
         > /tmp/mocord.log 2>&1 < /dev/null &
     for _ in $(seq 1 40); do

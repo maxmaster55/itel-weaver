@@ -38,6 +38,7 @@ HOOKS = {
     0x8151FE14: "mem_set",           # osa_mem_set: page-dropping zero fill for the big pools
     0x80E67230: "tx_timer_set",      # one-shot hardware timer for ThreadX's timer thread
     0x80E684CE: "tick_read",         # 1 kHz system counter 0x4023000c
+    0x8102F91E: "adi_read",          # adi_phy.c read: retry when Linux's ADI read interleaves (no assert)
     0x8151CA76: "sleep",             # the tick (0x80e684ce) runs natively: it reads the AP timer
     0x815205AE: "assert",            # 0x815208c0 / 0x81522554 branch here
     0x815224AC: "sprintf",

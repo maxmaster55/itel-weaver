@@ -7,6 +7,32 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-14 (agent 2): register snapshot diff and isolated release tests.** Scripts/logs in
+/mnt/data/agent-scratch/lte-agent2/ (snap.sh, s3..s7 .log/.run). All runs stopped phoned, used a private mocord copy
+(/tmp/mocord-lte, /tmp/mcd with symlinks to the installed images, own hooks copy, mailbox slot 0x82665324 fix, clean first
+0x49e000 bytes of ltedsp.bin), then restarted phoned.
+- Snapshot S1 (after load + chip id, before LTE power-on) vs S2 (12 s after stock 0x8150B3EE), s3.log: only PMU 0x34
+  (0x1010402 -> 0x10402, force-shutdown bit24 cleared by 0x81064F90), PMU 0x44 (bit24 cleared), AON 0x130 (0x10000 -> 0),
+  0x248 (-> 0x40234200), 0x24C (-> 1) changed. PMU 0xC0 = 0x0E0380E0 in both: three 5-bit status fields (1, 3, 5) read 7
+  ("off", the value stock's power wait treats as off) before and after. AON 0x244 = 0x10100, 0x134 = 0x3E300, 0x140, 0x524,
+  AHB 0x20E00010 = 0x183B all as expected and unchanged. So the LTE power-on writes land, but no PMU status field ever
+  changes. Field-to-register mapping stays a guess (0x38 has force-shutdown set yet its field 4 reads 0), so this is
+  not proof that the LTE domain is off.
+- Forcing stock's 0x81064F90(1) alone and waiting 300 ms (s4.log): 0xC0 unchanged, 0x34/0x44 cleared as written.
+- Stock-call-only release with no protocol stack (0x812DAF50(0), 44(1), 0x81064F90(1), 100 ms, 0x815B90D8(1), vector,
+  10 ms, boot enable, 10 ms, reset release, 1.5 s), s5.log: LTE image 0x49e000 bytes and shared words 0x80467E00..FFF
+  byte-identical before/after, 0xE478 empty, 0x80467E14 still 0x55555555, loading byte 0. Same with vector
+  0x40234000 (s6.log). The DSP produces no visible memory write in any variant. The image in RAM equals the partition.
+- Not done: dump of DSP bss (0x80906000+) and the 0xE400 ring area before/after (s7): the phone rebooted during that run.
+- Reboots: the phone rebooted about 20:3x and 20:4x. My s7 run (log stops during stock start-up 0x80F33EF2, before any
+  of my dump commands; watchdog was armed at 10 s) is the likely trigger of at least one; I cannot rule out the other
+  being the main session. The reboot also wiped /tmp, and I restarted phoned by hand afterward (running again).
+  The earlier s1 run also truncated (phone shell line limit about 4 KB: pass long mocord command lines through a
+  script file, as snap.sh does).
+- Next: (1) dump DSP bss/ring regions before/after release (smaller, one at a time); (2) identify the PMU 0xC0 field
+  order from stock sleep code (DsmDsc.c, 0x81063FC0) or by toggling a domain whose function is known; (3) check CM4
+  actually runs (0x50800000 is unsafe to read: use stock calls); (4) NV type 55 mode config.
+
 **IRAM setup readback after recovery:** 0x20E00010=0x183B;
 0x20E00088..0x20E000A0 (step 4)=0x30080; AON 0x140=0x44170000,
 0x524=3; PMU 0x230=0x1F041D. These retain the bits set by IRAM 0x6E0,

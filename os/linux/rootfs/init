@@ -71,6 +71,12 @@ if [ -d /sys/class/net/usb0 ]; then
     # from the PC (src: rootfs/src/gsmdspd.c). It opens nothing until asked.
     gsmdspd &
 fi
+# The modem service (os/linux/modem/phoned): stock's modem stack under
+# mocord, calls, SMS, data and battery charging. It lives on the card with
+# the stock images it runs; `phoned status` shows how far it got.
+if [ -f /sdcard/.weaveros/mocord/phoned ]; then
+    sh /sdcard/.weaveros/mocord/phoned start >/dev/kmsg 2>&1
+fi
 # getty-loop starts the WeaverOS interface, and the text shell from its
 # Power page (each grabs the keypad while it runs; t9keys types for the
 # shell). tty=ttyAMA0 on the kernel command line moves the shell (QEMU).

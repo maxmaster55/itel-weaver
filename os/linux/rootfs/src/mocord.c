@@ -1350,6 +1350,33 @@ static uint32_t h_tx_timer_set(uint32_t ms)
 	return 0;
 }
 
+/* Stock's ADI read 0x8102F91E (adi_phy.c): write the address to 0x28, poll
+ * 0x2C, and assert when the data does not echo the address. Linux reads the
+ * PMIC over the same ADI bus (watchdog feed, battery, keypad light), and a
+ * kernel read between stock's two steps makes stock assert ("ANA Read",
+ * seen in CHGMNG_SRV once charging ran). This one retries instead, as
+ * Linux's ums9117-adi.h does; the answer is never another register's. */
+static unsigned long adi_retries;
+
+static uint32_t h_adi_read(uint32_t addr)
+{
+	if (fake_hw)
+		return 0;
+	for (int tries = 0; tries < 50; tries++) {
+		uint32_t a = 0x80000000u;
+
+		pwr(0x40600028u, addr, 4);
+		for (int spin = 0; spin < 20000 && (a = prd(0x4060002Cu, 4)) & 0x80000000u; spin++)
+			;
+		if (!(a & 0x80000000u) && (a >> 16 & 0x7fff) == (addr >> 2 & 0x7fff))
+			return a & 0xffff;
+		if (++adi_retries % 100 == 1)
+			printf("adi: read %#x interleaved, retrying (%lu so far)\n", addr, adi_retries);
+	}
+	printf("!! adi: read %#x gave no answer\n", addr);
+	return 0xffff;
+}
+
 static uint32_t h_tick_read(void)
 {
 	struct timespec t;
@@ -1888,6 +1915,7 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "dsm_down", h_dsm_down, 1 }, { "dsm_down_chain", h_dsm_down_chain, 1 },
 	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
+	{ "adi_read", h_adi_read, 0 },
 	{ "alloc", h_alloc, 0 }, { "sci_alloc", h_sci_alloc, 0 }, { "free", h_zero, 0 }, { "os_fatal", h_os_fatal, 0 },
 };
 
