@@ -506,8 +506,8 @@ impl Screen for Confirm {
 
 pub const USB_MODES: [(&str, &str, &str); 5] = [
     ("net", "Network + shell", "USB network and serial console (PC link)"),
-    ("charge", "Charge only", "no data"),
-    ("files", "Files", "the SD card as a USB drive"),
+    ("charge", "Charge only", "no data, the PC link stops"),
+    ("files", "Files", "SD card as a USB drive (modem pauses)"),
     ("keyboard", "Keyboard", "type on the computer with the keypad"),
     ("mouse", "Mouse", "move the pointer with the arrows"),
 ];
@@ -549,10 +549,11 @@ impl Screen for Usb {
             Ev::Press(Key::Ok) => {
                 let i = self.list.sel;
                 let (id, name, _) = USB_MODES[i];
-                // leaving the network mode drops the PC link: ask twice
-                if cx.prefs.usb == "net" && id != "net" && self.armed != Some(i) {
+                // charge drops the PC link, files takes the card (and the
+                // modem, which runs from it) away from the phone: ask twice
+                if matches!(id, "charge" | "files") && cx.prefs.usb != id && self.armed != Some(i) {
                     self.armed = Some(i);
-                    cx.say("This ends the USB network link");
+                    cx.say(if id == "files" { "Calls stop while the PC has the card" } else { "This ends the USB link to the PC" });
                     return Nav::Stay;
                 }
                 self.armed = None;
@@ -599,7 +600,7 @@ impl Screen for Usb {
                 g.fill(11, y + 12, 4, 4, t.accent);
             }
             g.text(26, y + 5, name, if armed == Some(i) { t.warn } else { t.ink });
-            g.text_fit(26, y + 17, if armed == Some(i) { "OK again: the PC link stops" } else { sub }, 33, t.dim);
+            g.text_fit(26, y + 17, if armed == Some(i) { "press OK again to switch" } else { sub }, 33, t.dim);
         });
         let y = 5 * 30 + 12;
         ui::panel(g, &t, 4, y, W - 8, 52, "now");

@@ -12,6 +12,7 @@
 mod app;
 mod apps;
 mod gfx;
+mod wasm;
 mod input;
 mod modem;
 mod t9;
@@ -66,7 +67,7 @@ impl Lcd {
             return Err(std::io::Error::last_os_error());
         }
         let tty = tty.and_then(|p| OpenOptions::new().read(true).write(true).open(p).ok());
-        let l = Lcd { out: Out::Fb { f, map: map as *mut u8, len, stride, vsync: true }, last: vec![1; (W * H) as usize], tty };
+        let l = Lcd { out: Out::Fb { f, map: map as *mut u8, len, stride, vsync: std::env::var_os("WTUI_VSYNC").is_some() }, last: vec![1; (W * H) as usize], tty };
         l.graphics(true);
         Ok(l)
     }

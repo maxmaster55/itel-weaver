@@ -16,6 +16,9 @@ weaver-color = { git = "https://github.com/maxmaster55/weaver-color", rev = "9da
 weaver-settings = { git = "https://github.com/maxmaster55/weaver-settings", rev = "f2b397dc14f939953b5bcac47f078c065e446ba7" }
 serde = { version = "1", features = ["derive"] }
 libc = "0.2"
+# wasm apps (src/wasm.rs): wasmi, with weaver-rt compiling modules off the UI thread
+wasmi = "0.47"
+weaver-rt = { path = "../../vendor/weaver-rt" }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
 
 [build-dependencies]
 weaver-icons = { git = "https://github.com/maxmaster55/weaver-icons", rev = "841ef1aefe275b92144481496b0f34a0b985709b", default-features = false, features = ["lucide"] }

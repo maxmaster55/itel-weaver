@@ -1,0 +1,12 @@
+[package]
+name = "weaver-rt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Bounded background WebAssembly module preparation"
+
+[dependencies]
+wasmi = "0.47"
+
+[dev-dependencies]
+wat = "1.262.0"
