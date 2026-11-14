@@ -1,3 +1,23 @@
+# Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image c7af0b2d awaiting flash
+
+- **Image c7af0b2d** (`/mnt/data/agent-scratch/linux/user-linux-c7af0b2d.bin`, sha256
+  c7af0b2d581eefca35ebab639f5132fe1d5294cd56a477c0fe09afcda479c181), alert sounded, NOT yet
+  flashed. PREEMPT_RT kernel (v6.12 + 6.12.8-rt7, `scripts/linux-rt-tree.sh`, HZ 250), mocirq
+  IRQ thread at FIFO 80, raw LCD lock, ADI with preemption off; USB modes (`usbmode`); LCD
+  shadow buffer + wake-on-dirty + FBIO_WAITFORVSYNC; wtui runs wasm apps itself (wasmi +
+  weaver-rt, vendored); old `/bin/weaveros` removed.
+- **Modem drops:** `dsp assert 0x1c20` (GSM DSP deadline) recurred, partly from the LTE agent's
+  tests (stopped), but also without them. Two fixes: the RT kernel (above) and mocord now
+  locks its own code and the touched part of user.bin (both file-backed from the SD card),
+  installed on the card (`mocord` 3d55c587, `.bak` kept). After the flash, watch
+  `grep stopped /tmp/phoned.log` for asserts over 30+ min.
+- **Memory:** stock's pool region 0x826B7000..0x83FE0000 is 25 MB, almost all touched (a
+  free-list pointer in every page); it sits in zram (fast). MemAvailable ~3-6 MB.
+- **LTE:** PMU 0xC0 is read-only status (closed); the DSP still writes nothing. Next: a
+  control run to see whether any 0xE400 ring bytes are LTE's (docs/55).
+- Wasm app host: `os/linux/tui/src/wasm.rs`; services the old host had (Wi-Fi, BT, media,
+  agent, power/USB status) are stubs returning 0. Bundled apps: os/linux/wapps.
+
 # Latest handoff — 2026-11-14 (late night), CALLS AND MOBILE DATA WORK on image 1bad9998
 
 - **Image 1bad9998 is flashed** (zram, TUN, line 93). Its init's `swapon -p` failed (busybox has
