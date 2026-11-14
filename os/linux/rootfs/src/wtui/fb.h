@@ -35,6 +35,7 @@
 int fb_open(const char *dev, const char *tty);	/* 0 ok */
 int fb_open_file(const char *path, int w, int h);	/* host test: raw RGB565 file */
 void fb_close(void);
+void fb_retake(void);	/* graphics mode again (after another program had the screen) */
 int fb_cols(void);
 int fb_rows(void);
 void fb_cell(int cx, int cy, uint8_t ch, uint32_t fg, uint32_t bg);

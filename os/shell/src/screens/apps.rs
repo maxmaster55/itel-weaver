@@ -61,6 +61,33 @@ fn app_name(src: &str, id: &str) -> String {
     })
 }
 
+fn load_source(e: &Entry, p: &mut dyn Platform) -> Result<String, String> {
+    match &e.source {
+        Source::Builtin(s) => Ok(String::from(*s)),
+        Source::File(path) => match p.read_file_prefix(path, MAX_APP + 1) {
+            Some(b) if b.len() > MAX_APP => Err(String::from("The app file is bigger than 64 KB.")),
+            Some(b) => String::from_utf8(b).map_err(|_| String::from("The app file is not UTF-8 text.")),
+            None => Err(String::from("Could not read the app from the card.")),
+        },
+    }
+}
+
+/// Installed apps, then the built-in ones: (id, name, built in).
+pub fn installed(p: &mut dyn Platform) -> Vec<(String, String, bool)> {
+    let mut l = AppList::new();
+    l.scan(p);
+    l.entries.into_iter().map(|e| { let b = matches!(e.source, Source::Builtin(_)); (e.id, e.name, b) }).collect()
+}
+
+/// The running screen of app `id` (file stem or built-in name), if it exists.
+pub fn open_id(id: &str, p: &mut dyn Platform, now: u32) -> Option<AppRun> {
+    let mut l = AppList::new();
+    l.scan(p);
+    let e = l.entries.into_iter().find(|e| e.id == id)?;
+    let src = load_source(&e, p);
+    Some(AppRun::open(&e.name, &e.id, src, p, now))
+}
+
 // ---------------------------------------------------------------- list
 
 pub struct AppList {
@@ -127,14 +154,7 @@ impl Screen for AppList {
                 let Some(e) = self.entries.get(self.list.sel).cloned() else {
                     return Nav::Push(Box::new(GetApps::new(p.apps_dir())));
                 };
-                let src = match &e.source {
-                    Source::Builtin(s) => Ok(String::from(*s)),
-                    Source::File(path) => match p.read_file_prefix(path, MAX_APP + 1) {
-                        Some(b) if b.len() > MAX_APP => Err(String::from("The app file is bigger than 64 KB.")),
-                        Some(b) => String::from_utf8(b).map_err(|_| String::from("The app file is not UTF-8 text.")),
-                        None => Err(String::from("Could not read the app from the card.")),
-                    },
-                };
+                let src = load_source(&e, p);
                 Nav::Push(Box::new(AppRun::open(&e.name, &e.id, src, p, now)))
             }
             Key::Star => {

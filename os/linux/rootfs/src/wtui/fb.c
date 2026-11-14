@@ -59,6 +59,11 @@ void fb_close(void)
 	if (mem && !file_mode) { munmap(mem, memlen); mem = NULL; }
 }
 
+void fb_retake(void)
+{
+	if (tty_fd >= 0) ioctl(tty_fd, KDSETMODE, KD_GRAPHICS);
+}
+
 int fb_cols(void) { return fbw / FB_CW; }
 int fb_rows(void) { return fbh / FB_CH; }
 

@@ -762,22 +762,6 @@ fn main() {
     // --exit-after MS: stop by itself (PC checks).
     let exit_after: Option<u32> = arg(&args, "--exit-after", "").parse().ok();
 
-    let mut screen = match Screen::open(&fb_path) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("weaveros: {fb_path}: {e}");
-            std::process::exit(1);
-        }
-    };
-    let mut input = match File::open(&input_path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("weaveros: {input_path}: {e}");
-            std::process::exit(1);
-        }
-    };
-    let grabbed = unsafe { ioctl(input.as_raw_fd(), EVIOCGRAB, 1 as c_long) } == 0;
-    let _tty = (tty_path != "none").then(|| Tty::graphics(&tty_path));
     let _ = std::fs::create_dir_all(root.join("apps"));
 
     // Clock: the PMIC RTC (local time) when it holds a sane date; else the
@@ -815,16 +799,56 @@ fn main() {
     match rtc {
         Some(local) => {
             phone.base_s = local;
-            phone.set_kernel_clock(local);
+            // run by wtui (--app, --list-apps): wtui owns the system clock (UTC from the network)
+            if !args.iter().any(|a| a == "--app" || a == "--list-apps") {
+                phone.set_kernel_clock(local);
+            }
         }
         None if unix > Y2K + 24 * 365 * 86400 => phone.base_s += phone.tz_min as i64 * 60,
         None => {}
     }
     eprintln!("weaveros: clock from {}", if rtc.is_some() { "the RTC" } else { "the build time / kernel" });
     wp_shell::set_has_terminal(true);
+    // --list-apps: print the wapps (id, name, "builtin"/"card", tab
+    // separated) for the terminal interface, and stop.
+    if args.iter().any(|a| a == "--list-apps") {
+        for (id, name, builtin) in wp_shell::screens::apps::installed(&mut phone) {
+            println!("{id}\t{name}\t{}", if builtin { "builtin" } else { "card" });
+        }
+        return;
+    }
+    let mut screen = match Screen::open(&fb_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("weaveros: {fb_path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut input = match File::open(&input_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("weaveros: {input_path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let grabbed = unsafe { ioctl(input.as_raw_fd(), EVIOCGRAB, 1 as c_long) } == 0;
+    let _tty = (tty_path != "none").then(|| Tty::graphics(&tty_path));
     eprintln!("weaveros: started (keypad grab {}, fb stride {})", if grabbed { "ok" } else { "failed" }, screen.stride);
 
     let mut shell = Shell::new();
+    // --app ID: run that one wapp, and stop when it closes (wtui's Apps)
+    let app_mode = args.iter().any(|a| a == "--app");
+    if app_mode {
+        let id = arg(&args, "--app", "");
+        let now = phone.now_ms();
+        match wp_shell::screens::apps::open_id(&id, &mut phone, now) {
+            Some(r) => shell.open_only(Box::new(r)),
+            None => {
+                eprintln!("weaveros: no app {id:?}");
+                std::process::exit(2);
+            }
+        }
+    }
     let mut fb = Framebuffer::new();
     let mut held = 0u32; // keys down, so long presses get frames
     let mut ev = vec![0u8; EV_SIZE * 32];
@@ -910,7 +934,7 @@ fn main() {
             eprintln!("weaveros: to the terminal");
             break;
         }
-        if exit_after.is_some_and(|ms| now >= ms) {
+        if exit_after.is_some_and(|ms| now >= ms) || (app_mode && shell.depth() <= 1) {
             break;
         }
         timeout = if f.animating || held > 0 {

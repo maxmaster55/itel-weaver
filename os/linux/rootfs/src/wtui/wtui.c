@@ -11,8 +11,8 @@
  * has no box or block glyphs we can rely on).
  */
 #define _GNU_SOURCE
+#include "ui.h"
 #include "fb.h"
-#include "modem.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -31,14 +31,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DATA_DIR "/sdcard/.weaveros"
-#define TAP_MS 1000
 
 /* ---- colours ------------------------------------------------------------------
  * A terminal palette of 16 entries (24-bit). On the LCD wtui draws the cells
  * itself (fb.c); on a host terminal it writes truecolour ANSI. */
-enum { C_GROUND, C_DANGER, C_OK, C_ACCENT, C_LINE, C_FROST, C_INK, C_DIM,
-       C_BAR, C_SEL, C_WARN, C_BLACK, C_FAINT, C_A0, C_A1, C_A2, C_COUNT };	/* <= 16 (4-bit attrs) */
 static const char *const accent_name[3] = { "Ember", "Amber", "Frost" };
 static const uint32_t accent_rgb[3] = { 0xff8a3d, 0xffc857, 0x5ccfe6 };
 static const uint32_t pal_rgb[C_COUNT] = {
@@ -62,7 +58,7 @@ static uint32_t col(int i) { return i == C_ACCENT ? accent_rgb[theme] : i >= C_A
 static void set_palette(int fd) { (void)fd; }
 
 /* ---- screen grid ----------------------------------------------------------- */
-static int W = 40, H = 32;
+int W = 40, H = 32;
 static uint8_t *bc, *ba, *fc, *fa;	/* back/front chars, attrs */
 static int out_fd = 1, use_fb, theme_drawn = -1;
 #define ATTR(f, b) ((uint8_t)((f) | ((b) << 4)))
@@ -78,13 +74,13 @@ static void grid_alloc(void)
 }
 static void clear_grid(void) { memset(bc, ' ', (size_t)W * H); memset(ba, A_NORM, (size_t)W * H); }
 
-static void put(int x, int y, uint8_t ch, int fg, int bg)
+void put(int x, int y, uint8_t ch, int fg, int bg)
 {
 	if (x >= 0 && x < W && y >= 0 && y < H) { bc[y * W + x] = ch; ba[y * W + x] = ATTR(fg, bg); }
 }
 static int bg_at(int x, int y) { return x >= 0 && x < W && y >= 0 && y < H ? ba[y * W + x] >> 4 : C_GROUND; }
 /* text keeps the background already there (panels, selection bars) when bg < 0 */
-static void txt(int x, int y, int fg, int bg, const char *fmt, ...)
+void txt(int x, int y, int fg, int bg, const char *fmt, ...)
 {
 	char s[128];
 	va_list ap;
@@ -95,7 +91,7 @@ static void txt(int x, int y, int fg, int bg, const char *fmt, ...)
 	for (int i = 0; s[i] && x + i < W; i++)
 		if (x + i >= 0) put(x + i, y, (uint8_t)s[i], fg, bg < 0 ? bg_at(x + i, y) : bg);
 }
-static void rtxt(int y, int fg, int bg, const char *fmt, ...)	/* right aligned, 1 col margin */
+void rtxt(int y, int fg, int bg, const char *fmt, ...)	/* right aligned, 1 col margin */
 {
 	char s[128];
 	va_list ap;
@@ -104,7 +100,7 @@ static void rtxt(int y, int fg, int bg, const char *fmt, ...)	/* right aligned, 
 	va_end(ap);
 	txt(W - 1 - (int)strlen(s), y, fg, bg, "%s", s);
 }
-static void fill(int y, int ch, int fg, int bg)
+void fill(int y, int ch, int fg, int bg)
 {
 	for (int x = 0; x < W; x++) put(x, y, (uint8_t)ch, fg, bg);
 }
@@ -115,7 +111,7 @@ static void hline(int x0, int x1, int y, int fg)
 
 /* ---- widgets ------------------------------------------------------------------ */
 /* rounded box with a title in the top border: ╭─ title ───╮ */
-static void box(int x, int y, int w, int h, const char *ttl, int fg)
+void box(int x, int y, int w, int h, const char *ttl, int fg)
 {
 	put(x, y, 1, fg, C_GROUND); put(x + w - 1, y, 2, fg, C_GROUND);
 	put(x, y + h - 1, 3, fg, C_GROUND); put(x + w - 1, y + h - 1, 4, fg, C_GROUND);
@@ -124,22 +120,22 @@ static void box(int x, int y, int w, int h, const char *ttl, int fg)
 	if (ttl && ttl[0]) txt(x + 2, y, C_ACCENT, C_GROUND, " %s ", ttl);
 }
 /* divider inside a box: ├─ label ──┤ */
-static void divider(int x, int w, int y, const char *label, int fg)
+void divider(int x, int w, int y, const char *label, int fg)
 {
 	put(x, y, 0xC3, fg, C_GROUND); put(x + w - 1, y, 0xB4, fg, C_GROUND);
 	hline(x + 1, x + w - 2, y, fg);
 	if (label && label[0]) txt(x + 2, y, C_DIM, C_GROUND, " %s ", label);
 }
 /* screen frame: the box between the status bar and the key bar */
-static void frame(const char *ttl) { box(0, 1, W, H - 2, ttl, C_LINE); }
+void frame(const char *ttl) { box(0, 1, W, H - 2, ttl, C_LINE); }
 /* selected row inside the frame */
-static void selbar(int y)
+void selbar(int y)
 {
 	for (int x = 1; x < W - 1; x++) ba[y * W + x] = (uint8_t)((ba[y * W + x] & 15) | (C_SEL << 4));
 	put(1, y, 0xDD, C_ACCENT, C_SEL);	/* ▌ */
 }
 /* key cap: the digit in reverse, then the label */
-static int keycap(int x, int y, const char *k, const char *label, int fg)
+int keycap(int x, int y, const char *k, const char *label, int fg)
 {
 	int n = (int)strlen(k);
 	txt(x, y, C_BLACK, C_ACCENT, "%s", k);
@@ -147,26 +143,26 @@ static int keycap(int x, int y, const char *k, const char *label, int fg)
 	return x + n + 1 + (label ? (int)strlen(label) : 0);
 }
 /* a selectable row: the selected one gets a bar, an accent edge and accent text */
-static void item(int x, int y, int w, const char *label, int on, int fg)
+void item(int x, int y, int w, const char *label, int on, int fg)
 {
 	if (on) { for (int i = 0; i < w; i++) put(x + i, y, ' ', C_INK, C_SEL); put(x, y, 0xDD, C_ACCENT, C_SEL); put(x + w - 2, y, 0x10, C_ACCENT, C_SEL); }
 	txt(x + 2, y, on ? C_ACCENT : fg, -1, "%.*s", w - 4, label);
 }
 /* horizontal gauge: w cells, filled part solid, the rest faint */
-static void gauge(int x, int y, int w, int pct, int fg)
+void gauge(int x, int y, int w, int pct, int fg)
 {
 	int f = (pct * w * 2 + 100) / 200;
 	if (f > w) f = w;
 	for (int i = 0; i < w; i++) put(x + i, y, i < f ? 0xDB : 0xB0, i < f ? fg : C_FAINT, C_GROUND);
 }
 /* signal bars ▂▄▆█ (n of 4 lit) */
-static void sigbars(int x, int y, int n, int fg, int bg)
+void sigbars(int x, int y, int n, int fg, int bg)
 {
 	static const uint8_t g[4] = { 9, 11, 13, 0xDB };
 	for (int i = 0; i < 4; i++) put(x + i, y, g[i], i < n ? fg : C_FAINT, bg);
 }
 /* key bar at the bottom: up to three soft-key labels */
-static void footer(const char *l, const char *m, const char *r)
+void footer(const char *l, const char *m, const char *r)
 {
 	fill(H - 1, ' ', C_INK, C_BAR);
 	if (l && l[0]) { put(0, H - 1, 0x11, C_ACCENT, C_BAR); txt(1, H - 1, C_INK, C_BAR, "%s", l); }
@@ -216,26 +212,18 @@ static void flush(void)
 }
 
 /* ---- T9 (tables from t9keys.c) ---------------------------------------------- */
-enum { M_LOWER, M_UPPER, M_DIGIT, M_COUNT };
 static const char *const t9_text[10] = { " 0+", ".,?!-'@1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9" };
 static const char *const t9_shell[10] = { " 0+", ".,-/_:=~1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9" };
 static const char t9_symbols[] = "*|>&;$\"'()<!?#%+@\\[]{}^`,";
 
-struct t9 {
-	int mode, last, idx, held, shell;
-	long ms;
-	void (*put)(void *, char);
-	void (*erase)(void *);
-	void *ctx;
-};
 
-static long now_ms(void)
+long now_ms(void)
 {
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
-static int digit_of(int code)
+int digit_of(int code)
 {
 	static const short k[10] = { KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8, KEY_9 };
 	for (int i = 0; i < 10; i++) if (k[i] == code) return i;
@@ -253,7 +241,7 @@ static void t9_multitap(struct t9 *t, int code, const char *set)
 	t->last = code; t->ms = n;
 }
 /* returns 1 if the key was a typing key */
-static int t9_key(struct t9 *t, int code, int val)
+int t9_key(struct t9 *t, int code, int val)
 {
 	int d = digit_of(code);
 	if (val == 2) {		/* held: the digit itself */
@@ -278,16 +266,16 @@ static int t9_key(struct t9 *t, int code, int val)
 	if (code == KEY_NUMERIC_POUND) { t->mode = (t->mode + 1) % M_COUNT; return 1; }
 	return 0;
 }
-static const char *t9_label(const struct t9 *t) { return t->mode == M_LOWER ? "abc" : t->mode == M_UPPER ? "ABC" : "123"; }
+const char *t9_label(const struct t9 *t) { return t->mode == M_LOWER ? "abc" : t->mode == M_UPPER ? "ABC" : "123"; }
 
 /* ---- small data: contacts, prefs, battery, call log ------------------------- */
 struct contact { char name[24], num[20]; };
 #define MAXCON 120
 static struct contact con[MAXCON];
 static int ncon;
-static const char *data_dir = DATA_DIR;
+const char *data_dir = DATA_DIR;
 
-static char *path(const char *f) { static char b[160]; snprintf(b, sizeof b, "%s/%s", data_dir, f); return b; }
+char *path(const char *f) { static char b[160]; snprintf(b, sizeof b, "%s/%s", data_dir, f); return b; }
 
 static void load_contacts(void)
 {
@@ -309,13 +297,13 @@ static void load_contacts(void)
 	}
 	fclose(f);
 }
-static void digits_only(const char *s, char *d, size_t n)
+void digits_only(const char *s, char *d, size_t n)
 {
 	size_t o = 0;
 	for (; *s && o + 1 < n; s++) if ((*s >= '0' && *s <= '9') || *s == '+') d[o++] = *s;
 	d[o] = 0;
 }
-static const char *name_of(const char *num)
+const char *name_of(const char *num)
 {
 	char a[24], b[24];
 	digits_only(num, a, sizeof a);
@@ -325,25 +313,46 @@ static const char *name_of(const char *num)
 	}
 	return NULL;
 }
+/* display: backlight percent and keypad light (sysfs LED class) */
+static int bright = 80, keylight = 1;
+#define BL_DIR "/sys/class/backlight/ums9117-bl/"
+static void apply_display(void)
+{
+	char b[16];
+	int mx = 0;
+	FILE *f;
+	if (host_mode) return;
+	if ((f = fopen(BL_DIR "max_brightness", "r"))) { if (fscanf(f, "%d", &mx) != 1) mx = 0; fclose(f); }
+	if (mx > 0 && (f = fopen(BL_DIR "brightness", "w"))) { snprintf(b, sizeof b, "%d", (mx * bright + 50) / 100); fputs(b, f); fclose(f); }
+	if ((f = fopen("/sys/class/leds/white:kbd_backlight/brightness", "w"))) { fputs(keylight ? "15" : "0", f); fclose(f); }
+}
 static void load_prefs(void)
 {
 	FILE *f = fopen(path("prefs.txt"), "r");
 	char l[80];
 	if (!f) return;
-	while (fgets(l, sizeof l, f))
+	while (fgets(l, sizeof l, f)) {
 		if (!strncmp(l, "theme=", 6))
 			for (int i = 0; i < 3; i++) if (!strncmp(l + 6, accent_name[i], strlen(accent_name[i]))) theme = i;
+		if (!strncmp(l, "brightness=", 11)) bright = atoi(l + 11);
+		if (!strncmp(l, "keylight=", 9)) keylight = atoi(l + 9);
+	}
 	fclose(f);
+	if (bright < 10 || bright > 100) bright = 80;
 }
 static void save_prefs(void)
 {
 	/* keep other keys: rewrite only the theme line */
 	char keep[512] = "", l[120];
 	FILE *f = fopen(path("prefs.txt"), "r");
-	if (f) { while (fgets(l, sizeof l, f)) if (strncmp(l, "theme=", 6) && strlen(keep) + strlen(l) < sizeof keep) strcat(keep, l); fclose(f); }
+	if (f) {
+		while (fgets(l, sizeof l, f))
+			if (strncmp(l, "theme=", 6) && strncmp(l, "brightness=", 11) && strncmp(l, "keylight=", 9) && strlen(keep) + strlen(l) < sizeof keep) strcat(keep, l);
+		fclose(f);
+	}
 	f = fopen(path("prefs.txt"), "w");
-	if (!f) return;
-	fprintf(f, "%stheme=%s\n", keep, accent_name[theme]);
+	if (!f) { say("cannot save: %.24s", strerror(errno)); return; }
+	fprintf(f, "%stheme=%s\nbrightness=%d\nkeylight=%d\n", keep, accent_name[theme], bright, keylight);
 	fclose(f);
 }
 static int battery(char *st, size_t n)
@@ -387,10 +396,13 @@ static void log_call(char dir, const char *num, long when, long dur)
 }
 
 /* ---- state ------------------------------------------------------------------ */
-enum { S_HOME, S_DIAL, S_CALL, S_MSGS, S_NEWTO, S_CHAT, S_DATA, S_TERM, S_CONTACTS, S_SETTINGS, S_POWER, S_INFO };
+enum { S_HOME, S_DIAL, S_CALL, S_MSGS, S_NEWTO, S_CHAT, S_DATA, S_TERM, S_CONTACTS, S_SETTINGS, S_POWER, S_INFO, S_APP };
+static int cur_app;
+static int ifd_g = -1;
 static int scr = S_HOME;
-static int host_mode, locked, unlock_arm;
-static struct mstatus ms;
+int host_mode;
+static int locked, unlock_arm;
+struct mstatus ms;
 static int batt = -1;
 static char batt_st[16];
 static char note[40];			/* one-line message at the bottom */
@@ -398,7 +410,7 @@ static long note_until;
 static char info_name[16];
 static int need_exit;
 
-static void say(const char *fmt, ...)
+void say(const char *fmt, ...)
 {
 	va_list ap;
 	va_start(ap, fmt);
@@ -442,7 +454,14 @@ static void to_put(void *c, char ch) { (void)c; size_t l = strlen(tobuf); if (l 
 static void to_erase(void *c) { (void)c; size_t l = strlen(tobuf); if (l) tobuf[l - 1] = 0; }
 
 static int sel;			/* generic list selection */
-static int home_sel, ctl_sel, act_sel;	/* D-pad cursors: home grid, call controls, data/power actions */
+static int home_sel, ctl_sel, act_sel;
+/* the home grid: screen, or S_APP + app */
+static const struct { const char *name; int scr, app; } home_apps[] = {
+	{ "Call", S_DIAL, 0 }, { "Messages", S_MSGS, 0 }, { "Contacts", S_CONTACTS, 0 }, { "Call log", S_APP, A_LOG },
+	{ "Apps", S_APP, A_APPS }, { "Files", S_APP, A_FILES }, { "Clock", S_APP, A_CLOCK }, { "Torch", S_APP, A_TORCH },
+	{ "Data", S_DATA, 0 }, { "Terminal", S_TERM, 0 }, { "Settings", S_SETTINGS, 0 }, { "Power", S_POWER, 0 },
+};
+#define NHOME 12	/* D-pad cursors: home grid, call controls, data/power actions */
 
 /* terminal */
 #define TL 40
@@ -596,7 +615,7 @@ static const char *const big[10][5] = {
 	{ "###", "# #", "###", "  #", "###" },
 };
 /* block digits (3x5 cells each) with a shaded drop shadow, centred */
-static void bigtext(int y, int fg, const char *s)
+void bigtext(int y, int fg, const char *s)
 {
 	int w = 0;
 	for (const char *p = s; *p; p++) w += (*p == ':' ? 1 : 3) + 1;
@@ -618,10 +637,10 @@ static void bigtext(int y, int fg, const char *s)
 		}
 	}
 }
-static void clock_str(char *tm, size_t n, const char *f) { time_t t = time(NULL); strftime(tm, n, f, localtime(&t)); }
+void clock_str(char *tm, size_t n, const char *f) { time_t t = time(NULL); strftime(tm, n, f, localtime(&t)); }
 
 /* status bar: [ TITLE ]> ............ ▂▄▆█ GSM  ϟ 18%  03:10 */
-static void status_title(const char *l)
+void status_title(const char *l)
 {
 	char tm[8], b[16];
 	clock_str(tm, sizeof tm, "%H:%M");
@@ -648,7 +667,7 @@ static void status_title(const char *l)
 		sigbars(x, 0, bars(), C_ACCENT, C_BAR);
 	} else txt(x - 9, 0, C_DANGER, C_BAR, "no modem");
 }
-static void notice(void)
+void notice(void)
 {
 	if (note[0] && now_ms() < note_until) txt(2, H - 3, C_FROST, C_GROUND, "%s %.*s", G_RIGHT, W - 6, note);
 	else note[0] = 0;
@@ -663,7 +682,7 @@ static void draw_info(const char *msg)
 }
 
 /* a "label   value" line inside a box */
-static void kv(int y, const char *k, int vc, const char *fmt, ...)
+void kv(int y, const char *k, int vc, const char *fmt, ...)
 {
 	char s[64];
 	va_list ap;
@@ -673,7 +692,7 @@ static void kv(int y, const char *k, int vc, const char *fmt, ...)
 	txt(2, y, C_DIM, C_GROUND, "%s", k);
 	txt(12, y, vc, C_GROUND, "%.*s", W - 14, s);
 }
-static void dotstate(int x, int y, int ok, const char *s)	/* ● state */
+void dotstate(int x, int y, int ok, const char *s)	/* ● state */
 {
 	put(x, y, 7, ok > 0 ? C_OK : ok == 0 ? C_DANGER : C_DIM, C_GROUND);
 	txt(x + 2, y, C_INK, C_GROUND, "%s", s);
@@ -709,14 +728,9 @@ static void draw_home(void)
 	dotstate(10, 14, ms.sim == 1 ? 1 : ms.sim == 0 ? 0 : -1, ms.sim == 1 ? "ready" : ms.sim == 0 ? "not ready" : "--");
 	txt(2, 15, C_DIM, C_GROUND, "data");
 	dotstate(10, 15, ms.cgatt == 1 ? 1 : ms.cgatt == 0 ? 0 : -1, ms.cgatt == 1 ? "on" : ms.cgatt == 0 ? "off" : "--");
-	box(0, 17, W, 13, "apps", C_LINE);
-	static const char *const apps[10] = { "Power", "Call", "Messages", "Contacts", "Data", "Music", "Files", "Torch", "Settings", "Terminal" };
-	static const int order[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 0 };
-	for (int i = 0; i < 10; i++) {
-		int k = order[i];
-		int dim = k == 5 || k == 6 || k == 7;
-		item((i % 2) ? W / 2 : 2, 18 + (i / 2) * 2, W / 2 - 2, apps[k], i == home_sel, dim ? C_DIM : C_INK);
-	}
+	box(0, 17, W, 14 - (H < 32), "apps", C_LINE);
+	for (int i = 0; i < NHOME; i++)
+		item((i % 2) ? W / 2 : 2, 18 + (i / 2) * 2, W / 2 - 2, home_apps[i].name, i == home_sel, C_INK);
 	notice();
 	footer("Menu", "Open", "Lock");
 }
@@ -733,7 +747,7 @@ static void contact_matches(int *idx, int *n, int max)
 	}
 }
 /* input line: ❯ text█ */
-static void inputline(int y, const char *s, int max)
+void inputline(int y, const char *s, int max)
 {
 	int l = (int)strlen(s);
 	txt(2, y, C_ACCENT, C_GROUND, "%s", G_RIGHT);
@@ -976,19 +990,23 @@ static void draw_contacts(void)
 }
 static void draw_settings(void)
 {
+	char b[32];
 	status_title("SETTINGS");
-	frame("accent colour");
-	for (int i = 0; i < 3; i++) {
-		int y = 3 + i * 2;
-		txt(3, y, i == theme ? C_ACCENT : C_INK, C_GROUND, "%s %s", i == theme ? G_DOT : G_MID, accent_name[i]);
-		for (int k = 0; k < 4; k++) put(14 + k, y, 0xDB, C_A0 + i, C_GROUND);
-		if (i == theme) selbar(y);
-	}
+	frame("settings");
+	snprintf(b, sizeof b, "Accent      %s %s %s", G_LEFT, accent_name[theme], G_RIGHT);
+	item(2, 3, W - 4, b, sel == 0, C_INK);
+	for (int k = 0; k < 3; k++) put(W - 6 + k, 3, 0xDB, C_A0 + theme, sel == 0 ? C_SEL : C_GROUND);
+	item(2, 5, W - 4, "Brightness", sel == 1, C_INK);
+	gauge(15, 5, 14, bright, C_ACCENT);
+	txt(30, 5, C_INK, -1, "%3d%%", bright);
+	snprintf(b, sizeof b, "Keypad light  %s", keylight ? "on" : "off");
+	item(2, 7, W - 4, b, sel == 2, C_INK);
 	divider(0, W, 10, "preview", C_LINE);
-	keycap(3, 12, " 1 ", "key cap", C_INK);
+	keycap(3, 12, " OK ", "key cap", C_INK);
 	sigbars(3, 14, 3, C_ACCENT, C_GROUND);
 	gauge(9, 14, 12, 60, C_ACCENT);
-	txt(2, 17, C_DIM, C_GROUND, "saved to %.*s", W - 13, path("prefs.txt"));
+	txt(2, 17, C_DIM, C_GROUND, "%s %s change, OK saves", G_LEFT, G_RIGHT);
+	notice();
 	footer("", "Save", "Back");
 }
 static void draw_power(void)
@@ -1030,6 +1048,7 @@ static void draw(void)
 	case S_CONTACTS: draw_contacts(); break;
 	case S_SETTINGS: draw_settings(); break;
 	case S_POWER: draw_power(); break;
+	case S_APP: apps_draw(cur_app); break;
 	default: draw_info(""); break;
 	}
 	flush();
@@ -1047,7 +1066,29 @@ static void goto_screen(int s)
 	if (s == S_TERM) { shell_start(); }
 	if (s == S_CONTACTS || s == S_DIAL) load_contacts();
 }
-static void open_info(const char *n) { snprintf(info_name, sizeof info_name, "%s", n); scr = S_INFO; }
+void go_home(void) { scr = S_HOME; }
+int run_external(char *const argv[])
+{
+	if (host_mode) { say("(host: would run %.20s)", argv[0]); return 0; }
+	if (access(argv[0], X_OK)) { say("missing %.26s", argv[0]); return -1; }
+	ioctl(ifd_g, EVIOCGRAB, 0);
+	pid_t p = fork();
+	if (p == 0) { setsid(); execv(argv[0], argv); _exit(127); }
+	int st = 0;
+	if (p > 0) while (waitpid(p, &st, 0) < 0 && errno == EINTR) { }
+	/* keys pressed for the other program stay with it */
+	struct input_event ev[16];
+	int fl = fcntl(ifd_g, F_GETFL);
+	fcntl(ifd_g, F_SETFL, fl | O_NONBLOCK);
+	while (read(ifd_g, ev, sizeof ev) > 0) { }
+	fcntl(ifd_g, F_SETFL, fl);
+	ioctl(ifd_g, EVIOCGRAB, 1);
+	fb_retake();
+	memset(fc, 0, (size_t)W * H);	/* repaint everything */
+	apply_display();
+	return p > 0 && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+void dial_number(const char *num) { goto_screen(S_DIAL); snprintf(dialbuf, sizeof dialbuf, "%s", num); }
 
 static void do_dial(const char *num)
 {
@@ -1058,29 +1099,20 @@ static void do_dial(const char *num)
 	call_tick();
 }
 
+static void open_home_item(int i)
+{
+	if (home_apps[i].scr == S_APP) { cur_app = home_apps[i].app; scr = S_APP; sel = 0; apps_enter(cur_app); }
+	else goto_screen(home_apps[i].scr);
+}
 static void key_home(int code)
 {
+	/* digits jump to the first ten entries (1..9, 0 = the tenth) */
 	int d = digit_of(code);
-	if (d >= 0) {
-		switch (d) {
-		case 1: goto_screen(S_DIAL); break;
-		case 2: goto_screen(S_MSGS); break;
-		case 3: goto_screen(S_CONTACTS); break;
-		case 4: goto_screen(S_DATA); break;
-		case 5: open_info("MUSIC"); break;
-		case 6: open_info("FILES"); break;
-		case 7: open_info("TORCH"); break;
-		case 8: goto_screen(S_SETTINGS); break;
-		case 9: goto_screen(S_TERM); break;
-		case 0: goto_screen(S_POWER); break;
-		}
-		return;
-	}
-	static const int order[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 0 };
-	if (code == KEY_UP) home_sel = (home_sel + 8) % 10;
-	else if (code == KEY_DOWN) home_sel = (home_sel + 2) % 10;
+	if (d >= 0) { home_sel = d == 0 ? 9 : d - 1; open_home_item(home_sel); return; }
+	if (code == KEY_UP) home_sel = (home_sel + NHOME - 2) % NHOME;
+	else if (code == KEY_DOWN) home_sel = (home_sel + 2) % NHOME;
 	else if (code == KEY_LEFT || code == KEY_RIGHT) home_sel ^= 1;
-	else if (code == KEY_ENTER) key_home(order[home_sel] == 0 ? KEY_0 : KEY_1 + order[home_sel] - 1);
+	else if (code == KEY_ENTER) open_home_item(home_sel);
 	else if (code == KEY_TAB) goto_screen(S_DIAL);
 	else if (code == KEY_BACKSPACE) goto_screen(S_SETTINGS);	/* Menu */
 	else if (code == KEY_SPACE) { locked = 1; unlock_arm = 0; }
@@ -1219,6 +1251,7 @@ static void key(int code, int val)
 	if (scr == S_CHAT) { key_chat(code, val); return; }
 	if (scr == S_NEWTO) { key_newto(code, val); return; }
 	if (scr == S_TERM) { key_term(code, val); return; }
+	if (scr == S_APP) { apps_key(cur_app, code, val); return; }
 	if (val != 1) return;
 	switch (scr) {
 	case S_HOME: key_home(code); return;
@@ -1231,10 +1264,14 @@ static void key(int code, int val)
 		else if (code == KEY_SPACE || code == KEY_ESC) scr = S_HOME;
 		return;
 	case S_SETTINGS:
-		if (code == KEY_LEFT) theme = (theme + 2) % 3;
-		else if (code == KEY_RIGHT || code == KEY_DOWN) theme = (theme + 1) % 3;
-		else if (code == KEY_UP) theme = (theme + 2) % 3;
-		else if (code == KEY_ENTER) { save_prefs(); say("saved"); }
+		if (code == KEY_UP) sel = (sel + 2) % 3;
+		else if (code == KEY_DOWN) sel = (sel + 1) % 3;
+		else if (code == KEY_LEFT || code == KEY_RIGHT) {
+			int dir = code == KEY_RIGHT ? 1 : -1;
+			if (sel == 0) theme = (theme + 3 + dir) % 3;
+			else if (sel == 1) { bright += dir * 10; bright = bright < 10 ? 10 : bright > 100 ? 100 : bright; apply_display(); }
+			else { keylight = !keylight; apply_display(); }
+		} else if (code == KEY_ENTER) { if (sel == 2) { keylight = !keylight; apply_display(); } save_prefs(); say("saved"); }
 		else if (code == KEY_SPACE || code == KEY_ESC) scr = S_HOME;
 		set_palette(out_fd);
 		return;
@@ -1257,6 +1294,7 @@ static void key(int code, int val)
 /* '#' goes home on screens that do not type with it */
 static void key_top(int code, int val)
 {
+	if (apps_ringing() && val == 1) { locked = 0; scr = S_APP; cur_app = A_CLOCK; apps_key(A_CLOCK, code, 1); return; }
 	if (!locked && val == 1 && code == KEY_NUMERIC_POUND && scr != S_DIAL && scr != S_CHAT && scr != S_NEWTO && scr != S_TERM && scr != S_CALL) { scr = S_HOME; return; }
 	if (!locked && scr == S_HOME && val == 1 && code == KEY_ESC) return;
 	if (!locked && val == 1 && code == KEY_ESC && scr != S_CALL && scr != S_TERM) { scr = S_HOME; return; }
@@ -1324,6 +1362,7 @@ int main(int argc, char **argv)
 		for (int i = 0; i < 50 && ifd <= 0; i++) { ifd = open(dev, O_RDONLY); if (ifd < 0) { ifd = 0; usleep(100000); } }
 		if (ifd <= 0) { perror(dev); return 1; }
 		if (ioctl(ifd, EVIOCGRAB, 1) < 0) perror("wtui: EVIOCGRAB");
+		ifd_g = ifd;
 		unsigned int rep[2] = { 600, 120 };
 		ioctl(ifd, EVIOCSREP, rep);
 	}
@@ -1340,6 +1379,7 @@ int main(int argc, char **argv)
 	if (W > 64) W = 64;	/* terminal line buffer width */
 	grid_alloc();
 	load_prefs();
+	apply_display();
 	load_contacts();
 	dialt9 = (struct t9){ .last = -1, .mode = M_DIGIT, .put = dial_put, .erase = dial_erase };
 	chat_t9 = (struct t9){ .last = -1, .put = cb_put, .erase = cb_erase };
@@ -1353,10 +1393,14 @@ int main(int argc, char **argv)
 	check_incoming();
 	int was_up = ms.up;
 	draw();
+	/* test keys from the PC: echo 'ddo' > /tmp/wtui.keys (letters as in --host) */
+	int kfd = -1;
+	if (!host_mode) { mkfifo("/tmp/wtui.keys", 0600); kfd = open("/tmp/wtui.keys", O_RDWR | O_NONBLOCK); }
 	while (!need_exit) {
-		struct pollfd p[3];
-		int np = 0, iin, imo = -1, ipt = -1;
+		struct pollfd p[4];
+		int np = 0, iin, imo = -1, ipt = -1, ikf = -1;
 		iin = np; p[np++] = (struct pollfd){ .fd = host_mode ? 0 : ifd, .events = POLLIN };
+		if (kfd >= 0) { ikf = np; p[np++] = (struct pollfd){ .fd = kfd, .events = POLLIN }; }
 		if (modem_fd() >= 0) { imo = np; p[np++] = (struct pollfd){ .fd = modem_fd(), .events = POLLIN }; }
 		if (pty >= 0) { ipt = np; p[np++] = (struct pollfd){ .fd = pty, .events = POLLIN }; }
 		int r = poll(p, (nfds_t)np, 1000);
@@ -1382,6 +1426,12 @@ int main(int argc, char **argv)
 				}
 				dirty = 1;
 			}
+			if (ikf >= 0 && (p[ikf].revents & POLLIN)) {
+				char b[64];
+				ssize_t n = read(kfd, b, sizeof b);
+				for (ssize_t i = 0; i < n; i++) { int v, c = stdin_key(b[i], &v); if (c >= 0) key_top(c, v); }
+				dirty = 1;
+			}
 			if (imo >= 0 && (p[imo].revents & (POLLIN | POLLHUP))) { if (modem_pump()) { refresh_status(); check_incoming(); if (in_call) call_tick(); } dirty = 1; }
 			if (ipt >= 0 && (p[ipt].revents & (POLLIN | POLLHUP | POLLERR))) {
 				char b[256];
@@ -1395,6 +1445,8 @@ int main(int argc, char **argv)
 		if (t - last_tick >= 1000) {	/* 1 s tick */
 			last_tick = t;
 			dirty = 1;
+			int want = apps_tick();
+			if (want >= 0 && !in_call) { locked = 0; scr = S_APP; cur_app = want; }
 			if (scr == S_CALL && in_call) call_tick();
 			else if (t - last_status >= 15000 && !locked) { last_status = t; refresh_status(); check_incoming(); }
 		}
