@@ -86,11 +86,15 @@ pub enum Event {
     Done(u32, bool, String),
     Sms(Vec<Sms>),
     SmsSent(bool, String),
+    /// the SIM phonebook: (name, number)
+    SimBook(Result<Vec<(String, String)>, String>),
     NewSms,
 }
 
 pub enum Req {
     Raw(u32, String, u64),
+    /// read every SIM phonebook entry
+    SimBook,
     Dial(String),
     Answer,
     Hangup,
@@ -140,6 +144,15 @@ impl Modem {
     pub fn events(&self) -> Vec<Event> {
         std::mem::take(&mut self.sh.lock().unwrap().events)
     }
+}
+
+/// A SIM alpha tag in UCS2 mode: "80" + UTF-16BE hex, or plain hex UCS-2.
+fn sim_name(h: &str) -> String {
+    let b: Option<Vec<u8>> = (0..h.len() / 2).map(|i| u8::from_str_radix(h.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+    let Some(b) = b.filter(|_| h.len() % 2 == 0) else { return h.to_string() };
+    let u = if b.first() == Some(&0x80) { &b[1..] } else { &b[..] };
+    let w: Vec<u16> = u.chunks(2).filter(|c| c.len() == 2).map(|c| u16::from_be_bytes([c[0], c[1]])).filter(|&c| c != 0xffff).collect();
+    String::from_utf16_lossy(&w).trim().to_string()
 }
 
 fn quoted(s: &str, n: usize) -> Option<&str> {
@@ -360,6 +373,35 @@ impl Worker {
         out.sort_by_key(|m| m.idx);
         Some(out)
     }
+    /// The SIM's contacts. Names come as SIM UCS-2 (80 + UTF-16BE hex).
+    fn sim_book(&mut self) -> Result<Vec<(String, String)>, String> {
+        self.at("AT+CSCS=\"UCS2\"", 3000, None)?;
+        self.at("AT+CPBS=\"SM\"", 3000, None)?;
+        let size = self
+            .at("AT+CPBR=?", 5000, None)?
+            .iter()
+            .find_map(|l| l.strip_prefix("+CPBR: (1-").and_then(|v| v.split(')').next()).and_then(|n| n.parse::<u32>().ok()))
+            .unwrap_or(250);
+        let mut out = Vec::new();
+        // in slices: one long read can outlast the AT timeout
+        let mut i = 1;
+        while i <= size {
+            let j = (i + 49).min(size);
+            if let Ok(lines) = self.at(&format!("AT+CPBR={i},{j}"), 20000, None) {
+                for l in lines {
+                    let Some(v) = l.strip_prefix("+CPBR:") else { continue };
+                    let num = quoted(v, 0).unwrap_or("").to_string();
+                    let name = quoted(v, 1).map(sim_name).unwrap_or_default();
+                    if !num.is_empty() {
+                        out.push((name, num));
+                    }
+                }
+            }
+            i = j + 1;
+        }
+        let _ = self.at("AT+CSCS=\"GSM\"", 3000, None);
+        Ok(out)
+    }
     /// Send in PDU mode (7-bit or UCS-2, split when long). Err = the modem's answer.
     fn sms_send(&mut self, num: &str, text: &str) -> Result<(), String> {
         self.at("AT+CMGF=0", 2000, None).map_err(|e| format!("CMGF: {e}"))?;
@@ -417,6 +459,10 @@ impl Worker {
                 };
                 self.push(Event::Done(id, ok, t));
             }
+            Req::SimBook => {
+                let r = self.sim_book();
+                self.push(Event::SimBook(r));
+            }
             Req::Dial(n) => {
                 self.fast = true;
                 let r = self.at(&format!("ATD{n};"), 20000, None);
@@ -471,6 +517,7 @@ impl Fake {
                 let mut s = sh.lock().unwrap();
                 match r {
                     Req::Raw(id, c, _) => s.events.push(Event::Done(id, true, format!("(fake) {c}"))),
+                    Req::SimBook => s.events.push(Event::SimBook(Ok(vec![("Sim Person".into(), "+201000000001".into()), ("Another".into(), "0100000002".into())]))),
                     Req::Dial(n) => self.call = Some((Call { idx: 1, incoming: false, stat: 2, num: n }, Instant::now())),
                     Req::Answer => {
                         if let Some((c, _)) = &mut self.call {

@@ -13,9 +13,26 @@ pub struct Contact {
     pub num: String,
 }
 
+/// The phone's contacts and then the SIM's (sim.vcf, read from the SIM by
+/// the Contacts screen), without repeating a number.
 pub fn load(cx: &Cx) -> Vec<Contact> {
+    let mut out = read_vcf(&cx.path("contacts.vcf"));
+    for c in read_vcf(&cx.path("sim.vcf")) {
+        if !out.iter().any(|o| same(&o.num, &c.num)) {
+            out.push(c);
+        }
+    }
+    out.sort_by_key(|c| c.name.to_lowercase());
+    out
+}
+
+pub fn sim_numbers(cx: &Cx) -> Vec<String> {
+    read_vcf(&cx.path("sim.vcf")).into_iter().map(|c| c.num).collect()
+}
+
+fn read_vcf(p: &std::path::Path) -> Vec<Contact> {
     let mut out = Vec::new();
-    let Ok(s) = std::fs::read_to_string(cx.path("contacts.vcf")) else { return out };
+    let Ok(s) = std::fs::read_to_string(p) else { return out };
     let mut name = String::new();
     for l in s.lines() {
         let l = l.trim_end();
@@ -29,7 +46,6 @@ pub fn load(cx: &Cx) -> Vec<Contact> {
             }
         }
     }
-    out.sort_by_key(|c| c.name.to_lowercase());
     out
 }
 
@@ -55,11 +71,27 @@ pub fn name_of(cx: &Cx, num: &str) -> Option<String> {
 pub struct Contacts {
     list: List,
     all: Vec<Contact>,
+    sim: Vec<String>,
+    reading: bool,
 }
 
 impl Contacts {
     pub fn new() -> Self {
-        Contacts { list: List::new(), all: Vec::new() }
+        Contacts { list: List::new(), all: Vec::new(), sim: Vec::new(), reading: false }
+    }
+}
+
+impl Contacts {
+    fn reload(&mut self, cx: &Cx) {
+        self.all = load(cx);
+        self.sim = sim_numbers(cx);
+        self.list.n = self.all.len();
+        self.list.set(self.list.sel.min(self.all.len().saturating_sub(1)));
+    }
+    fn read_sim(&mut self, cx: &mut Cx) {
+        self.reading = true;
+        cx.modem.send(crate::modem::Req::SimBook);
+        cx.say("Reading SIM contacts");
     }
 }
 
@@ -74,9 +106,28 @@ impl Screen for Contacts {
         ("SMS".into(), "Call".into(), "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
-        self.all = load(cx);
-        self.list.n = self.all.len();
-        self.list.set(self.list.sel);
+        self.reload(cx);
+        // the SIM's contacts are read once, then kept in sim.vcf (hold * reads again)
+        if !cx.path("sim.vcf").exists() && !self.reading {
+            self.read_sim(cx);
+        }
+    }
+    fn event(&mut self, e: &crate::modem::Event, cx: &mut Cx) {
+        if let crate::modem::Event::SimBook(r) = e {
+            self.reading = false;
+            match r {
+                Ok(v) => {
+                    let mut f = String::new();
+                    for (n, num) in v {
+                        f.push_str(&format!("BEGIN:VCARD\nVERSION:3.0\nFN:{n}\nTEL:{num}\nEND:VCARD\n"));
+                    }
+                    let _ = std::fs::write(cx.path("sim.vcf"), f);
+                    cx.say(format!("{} SIM contacts", v.len()));
+                    self.reload(cx);
+                }
+                Err(e) => cx.say(format!("SIM contacts: {e}")),
+            }
+        }
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if let Some(k) = arrow(e) {
@@ -86,6 +137,10 @@ impl Screen for Contacts {
         let cur = self.all.get(self.list.sel).cloned();
         match (e, cur) {
             (Ev::Press(Key::SoftR), _) => Nav::Pop,
+            (Ev::Long(Key::Star), _) => {
+                self.read_sim(cx);
+                Nav::Stay
+            }
             (Ev::Press(Key::Ok | Key::Call), Some(c)) => Nav::Push(Box::new(super::call::CallScreen::new(Some(c.num)))),
             (Ev::Press(Key::SoftL), Some(c)) => Nav::Push(Box::new(super::msgs::Chat::new(c.num))),
             (Ev::Press(Key::Digit(d)), _) => {
@@ -107,17 +162,22 @@ impl Screen for Contacts {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("contacts {}", self.all.len()));
         if self.all.is_empty() {
-            g.text(12, 22, "no contacts", t.dim);
+            g.text(12, 22, if self.reading { "reading the SIM..." } else { "no contacts" }, t.dim);
             g.text(12, 36, "put a vCard file at", t.dim);
             g.text_fit(12, 48, &cx.path("contacts.vcf").to_string_lossy(), 35, t.ink);
             return;
         }
         let all = &self.all;
+        let simn = &self.sim;
         self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 4, |g, i, y, sel| {
             let c = &all[i];
             g.icon(8, y + 2, &ICON_USER, if sel { t.accent } else { t.dim });
             g.text_fit(26, y + 4, if c.name.is_empty() { &c.num } else { &c.name }, 18, if sel { t.ink } else { t.ink });
-            g.text_right(W - 12, y + 4, &c.num.chars().rev().take(9).collect::<String>().chars().rev().collect::<String>(), t.dim);
+            let tail: String = c.num.chars().rev().take(9).collect::<String>().chars().rev().collect();
+            g.text_right(W - 12, y + 4, &tail, t.dim);
+            if simn.iter().any(|n| n == &c.num) {
+                g.text(W - 12 - 6 * 9 - 24, y + 4, "SIM", t.accent);
+            }
         });
     }
 }
