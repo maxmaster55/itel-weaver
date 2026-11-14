@@ -389,12 +389,22 @@ static int emulate_ls(mcontext_t *mc, uint32_t fa)
 	return 0;
 }
 
+/* tx_service's cipher engine probe: the engine's registers bus-fault while
+ * stock has its clock off (between operations), so a fault while probing
+ * means "no interrupt" */
+static volatile int cipher_probing;
+static sigjmp_buf cipher_jb;
+
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
 	mcontext_t *mc = &((ucontext_t *)ctx)->uc_mcontext;
 	uint32_t fa = (uint32_t)(uintptr_t)si->si_addr;
 
 	(void)sig;
+	if (cipher_probing) {
+		cipher_probing = 0;
+		siglongjmp(cipher_jb, 1);
+	}
 	if (fa < 0x2000 && (mc->arm_pc & ~1ul) == fa) {	/* a jump into on-chip RAM code */
 		mc->arm_pc = IRAM_ALIAS + fa;
 		return;
@@ -1142,10 +1152,18 @@ static void tx_service(uint32_t bits)
 		 * run stock's handler (only once stock has started an op: mode word
 		 * 0x81C635C0 set; reading the engine before that hung mocord), else every ciphered LLC frame waits out a
 		 * 500-tick timeout and is lost (GPRS attach never completes) */
-		if (cipher_poll && *(volatile uint32_t *)0x81C635C0u &&
-		    cipher_regs[0x20 / 4]) {
-			cipher_irqs++;
-			run_line(93);
+		if (cipher_poll && *(volatile uint32_t *)0x81C635C0u) {
+			volatile uint32_t st = 0;	/* survives siglongjmp */
+
+			if (!sigsetjmp(cipher_jb, 1)) {
+				cipher_probing = 1;
+				st = cipher_regs[0x20 / 4];
+			}
+			cipher_probing = 0;
+			if (st) {
+				cipher_irqs++;
+				run_line(93);
+			}
 		}
 	}
 	for (int n = 0; n < 16; n++)

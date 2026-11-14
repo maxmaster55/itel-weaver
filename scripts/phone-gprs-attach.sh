@@ -9,7 +9,9 @@
 #     SIM is still busy, and says no PS; RR does not resend it for the same cell
 #   - [[0x81C3B4C8]+164] = 1: GSM RAT, so GMM does not hand the attach to the
 #     (dead) LTE EMM
-# Needs the image with interrupt line 93 (GPRS cipher engine) forwarded,
+# Interrupt line 93 (GPRS cipher engine): forwarded on image 1bad9998+, else
+# mocord polls the engine (6caea2b+). RESULT 2026-11-14: +CGATT: 1, CGREG 2,1.
+# Was: needs the image with interrupt line 93 (GPRS cipher engine) forwarded,
 # 1bad9998 or later; without it the attach goes out but ciphered replies fail.
 #   scripts/phone-gprs-attach.sh        then AT+CGATT? / AT+CGREG?
 set -euo pipefail
@@ -20,6 +22,18 @@ val() {   # a zero reads back as "= 0"
     echo "${v:-0}"
 }
 hex() { printf 0x%x "$1"; }
+# SIM ready for the AT side (+CPIN: READY): MNC sends APP "SIM ready" (0x701)
+# only from its SIM-init handler 0x80FACF3E (signal 4204) and only when the
+# "app present" byte 0x81C26A56 is set; mocord's direct SIM start skips both.
+# Replay the handler with a zeroed 4204 message from stock's allocator.
+if ! python3 scripts/phone-at.py 'AT+CPIN?' 2>/dev/null | grep -q READY; then
+    m=$(python3 scripts/phone-at.py '!call:0x81518B46:96:0:1:609' 2>/dev/null | grep -o 'returned 0x[0-9a-f]*' | cut -d' ' -f2)
+    for o in $(seq 0 4 48); do at "!set:$(hex $((m + o))):0" >/dev/null; done
+    at "!set:$(hex $((m + 4))):$(hex $((4204 << 16)))" "!set:$(hex $((m + 8))):$(hex $((m + 32)))" \
+       "!set:0x81C26A54:$(hex $(( $(val 0x81C26A54) | 0x10000 )))"
+    at "!call:0x80FACF3E:$m"
+    sleep 2
+fi
 p=$(val 0x81C3B374); w=$(val $((p + 12)))
 g=$(val 0x81C49E40); x=$(val 0x81C3B4C8); f=$(val $((g + 2224)))
 at "!set:$(hex $((p + 12))):$(hex $(( (w & ~0xff) | 1 )))" \
