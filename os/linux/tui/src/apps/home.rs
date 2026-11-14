@@ -10,9 +10,9 @@ use crate::ui::{self, spring_ui, BODY_H};
 use weaver_motion::Spring;
 
 const COLS: usize = 4;
-const ROWS: usize = 3;
+const ROWS: usize = 4;
 const CW: i32 = 58;
-const CH: i32 = 50;
+const CH: i32 = 42;
 const GX: i32 = (W - COLS as i32 * CW) / 2;
 const GY: i32 = 116;
 
@@ -21,7 +21,7 @@ pub struct Item {
     pub icon: &'static [u8],
 }
 
-pub const ITEMS: [Item; 12] = [
+pub const ITEMS: [Item; 13] = [
     Item { name: "Phone", icon: &ICON_PHONE },
     Item { name: "Messages", icon: &ICON_MESSAGE },
     Item { name: "Contacts", icon: &ICON_CONTACT },
@@ -34,6 +34,7 @@ pub const ITEMS: [Item; 12] = [
     Item { name: "Torch", icon: &ICON_TORCH },
     Item { name: "Settings", icon: &ICON_SETTINGS },
     Item { name: "Power", icon: &ICON_POWER },
+    Item { name: "Agent", icon: &ICON_AGENT },
 ];
 
 pub fn open(i: usize) -> Box<dyn Screen> {
@@ -49,6 +50,7 @@ pub fn open(i: usize) -> Box<dyn Screen> {
         8 => Box::new(super::clock::Clock::new()),
         9 => Box::new(super::torch::Torch::new()),
         10 => Box::new(super::settings::main_page()),
+        12 => Box::new(super::agent::Agent::new()),
         _ => Box::new(super::power::Power::new()),
     }
 }
@@ -81,12 +83,16 @@ impl Screen for Home {
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if let Some(k) = arrow(e) {
+            // the last row may be short: left/right wrap within the items
+            // there, up/down skip cells with no item
+            let n = ITEMS.len();
             let (c, r) = (self.sel % COLS, self.sel / COLS);
+            let in_row = (n - r * COLS).min(COLS);
             self.sel = match k {
-                Key::Left => r * COLS + (c + COLS - 1) % COLS,
-                Key::Right => r * COLS + (c + 1) % COLS,
-                Key::Up => ((r + ROWS - 1) % ROWS) * COLS + c,
-                _ => ((r + 1) % ROWS) * COLS + c,
+                Key::Left => r * COLS + (c + in_row - 1) % in_row,
+                Key::Right => r * COLS + (c + 1) % in_row,
+                Key::Up => (1..=ROWS).map(|d| ((r + ROWS * d - d) % ROWS) * COLS + c).find(|&i| i < n).unwrap_or(self.sel),
+                _ => (1..=ROWS).map(|d| ((r + d) % ROWS) * COLS + c).find(|&i| i < n).unwrap_or(self.sel),
             };
             return Nav::Stay;
         }
@@ -169,9 +175,9 @@ impl Screen for Home {
         for (i, it) in ITEMS.iter().enumerate() {
             let (x, y) = Home::cell(i);
             let sel = i == self.sel;
-            g.icon(x + (CW - 14) / 2, y + 10, it.icon, if sel { t.accent } else { t.ink });
+            g.icon(x + (CW - 14) / 2, y + 7, it.icon, if sel { t.accent } else { t.ink });
             let n = it.name;
-            g.text_center(x + CW / 2, y + 30, n, if sel { t.ink } else { t.dim });
+            g.text_center(x + CW / 2, y + 25, n, if sel { t.ink } else { t.dim });
         }
         // hint row
         let hy = GY + ROWS as i32 * CH + 4;

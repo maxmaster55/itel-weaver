@@ -1,0 +1,230 @@
+# 57. The phone agent: ask for an app, get it on the phone
+
+Two ways to have an agent make and run apps on the phone:
+
+1. **From the phone**: the **Agent** screen (home grid, last item). Type
+   what you want in multi-tap, press Send. A Claude cloud agent builds a
+   WeaverOS app and the phone fetches it; the screen shows the status and
+   opens the app.
+2. **From a computer**: the **devlink MCP server** lets Claude Code (or any
+   MCP client) push apps, press keys and take screenshots on the phone over
+   the USB link or the tailnet.
+
+Both use the same app format and template.
+
+## How a request travels
+
+```
+phone (Agent screen)                         cloud                         GitHub (private repo)
+  type request, Send
+  POST Fire URL  {"text": request+id}  -->  Claude Code routine session
+     (or POST /repos/R/issues, label         (repo checked out)
+      phone-agent --> routine "Issue
+      opened" trigger or the Action)         scripts/wapp-new.sh, edit,
+                                             scripts/wapp-build.sh
+                                             scripts/phone-agent-deliver.sh --> branch claude/phone-agent-<id>
+                                                                                  phone-agent/<id>/status.json
+                                                                                  phone-agent/<id>/<app>.wasm
+  every 20 s while the screen is open:
+  GET contents/phone-agent/<id>/status.json?ref=claude/phone-agent-<id>  <------------------
+  state done: GET the .wasm, check it compiles, save to /sdcard/apps, "App ready"
+  OK on the request opens the app
+```
+
+Why this design:
+
+- **Only outgoing HTTPS from the phone.** It works over GPRS with no
+  inbound connection, no tailnet and no PC. The phone talks to
+  `api.anthropic.com` (routine mode) and `api.github.com`.
+- **Routines start a full Claude Code cloud session** with the repo checked
+  out, billed to the claude.ai plan, from one HTTP POST
+  (`POST https://api.anthropic.com/v1/claude_code/routines/<trig_id>/fire`,
+  `Authorization: Bearer <routine token>`, `anthropic-version`, body
+  `{"text": ...}`; docs: code.claude.com/docs/en/routines and
+  platform.claude.com/docs/en/api/claude-code/routines-fire, experimental).
+  The fire call only returns the session URL; there is no status API, so
+  results come back through GitHub.
+- **A branch per request** (`claude/phone-agent-<id>`): cloud sessions may
+  push branches (the default `claude/` prefix) but not tags, so no releases;
+  one branch per request means parallel requests never conflict, and the
+  app's source sits next to the .wasm for review.
+- **The SDK is vendored** (`os/vendor/weaver-sdk`, from the owner's private
+  weaver-sdk repo), so an app builds with no network and no extra GitHub
+  access in the cloud.
+- **Direct push is optional.** If the cloud session can reach devlink
+  (Tailscale Funnel on the phone and Full network access, or an ephemeral
+  tailscale node), `phone-agent-deliver.sh` also PUTs the app to the phone.
+  Not needed: the branch is the delivery path.
+
+## Owner setup (once)
+
+Nothing here is done by the agent that wrote this; no token, routine or
+issue was created.
+
+### A. GitHub token for the phone (both modes)
+
+GitHub > Settings > Developer settings > Fine-grained tokens > Generate:
+repository access **only `maxmaster55/itel-weaver`**, permissions
+**Contents: Read** (issue mode: also **Issues: Read and write**). Expiry as
+you like.
+
+### B1. Routine mode (recommended)
+
+1. Merge this work into the repo's default branch: the routine checks out
+   the default branch, and the agent needs `os/tools/phone-agent/`,
+   `scripts/wapp-*.sh`, `scripts/phone-agent-deliver.sh` and
+   `os/vendor/weaver-sdk` there.
+2. claude.ai/code > Environments: an environment for the repo with
+   network access **Limited** (default allowlist is enough: GitHub,
+   rustup) and this **setup script**:
+   ```sh
+   command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+   ~/.cargo/bin/rustup target add wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+   ```
+3. claude.ai/code/routines > New: repository `maxmaster55/itel-weaver`, the
+   environment above, prompt = the text of
+   `os/tools/phone-agent/routine-prompt.txt`. No schedule needed.
+4. In the routine: Trigger row > **+** > **API** > copy the Fire URL >
+   **Generate token** (shown once).
+5. Optional: add a second trigger **GitHub > Issue opened** (needs the
+   Claude GitHub App on the repo) so issue mode works with the same routine.
+
+Limits: 30 fires per hour per routine; every fire is a new session.
+
+### B2. Issue mode with the GitHub Action (alternative)
+
+Copy `os/tools/phone-agent/phone-agent.yml` to `.github/workflows/`, add the
+repo secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or
+`ANTHROPIC_API_KEY`. Uses GitHub Actions minutes. Only people who can open
+issues in the private repo can start it.
+
+### C. The phone
+
+Write `/sdcard/.weaveros/agent.conf` (template:
+`os/tools/phone-agent/agent.conf.example`), e.g. over the USB link:
+
+```
+mode=routine
+routine_url=https://api.anthropic.com/v1/claude_code/routines/trig_.../fire
+routine_token=sk-ant-oat01-...
+repo=maxmaster55/itel-weaver
+github_token=github_pat_...
+```
+
+The file stays on the card, never in the image or the repo. The phone's
+clock must be roughly right (TLS checks certificate dates); `net` sets it
+at boot.
+
+## Using it on the phone
+
+Home > **Agent**. Type with the keypad (multi-tap; `#` or OK changes
+abc/ABC/123, right soft key deletes, hold to clear). **Send** (left soft
+key or green). The list shows each request: `sending`, `sent` (waiting for
+the agent), `working` (the agent's progress note), `ready` (the app was
+fetched to `/sdcard/apps`; OK opens it; the Apps screen lists it too) or
+`failed` (with the reason). **Check** polls now; otherwise it polls every
+`poll_s` seconds (20) while the screen is open, and when it opens. On a
+request that is not ready, OK shows the full text, the agent's message and
+the session or issue link. Requests are kept in
+`/sdcard/.weaveros/agent/requests.tsv`.
+
+## devlink MCP server (agent on a computer)
+
+`os/tools/devlink-mcp/devlink_mcp.py`: Python 3 standard library only,
+stdio MCP. Tools: `phone_info`, `list_apps`, `push_app` (path, run=true),
+`run_app`, `delete_app`, `press_keys` (key letters; optional screenshot
+after), `screenshot` (PNG image content), `read_log`, `go_home`.
+
+Add to a project `.mcp.json` (example; the repo's own `.mcp.json` is the
+owner's and untracked):
+
+```json
+{
+  "mcpServers": {
+    "phone": {
+      "command": "python3",
+      "args": ["os/tools/devlink-mcp/devlink_mcp.py"],
+      "env": {
+        "DEVLINK_URL": "http://192.168.7.2:4760",
+        "DEVLINK_TOKEN_FILE": "/path/to/devlink.token"
+      }
+    }
+  }
+}
+```
+
+Use the tailnet IP in `DEVLINK_URL` when the phone is on Tailscale. The
+token is on the phone in `/sdcard/.weaveros/devlink.token` (Settings >
+About); `DEVLINK_TOKEN` can hold it directly. devlink accepts
+`X-Token: <token>` or `Authorization: Bearer <token>` (the latter lets a
+cloud environment's network secret inject it).
+
+Key letters: `0-9 * #`, `o` OK, `u d l r` arrows, `[` `]` soft keys, `g`
+green, `e` red; a capital is a long press; `_` waits a second.
+
+## Making an app by hand
+
+```sh
+scripts/wapp-new.sh stopwatch "Stopwatch"     # os/linux/wapps/src/stopwatch from the template
+$EDITOR os/linux/wapps/src/stopwatch/src/lib.rs
+scripts/wapp-build.sh stopwatch               # -> os/linux/wapps/build/stopwatch.wasm
+DEVLINK_TOKEN=... scripts/wapp-push.sh os/linux/wapps/build/stopwatch.wasm
+```
+
+The template (`os/linux/wapps/src/template`) is a counter that keeps its
+count in prefs: grid text, a pixel-canvas number, soft keys, keys, prefs.
+It builds to about 7 KB.
+
+## The app ABI (wtui's wasm host)
+
+Host: `os/linux/tui/src/wasm.rs` (wasmi). SDK: `os/vendor/weaver-sdk`
+(crate `loom-app-sdk`, used as `weaver_sdk`). The import module is named
+`loom`: a historic ABI name kept for compatibility with the owner's SDK.
+
+| | |
+| --- | --- |
+| Exports | `memory`, `loom_manifest_ptr`/`_len` (JSON with `id`, `name`), `loom_render(t_ms)`, `loom_on_key(code) -> i32`, optional `loom_init` (all from the SDK's `app!`) |
+| Grid | 40x26 cells of 6x11 px: `put`, `text`, `bar` (SDK `draw_char`, `draw_text`, `draw_bar`, `Column`) |
+| Canvas | 480x480 units drawn at half size under the grid: `px_rect`, `px_frame`, `px_line`, `px_circle`, `px_ring`, `px_text` (+ `_w`, `_h`), `px_clear`; chamfers draw as rectangles |
+| Colours | ink channels 0-15 (`ink::*`) mapped to the theme |
+| Keys | UP 1, DOWN 2, LEFT 3, RIGHT 4, OK 5, CALL 7, SOFT_L 8, SOFT_R 9, STAR 10, HASH 11, digits 16-25; red closes the app, SOFT_R too when unused |
+| Soft keys | `softkeys(l, c, r)` each frame |
+| Prefs | `prefs_get`, `prefs_set_str`, `prefs_set_i64`: `<data>/wapps/<id>/prefs.txt` |
+| Files | `fs_read`, `fs_write` inside `<data>/wapps/<id>/` |
+| Text entry | `text_begin`, `text_key`, `text_insert`, `text_edit`, `text_get`, `text_i32` (multi-tap) |
+| Services | `svc_i32` (battery %, current, signal, USB, uptime, RAM, swap, CPU MHz, charging), `svc_str` (operator, modem, USB mode, kernel, governor, battery status), `clock_i32`, `platform_i32`/`_str` |
+| Toast | `notify_post(title, body, urgency)` |
+| Stubs | every other `loom` import links and returns 0 (HTTP, Wi-Fi, Bluetooth, audio, voice, alarms, background, `log`) |
+| Limits | 10 M wasm instructions per call (render, key, init); a trap or a loop stops the app with its error on screen |
+
+## Files
+
+| Path | What |
+| --- | --- |
+| `os/linux/tui/src/apps/agent.rs` | the Agent screen, request worker, status polling |
+| `os/linux/tui/src/net.rs` | HTTPS client: rustls (ring) + webpki-roots, own DNS resolver (static binary) |
+| `os/linux/tui/src/devlink.rs` | devlink HTTP server (also takes `Authorization: Bearer`) |
+| `os/tools/devlink-mcp/devlink_mcp.py` | the MCP server |
+| `os/tools/phone-agent/PROMPT.md` | the cloud agent's instructions (ABI, steps, delivery) |
+| `os/tools/phone-agent/routine-prompt.txt` | the routine's saved prompt |
+| `os/tools/phone-agent/phone-agent.yml` | optional GitHub Action workflow |
+| `os/tools/phone-agent/agent.conf.example` | the phone's config template |
+| `os/linux/wapps/src/template/` | app template |
+| `os/vendor/weaver-sdk/` | the SDK, vendored |
+| `scripts/wapp-new.sh`, `wapp-build.sh`, `wapp-push.sh` | make, build, push an app |
+| `scripts/phone-agent-deliver.sh` | the cloud agent's status/delivery step |
+
+## Cost on the phone
+
+The ARM wtui grows from 3.59 MB to 4.38 MB (rustls, ring, the Mozilla root
+list). Network work runs on one short-lived thread (256 KB stack) only
+while sending or polling; nothing runs when the Agent screen is closed.
+
+## Not done / open
+
+- Polling only happens while the Agent screen is open (or when it is
+  opened); there is no background notification when an app is ready.
+- Not yet tested on the phone itself (GPRS DNS, TLS, clock). Tested on the
+  PC against a mock trigger and a mock GitHub API, and a live TLS/DNS test
+  against api.github.com (`cargo test --release net::tests::live -- --ignored`).
+- The routine fire endpoint is marked experimental by Anthropic.
