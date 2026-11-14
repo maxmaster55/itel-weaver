@@ -187,3 +187,36 @@ reports.
 Next test: `scripts/phone-mocord-dspstart.sh A` (then B, C). It reads the DSP
 run word 0x80119ca4 and the image markers at 1, 5, 20 and 100 ms after the
 start with live output (`phone-sh.py --live`).
+
+### 7.1 Stock's DSP start after stock's layer-1 init (2026-11-14, second boot)
+
+Three runs of `scripts/phone-mocord-dspstart.sh A` in one boot:
+
+1. DSP RAM empty after the boot (nothing loads the firmware until the Linux
+   driver's `loadtcp`): stock's start does nothing, no freeze.
+2. After a driver `start` (no fresh `loadtcp`; the driver reported
+   `image_bytes 0`, **`mbox from_dsp 4`**: the first mailbox messages from the
+   DSP ever seen under Linux, with stock's layer-1 init already run by
+   mocord in that boot), then `stop` and stock's start: no freeze in 600 ms.
+   The probes read the wrong address (0x80100050; the image is at 0x80120000).
+3. Fresh `loadtcp` of the first 3 MiB of gsmdsp.bin, `stop`, stock's layer-1
+   init and start: right after the start **image+0x50 = 0xa5a51111 and
+   image+0x54 = 0x87654321** (before, +0x54 always stayed 0: the DSP now gets
+   past its stall), run word 0x80119ca4 still 0; the phone froze between the
+   1 ms and the 5 ms probe.
+
+So stock's layer-1 init is what the DSP was missing, and the freeze follows the
+DSP actually running. Ruled out offline: stock handing the DSP pointers into
+Linux's RAM (no value in 0x81000000..0x82600000, nor its word address, is
+written to DSP memory or hardware in the emulated init). Open: what the
+running DSP does in its first milliseconds that stops the AP when nobody
+serves the mailbox (run 2, with the driver's handlers live, did not freeze).
+
+Next test: `loadtcp`, stock's layer-1 init through mocord without the start,
+then the Linux driver's own `start 200`, `state`, `events` (handlers live).
+
+Other projects (checked 2026-11-14): openfeaturephone/f286-bringup (same SoC)
+is behind this: its LTE DSP never executes and the AP hangs 1.1 s after the
+release; it suspects a watchdog (PMU 0x402b3080 bit 4 = LTE watchdog reset
+flag) and ECC-uncorrected DSP images. No open GSM stack exists for Unisoc
+chips (OsmocomBB: TI Calypso only).
