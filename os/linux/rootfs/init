@@ -48,6 +48,10 @@ if [ -e /sys/block/zram0 ]; then
     echo 32M > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null &&
         swapon /dev/zram0 2>/dev/kmsg
 fi
+# zram swap is cheap to read back: no read-ahead, and prefer swapping cold
+# anonymous memory (stock's pools) over dropping code from the page cache
+echo 0 > /proc/sys/vm/page-cluster
+echo 150 > /proc/sys/vm/swappiness
 # busybox swapon has no -p: each later swapon gets a lower priority, so zram
 # (on first) is used before the card file
 [ -f /sdcard/.weaveros/swap ] && swapon /sdcard/.weaveros/swap 2>/dev/kmsg

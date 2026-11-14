@@ -105,7 +105,7 @@ list="$out/initramfs.list"
     echo "dir /usr/share 0755 0 0"
     echo "dir /usr/share/weaveros 0755 0 0"
     echo "dir /usr/share/weaveros/apps 0755 0 0"
-    for w in "$root"/os/linux/wapps/*.wasm; do
+    for w in $(ls "$root"/os/linux/wapps/*.wasm 2>/dev/null); do
         echo "file /usr/share/weaveros/apps/$(basename "$w") $w 0644 0 0"
     done
     # sample files for the interface's Files and Reader (RAM only: lost at power off)
