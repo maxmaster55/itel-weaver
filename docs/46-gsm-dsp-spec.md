@@ -586,3 +586,24 @@ disassembler for this core is the missing tool.
   `0xE0762000`; `0x810D3C52`: `0xE0024000`; `0x815475F0`: `0xE00F2000`)
   write registers only; none is a clock enable. What enables the
   `0xE002xxxx` block for AP reads is still not found.
+- **Hazard:** `prd32 0xE010102C` froze the phone (2026-11-14) on a boot
+  where the radio power-on below had not run. The WTL die block and D15E
+  clocks are readable only after it; earlier "safe" reads were after replays.
+- Stock's full radio power-on `0x8106469A` (first call in layer-1 init
+  `0x8104B65E`), run natively in Unicorn (`gsmdsp_boot_emu.py ... radioon`),
+  writes in this order (`+0x1000` = set alias, `+0x2000` = clear alias):
+  PMU `0xCC &= ~0x20000`; PMU clr `0xCC` `0x20000`; AON clr `0x144` `0x10`,
+  `0x1`; AON set `0x144` `0x2`; AON set `0xB0` `0x1`; PMU clr `0x44`
+  `0x2000000`, `0x1000000`; `0x60830044 |= 0x40`; AON `0x244 = 0x10100`;
+  wait WTLCP ready (PMU `0xC4`/`0xD4`); PMU `0x210 &= ~1`;
+  `0x60830044 |= 0x40`; `0xE010102C |= 0x2000000`, then `&= ~0x1000000`;
+  PMU `0x210 |= 1`; `0x60830044 |= 0x80`; `0xE010100C &= ~0x1000000`;
+  `0xE0101014 = 0xCC`; `0xD15E0068 = 0xDD00DD`; clr `0x60830044` `0x80`;
+  `0xD15E1028 = 0x380`; `0xD15E2000 = 0x380`; clr `0x60830044` `0x80`;
+  `0xD15E2000 = 0x300000`; PMU `0x3C &= ~0x2000000`; `0x404D0008 |= 0x80`.
+- Live Linux values before it (5bdc8bd2): AON `0x144 = 6`, AON `0xB0 =
+  0x6B870` (bit 0 clear), PMU `0x44 = 0x01010105` (bit 24 set), PMU `0x3C =
+  0x02010303` (bit 25 set), PMU `0x210 = 0`, `0x60830044 = 0x800`,
+  `0x404D0008 = 0x38C`. So on a Linux boot the radio is NOT powered on;
+  the earlier replays were partial and in other boots. Next test: the whole
+  sequence above in stock order, then load and start the DSP, in one boot.

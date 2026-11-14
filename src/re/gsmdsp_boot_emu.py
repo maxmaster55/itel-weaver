@@ -58,6 +58,7 @@ NATIVE = [
     (0x811ECF64, 0x811ECFA8),   # interrupt to the GSM DSP, handler registration
     (0x8167FE36, 0x8167FE9C),   # LTE DSP start
     (0x8106408C, 0x810641BC),   # DRV_WTLCP_Is_PowerOn_Ready
+    (0x81063E20, 0x81064800),   # radio power-on 0x8106469a and its helpers
     (0x80FC1BCE, 0x80FC1BEE),   # layer-1 mode getter
     (0x8148B400, 0x8148B7C0),   # frameinstrutil.c: idle / power-measurement frame
     (0x814762F0, 0x81476304),
@@ -414,6 +415,25 @@ def main():
         ev = e.call(0x8106408C, label="WTLCP power check 0x8106408c")
         e.stop_at = None
         out["wtlcp_reads"] = sorted({f"{a:#x}" for k, a, v, _ in ev if k == "R"})
+
+    if "radioon" in wanted:
+        # Not in the default list: stock's full radio power-on (0x8106469a, called
+        # first from the layer-1 init 0x8104b65e), every write in order, so a
+        # replay on the phone is not limited to the subset in docs/46 §14.
+        e.log("#### 0x8106469a: radio power-on (HU3G, WTL die, D15E clocks)")
+        for base, size in ((0xE0101000, 0x1000), (0xD15E0000, 0x3000),
+                           (0x404D0000, 0x1000), (0x40040000, 0x1000),
+                           (0x60831000, 0x1000)):
+            try:
+                e.uc.mem_map(base, size)
+            except Exception:
+                pass
+        e.wr32(0x402B00D4, 6 << 4)       # WTLCP awake, as in "wtlcp"
+        e.uc.hook_add(UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ, e.on_mmio,
+                      begin=0xD0000000, end=0xEFFFFFFF)
+        ev = e.call(0x8106469A, label="radio power-on 0x8106469a")
+        out["radio_on"] = [[k, f"{a:#x}", f"{v:#x}", f"{pc:#x}"] for k, a, v, pc in ev
+                           if a >= 0x20000000 and not (0x80000000 <= a < 0xA0000000)]
 
     DP = 0x10C00
     if "plot" in wanted:
