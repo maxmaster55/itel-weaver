@@ -55,10 +55,18 @@ rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
 "${CROSS}strip" "$rd/t9keys"
-# wtui: the terminal interface on tty1 (default; ui=gui on the command line for the old GUI)
-"${CROSS}gcc" -static -std=gnu11 -Os -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o "$rd/wtui" \
-    os/linux/rootfs/src/wtui/wtui.c os/linux/rootfs/src/wtui/modem.c os/linux/rootfs/src/wtui/fb.c os/linux/rootfs/src/wtui/apps.c
-"${CROSS}strip" "$rd/wtui"
+# wtui: the phone interface on tty1 (default; ui=gui on the command line for the old GUI).
+# Rust (os/linux/tui) on the weaver libraries: weaver-motion springs, weaver-color
+# theme, weaver-icons baked at build time. The C version in rootfs/src/wtui keeps
+# the console fonts (font.h) the Rust build reads.
+(cd os/linux/tui &&
+    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
+    RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
+    cargo build -q --release --target armv7-unknown-linux-gnueabihf)
+cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
+# atc: AT command client for the modem service's AT server (phoned, port 4750)
+"${CROSS}gcc" -static -Os -Wall -Wextra -o "$rd/atc" os/linux/rootfs/src/atc.c
+"${CROSS}strip" "$rd/atc"
 # gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
 "${CROSS}strip" "$rd/gsmdspd"
@@ -81,6 +89,7 @@ list="$out/initramfs.list"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
     echo "file /bin/wtui $rd/wtui 0755 0 0"
+    echo "file /bin/atc $rd/atc 0755 0 0"
     echo "file /bin/gsmdspd $rd/gsmdspd 0755 0 0"
     echo "file /bin/weaveros $rd/weaveros 0755 0 0"
     # sample files for the interface's Files and Reader (RAM only: lost at power off)

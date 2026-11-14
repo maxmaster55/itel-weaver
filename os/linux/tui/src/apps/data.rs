@@ -1,0 +1,128 @@
+//! Network: the radio state, signal history, and mobile data on/off
+//! (through the modem service: phoned data on|off).
+
+use crate::app::{Cx, Nav, Screen};
+use crate::gfx::{Canvas, W};
+use crate::input::{Ev, Key};
+use crate::modem::reg_name;
+use crate::ui::{self, BODY_H};
+use std::time::Instant;
+
+pub const PHONED: &str = "/sdcard/.weaveros/mocord/phoned";
+
+pub struct Data {
+    hist: Vec<Option<u8>>,
+    last: Instant,
+    ip: String,
+    busy_since: Option<Instant>,
+}
+
+impl Data {
+    pub fn new() -> Self {
+        Data { hist: Vec::new(), last: Instant::now() - std::time::Duration::from_secs(9), ip: String::new(), busy_since: None }
+    }
+}
+
+fn mdm0_ip() -> String {
+    // the address of mdm0 from /proc/net/fib_trie is awkward; ask ip
+    let out = std::process::Command::new("ip").args(["-4", "-o", "addr", "show", "mdm0"]).output();
+    out.ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.split_whitespace().skip_while(|w| *w != "inet").nth(1).map(|a| a.split('/').next().unwrap_or("").to_string()))
+        .unwrap_or_default()
+}
+
+impl Screen for Data {
+    fn title(&self) -> String {
+        "Network".into()
+    }
+    fn keys(&self, cx: &Cx) -> (String, String, String) {
+        let on = cx.st.cgatt == Some(true);
+        (String::new(), if on { "Data off".into() } else { "Data on".into() }, "Back".into())
+    }
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        if self.last.elapsed().as_secs() >= 2 {
+            self.last = Instant::now();
+            self.hist.push(cx.st.csq.filter(|&c| c <= 31));
+            if self.hist.len() > 54 {
+                self.hist.remove(0);
+            }
+            self.ip = if cx.host { "10.64.12.7".into() } else { mdm0_ip() };
+        }
+        if self.busy_since.is_some_and(|t| t.elapsed().as_secs() > 30) {
+            self.busy_since = None;
+        }
+        Nav::Stay
+    }
+    fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        match e {
+            Ev::Press(Key::SoftR) => Nav::Pop,
+            Ev::Press(Key::Ok) => {
+                if self.busy_since.is_some() {
+                    cx.say("Working on it...");
+                    return Nav::Stay;
+                }
+                let on = cx.st.cgatt == Some(true);
+                if cx.host {
+                    cx.say(format!("(PC test) data {}", if on { "off" } else { "on" }));
+                } else {
+                    super::spawn(&format!("{PHONED} data {}", if on { "off" } else { "on" }));
+                    cx.say(if on { "Turning data off" } else { "Turning data on" });
+                }
+                self.busy_since = Some(Instant::now());
+                Nav::Stay
+            }
+            _ => Nav::Stay,
+        }
+    }
+    fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
+        let t = &cx.t;
+        let s = &cx.st;
+        ui::panel(g, t, 2, 6, W - 4, 102, "radio");
+        let mut y = 16;
+        ui::state(g, t, 10, y, Some(s.up), if s.up { "modem running" } else { "modem not running" });
+        y += 14;
+        ui::kv(g, t, 10, y, "operator", if s.oper.is_empty() { "-" } else { &s.oper }, t.ink);
+        y += 12;
+        ui::kv(g, t, 10, y, "radio", if s.radio().is_empty() { "-" } else { s.radio() }, t.ink);
+        y += 12;
+        ui::kv(g, t, 10, y, "voice", reg_name(s.creg), if s.registered() { t.ok } else { t.warn });
+        y += 12;
+        ui::kv(g, t, 10, y, "sim", match s.sim {
+            Some(true) => "ready",
+            Some(false) => "locked / missing",
+            None => "-",
+        }, t.ink);
+        y += 12;
+        ui::kv(g, t, 10, y, "signal", &s.dbm().map_or("-".into(), |d| format!("{d} dBm  csq {}", s.csq.unwrap_or(0))), t.ink);
+        y += 10;
+        ui::gauge(g, t, 70, y, 150, 4, s.csq.map_or(0.0, |c| c.min(31) as f64 / 31.0), t.accent);
+
+        // signal history sparkline
+        ui::panel(g, t, 2, 118, W - 4, 52, "signal, last 2 min");
+        let base = 162;
+        for (i, v) in self.hist.iter().enumerate() {
+            let x = 10 + i as i32 * 4;
+            match v {
+                Some(c) => {
+                    let h = (*c as i32 * 34 / 31).max(1);
+                    g.fill(x, base - h, 3, h, if *c >= 14 { t.accent } else { t.warn });
+                }
+                None => g.fill(x, base - 1, 3, 1, t.danger),
+            }
+        }
+
+        ui::panel(g, t, 2, 180, W - 4, 70, "mobile data");
+        let on = s.cgatt == Some(true);
+        ui::state(g, t, 10, 192, Some(on), if on { "attached" } else { "off" });
+        if self.busy_since.is_some() {
+            g.text_right(W - 10, 192, "working...", t.warn);
+        }
+        ui::kv(g, t, 10, 206, "gprs", reg_name(s.cgreg), t.ink);
+        ui::kv(g, t, 10, 218, "apn", if s.apn.is_empty() { "-" } else { &s.apn }, t.ink);
+        ui::kv(g, t, 10, 230, "address", if self.ip.is_empty() { "-" } else { &self.ip }, t.ink);
+        if BODY_H > 262 {
+            g.text(8, 256, "LTE: not yet (GSM/EDGE only)", t.faint);
+        }
+    }
+}

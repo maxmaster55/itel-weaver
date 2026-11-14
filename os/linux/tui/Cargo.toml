@@ -1,0 +1,29 @@
+# wtui: the WeaverOS phone interface on Linux, in a terminal style, drawn on
+# /dev/fb0 with motion from the weaver libraries (springs, animated layout,
+# perceptual colour; icons rasterized at build time). Built static for
+# armv7-unknown-linux-gnueabihf by scripts/build-linux.sh; runs on a PC too
+# (--fbout FILE --keys FIFO --fake).
+[package]
+name = "wtui"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+weaver-motion = { git = "https://github.com/maxmaster55/weave-motion", rev = "7c2bdf256fdd50215c74625e4e36cb95482b7ead" }
+weaver-layout = { git = "https://github.com/maxmaster55/weaver-layout", rev = "ee31de115b774b94cbec8ed3c18f993c3fd4a5d6" }
+weaver-color = { git = "https://github.com/maxmaster55/weaver-color", rev = "9daa544e6a44feb49c3402ebd934e827594c6ed9" }
+libc = "0.2"
+
+[build-dependencies]
+weaver-icons = { git = "https://github.com/maxmaster55/weaver-icons", rev = "841ef1aefe275b92144481496b0f34a0b985709b", default-features = false, features = ["lucide"] }
+
+[workspace]
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
+strip = true

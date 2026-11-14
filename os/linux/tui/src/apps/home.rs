@@ -1,0 +1,177 @@
+//! Home: a clock panel (LED block digits), a status line, and a 4x3 grid of
+//! apps with a highlight that glides between cells on springs. Digits start
+//! dialling; the green key opens the call log.
+
+use super::arrow;
+use crate::app::{Cx, Kind, Nav, Screen};
+use crate::gfx::{assets::*, mix, Canvas, W};
+use crate::input::{Ev, Key};
+use crate::ui::{self, spring_ui, BODY_H};
+use weaver_motion::Spring;
+
+const COLS: usize = 4;
+const ROWS: usize = 3;
+const CW: i32 = 58;
+const CH: i32 = 50;
+const GX: i32 = (W - COLS as i32 * CW) / 2;
+const GY: i32 = 116;
+
+pub struct Item {
+    pub name: &'static str,
+    pub icon: &'static [u8],
+}
+
+pub const ITEMS: [Item; 12] = [
+    Item { name: "Phone", icon: &ICON_PHONE },
+    Item { name: "Messages", icon: &ICON_MESSAGE },
+    Item { name: "Contacts", icon: &ICON_CONTACT },
+    Item { name: "Calls", icon: &ICON_HISTORY },
+    Item { name: "Network", icon: &ICON_SIGNAL },
+    Item { name: "Terminal", icon: &ICON_TERMINAL },
+    Item { name: "Apps", icon: &ICON_APPS },
+    Item { name: "Files", icon: &ICON_FOLDER },
+    Item { name: "Clock", icon: &ICON_ALARM },
+    Item { name: "Torch", icon: &ICON_TORCH },
+    Item { name: "Settings", icon: &ICON_SETTINGS },
+    Item { name: "Power", icon: &ICON_POWER },
+];
+
+pub fn open(i: usize) -> Box<dyn Screen> {
+    match i {
+        0 => Box::new(super::dial::Dial::new(String::new())),
+        1 => Box::new(super::msgs::Inbox::new()),
+        2 => Box::new(super::contacts::Contacts::new()),
+        3 => Box::new(super::calllog::CallLog::new()),
+        4 => Box::new(super::data::Data::new()),
+        5 => Box::new(super::term::Term::new()),
+        6 => Box::new(super::wapps::Wapps::new()),
+        7 => Box::new(super::files::Files::new()),
+        8 => Box::new(super::clock::Clock::new()),
+        9 => Box::new(super::torch::Torch::new()),
+        10 => Box::new(super::settings::Settings::new()),
+        _ => Box::new(super::power::Power::new()),
+    }
+}
+
+pub struct Home {
+    sel: usize,
+    hx: Spring,
+    hy: Spring,
+    started: bool,
+}
+
+impl Home {
+    pub fn new() -> Self {
+        Home { sel: 0, hx: Spring::resting(0.0, spring_ui()), hy: Spring::resting(0.0, spring_ui()), started: false }
+    }
+    fn cell(i: usize) -> (i32, i32) {
+        (GX + (i % COLS) as i32 * CW, GY + (i / COLS) as i32 * CH)
+    }
+}
+
+impl Screen for Home {
+    fn title(&self) -> String {
+        "WeaverOS".into()
+    }
+    fn kind(&self) -> Kind {
+        Kind::Home
+    }
+    fn keys(&self, _cx: &Cx) -> (String, String, String) {
+        ("Lock".into(), "Open".into(), "Term".into())
+    }
+    fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        if let Some(k) = arrow(e) {
+            let (c, r) = (self.sel % COLS, self.sel / COLS);
+            self.sel = match k {
+                Key::Left => r * COLS + (c + COLS - 1) % COLS,
+                Key::Right => r * COLS + (c + 1) % COLS,
+                Key::Up => ((r + ROWS - 1) % ROWS) * COLS + c,
+                _ => ((r + 1) % ROWS) * COLS + c,
+            };
+            return Nav::Stay;
+        }
+        match e {
+            Ev::Press(Key::Ok) => Nav::Push(open(self.sel)),
+            Ev::Press(Key::Call) => Nav::Push(open(3)),
+            Ev::Press(Key::SoftL) => {
+                cx.locked = true;
+                Nav::Stay
+            }
+            Ev::Press(Key::SoftR) => Nav::Push(open(5)),
+            Ev::Press(Key::Digit(d)) => Nav::Push(Box::new(super::dial::Dial::new(((b'0' + d) as char).to_string()))),
+            Ev::Press(Key::Star) => Nav::Push(Box::new(super::dial::Dial::new("*".into()))),
+            Ev::Press(Key::Hash) => Nav::Push(Box::new(super::dial::Dial::new("#".into()))),
+            _ => Nav::Stay,
+        }
+    }
+    fn advance(&mut self, dt: f64) -> bool {
+        let a = self.hx.advance(dt);
+        let b = self.hy.advance(dt);
+        a | b
+    }
+    fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
+        let t = &cx.t;
+        // clock panel
+        ui::panel(g, t, 2, 6, W - 4, 74, &crate::clock_str("%a %d %b").to_lowercase());
+        let (h, m, s) = crate::local_hm();
+        let txt = format!("{h:02}:{m:02}");
+        let cell = 6;
+        let tw = 4 * (3 * cell + 3) + cell + 2;
+        g.block_digits((W - tw) / 2, 18, &txt, cell, t.accent, mix(t.accent, t.ground, 150), t.faint, s % 2 == 0);
+        // seconds ticker under the digits
+        let sx = (W - 120) / 2;
+        for i in 0..60 {
+            let x = sx + i * 2;
+            g.fill(x, 56, 1, if i % 15 == 0 { 3 } else { 2 }, if (i as u8) <= s { t.accent_soft } else { t.faint });
+        }
+        let date = crate::clock_str("%Y-%m-%d");
+        g.text_center(W / 2, 63, &date, t.dim);
+
+        // status line
+        let y = 88;
+        let net = if !cx.st.up {
+            "modem off".to_string()
+        } else if cx.st.registered() {
+            let o = if cx.st.oper.is_empty() { "network".to_string() } else { cx.st.oper.clone() };
+            format!("{o} {}", cx.st.radio())
+        } else {
+            crate::modem::reg_name(cx.st.creg).to_string()
+        };
+        ui::state(g, t, 6, y, Some(cx.st.registered()), &net);
+        let data = match cx.st.cgatt {
+            Some(true) => ("data on", Some(true)),
+            Some(false) => ("data off", None),
+            None => ("", None),
+        };
+        if !data.0.is_empty() {
+            g.text_right(W - 8, y, data.0, if data.1.is_some() { t.ok } else { t.dim });
+        }
+        ui::divider(g, t, 2, W - 4, 104, "");
+
+        // the grid
+        if !self.started {
+            self.started = true;
+            let (x, y) = Home::cell(self.sel);
+            self.hx.snap(x as f64);
+            self.hy.snap(y as f64);
+        }
+        let (tx, ty) = Home::cell(self.sel);
+        self.hx.set_target(tx as f64);
+        self.hy.set_target(ty as f64);
+        let (hx, hy) = (self.hx.value().round() as i32, self.hy.value().round() as i32);
+        g.rfill(hx + 2, hy + 2, CW - 4, CH - 4, t.sel);
+        g.rbox(hx + 2, hy + 2, CW - 4, CH - 4, t.accent);
+        for (i, it) in ITEMS.iter().enumerate() {
+            let (x, y) = Home::cell(i);
+            let sel = i == self.sel;
+            g.icon(x + (CW - 14) / 2, y + 10, it.icon, if sel { t.accent } else { t.ink });
+            let n = it.name;
+            g.text_center(x + CW / 2, y + 30, n, if sel { t.ink } else { t.dim });
+        }
+        // hint row
+        let hy = GY + ROWS as i32 * CH + 4;
+        if hy + 10 < BODY_H {
+            g.text_center(W / 2, hy, "0-9 dial  \u{2190}\u{2191}\u{2192}\u{2193} move", t.faint);
+        }
+    }
+}
