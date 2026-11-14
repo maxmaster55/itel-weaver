@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Prepare the stock kernel's memory images for mocord (os/linux/rootfs/src/mocord.c),
+which runs stock MOCOR code inside the phone's Linux at stock's own addresses
+(docs/47, milestone M1).
+
+  python3 src/re/mocord_prep.py dump/hello-20261106-092734/kernel.bin OUTDIR
+
+Writes, for the phone's SD card (/sdcard/.weaveros/mocord/):
+  code.bin   0xE00 zero bytes + kernel.bin, so it maps page-aligned at 0x80E65000
+  rw.bin     the decompressed initialised RAM for 0x81C20000 (scatter record 0)
+  iram.bin   stock's on-chip RAM code for address 0 (records 1 and 2), 0x2000 bytes
+  nv.bin     the phone's NV items (copy of nv.trimmed.bin) for the NV hooks
+  hooks.txt  "ADDRESS NAME" per line: stock OS functions mocord replaces
+PC only; nothing here touches a phone.
+"""
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import scatter  # noqa: E402
+
+# Stock functions mocord replaces (names as gsmdsp_boot_emu.py NAMES).
+HOOKS = {
+    0x81523192: "trace", 0x81519B5C: "trace", 0x81519AE4: "trace", 0x81519C9E: "trace",
+    0x812C87F4: "trace", 0x816FEBE0: "trace",
+    0x81523068: "printf",
+    0x81519DDA: "irq_off", 0x81519D8A: "irq_restore",
+    0x8151CA76: "sleep",             # the tick (0x80e684ce) runs natively: it reads the AP timer
+    0x815205AE: "assert",            # 0x815208c0 / 0x81522554 branch here
+    0x815224AC: "sprintf",
+    0x810DFD04: "zero",              # osa_exit
+    0x80E6B666: "nv_size", 0x80E6BCCC: "nv_read",
+    0x811EAACA: "isr_reg",           # 0x811eab44 loads r2 and branches here
+    0x811EAB48: "isr_reg",
+    0x80EAB854: "irq_enable", 0x80EAB8B8: "irq_disable",   # via 0x811eab84 / 0x811eab88
+}
+
+
+def main():
+    image_path, out = Path(sys.argv[1]), Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    img = image_path.read_bytes()
+    base = scatter.FILE_BASE
+    assert base == 0x80E65E00
+    (out / "code.bin").write_bytes(bytes(base & 0xFFF) + img)
+
+    h = scatter.SCATTER_HEADER - base
+    start, end = struct.unpack_from("<II", img, h)
+    recs = list(struct.iter_unpack("<IIII", img[start + h:end + h]))
+    src, dest, size, _ = recs[0]
+    assert (dest, size) == (0x81C20000, 0x6E884)
+    ram, _ = scatter.decode(img, src - base, size)
+    (out / "rw.bin").write_bytes(bytes(ram))
+
+    iram = bytearray(0x2000)
+    for src, dest, size, fn in recs[1:3]:
+        assert fn == 0x8191D8FC and dest + size <= len(iram)
+        iram[dest:dest + size] = img[src - base:src - base + size]
+    (out / "iram.bin").write_bytes(bytes(iram))
+
+    nv = image_path.parent.parent / "backup-20261106-093440" / "nv.trimmed.bin"
+    (out / "nv.bin").write_bytes(nv.read_bytes())
+    (out / "hooks.txt").write_text("".join(f"{a:#010x} {n}\n" for a, n in sorted(HOOKS.items())))
+    for name in ("code.bin", "rw.bin", "iram.bin", "nv.bin"):
+        print(f"{name}: {(out / name).stat().st_size:#x} bytes")
+
+
+if __name__ == "__main__":
+    main()
