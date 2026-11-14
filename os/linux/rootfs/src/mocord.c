@@ -1895,16 +1895,55 @@ static void serve_start(unsigned port)
 #define DSM_UPLINK	0x80FAAE25u
 #define DSM_FREE_CHAIN	0x812D4C0Fu
 
+/*
+ * A chain can carry one IP packet split over several buffers: stock's
+ * downlink buffers hold about 1000 bytes, so every packet over that came out
+ * as two broken TUN packets (2026-11-14: ping -s 972 passed, -s 980 and all
+ * full-size TCP segments were lost). Join buffers until the IPv4 total
+ * length is reached; anything else goes out one buffer per packet as before.
+ */
+static uint8_t tun_pkt[2048];
+
 static void tun_deliver(uint32_t first)
 {
-	for (uint32_t p = first; p; p = *(uint32_t *)(uintptr_t)p) {
-		uint32_t data = *(uint32_t *)(uintptr_t)(p + 8), len = *(uint32_t *)(uintptr_t)(p + 0xC);
+	uint32_t have = 0, want = 0;
 
-		if (tun_fd >= 0 && data && len && write(tun_fd, (void *)(uintptr_t)data, len) == (ssize_t)len)
-			tun_down++;
-		else
+	for (uint32_t p = first; p; p = *(uint32_t *)(uintptr_t)p) {
+		const uint8_t *data = (const uint8_t *)(uintptr_t)*(uint32_t *)(uintptr_t)(p + 8);
+		uint32_t len = *(uint32_t *)(uintptr_t)(p + 0xC);
+
+		if (!data || !len) {
 			tun_down_dropped++;
+			continue;
+		}
+		if (!have) {
+			want = (len >= 4 && (data[0] >> 4) == 4) ? (uint32_t)data[2] << 8 | data[3] : len;
+			if (want <= len || want > sizeof(tun_pkt)) {
+				/* whole packet in this buffer (or not IPv4 / too big to join) */
+				if (tun_fd >= 0 && write(tun_fd, data, len) == (ssize_t)len)
+					tun_down++;
+				else
+					tun_down_dropped++;
+				continue;
+			}
+		}
+		if (have + len > sizeof(tun_pkt)) {
+			tun_down_dropped++;
+			have = 0;
+			continue;
+		}
+		memcpy(tun_pkt + have, data, len);
+		have += len;
+		if (have >= want) {
+			if (tun_fd >= 0 && write(tun_fd, tun_pkt, want) == (ssize_t)want)
+				tun_down++;
+			else
+				tun_down_dropped++;
+			have = 0;
+		}
 	}
+	if (have)
+		tun_down_dropped++;
 	if (first)
 		((void (*)(uint32_t))DSM_FREE_CHAIN)(first);
 }
