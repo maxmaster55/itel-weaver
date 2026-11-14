@@ -7,6 +7,16 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**Boot inheritance caveat (IDA + launcher source):** 0x80F4E31C calls
+0x80F3C564 (including the IRAM initializer) and later calls 0x80F4E04E
+(DSP image loads), immediately followed by 0x80F4E00C (CM4 start).
+`os/userimg/src/launch.c` hands off only on stock's first UI update.
+Thus an initializer omitted from mocord is not necessarily omitted from the
+hardware boot before Linux. Its private AP globals may be lost when mocord
+reconstructs stock memory, but proving a missing physical setup requires a
+before/after hardware comparison. Do not treat the IRAM clock trace alone
+as evidence that Linux needs the entire initializer called again.
+
 **Offline clock trace (IDA):** stock full boot 0x80F4E31C -> 0x80F3C564
 calls 0x813EF180 (thunk to IRAM 0x8F0), then clock-object initialization
 0x812A9414. IRAM 0x8F0 calls 0x6E0 and 0x878. The former sets AHB aliases
