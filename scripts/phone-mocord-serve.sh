@@ -6,8 +6,9 @@
 #   scripts/phone-mocord-serve.sh log                              (tail of /tmp/mocord.log)
 #   scripts/phone-mocord-serve.sh stop
 #
-# start: the SIM is powered on 1 s into the run and the stack 5 s into it
-# (override with SIM_AT / PS_AT in ms; PS_AT=0 leaves the stack off).
+# start: the SIM is powered on 1 s into the run, GSM-only mode is selected at
+# 3 s and the stack is powered on at 6 s (SIM_AT / MODE_AT / PS_AT in ms;
+# PS_AT=0 leaves the stack off; MODE=none keeps the firmware's own mode).
 # The freeze watchdog is armed. While it runs, nothing else may use the DSP,
 # the mailbox or /dev/mocirq: keep the phone lock (scripts/with-phone.sh)
 # for the whole session when agents share the phone.
@@ -27,9 +28,15 @@ start)
     [ "$tr" = none ] || python3 "$here/phone-push.py" "$M/trace_ids.bin" /tmp/trace_ids.bin \
         "$M/trace_files.txt" /tmp/trace_files.txt "$M/trace_mods.txt" /tmp/trace_mods.txt >/dev/null
     sim="later:${SIM_AT:-1000}:0x80F19004:0:0"
-    ps=""; [ "${PS_AT:-5000}" = 0 ] || ps="later:${PS_AT:-5000}:0x8150B3EE:0"
-    PARK=${PARK-park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG park:T_AUDIO}
-    sh "chmod +x /tmp/mocord; umount /sdcard/.weaveros/mocord/hooks.txt 2>/dev/null; mount --bind /tmp/hooks.txt /sdcard/.weaveros/mocord/hooks.txt; echo 10 > /sys/devices/platform/40600000.pmic/watchdog; MOCORD_TRACE=$tr MOCORD_TRACE_DIR=/tmp MOCORD_TRACE_RATE=${MOCORD_TRACE_RATE:-40} setsid /tmp/mocord -d /sdcard/.weaveros/mocord timeout:20 native:alloc native:sci_alloc native:free call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA call:0x80F473F8 call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $PARK $sim $ps $* serve:4750 txrun:0 > /tmp/mocord.log 2>&1 </dev/null &" >/dev/null
+    # GSM only until the LTE DSP answers (docs/53, docs/55); MODE= overrides, MODE=none skips
+    mode=""; [ "${MODE:-10,254}" = none ] || mode="at:${MODE_AT:-3000}:AT+SPTESTMODEM=${MODE:-10,254}"
+    ps=""; [ "${PS_AT:-6000}" = 0 ] || ps="later:${PS_AT:-6000}:0x8150B3EE:0"
+    # what stock's mailbox HAL init 0x812BA320 and the "DoIdleOnPage" timer creation
+# 0x8121566C do in the full boot function 0x80F4E31C, which mocord does not run
+# (docs/56): without them the GSM DSP's responses are never read
+MBOXHAL="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665314:0x11D08 set:0x82665318:0x11D0C set:0x8266531C:0 set:0x82665320:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
+PARK=${PARK-park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG park:T_AUDIO}
+    sh "chmod +x /tmp/mocord; umount /sdcard/.weaveros/mocord/hooks.txt 2>/dev/null; mount --bind /tmp/hooks.txt /sdcard/.weaveros/mocord/hooks.txt; echo 10 > /sys/devices/platform/40600000.pmic/watchdog; MOCORD_TRACE=$tr MOCORD_TRACE_DIR=/tmp MOCORD_TRACE_RATE=${MOCORD_TRACE_RATE:-40} setsid /tmp/mocord -d /sdcard/.weaveros/mocord timeout:20 native:alloc native:sci_alloc native:free call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA call:0x80F473F8 call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $MBOXHAL $PARK $sim $mode $ps $* serve:4750 txrun:0 > /tmp/mocord.log 2>&1 </dev/null &" >/dev/null
     for _ in $(seq 1 40); do
         sleep 1
         if sh "grep -c 'AT commands on TCP' /tmp/mocord.log" 2>/dev/null | grep -q '^1'; then

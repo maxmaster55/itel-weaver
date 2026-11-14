@@ -1315,7 +1315,7 @@ static void tx_run(unsigned ms)
  */
 #define ATC_RECEIVE	0x88B3E52Fu	/* user image: ATC receive callback (link, len, data), docs/50 */
 #define AT_LINK		1		/* not an app channel: answers go out through MUX_Write */
-static struct { uint32_t ms, fn, a[4]; char at[100]; } later[16];
+static struct { uint32_t ms, fn, a[4]; char at[100]; } later[40];
 static unsigned n_later;
 
 static void later_entry(uint32_t arg)
@@ -1916,13 +1916,13 @@ static void run(char *cmd)
 	} else if (n == 2 && !strcmp(f[0], "serve")) {	/* serve:PORT, then txrun:0 */
 		serve_start(num(f[1]));
 	} else if (n == 3 && !strcmp(f[0], "at")) {	/* at:MS:COMMAND  e.g. at:2000:AT+CPIN? */
-		if (n_later < 16) {
+		if (n_later < 40) {
 			later[n_later].ms = num(f[1]);
 			snprintf(later[n_later].at, sizeof(later[0].at) - 2, "%s", f[2]);
 			n_later++;
 		}
 	} else if (n >= 3 && !strcmp(f[0], "later")) {	/* later:MS:ADDR[:ARG..] */
-		if (n_later < 16) {
+		if (n_later < 40) {
 			later[n_later].ms = num(f[1]);
 			later[n_later].fn = num(f[2]);
 			for (int i = 3; i < n && i < 7; i++)
