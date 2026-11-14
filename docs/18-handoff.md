@@ -4,10 +4,11 @@
   0x813EF180; disassembly and candidate comparison registers in docs/55 §0.
   This is a lead, not a verified LTE fix. Phone still offline at last check.
 
-- **Phone currently unresponsive:** CM4 vector read attempt at 0x50800000
-  timed out; watchdog request did not restore networking. Battery reinsertion
-  requested. No further hardware probes until recovery. Treat this range as
-  unsafe under Linux (docs/55 §0). Argon High research process still running.
+- **Phone currently unresponsive:** planned CM4 probe timed out during mocord
+  setup, before its hook-installation marker. There is no evidence that the
+  CM4 read executed; earlier causal attribution was premature (docs/55 §0).
+  Watchdog request did not restore networking. Battery reinsertion requested;
+  check setup/storage before further probes. Argon High research still running.
 
 - Fresh Linux boot + clean LTE firmware + cleared shared handshake word also
   failed to elicit VERSION (`lte-clean/fresh-zero.log`), with no GSM assert.

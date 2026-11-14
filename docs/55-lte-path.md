@@ -31,13 +31,17 @@ of a missing LTE dependency; do not invoke the whole initializer blindly.
 Disassembly saved at `lte-clean/iram-clock.txt`, IDA database at
 `/mnt/data/agent-scratch/mocord/iram.bin.i64` (32-bit ARM, Thumb at 0x8F0).
 
-**Unsafe CM4 probe, 2026-11-14:** A read-only attempt through mocord to read
-`0x50800000`/`0x50800004` (the CM4 vector destination used by stock) timed out
-and the phone stopped answering pings. The watchdog had been requested via
-`echo 10 > .../watchdog`, but networking did not return during subsequent
-checks. No vector value was obtained. Do not retry this range under Linux;
-stock writing there does not establish safe Linux read access. Owner battery
-reinsertion requested. Hardware probes stopped; offline analysis may continue.
+**Setup timeout during planned CM4 probe, 2026-11-14:** A mocord command
+intending to read `0x50800000`/`0x50800004` timed out and the phone stopped
+answering pings. However, output ends at `user image mapped`, before
+`38 stock functions replaced`. `main()` sets line-buffered stdout, calls
+`setup()` and only then executes probe commands. Setup loads NV and hooks
+from storage after the user-image marker. Thus there is no evidence that
+the CM4 read executed, and the earlier attribution of the hang to this
+address was premature. No vector value was obtained; Linux access safety
+remains unknown. Investigate setup/storage after recovery before retrying.
+The watchdog was requested but networking did not return; battery
+reinsertion requested. Hardware probes remain stopped until recovery.
 
 **Follow-up probes, 2026-11-14:** `lte-clean/post.log` captures state after
 12 seconds: loading byte at 0x81C8E494 remains 1, LTE response ring at
