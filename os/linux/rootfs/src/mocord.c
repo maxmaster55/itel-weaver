@@ -8,6 +8,7 @@
  *     DIR   holds code.bin rw.bin iram.bin nv.bin hooks.txt (src/re/mocord_prep.py);
  *           default /sdcard/.weaveros/mocord
  *     CMD   call:ADDR[:ARG...]   call a stock function (Thumb), print r0
+ *           acall:ADDR[:ARG...]  the same for an ARM-mode entry
  *           set:ADDR:VAL         32-bit write in the process (stock RAM)
  *           get:ADDR             32-bit read in the process
  *           pw:PHYS:VAL          32-bit physical write through /dev/mem
@@ -1191,6 +1192,17 @@ static void setup(const char *fake)
 	load_file("rw.bin", RW_VA, 0x6F000);
 	map_fixed(0x83FE0000u, 0x20000, PROT_READ | PROT_WRITE,
 		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	/* stock's user image (apps, and parts of the modem start-up call into
+	 * it): file offset 0 = 0x88000000; stock pages it in from flash on
+	 * demand, here the whole file is mapped. Optional. */
+	snprintf(path, sizeof(path), "%s/user.bin", dir);
+	fd = open(path, O_RDONLY);
+	if (fd >= 0 && !fstat(fd, &st)) {
+		map_fixed(0x88000000u, (st.st_size + PG - 1) & ~(PG - 1),
+			  PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE, fd, 0);
+		close(fd);
+		printf("user image mapped at 0x88000000 (%#llx bytes)\n", (long long)st.st_size);
+	}
 	/* stock's memory pools (INFRA, STACK, OSA: 0x8276d000 up), used once its
 	 * own memory managers are initialised (docs/48); pages come on first use */
 	map_fixed(DATA_HI, 0x83FE0000u - DATA_HI, PROT_READ | PROT_WRITE | PROT_EXEC,
@@ -1238,9 +1250,10 @@ static void run(char *cmd)
 
 	for (char *t = strtok(cmd, ":"); t && n < 8; t = strtok(NULL, ":"))
 		f[n++] = t;
-	if (n >= 2 && !strcmp(f[0], "call")) {
+	if (n >= 2 && (!strcmp(f[0], "call") || !strcmp(f[0], "acall"))) {
+		/* call: Thumb entry; acall: ARM-mode entry (veneers such as 0x813ef820) */
 		uint32_t (*fn)(uint32_t, uint32_t, uint32_t, uint32_t) =
-			(void *)(uintptr_t)(num(f[1]) | 1);
+			(void *)(uintptr_t)(f[0][0] == 'a' ? num(f[1]) & ~3u : num(f[1]) | 1);
 		uint32_t a[4] = { 0 };
 		struct timespec t0, t1;
 
