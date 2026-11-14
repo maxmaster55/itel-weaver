@@ -140,3 +140,36 @@ not realistic.
 - **Wine, libhybris, qemu-user:** same idea of loading a foreign binary and
   redirecting its system layer. Here there is no relocation and there are no
   system calls; instead, privileged instructions and direct hardware access.
+
+## 7. M1 progress on the phone (2026-11-14)
+
+`mocord` (`os/linux/rootfs/src/mocord.c`) maps stock's image at its own
+addresses in a Linux process and calls stock functions one by one.
+
+- Build: `nix develop .#linux -c armv7l-unknown-linux-gnueabihf-gcc -static
+  -O2 -Wall -Wextra -mthumb -D_FILE_OFFSET_BITS=64
+  -Wl,-Ttext-segment=0x90000000 -o OUT/mocord os/linux/rootfs/src/mocord.c`.
+- Files: `python3 src/re/mocord_prep.py dump/hello-20261106-092734/kernel.bin
+  OUT` (code.bin, rw.bin, iram.bin, nv.bin, hooks.txt).
+- PC test: `qemu-arm -B 0x100000000 mocord --fake FILE -d OUT CMD...` in
+  `.#kernel` (fake hardware reads as zero, so hardware-dependent steps assert).
+- Hooks (25 entries): trace/printf/sprintf, sleep, asserts and OSA fatal,
+  irq off/restore, osa_exit, NV size/read (from the NV backup), ISR
+  register/enable/disable (recorded only), OSA and SCI allocators (bump
+  pool at 0x84100000, frees ignored).
+- I/O at 0xC0000000 and up is emulated in the SIGSEGV handler (Thumb and
+  ARM load/store forms); CP15 and WFI are skipped in SIGILL; each call has a
+  timeout (`timeout:S`) that prints where stock was spinning.
+
+Results:
+
+| Stock code | Result |
+|---|---|
+| radio power-on 0x8106469a | runs, 23 ms; PMU/AON end state as stock |
+| layer-1 init 0x8104b65e, all 22 steps | all run (0x81267dc8/0x81267ecc needed the allocator hooks) |
+| NV loaders 0x811f86e0..0x811f8f7a | run (0x811f8c84 alone asserts; it runs fine inside 0x81077f3c) |
+| GSM l1_init steps, without mailbox init | 0x810eeb6c asserted in SCI_ALLOC (now hooked), 0x80eb175a needs mailbox init, 0x8147bfa2 waits for the DSP |
+| + mailbox init 0x815252c2, DSP start 0x8119941e, calibration 0x810eeb6c | **phone froze**, step not known yet |
+
+0x80f79cc6 is only a config flag (u16 at +8 of a table); it returned 0, so
+l1_init skipped its DSP start, and the step list calls 0x8119941e directly.

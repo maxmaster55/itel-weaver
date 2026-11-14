@@ -1,3 +1,21 @@
+# Latest handoff — 2026-11-14 night (mocord: stock modem code running inside Linux)
+
+- Owner goal: "get the mocor driver ready to use and make internet working",
+  Linux only (never the hosted image). Route: docs/47, run stock MOCOR's
+  modem code inside Linux at stock's own addresses (`mocord`).
+- `os/linux/rootfs/src/mocord.c` + `src/re/mocord_prep.py` (files for
+  /sdcard/.weaveros/mocord/), pushed with `scripts/phone-push.py`, run with
+  `scripts/phone-sh.py`. Build and PC-test commands: docs/47 §7.
+- On the phone (Linux image 5bdc8bd2): stock radio power-on 0x8106469a and
+  all 22 steps of stock layer-1 init 0x8104b65e run natively (about 7,600
+  modem register accesses emulated, no freeze). Step lists:
+  `src/re/data/mocord-l1init.cmd`, `src/re/data/mocord-gsml1.cmd`.
+- The next run (layer-1 init + stock mailbox init 0x815252c2 + GSM l1_init
+  steps with stock DSP start 0x8119941e and calibration 0x810eeb6c) FROZE the
+  phone; the culprit step is unknown (output was piped through sed). The
+  owner must reboot it. Next: rerun unpiped, one suspect at a time
+  (mailbox init first, it reconfigures the mailbox Linux also uses).
+
 # Latest handoff — 2026-11-14 evening (MOCOR route: hosted image rebuilt and checked)
 
 - Owner goal: "get the mocor driver ready to use and make internet working".
