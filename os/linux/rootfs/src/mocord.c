@@ -1544,9 +1544,131 @@ static int pty_slot = -1, pty_sl = -1;	/* cli[] index of /dev/ttyMODEM0's master
 static uint32_t num(const char *s);
 
 /*
+ * Speech into a call (docs/59): stock's layer-1 "uplink PCM" path, the one
+ * its UPLINK_CODEC (user uplink_codec_adp.c, 0x88688F30..0x886899C4) drives.
+ *   UL_START 0x80FC338E(mode, cb, a, b): stores cb in the L1 audio context
+ *     (0x81C277A8 + 0x58) and sends DSP audio command 11 (a, b, mode)
+ *     through the L1 task (signal 0x3DC). The codec passes (0, cb, 0, 1).
+ *   Each time the DSP wants a 20 ms uplink frame (DSP response 17,
+ *   0x81180470 -> 0x80FC37D0) stock calls cb(); cb hands 160 samples
+ *   (8 kHz, S16) to UL_WRITE 0x80FC369E(buf, n) -> 0x8147CB4C, which copies
+ *   them into a ring of 3 x 0x500 bytes in DSP shared block B (+0x54B4).
+ *   cb returns 0 when it wrote a frame, 1 when it had none.
+ *   UL_STOP 0x80FC36BC(): clears cb and sends the stop command.
+ */
+#define UL_START	0x80FC338Fu
+#define UL_WRITE	0x80FC369Fu
+#define UL_STOP		0x80FC36BDu
+#define SAY_FRAME	160u
+static int16_t *say_buf;
+static uint32_t say_len, say_pos, say_frames, say_idle;	/* samples, frames */
+static volatile int say_on, say_done;
+
+static uint32_t say_frame(void)
+{
+	int16_t fr[SAY_FRAME];
+	uint32_t n;
+
+	if (!say_buf || say_pos >= say_len) {
+		say_done = 1;
+		say_idle++;
+		return 1;
+	}
+	n = say_len - say_pos;
+	if (n > SAY_FRAME)
+		n = SAY_FRAME;
+	memcpy(fr, say_buf + say_pos, n * 2);
+	if (n < SAY_FRAME)
+		memset(fr + n, 0, (SAY_FRAME - n) * 2);
+	((uint32_t (*)(const void *, uint32_t))UL_WRITE)(fr, SAY_FRAME);
+	say_pos += n;
+	say_frames++;
+	return 0;
+}
+
+static void say_stop(void)
+{
+	if (say_on)
+		((uint32_t (*)(void))UL_STOP)();
+	say_on = 0;
+	say_done = 0;
+}
+
+/* load FILE (raw S16LE mono 8 kHz, or a WAV with such data) REPEAT times
+ * with GAP ms of silence between, and start the uplink player */
+static int say_start(const char *path, unsigned repeat, unsigned gap_ms, uint32_t a, uint32_t b,
+		     char *out, size_t outsz)
+{
+	int fd = open(path, O_RDONLY);
+	struct stat st;
+	uint8_t *raw;
+	uint32_t off = 0, bytes, one, gap, total;
+
+	if (fd < 0 || fstat(fd, &st) || st.st_size < 2 || st.st_size > (4 << 20)) {
+		snprintf(out, outsz, "! say: %s: %s\r\n", path, fd < 0 ? strerror(errno) : "bad size");
+		if (fd >= 0)
+			close(fd);
+		return -1;
+	}
+	raw = malloc(st.st_size);
+	if (!raw || read(fd, raw, st.st_size) != st.st_size) {
+		close(fd);
+		free(raw);
+		snprintf(out, outsz, "! say: read failed\r\n");
+		return -1;
+	}
+	close(fd);
+	bytes = st.st_size;
+	if (bytes > 44 && !memcmp(raw, "RIFF", 4) && !memcmp(raw + 8, "WAVE", 4)) {
+		/* walk the chunks to "data" (the format is not checked: 8 kHz mono S16 expected) */
+		for (off = 12; off + 8 <= bytes;) {
+			uint32_t len = raw[off + 4] | raw[off + 5] << 8 | raw[off + 6] << 16 | (uint32_t)raw[off + 7] << 24;
+
+			if (!memcmp(raw + off, "data", 4)) {
+				off += 8;
+				if (len < bytes - off)
+					bytes = off + len;
+				break;
+			}
+			off += 8 + len + (len & 1);
+		}
+		if (off >= bytes) {
+			free(raw);
+			snprintf(out, outsz, "! say: no data chunk\r\n");
+			return -1;
+		}
+	}
+	one = (bytes - off) / 2;
+	if (!repeat || repeat > 5)
+		repeat = 1;
+	gap = gap_ms > 5000 ? 40000 : gap_ms * 8;
+	total = one * repeat + gap * (repeat - 1);
+	say_stop();
+	free(say_buf);
+	say_buf = calloc(total, 2);
+	if (!say_buf) {
+		free(raw);
+		snprintf(out, outsz, "! say: no memory\r\n");
+		return -1;
+	}
+	for (unsigned i = 0; i < repeat; i++)
+		memcpy(say_buf + i * (one + gap), raw + off, one * 2);
+	free(raw);
+	say_len = total;
+	say_pos = say_frames = say_idle = 0;
+	say_done = 0;
+	say_on = 1;
+	((uint32_t (*)(uint32_t, uint32_t (*)(void), uint32_t, uint32_t))UL_START)(0, say_frame, a, b);
+	snprintf(out, outsz, "! say: playing %u samples (%u ms)\r\n", total, total / 8);
+	return 0;
+}
+
+/*
  * Live commands on the serve socket (a line starting with '!'):
  *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
  *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
+ *   !say:FILE[:REPEAT[:GAPMS[:A:B]]]  play 8 kHz S16 mono PCM to the far end
+ *                         of the call (docs/59); !say:stop, !say:status
  * The result goes to the log and back to that client as "! ..." text.
  */
 static void serve_cmd(char *s, int who)
@@ -1557,7 +1679,19 @@ static void serve_cmd(char *s, int who)
 	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
 		f[n++] = t;
 	out[0] = 0;
-	if (n >= 2 && !strcmp(f[0], "call")) {
+	if (n >= 2 && !strcmp(f[0], "say")) {
+		if (!strcmp(f[1], "stop")) {
+			say_stop();
+			snprintf(out, sizeof(out), "! say: stopped after %u frames\r\n", say_frames);
+		} else if (!strcmp(f[1], "status")) {
+			snprintf(out, sizeof(out), "! say: %s, %u/%u samples, %u frames, %u idle\r\n",
+				 !say_on ? "off" : say_done ? "done" : "playing", say_pos, say_len,
+				 say_frames, say_idle);
+		} else {
+			say_start(f[1], n > 2 ? num(f[2]) : 1, n > 3 ? num(f[3]) : 0,
+				  n > 4 ? num(f[4]) : 0, n > 5 ? num(f[5]) : 1, out, sizeof(out));
+		}
+	} else if (n >= 2 && !strcmp(f[0], "call")) {
 		uint32_t a[4] = { 0 }, fn = num(f[1]), r;
 
 		for (int i = 2; i < n; i++)
@@ -1694,6 +1828,15 @@ static void serve_entry(uint32_t arg)
 			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(AT_LINK, len[i], line[i]);
 			ready[i] = 0;
 			len[i] = 0;
+		}
+		/* the speech ran out: stop the uplink player (a stock thread must send that) */
+		if (say_on && say_done) {
+			say_stop();
+			virq_off = 1;
+			printf("  say: done, %u frames\n", say_frames);
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
 		}
 		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(20);
 	}
@@ -2309,6 +2452,7 @@ static void run(char *cmd)
  * (file-backed from the card too; about 3 MB are used). The pools stay
  * pageable: they go to zram, which reads back in microseconds.
  * MOCORD_LOCK=0 turns this off; MOCORD_LOCK=all uses mlockall instead.
+ * MOCORD_LOCK=core locks the stock kernel range and mocord but not user.bin.
  * MOCORD_PREFAULT=1 also touches every page of the stock kernel image now
  * (12.7 MB), so layer 1 never faults on first use either.
  */
@@ -2333,7 +2477,11 @@ static void lock_memory(void)
 		printf("stock kernel image and RAM locked on fault\n");
 		if (syscall(SYS_mlock2, lo, hi - lo, 1))
 			printf("mlock2 (mocord): %s\n", strerror(errno));
-		if (user_len && syscall(SYS_mlock2, 0x88000000u, user_len, 1))
+		/* MOCORD_LOCK=core: leave stock's user image (MMI/ATC code, not
+		 * timing-critical, 5+ MB once touched) pageable */
+		if (e && !strcmp(e, "core"))
+			printf("user image not locked (MOCORD_LOCK=core)\n");
+		else if (user_len && syscall(SYS_mlock2, 0x88000000u, user_len, 1))
 			printf("mlock2 (user image): %s\n", strerror(errno));
 	}
 	e = getenv("MOCORD_PREFAULT");
