@@ -1,4 +1,4 @@
-# Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image 0803cd4c awaiting flash (supersedes c7af0b2d: adds app services)
+# Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image 57c74343 awaiting flash (supersedes c7af0b2d/0803cd4c: app services + LTE hand-off snapshot)
 
 - **Image c7af0b2d** (`/mnt/data/agent-scratch/linux/user-linux-c7af0b2d.bin`, sha256
   c7af0b2d581eefca35ebab639f5132fe1d5294cd56a477c0fe09afcda479c181), alert sounded, NOT yet
@@ -13,6 +13,9 @@
   `grep stopped /tmp/phoned.log` for asserts over 30+ min.
 - **Memory:** stock's pool region 0x826B7000..0x83FE0000 is 25 MB, almost all touched (a
   free-list pointer in every page); it sits in zram (fast). MemAvailable ~3-6 MB.
+- **LTE snapshot (image 57c74343):** the launcher copies the LTE power/clock registers,
+  0x80467E00..FFF and 0xE400.. to 0x83FFF000 at hand-off (reads only). After boot:
+  `scripts/with-phone.sh python3 scripts/lte-snapshot.py --live` shows hand-off vs Linux values.
 - **LTE:** PMU 0xC0 is read-only status (closed); the DSP still writes nothing. Next: a
   control run to see whether any 0xE400 ring bytes are LTE's (docs/55).
 - Wasm app host: `os/linux/tui/src/wasm.rs`; services the old host had (Wi-Fi, BT, media,
