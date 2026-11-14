@@ -1,0 +1,152 @@
+# LTE power-on path in stock MOCOR (itel IT9220, UMS9117) and what mocord must provide
+
+Date 2026-11-14. V = verified (decompiled code read and/or phone measurement), I = inference, U = not determined.
+Sources: decompile /mnt/data/agent-scratch/fulldec, disassembly with research/tools, phone runs in
+/mnt/data/agent-scratch/research/lte/ (run1..run6 logs, physsum*.raw, aon.log, pmu.log, helper scripts).
+The last experiment (run7, forcing the work mode byte to 0) was refused by the permission classifier and NOT run.
+
+## 0. Short answer
+
+The LTE access stratum never confirms because the task that powers LTE ("LCONTROL Task", prio 140) sits forever in
+`LTE_adx_InitInterface` (0x81118C7E) waiting on a semaphore that only the LTE DSP's first VERSION response can post.
+Stock released the LTE DSP from reset exactly as it does at a real boot, but on the phone the DSP produces no
+memory writes and no mailbox message. So the missing piece is "the LTE DSP does not start/answer", not an interrupt line.
+No extra interrupt line is needed for this handshake: the response comes through mailbox core 3 on line 69
+(already forwarded). The cause of the DSP not running is NOT found (see section 6: candidates).
+
+## 1. Trace from NAS power-up to the DSP wait (V unless marked)
+
+1. App calls `0x8150B3EE(dual_sys)` (mnphone_api.c). NAS power-up function `0x810F710A` starts timer type 23
+   ("AS_POWER_ON_GUARD_Timer", 20000 ms, set at emm_sm_timer.c:165 in the function near part1.c:90571:
+   `*(0x81C49A6C+276)=20000`). This is the ~20 s.
+2. `plm_lte_is_to_be_powerup` = `0x814F3900` logs `ue_prefer_rat[19]` -> LTE is powered (rat >= 16, section 5).
+   `lte_nas_api_powerup()` -> LRRCA -> LRRC power-on handler -> PAL init `0x8134F480(a1, card)` (mar_pal_mimoon_rrc.c)
+   which at its end calls `0x8116A9D2` (pal_sci_adx.c; decompiled line 470 of that function:
+   `if ( sub_8116A9D2(v22) != 0 )`).
+3. `0x8116A9D2`: `0x81118E06/0x81118E76` set mode bits in the shared word `0x80467E04`, then (once, flag 0x81C8E84C)
+   `0x81118C7E(17)` = **LTE_adx_InitInterface, mode 0x11** (log: "LTE_ADX: LTE_adx_InitInterface, mode:0x11!").
+4. `0x81118C7E` (layer1_adx_api.c):
+   - `0x81118C18`: efuse slope/intercept (APC DAC) into `0x80467E1C..0x80467E28` (log "slope_p:0..." : efuse block 24 reads 0 under mocord);
+   - `0x81118C58`: chip id `0x81C222B0` -> `0x80467E18` (log "chipid:0", see section 6);
+   - clears/creates IRAM rings (command queue 0xE400, resp queue 0xE478, 12 slots) and creates semaphore
+     "l1c_send_cmd_sema" (initial count 0) into `0x81C8E498`; sets `0x81C8E494 = 1` (IsDspLoadingCode);
+     writes the mode to IRAM `0x10BF8` (= 0x11, read back on the phone);
+   - `0x8167FE36` = **LTE_adx_dsp_init** (log "LTE_ADX:LTE_adx_dsp_init"):
+       a. `0x812BA378(3, 0, 0x81866EC4, nullsub)` registers the **mailbox core 3** callback `0x81866EC4` (the DSP response handler);
+       b. `0x8167FC98`: first power-on branch (`0x81C8E482 == 0`, log "LTE_ADX:1st poweron dsp"):
+          `0x8167FC82` = `0x812DAF50(0)` (AON+0x24C bit0 = 0, boot enable off), `0x812DAF44(1)` (AON+0x130 bit16 = 1, DSP reset held);
+          `0x81064F90(1)` powers the LTE DSP domain: PMU clr-alias writes `0x402B2044=0x1000000`, `0x402B20CC=0x20000`, `0x402B2034=0x3000000`
+          (clear bits 24/25 in PMU 0x034, bit 24 in 0x044, bit 17 in 0xCC; +0x2000 is the clear alias, +0x1000 the set alias: I);
+       c. `0x8171B334`: LTE calibration NV items (34, 21, 26, 27, 28, ...) copied to RAM starting at **0x806B0000** (V; not 0x80678000 as f286-bringup says: different firmware);
+       d. `0x815B90D8(1)`: AON+0x6C |= 0x9620;
+          `0x812DAF50(0)`, `0x812DAF44(1)` again, **`0x812DAF4C(0x40234200)`** = AON+0x248 boot vector, **`0x812DAF50(1)`** = AON+0x24C bit0 = 1 (boot enable),
+          **`0x812DAF44(0)`** = AON+0x130 bit16 = 0 (**reset release**). Vector 0x40234200 << 1 = 0x80468400 = ltedsp.bin + 0x400 (I: same encoding as the GSM DSP's 0x250 value, docs/44).
+          AON base: literal word at 0x815B91A4 = 0x402E0000 (V; armdis' Thumb literal comments are wrong).
+       e. sets `0x81C8E47C = 1`, `0x81C8E47D = 1`.
+   - then **`sub_812C954A()` = `0x8151DD8E(0x81C8E498, -1)`: take the semaphore with wait forever** (0x81118C7E, after `0x812C87F4(...,2)`), followed by a put (`0x812C9542`).
+5. The semaphore is posted in only one place: the LTE_layer1_adx task `0x816140D6` (thread "LTE_layer1_adx", prio 12) on
+   **response id 5 = DSP VERSION** (`0x816140D6`, `case 5u`): it prints "Dsp branch:..,code svn info:..,AON chip id:..,AON chip version:..",
+   checks `IsDspLoadingCode == 1`, sets `0x81C8E494 = 0`, `0x81C8E496 = 1` and calls `0x8151DE7C(0x81C8E498)` (put).
+   For mode 17 it also starts `g_LteDspAliveCheckTimer` (30 s, `0x8167FF4E`: "heart beat timeout and dsp lost connection" assert).
+6. How the response reaches that task: DSP writes the response ring in on-chip RAM (resp queue at IRAM 0xE478: 12 slots, in/out indices; resp types
+   0 downlink, 2, 5 VERSION, 7 assert, 0xA, 0xB, 0xF; payload addressed relative to 0xFBEC) and posts a **mailbox core 3** message ->
+   AP receive HISR `0x81525194` (line 69) -> core handler `0x812D9DB2` -> callback `0x81866EC4` (core 3) walks the ring and sends signals
+   (sender id 99) to the ADX task. Line 68 ISR `0x81525024` is the mailbox "send done" side.
+7. After the semaphore take returns, `0x8116A9D2` returns 0, PAL init completes and LRRC goes on to confirm to NAS (the exact LRRC->NAS confirm sender
+   after PAL init was NOT traced: U). NAS side: the failure message is `0x81109536` ("NAM_IND_AS_AL_powerOn_Confirm failure!", nam.c:14331), which asserts
+   when the confirm's status word (msg+24) is non-zero; success sets bit (1<<msg+28) in `*(0x81C49A48)+164` and proceeds when the mask is 3. I infer the guard timer
+   expiry (20 s) produces this failure confirm (U: the expiry path was not traced, but timing matches).
+
+Where it blocks (V on phone, run1): `0x81C8E494 = 1` (still "loading"), `0x81C8E496 = 0`, `0x80467E14 = 0x55555555`, resp queue in/out at IRAM 0xE478 = 0,
+mailbox out status `0x400A8014 = 0x5A5A0002` (nothing pending), thread "LCONTROL Task" prio 140 `state 6 runs 17` (suspended on a semaphore, ThreadX state 6),
+"LTE_layer1_adx" `state 5 runs 1` (waiting for its first message). I: LCONTROL is the task that ran PAL init.
+
+## 2. Interrupt lines registered by stock (calls to 0x811EAB44 = ISR register, 0x811EAB48 = HISR register)
+
+Scanned every Thumb BL to these two entries in code.bin (research/lte/irqscan.py, output irqscan.out). Line = r0 at the call:
+
+| Line | Kind | Registered at | Module (nearest index entry) | Meaning |
+|---|---|---|---|---|
+| 68, 69 | ISR 0x81525024 / HISR 0x81525194 | 0x815252C2 (`mbox`, table driven) | mailbox | **needed**: all DSP<->ARM mailbox cores, including core 3 = LTE |
+| 71 (0x47) | ISR, handler 0x816F4A48 | 0x816F4CAA (called by 0x816F4D9E, `wl2_dma_link.c`) | WCDMA layer-2 DMA link done interrupt | not needed for LTE power-on (I) |
+| 93 (0x5D) | HISR `0x81916673/0x8191667F` | 0x8191679E (`llc_cipher.c`) | GPRS LLC ciphering engine (register block 0x21C00000, only used in llc_cipher.c: V) | not needed for LTE power-on (I) |
+| 113 (0x71), 115 (0x73) | HISR | 0x810693C8 / 0x810693E0 (`wl1c_rf_iram.c`, 0x810693B4) | WCDMA/LTE-side modem timer sub-controller (docs/51) | keep claimed and masked; not part of the ADX handshake (the ADX code never uses them) |
+| 10, 13 | HISR (0x80F31F5C) | usim_drv.c | SIM controllers | SIM, forwarded already |
+| others | e.g. 0x13 LCD, 0x37 gx_udc USB, 0x24 keypad, 0x2D wrrc_cuu, 0x22/0x3D/0x7C/0x48/0x32/0x4F/0x51/0x36 (busmonitor, dmc_mpu, watchdog, tft, dma_phy, mm_timer), 0x8 gpio/spi/timer | | | not LTE |
+
+Conclusion: the LTE ADX path (layer1_adx_*.c, LTE_Calibration_*.c) registers no interrupt of its own. It rides mailbox core 3 on 68/69. 71 and 93 are not
+required for the LTE confirm (V that the ADX functions don't touch them; the roles of 71/93 are I from file names and register use).
+The 0xE04xxxxx (XDSP) accesses in the decompile (part1.c 63207..63700, functions at 0x8115176E, 0x81151B6C) are in wl1c_fng.c = WCDMA layer 1: the stock LTE ADX path
+does not touch 0xE0400000/0xE0480000 (V by grep over the decompile, the ADX/calibration files contain no 0xE04xxxxx literal; I that the f286 "XDSP" suspects are WCDMA-side).
+
+## 3. LTE DSP image, RAM, what stock does to the DSP
+
+Boot-time loader `0x80F4E04E` (init.c; V, reads literal pools):
+
+| Partition | RAM destination | Length | Source file |
+|---|---|---|---|
+| BML CM4 Code (AB) | 0x80020000 | 0xD4000 | cm4.bin |
+| BML GSM DSP Code | 0x80120000 | 0x300000 | gsmdsp.bin |
+| BML LTE DSP Code | **0x80468000** | **0x49E000** (ends 0x80906000) | ltedsp.bin (partition is 8,126,464 bytes; only the first 0x49E000 are loaded) |
+
+(0x80448000 from the task text is not a stock address: the shared block with the ARM-written words is 0x80467E00..0x80467FFF, just below the image.)
+Other LTE RAM: calibration copy at 0x806B0000 (inside the image area), UL data memory 0x80926000..0x80A56000 (0x130000, `0x81680540`), 0x80D17500 (256 bytes cleared by InitInterface), IRAM rings 0xE400..0x10BFF.
+
+What stock does at LTE power-on (code above): **no image reload**. It resets the DSP (boot enable off, reset held), powers the domain, writes calibration + shared words, sets vector, enables boot, releases reset.
+The image is loaded once at boot by 0x80F4E04E. Mode 34 (not our mode 17) only resets the flag `0x81C8E482 = 0` so that the "1st poweron" branch runs again (still no reload). Later power-ons use the 0x80467E14 handshake (ARM writes 0x11111111, DSP answers 0xAAAAAAAA; 0x22222222 = "asleep") instead of a reset.
+
+Measured on the phone (read-only; `mocord physsum` on RAM only, no 0xE0xxxxxx, no 0x4060xxxx):
+- LTE image region vs ltedsp.bin, 16 KiB blocks (research/lte/physsum16k.raw, compared with FNV-1a as mocord computes it): 295 full blocks, **221 identical, 74 differ**
+  (0x805C8000-0x805E8000, 0x805EC000-0x805F0000, 0x80600000-0x80604000, 0x8061C000-0x80620000, 0x80628000-0x80630000, 0x80688000-0x806A4000,
+  0x806B0000-0x80734000, 0x80744000-0x8074C000, 0x80760000-0x8076C000, 0x80790000-0x80794000, 0x807A0000-0x807DC000). The code at the start (0x80468000-0x805C8000) and the tail are intact.
+  The differing blocks are .data/.bss of a DSP that ran earlier (or calibration data at 0x806B0000, which matches ARM-written NV items). I.e. the image is still in RAM and is not corrupted at the start.
+- CM4 area 0x80020000: hash differs from cm4.bin (data of a running/earlier-run CM4), but did not change over 5 s.
+- Two stack power-on runs (run1, run2, 8 s each) followed by a re-hash: **no block of the LTE image or the shared words changed** (before vs after: identical), and the hashes
+  did not change over 4 s idle. So after stock's release sequence the DSP wrote nothing to RAM: I: it does not execute (or is stuck before touching RAM). 
+- AON after the runs (V): `0x402E0130 = 0` (reset released), `0x402E024C = 1`, `0x402E0248 = 0x40234200`, `0x402E006C = 0x80009620`, `0x402E0004 = 0x16BE0185`, `0x402E0134 = 0x3E300`;
+  PMU: `0x402B0034 = 0x10402`, `0x0038 = 0x10501`, `0x003C = 0x10303`, `0x0044 = 0x10105`, `0x00B0 = 2`, `0x00CC = 0xC0`, `0xC0 = 0xE038000` (research/lte/pmu.log). Everything matches what stock writes.
+- Shared words (V): `0x80467E04 = 0xAAC0`, `0x80467E10 = 0xAAAAAAAA` (set by PAL init), `0x80467E14 = 0x55555555` (not the 0x22222222 that stock tests at the sleep check; the meaning of 0x55555555 is U), IRAM `0x10BF8 = 0x11`.
+
+Is a reload needed? U. Stock itself does not reload, and the code area is intact, so on paper no. But the data area is dirty from earlier runs (that is not what stock sees at its first
+power-on), and no memory write at all happens after release, so a pristine reload of the first 0x49E000 bytes of ltedsp.bin (at 0x80468000, before release) is the cheapest thing to try (it can be done with mocord `load:`/dd of the partition file;
+not done by me: no writes were allowed).
+
+## 4. What did differ from stock in mocord (found, candidates for the stall)
+
+1. **Chip id**: `0x80EAB256` (called from boot code 0x80F3C510; not part of 0x80F33EF2) copies AON `0x402E00FC` to `0x81C222B0` (and `0x402E00E0/E4`, `0x81C222BC=0xC0001`). Under mocord it never ran, so InitInterface wrote chip id 0 to `0x80467E18`.
+   Tested: `call:0x80EAB256` before the power-on gives "LTE_ADX:chipid:98180001" and `0x80467E18 = 0x98180001`. **The DSP still did not answer** (run2, run3, run4, run6). So needed for fidelity, not sufficient.
+2. Efuse block 24 reads 0 -> slope/intercept 0: only the PA power calibration (I), not a start condition.
+3. `NV_LTE_READ read NV_LTE_MODE_CFG failed` (NV param_type 55) and `NVM ... param_type=55`: LTE mode config NV missing. The LTE calibration NV items 34/21/26/27/28 must exist
+   with the exact lengths (0x8171B334 asserts on length) - they pass (no assert), so they exist.
+4. The CM4: stock starts it at boot (init.c `0x80F4E00C`: PMU 0xCC clear 0x200000, copy 8 bytes to 0x50800000, PMU 0xB0 clear 0x100, AON 0x114 clear 1; docs/46). On the phone PMU 0xB0 = 2, 0xCC = 0xC0, AON 0x114 = 0 (consistent with started). Whether it runs: U. The LTE ADX code has no explicit CM4 dependency (U whether the DSP needs it).
+5. PMU/AON setup for the LTE DSP beyond what `0x8167FC98`/`0x8167FE36` do (clocks, AON `0x010`, `0x134 = 0x200` per f286, DSP INTC enables): stock's own registers were written by stock code, but stock's **boot-time** register state (from Spreadtrum boot / `0x80F4xxxx` init and the Linux launcher) may differ from what Linux leaves. I did not find a stock function that sets a clock gate specific to the LTE DSP besides the ones above.
+
+## 5. Can LTE be left out (GSM only)? (NAS / MN side)
+
+- `plm_lte_is_to_be_powerup` is `0x814F3900(card)` (PS/stack/nas/plm). It copies `ue_prefer_rat` into the PLM structure (`+60`, via `0x81508990`) from the MN table byte `0x81C26A77 + 7*card`
+  (V: phone reads `0x81C26A74 = 0x13000700`, so byte 0x81C26A77 = 0x13 = 19) and returns **true iff ue_prefer_rat >= 0x10** (16/17/18/19 are LTE modes: 17 LTE+GSM?, 19 = all; values 1 = GSM, 2 = UMTS, 3 = GSM+UMTS; I from `0x814F38D8`).
+  So "GSM only" means ue_prefer_rat = 1 (or 3).
+- The table byte is rewritten at power-on by `0x81506CE0(card, mode_type, &rat, ...)` (called from 0x81508738, 0x8150823A, 0x8150AFE6): for most request types it yields 16..19 when the per-card capability byte `[*(0x81C25D60)+15+card]` is non-zero, and 3 when it is 0 (label 48 in the decompile: I).
+  Phone: `*(0x81C25D60) = 0x82C2508C`; `+12 = 0x05` (product_form, NV param_type 66 / 0x42), `+13 = 1`, `+15 = 0x03` (card0), `+16 = 0x00` (card1).
+  `+15/+16` come from **NV item 80 (0x50)** bytes 0/1 through `0x81507170` (part0.c ~9889, stack_config): values {3,6,8,9,21,24,73} -> LTE class (3 if both `0x81507140` and `0x81507112`), {2,4} -> 2, {1,5,7} -> 1, other -> 0.
+- Also: work mode byte `[*(0x81C25D60)+1542]` = 19 (V: `0x82C25692`), `lte GetWorkMode is 2`; it is set to 19 (or 20) at mnphone init (part0.c ~259813) when product_form `[+12]` is 5 or 2. Values 0x10..0x13/19/20 count as LTE modes in many places (`0x81505A08`).
+- Experiments (V, run4 and run6): (a) overwriting the table word `0x81C26A74` with `0x01000700` after start-up, (b) clearing the card0 capability byte (`set:0x82c25098:0x00ff0105`): both were overwritten/ignored; the log still said `ue_prefer_rat[19]`, LTE_adx_InitInterface ran and the 20 s assert came. So these two bytes are not enough; the real inputs are NV item 80 / product form NV 66 read at start-up (before 0x80F33EF2 finishes) and the work mode byte. A run with the work-mode byte also forced was refused (permission), so U whether forcing `+1542` to a non-LTE value, or editing NV 80/66 in nv.bin before start, gets GSM-only to power up without the assert.
+- Also U: success in `0x81109536` needs the mask `*(0x81C49A48)+164 == 3` (two AL confirms); which two ALs are required in a GSM-only configuration was not traced.
+- The ^SYSCONFIG attempts (`AT^SYSCONFIG=13,3,2,4` -> CME ERROR 65536014) come from the user-image AT layer, not traced here.
+
+## 6. What Linux/mocord must provide, in order of importance (and what I could not settle)
+
+1. A running LTE DSP that answers: the VERSION response (resp id 5) on **mailbox core 3** through AP-target line 69 (and 68). Nothing but the DSP itself can produce it. U why the DSP does not run after the verified
+   release sequence; remaining candidates: (a) dirty/stale DSP image data (try a clean reload of 0x49E000 bytes of ltedsp.bin to 0x80468000 before the power-on; the code part is intact);
+   (b) a boot-time hardware state the stock kernel sets up that Linux/the launcher lacks (clock gate, AON 0x010/0x134 bits, DSP INTC/mailbox enables: f286 lists `0x402E0004 |= 0x16BE0000` (present), `0x010 |= 0x30400` (present: 0x386FF), `0x134 = 0x200` (phone: 0x3E300, differs));
+   (c) CM4 not actually running; (d) ECC/bit flips in the RAM image (f286 suspect: the 221 intact blocks at least match the partition exactly).
+2. Lines 68 and 69 forwarded and serviced (already done), mailbox drained of stale messages before taking the line (already in mocord `mbox_drain`). 113/115 keep claimed and masked. 71, 93: not required.
+3. The shared RAM must stay intact and be at stock's addresses: `0x80467E00..0x80467FFF` (shared words written by ARM, read by DSP), LTE image `0x80468000..0x80906000`, calibration `0x806B0000..`, UL data `0x80926000..0x80A56000`,
+   `0x80D17500` (256 B), and the DSP-visible on-chip RAM `0xE400..0x10BFF` (rings; `0x10BF8` = mode). All of these are outside Linux's RAM today (Linux uses 0x81000000.. only; checked by docs/47), and the rings are mapped by mocord at physical 0xE400 (assumption from docs/44: virtual = physical).
+4. Chip-id/revision globals: call `0x80EAB256` before the power-on (sets `0x81C222B0 = 0x98180001`, `0x81C222B4/B8/BC`). Cheap fidelity fix (tested: the id reaches `0x80467E18`).
+5. LTE NV: items 34/21/26/27/28 (calibration, present) and NV_LTE_MODE_CFG (param_type 55, missing: log "NV_LTE_READ read NV_LTE_MODE_CFG failed"); efuse block 24 reads 0 (power calibration only).
+6. Be aware of the blocking design: with no DSP answer the LRRC "LCONTROL Task" blocks forever (wait -1), and the NAS guard timer (20 s) then asserts; a stub that posts `0x81C8E498` would only move the failure
+   (IsDspLoadingCode would stay 1, later commands "sending interrupt to DSP ... when DSP is loading" assert at layer1_adx_api.c:244). A GSM-only configuration (section 5) is the alternative way out, still U.
+
+Files: /mnt/data/agent-scratch/research/lte/ (run1..run6 .log/.out, physsum16k.raw, physsum_after.raw, pmu.log, aon.log, irqscan.py/.out, run-lte.sh, run-rat.sh, run-flag.sh).
+No repo files were edited; no mocord change was needed (the extra probes use `get:`, `pr:`, `chain:`, `physsum:`, `set:`, `call:` of the existing mocord).

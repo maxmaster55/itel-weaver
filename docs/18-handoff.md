@@ -1,3 +1,35 @@
+# Latest handoff — 2026-11-14, GSM layer 1 activates but the DSP's answers are never read
+
+- Tools: `scripts/phone-mocord-serve.sh start|log|stop` + `scripts/phone-at.py`
+  (live AT session), `scripts/phone-mocord-run.sh` (timed runs; env
+  `MOCORD_TRACE=96,24` traces, `MOCORD_WHERE=1` thread positions),
+  `scripts/alert-flash.sh` (loud alert when the owner must flash). Reports:
+  docs/49..55.
+- GSM-only mode: `at:3000:AT+SPTESTMODEM=10,254` after the SIM power-on and
+  before `later:MS:0x8150B3EE:0` (docs/53). Then GRR activates GSM layer 1
+  ("s_is_layer1_active is changed from 0 to 1!") and "GLAYER1 Task" asserts
+  "L1:event fail Act" (layer1_main.c:9897, 0x814A6058): it sent DSP commands
+  2 and 27 and waited (120 ticks) for event bit 2 of "GL1 EVENT".
+- Cause found: event bit 2 is set by the DSP response handler 0x8117F9F6 on
+  response type 0 / 0xE00. The DSP does answer (after the assert: response
+  queue in = 7, out = 0; frame queue 9/9), but nobody reads the answers:
+  the mailbox LISR runs (trace 0xFE10BB core 2) and the per-core callback
+  returns 0 (trace 0xFE10FF) because layer 1's core-2 mailbox callback is
+  unregistered. Start-up's `0x80F79E3A` always takes the "inactive" branch
+  (`0x81506C24()` is a constant 1) and calls `0x80FDF5F2` (unregister, mode
+  word 0x81ECD9BC = 2). Re-registration is `0x80FDF5B6` (frame ISR
+  0x80FDE2CE) inside `0x80F79C62` / `0x80F79C1C`, reached from the L1C
+  dual-mode handler `0x80FDF9AC` (message types 10/12/14, from 0x80F790D0,
+  the "L1C Task" config handler). Under mocord "L1C Task" never runs (runs
+  1) and no trace of 0x80FDF9AC appears (module 24). Calling 0x80F79C62
+  directly asserts in L1c_ShareMemoryProc.c:1766 (state not prepared).
+- Open question: in GSM-only operation on this firmware, who is supposed to
+  send the L1C config that re-registers the frame ISR (which task, which
+  message), or which other path registers the core-2 callback. Traces seen
+  at activation: `L1c_Export.c | 20` then `| 19` (id 0x1800074).
+- LTE (docs/55): the LTE DSP never answers after stock releases it; cause
+  unknown; GSM first.
+
 # Latest handoff — 2026-11-14, SIM read under Linux; LTE power-on confirm is the next blocker
 
 - Phone: image **5151593f** (owner flashed; lines 10/13 forwarded). Everything

@@ -865,6 +865,9 @@ static void parked_entry(uint32_t arg)
 
 static const char *tx_name(uint32_t thread);
 
+static void tx_where(uint32_t thread);
+static void tx_irq_report(void);
+
 void tx_dump_threads(void)
 {
 	uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head;
@@ -875,12 +878,14 @@ void tx_dump_threads(void)
 
 		printf("  %#x prio %3u state %2u runs %5u \"%s\"%s\n", t, w[11], w[12], w[1],
 		       tx_name(t), t == *(volatile uint32_t *)0x81C21F78u ? "  <- current" : "");
+		tx_where(t);
 		count++;
 		t = w[42];
 		if (t == head)
 			break;
 	}
 	printf("  %u threads\n", count);
+	tx_irq_report();
 	fflush(stdout);
 }
 
@@ -928,6 +933,36 @@ static void tx_load(ucontext_t *uc)
 	tx_switches++;
 }
 
+/* where a waiting thread stopped: its saved pc/lr and the stock return
+ * addresses on its stack (only with MOCORD_WHERE set: long output) */
+static void tx_where(uint32_t thread)
+{
+	static int want = -1;
+
+	if (want < 0)
+		want = getenv("MOCORD_WHERE") != NULL;
+	if (!want)
+		return;
+	for (size_t i = 0; i < sizeof(tx_slots) / sizeof(tx_slots[0]); i++) {
+		struct txctx *c = &tx_slots[i];
+		uint32_t *sp;
+		int k = 0;
+
+		if (c->thread != thread || !c->live)
+			continue;
+		printf("      pc %#lx lr %#lx:", c->regs[15], c->regs[14]);
+		sp = (uint32_t *)c->regs[13];
+		if ((uint32_t)(uintptr_t)sp >= DATA_LO && (uint32_t)(uintptr_t)sp < 0x84000000u - 600)
+			for (int j = 0; j < 140 && k < 9; j++)
+				if ((sp[j] & 1) && ((sp[j] >= CODE_VA && sp[j] < 0x81A91300u) ||
+						    (sp[j] >= 0x88000000u && sp[j] < 0x89180000u))) {
+					printf(" %#x", sp[j] & ~1u);
+					k++;
+				}
+		printf("\n");
+	}
+}
+
 static void on_switch(int sig, siginfo_t *si, void *ctx)
 {
 	(void)sig; (void)si;
@@ -962,6 +997,17 @@ static uint32_t stock_lisr(uint32_t line, uint32_t *index)
 static uint32_t fwd_line[16];		/* by the driver's bit number; 0 = none */
 static uint32_t fwd_off;		/* lines stock disabled: not unmasked */
 static unsigned long fwd_count[16], fwd_held;
+
+static void tx_irq_report(void)
+{
+	printf("  interrupts serviced:");
+	for (int n = 0; n < 16; n++)
+		if (fwd_line[n])
+			printf(" line %u: %lu%s;", fwd_line[n], fwd_count[n],
+			       fwd_off & (1u << n) ? " (off)" : "");
+	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
+}
+
 
 /* Messages left in the DSP -> AP mailbox from before (the CM4 and the LTE
  * DSP keep running under Linux, earlier runs): stock's receive handler
@@ -1073,8 +1119,12 @@ static void tx_service(uint32_t bits)
 }
 
 /* stock's interrupt enable 0x80eab854 / disable 0x80eab8b8 (GIC in stock) */
+static unsigned irq_ctl_logged;
+
 static uint32_t h_irq_enable(uint32_t irq)
 {
+	if (irq_ctl_logged++ < 40)
+		printf("  stock: interrupt line %u on\n", irq);
 	for (int n = 0; n < 16; n++)
 		if (fwd_line[n] == irq && irq != 113 && irq != 115 && (fwd_off & (1u << n))) {
 			unsigned int ack = 1u << n;
@@ -1087,6 +1137,8 @@ static uint32_t h_irq_enable(uint32_t irq)
 
 static uint32_t h_irq_disable(uint32_t irq)
 {
+	if (irq_ctl_logged++ < 40)
+		printf("  stock: interrupt line %u off\n", irq);
 	for (int n = 0; n < 16; n++)
 		if (fwd_line[n] == irq)
 			fwd_off |= 1u << n;
@@ -1242,7 +1294,8 @@ static void tx_run(unsigned ms)
 	       tx_ticks, tx_irqs);
 	for (int n = 0; n < 16; n++)
 		if (fwd_line[n])
-			printf("  line %u: %lu\n", fwd_line[n], fwd_count[n]);
+			printf("  line %u: %lu%s\n", fwd_line[n], fwd_count[n],
+			       fwd_off & (1u << n) ? " (stock has it off)" : "");
 }
 
 /*

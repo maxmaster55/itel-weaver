@@ -27,5 +27,5 @@ if [ "$tr" != none ]; then
     python3 "$here/phone-push.py" "$M/trace_ids.bin" /tmp/trace_ids.bin "$M/trace_files.txt" /tmp/trace_files.txt "$M/trace_mods.txt" /tmp/trace_mods.txt >/dev/null
 fi
 probe="get:0x80119ca4 get:0x80120054 get:0x801b8000"
-python3 "$here/phone-sh.py" --live --timeout 200 "MOCORD_TRACE=$tr MOCORD_TRACE_DIR=/tmp MOCORD_TRACE_RATE=${MOCORD_TRACE_RATE:-40} /tmp/mocord -d /sdcard/.weaveros/mocord timeout:20 native:alloc native:sci_alloc native:free call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA call:0x80F473F8 call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $PARK $* txrun:$ms $probe threads 2>&1 | grep -v 'NV '; cat /sys/devices/platform/mocirq/lines" > "$LOG" 2>&1 || true
+python3 "$here/phone-sh.py" --live --timeout 200 "${MOCORD_WHERE:+MOCORD_WHERE=1 }MOCORD_TRACE=$tr MOCORD_TRACE_DIR=/tmp MOCORD_TRACE_RATE=${MOCORD_TRACE_RATE:-40} /tmp/mocord -d /sdcard/.weaveros/mocord timeout:20 native:alloc native:sci_alloc native:free call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA call:0x80F473F8 call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $PARK $* txrun:$ms $probe threads 2>&1 | grep -v 'NV '; cat /sys/devices/platform/mocirq/lines" > "$LOG" 2>&1 || true
 grep -v "^/ #\|__DONE\|^[a-zA-Z0-9:]* *call:\|^ll:\|^ve:" "$LOG" | sed -n '/call 0x815252C2/,$p' | cut -c1-170
