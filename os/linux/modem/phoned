@@ -27,6 +27,7 @@ PIDF=/tmp/phoned.pid
 LOG=/tmp/phoned.log
 PATH=$M:$PATH
 APN=internet.vodafone.net DATA=1 AUDIO=1
+STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
 [ -f "$CONF" ] && . "$CONF"
 
 say() { echo "$(date +%T) $*" >> "$LOG"; }
@@ -178,6 +179,9 @@ run() {
             sleep $(( fails < 6 ? fails * 5 : 60 )); continue
         fi
         sleep 2
+        # SIM Toolkit (docs/60): the terminal profile must be set before the SIM is
+        # started; the SIM then fetches its menu and the ATC emits +SPUSATPROCMDIND
+        at "AT+SPUSATPROFILE=\"$STKPROFILE\"" >/dev/null
         sim_and_radio_on
         state searching
         n=0; until registered; do
@@ -195,10 +199,19 @@ run() {
             fi
         fi
         # watch: mocord alive, data still there
+        lost=0
         while pidof mocord >/dev/null; do
             sleep 10
             if [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ] && registered && [ "$(val $NETIF)" = 0 ]; then
-                say "data lost, reconnecting"; attach && data_up
+                say "data lost, reconnecting"
+                if attach && data_up; then lost=0; else lost=$((lost + 1)); fi
+                # GMM can sit in its attach back-off for good (2026-11-14:
+                # CGATT 0 for 15 min); a fresh mocord attaches at once. Not
+                # during a call.
+                if [ $lost -ge 3 ] && ! at 'AT+CLCC' | grep -q '+CLCC'; then
+                    say "data: attach stuck, restarting the modem"
+                    lost=0; killall mocord
+                fi
             fi
         done
         say "mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"
