@@ -1,11 +1,25 @@
 #!/bin/sh
-# The WeaverOS interface on the LCD; its Power page (hold red) has Terminal,
-# which ends it and starts the text shell here. `exit` in the shell goes
-# back to the interface. Without a screen (QEMU, tty=ttyAMA0) or with
-# gui=0 on the kernel command line, only the shell runs.
+# The interface on the LCD. Default: wtui, the terminal interface (calls,
+# messages, data, a shell) talking to the modem on 127.0.0.1:4750 (mocord
+# serve). ui=gui on the kernel command line runs the older WeaverOS GUI,
+# whose Power page (hold red) has Terminal; `exit` in that shell goes back.
+# Without a screen (QEMU, tty=ttyAMA0) or with gui=0, only the shell runs.
 gui=${gui:-1}
+ui=${ui:-wtui}
 [ -e /dev/fb0 ] && [ "$CONSOLE_TTY" = /dev/tty1 ] || gui=0
+export TZ=${TZ:-EET-2}
 while true; do
+    if [ "$gui" = 1 ] && [ "$ui" = wtui ]; then
+        # touch /tmp/wtui.off; killall wtui  -> frees the screen and mocord's
+        # single AT client slot for PC-side tests; rm it to bring wtui back
+        while [ -e /tmp/wtui.off ]; do sleep 2; done
+        dmesg -n 1
+        d=/tmp; grep -q " /sdcard " /proc/mounts && d=/sdcard/.weaveros
+        /bin/wtui --tty "$CONSOLE_TTY" --data "$d" 2>>/tmp/wtui.log
+        sync
+        sleep 1
+        continue
+    fi
     if [ "$gui" = 1 ]; then
         dmesg -n 1
         # settings and contacts live on the card when it is mounted, at

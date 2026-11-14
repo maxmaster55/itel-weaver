@@ -55,6 +55,10 @@ rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
 "${CROSS}strip" "$rd/t9keys"
+# wtui: the terminal interface on tty1 (default; ui=gui on the command line for the old GUI)
+"${CROSS}gcc" -static -std=gnu11 -Os -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o "$rd/wtui" \
+    os/linux/rootfs/src/wtui/wtui.c os/linux/rootfs/src/wtui/modem.c
+"${CROSS}strip" "$rd/wtui"
 # gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
 "${CROSS}strip" "$rd/gsmdspd"
@@ -76,6 +80,7 @@ list="$out/initramfs.list"
     echo "nod /dev/null 0666 0 0 c 1 3"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
+    echo "file /bin/wtui $rd/wtui 0755 0 0"
     echo "file /bin/gsmdspd $rd/gsmdspd 0755 0 0"
     echo "file /bin/weaveros $rd/weaveros 0755 0 0"
     # sample files for the interface's Files and Reader (RAM only: lost at power off)
