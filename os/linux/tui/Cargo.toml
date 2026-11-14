@@ -20,6 +20,8 @@ miniz_oxide = "0.8"
 # wasm apps (src/wasm.rs): wasmi, with weaver-rt compiling modules off the UI thread
 wasmi = "0.47"
 weaver-rt = { path = "../../vendor/weaver-rt" }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
+nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
+lewton = "0.10"
 
 [build-dependencies]
 weaver-icons = { git = "https://github.com/maxmaster55/weaver-icons", rev = "841ef1aefe275b92144481496b0f34a0b985709b", default-features = false, features = ["lucide"] }

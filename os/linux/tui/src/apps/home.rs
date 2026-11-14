@@ -77,7 +77,7 @@ impl Screen for Home {
         Kind::Home
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
-        ("Lock".into(), "Open".into(), "Term".into())
+        ("Lock".into(), "Open".into(), "Apps".into())
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if let Some(k) = arrow(e) {
@@ -97,7 +97,7 @@ impl Screen for Home {
                 cx.locked = true;
                 Nav::Stay
             }
-            Ev::Press(Key::SoftR) => Nav::Push(open(5)),
+            Ev::Press(Key::SoftR) => Nav::Push(Box::new(super::allapps::AllApps::new())),
             Ev::Press(Key::Digit(d)) => Nav::Push(Box::new(super::dial::Dial::new(((b'0' + d) as char).to_string()))),
             Ev::Press(Key::Star) => Nav::Push(Box::new(super::dial::Dial::new("*".into()))),
             Ev::Press(Key::Hash) => Nav::Push(Box::new(super::dial::Dial::new("#".into()))),
@@ -176,7 +176,7 @@ impl Screen for Home {
         // hint row
         let hy = GY + ROWS as i32 * CH + 4;
         if hy + 10 < BODY_H {
-            g.text_center(W / 2, hy, "0-9 dial  \u{2190}\u{2191}\u{2192}\u{2193} move", t.faint);
+            g.text_center(W / 2, hy, "0-9 dial  right soft key: all apps", t.faint);
         }
     }
 }

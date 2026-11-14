@@ -13,6 +13,7 @@ mod app;
 mod devlink;
 mod usbbanner;
 mod audio;
+mod media;
 mod sound;
 mod apps;
 mod gfx;
@@ -199,6 +200,10 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str) {
     g.text(4, 2, title, t.on_accent);
     for i in 0..7 {
         g.vline(tw + i, i, STATUS_H - 2 * i, t.accent);
+    }
+    // music keeps playing under other screens: a note (dim when paused)
+    if let Some(playing) = media::indicator() {
+        g.glyph(tw + 10, 2, 0x0e, if playing { t.accent } else { t.dim }, &gfx::Font::Small);
     }
     // right: signal, radio, battery, clock
     let tm = cx.hm();
@@ -426,6 +431,7 @@ fn main() {
                 }
             }
         }
+        media::call_pause(!cx.calls.is_empty());
         // an incoming call takes the screen
         if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && !sh.has(Kind::Call) {
             cx.locked = false;

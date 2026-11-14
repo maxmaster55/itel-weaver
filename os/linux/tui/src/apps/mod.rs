@@ -1,5 +1,6 @@
 //! The screens.
 
+pub mod allapps;
 pub mod call;
 pub mod calllog;
 pub mod clock;
@@ -8,7 +9,9 @@ pub mod data;
 pub mod dial;
 pub mod files;
 pub mod home;
+pub mod kit;
 pub mod lock;
+pub mod music;
 pub mod msgs;
 pub mod power;
 pub mod settings;
