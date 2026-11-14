@@ -69,6 +69,7 @@ NATIVE = [
 ]
 
 NAMES = {
+    0x80E6B666: "nv_size", 0x80E6BCCC: "nv_read",
     0x81523192: "trace", 0x81523068: "printf", 0x812C87F4: "mark",
     0x816FEBE0: "mark", 0x81519B5C: "trace", 0x81519AE4: "trace",
     0x81519DDA: "irq_off", 0x81519D8A: "irq_restore", 0x8151E24E: "tick",
@@ -99,6 +100,24 @@ REG_NAMES = {
     0x400A8018: "MBOX out IRQ_STS", 0x400A801C: "MBOX out IRQ_MSK",
     0x400A8024: "MBOX out FIFO_DEPTH", 0x400A8028: "MBOX out VERSION",
 }
+
+
+_NV = None
+
+
+def nv_items(path="dump/backup-20261106-093440/nv.trimmed.bin"):
+    """The phone's NV items: u16 id, u16 size, data padded to 4 (from offset 4)."""
+    global _NV
+    if _NV is None:
+        d = Path(path).read_bytes()
+        _NV, o = {}, 4
+        while o + 4 <= len(d):
+            i, n = struct.unpack_from("<HH", d, o)
+            if i == 0xFFFF or n == 0xFFFF:
+                break
+            _NV.setdefault(i, d[o + 4:o + 4 + n])
+            o += 4 + ((n + 3) & ~3)
+    return _NV
 
 
 class Emu:
@@ -202,7 +221,7 @@ class Emu:
             self.read_hook(address)
 
     def native(self, pc):
-        return any(lo <= pc < hi for lo, hi in NATIVE)
+        return getattr(self, "all_native", False) or any(lo <= pc < hi for lo, hi in NATIVE)
 
     def on_code(self, uc, address, size, _):
         self.insns += 1
@@ -224,6 +243,19 @@ class Emu:
             return self.ret(self.ticks)
         if name == "sleep":
             self.log(f"  {self.lr():08x}  sleep {self.r(0)} ms")
+            return self.ret(0)
+        if name in ("nv_size", "nv_read"):
+            nv = nv_items()
+            item = nv.get(self.r(0))
+            if name == "nv_size":
+                self.log(f"  {self.lr():08x}  NV size {self.r(0):#x} -> "
+                         f"{len(item) if item else 0:#x}")
+                return self.ret(len(item) if item else 0)
+            self.log(f"  {self.lr():08x}  NV read {self.r(0):#x} ({self.r(1):#x} bytes) -> "
+                     f"{self.r(2):#x}{'' if item else ' MISSING'}")
+            if not item:
+                return self.ret(1)
+            uc.mem_write(self.r(2), item[:self.r(1)])
             return self.ret(0)
         if name == "memset":
             dst, val, n = self.r(0), self.r(1), self.r(2)
@@ -434,6 +466,52 @@ def main():
         ev = e.call(0x8106469A, label="radio power-on 0x8106469a")
         out["radio_on"] = [[k, f"{a:#x}", f"{v:#x}", f"{pc:#x}"] for k, a, v, pc in ev
                            if a >= 0x20000000 and not (0x80000000 <= a < 0xA0000000)]
+
+    if "l1init" in wanted:
+        # Not in the default list: stock's layer-1 init 0x8104b65e with every
+        # callee run for real (only NAMES stubs), to see what it writes after
+        # the radio power-on. Expect it to stop on OS calls; the log says where.
+        e.log("#### 0x8104b65e: layer-1 init, all native")
+        for base, size in ((0xE0000000, 0x00800000), (0xD15E0000, 0x3000),
+                           (0xD15C0000, 0x10000), (0x40600000, 0x10000),
+                           (0x404D0000, 0x1000), (0x40040000, 0x1000),
+                           (0x60831000, 0x1000),
+                           (0x33000000, 0x1000)):
+            try:
+                e.uc.mem_map(base, size)
+            except Exception:
+                pass
+        e.uc.hook_add(UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ, e.on_mmio,
+                      begin=0xD0000000, end=0xEFFFFFFF)
+        e.wr32(0x402B00D4, 6 << 4)
+        try:
+            e.uc.mem_map(0x40070000, 0x1000)
+        except Exception:
+            pass
+        e.wr32(0x40070248, 0x747)        # RF chip id as the phone answers (docs/46 §14.3)
+        # NV item 0xaa2 ("MULT".."MODE", 0xd08 bytes), read by stock 0x811f8f7a into
+        # g_multimode_common_reg_params (0x81fbc938: has_load, size, data at +8).
+        nv = Path("dump/backup-20261106-093440/nv.trimmed.bin").read_bytes()
+        item = nv[0xAB988:0xAB988 + 0xD08]
+        assert item[:4] == b"TLUM" and item[0xD04:] == b"EDOM"
+        e.uc.mem_write(0x81FBC938 + 8, item)
+        e.wr32(0x81FBC938, 1)
+        e.wr32(0x81FBC93C, 0xD08)
+        # stock's layer-1 NV loaders (items 0x12e 0x132 0x131 0x514 0x519 0x51d
+        # 0x51e 0x521 0xaa2), answered from the phone's NV backup
+        e.all_native = True
+        for fn in (0x811F86E0, 0x811F8760, 0x811F87E8, 0x811F8C84, 0x811F8D88,
+                   0x811F8E0C, 0x811F8E9C, 0x811F8F2A, 0x811F8F7A):
+            e.call(fn, label=f"NV loader {fn:#x}")
+        e.all_native = True
+        try:
+            ev = e.call(0x8104B65E, label="layer-1 init 0x8104b65e")
+        except Exception as ex:
+            e.log(f"!! stopped: {ex} at {e.uc.reg_read(UC_ARM_REG_PC):#x}")
+            ev = list(e.events)
+        e.all_native = False
+        out["l1init"] = [[k, f"{a:#x}", f"{v:#x}", f"{pc:#x}"] for k, a, v, pc in ev
+                         if k == "W" and a >= 0x20000000 and not (0x80000000 <= a < 0xA0000000)]
 
     DP = 0x10C00
     if "plot" in wanted:

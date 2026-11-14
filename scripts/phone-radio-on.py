@@ -4,6 +4,7 @@ Linux through gsmdspd, then the GSM DSP loaded and started, in one boot.
 
   scripts/phone-radio-on.py            power-on only, prints every step
   scripts/phone-radio-on.py --start    then load + start the DSP and watch
+  scripts/phone-radio-on.py --l1 --start   also stock's layer-1 init writes first
 
 Order and read-modify-write steps follow stock exactly; the WTL die block
 (0xE0101000) and D15E clocks are touched only where stock touches them, after
@@ -83,10 +84,28 @@ def radio_on(p):
     p.orr(0x404D0008, 0x80, "0x404D0008 bit 7")
 
 
+def l1_init(p):
+    """Stock layer-1 init writes after the radio power-on, up to the frame-timer
+    wait (work/stock-l1init-writes.json, recorded in Unicorn with the phone's NV).
+    Timer blocks, sequence tables, GPTA start, modem interrupt controller."""
+    import json
+    w = json.load(open(Path(__file__).parent.parent / "work/stock-l1init-writes.json"))["writes"]
+    for a, v, pc in w:
+        a, v = int(a, 16), int(v, 16)
+        if 0xE0020000 <= a < 0xE0021000 or not (0xE0014000 <= a < 0xE0019000):
+            print(f"  W {a:#010x} = {v:#010x}  (stock {pc})")
+        ok, out = p.d.cmd(f"pwr32 {a:x} {v:x}", timeout=10)
+        if not ok:
+            raise SystemExit(f"write {a:#x} failed: {out}")
+    print(f"layer-1 init: {len(w)} writes")
+
+
 def main(argv):
     p = Phone()
     radio_on(p)
     print("radio power-on done")
+    if "--l1" in argv:
+        l1_init(p)
     if "--start" in argv:
         for c in ("stop", "load /sdcard/.weaveros/gsmdsp-3m.bin", "start 200",
                   "watch ram 20050 8 100 10", "state", "rd32 ram 119de0 1",

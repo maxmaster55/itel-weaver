@@ -616,3 +616,19 @@ disassembler for this core is the missing tool.
   answer. Next: the rest of stock's layer-1 init after the power-on
   (`0x8104B65E`: `0x81077F3C` NV/RF regs, `0x8117F286`, `0x810D74E4`,
   `0x810693B4` FRC/GPTA set-up, `0x8123B6F2`...), recorded in Unicorn first.
+- **Stock layer-1 init recorded (2026-11-14).** `gsmdsp_boot_emu.py ... l1init`
+  now answers stock's NV calls (`0x80E6B666` size, `0x80E6BCCC` read) from
+  `nv.trimmed.bin` (items from offset 4: u16 id, u16 size, data padded to 4),
+  runs the layer-1 NV loaders (`0x811F86E0`..`0x811F8F7A`: items `0x12E 0x132
+  0x131 0x514 0x519 0x51D 0x51E 0x521 0xAA2`), then `0x8104B65E`. NV item
+  `0xAA2` ("MULT".."MODE") gives the modem block bases: MDAR `0xD15C0000`,
+  ADI `0x40600000`, spinlock `0x3300087C`, IRAM `0x11C00`, `0xD15CC000`,
+  RF SPI `0x40070000`, `0xD15C2000`. The init reaches the GPTA start
+  (`0xE0020040 = 0x20`, `0xE0020044 = 0x2100A`) and then polls the frame
+  counter `0xE0020010` (frozen in Unicorn, so the run ends there). The 660
+  writes from `0xE0026004` to that poll are in `work/stock-l1init-writes.json`.
+- **Phone (5bdc8bd2):** `scripts/phone-radio-on.py --l1 --start` (radio
+  power-on, then those 660 writes, then load and start): every write went
+  through, no freeze, but the DSP still stalls at `+0x50`. Next: make the
+  Unicorn frame counter tick so the init continues past the poll (MDAR
+  `0xD15C0000` set-up and the DSP parameter download come after it).
