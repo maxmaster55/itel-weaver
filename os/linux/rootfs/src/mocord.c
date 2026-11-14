@@ -21,7 +21,8 @@
  *           chain:ADDR:OFF:OFF.. print 4 words at ADDR, then at [ADDR]+OFF, ...
  *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
- *           txrun:MS             run stock's threads for MS milliseconds
+ *           txrun:MS             run stock's threads for MS milliseconds (0 = until killed)
+ *           serve:PORT           AT commands over TCP while stock runs (scripts/phone-at.py)
  *           later:MS:ADDR[:ARG..] call a stock function from a stock thread, MS into txrun
  *           at:MS:COMMAND        send an AT command line to stock's AT task, MS into txrun;
  *                                answers are printed as "AT< ..." (docs/50)
@@ -64,6 +65,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -674,6 +677,8 @@ static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
 
 /* MUX_Write 0x81790360(data, len, link): everything stock's AT task answers
  * (and PPP bytes later) goes out here; under Linux there is no serial port. */
+static int cli_fd_fwd = -1;	/* mirrors cli_fd (defined with serve:) */
+
 static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
 {
 	const uint8_t *p = (const uint8_t *)(uintptr_t)data;
@@ -691,6 +696,8 @@ static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
 	}
 	line[k] = 0;
 	printf("  AT< link %u: %s\n", link, line);
+	if (cli_fd_fwd >= 0 && write(cli_fd_fwd, p, len) < 0)
+		cli_fd_fwd = -1;
 	return len;
 }
 
@@ -1212,7 +1219,7 @@ static void tx_run(unsigned ms)
 	tx_running = tx_running_fwd = 1;
 	for (;;) {
 		clock_gettime(CLOCK_MONOTONIC, &t);
-		if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= (long)ms)
+		if (ms && (t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= (long)ms)
 			break;
 		if (TX_EXEC) {
 			tgkill_self(SIG_SWITCH);	/* back here when all threads wait */
@@ -1301,6 +1308,70 @@ static void later_start(void)
 	made = 1;
 	((create_fn)TX_THREAD_CREATE)(cb, "mocord calls", later_entry, 0, stack, sizeof(stack),
 				      220, 220, 0, 1);
+}
+
+/*
+ * serve:PORT  AT commands over TCP while stock runs (txrun:0 = until killed).
+ * One client; each line it sends goes to stock's AT task, and everything the
+ * AT task writes (MUX_Write) is sent back. A stock thread polls the sockets:
+ * Linux calls must not block inside a stock thread.
+ */
+static int srv_fd = -1, cli_fd = -1;
+
+static void serve_entry(uint32_t arg)
+{
+	static char line[200];
+	size_t len = 0;
+
+	(void)arg;
+	for (;;) {
+		char c;
+		ssize_t k;
+
+		if (cli_fd < 0) {
+			cli_fd = accept4(srv_fd, NULL, NULL, SOCK_NONBLOCK);
+			cli_fd_fwd = cli_fd;
+			len = 0;
+		}
+		while (cli_fd >= 0 && (k = read(cli_fd, &c, 1)) != -1) {
+			if (k == 0) {			/* client gone */
+				close(cli_fd);
+				cli_fd = cli_fd_fwd = -1;
+				break;
+			}
+			if (c == '\r')
+				continue;
+			if (c != '\n') {
+				if (len + 2 < sizeof(line))
+					line[len++] = c;
+				continue;
+			}
+			line[len++] = '\r';
+			line[len] = 0;
+			if (len > 1)
+				((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(
+					AT_LINK, len, line);
+			len = 0;
+		}
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(50);
+	}
+}
+
+static void serve_start(unsigned port)
+{
+	typedef uint32_t (*create_fn)(void *, const char *, void (*)(uint32_t), uint32_t,
+				      void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+	static uint8_t cb[0x200], stack[0x8000];
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+	int one = 1;
+
+	srv_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	if (srv_fd < 0 || bind(srv_fd, (struct sockaddr *)&a, sizeof(a)) || listen(srv_fd, 1))
+		die("serve port %u: %s", port, strerror(errno));
+	((create_fn)TX_THREAD_CREATE)(cb, "mocord serve", serve_entry, 0, stack, sizeof(stack),
+				      221, 221, 0, 1);
+	printf("  AT commands on TCP port %u\n", port);
 }
 
 /* PC self-test: two threads made by stock's own tx_thread_create */
@@ -1695,6 +1766,8 @@ static void run(char *cmd)
 		tx_test();
 	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE before txrun */
 		tx_raise(num(f[1]));
+	} else if (n == 2 && !strcmp(f[0], "serve")) {	/* serve:PORT, then txrun:0 */
+		serve_start(num(f[1]));
 	} else if (n == 3 && !strcmp(f[0], "at")) {	/* at:MS:COMMAND  e.g. at:2000:AT+CPIN? */
 		if (n_later < 16) {
 			later[n_later].ms = num(f[1]);
