@@ -161,3 +161,37 @@ Open points found:
   showed no writes in 20 s under Linux; the first is added).
 - New kernel piece: `ums9117-irqfwd.c` (`/dev/mocirq`), mocord commands
   `irqfwd`, `lines`, `raise:LINE`. In image e8c24538, not flashed yet.
+
+### Normal-mode start-up, 109 threads, power-on request (2026-11-14, image e8c24538)
+
+`scripts/phone-mocord-run.sh [MS] [extra commands]` runs: memory layout,
+`txinit`, SCI init `0x8151A9AA`, HISR init `0x80EA2FCA`, static threads
+`0x80F473F8`, `0x80FEDDD8`, mailbox init `0x815252C2`, `irqfwd`, then stock's
+**normal-mode start `0x80F33EF2`** (the earlier list was the calibration-mode
+path) and `txrun`.
+
+- `0x80F33EF2` returns 3 after 2.8 s (19,378 emulated register accesses);
+  stock starts the GSM DSP itself inside it (marker 2 present).
+- 109 stock threads exist afterwards (GLAYER1, GRR, MM, CC, SMS, SIM_1/2,
+  GMAC/GRLC/GLLC/GSNDCP, the LTE and WCDMA tasks, IMS, `tcpip_main`,
+  `T_P_ATC`, ...). Parked: `T_P_APP`, `T_KPDSVR`, `T_CM`, `T_DIAG`,
+  `T_AUDIO`. 3 s and 6 s runs: no assert, no fault, no freeze; mailbox line
+  69 delivers (6 per run), lines 113/115 never fired, run word
+  `0x80119CA4` stays 0.
+- Stock's own TCP/IP stack (InterNiche) is in the kernel image and starts.
+- The AT command processor's handlers are in the user image (`+SFUN` table
+  at `0x8879D7A5`).
+- **Power-on request:** the stock app's `MMIAPIPHONE_PowerOnPs`
+  (`0x88384AC6`) calls kernel `0x8150B3EE(dual_sys)` (mnphone_api.c), then
+  `0x81505DCC` and `0x815E12A6`. `call:0x8150B3EE:0` before `txrun` returns
+  0, and the stack reacts: LTE NAS power-up, LRRCA state notifies, MN to
+  IMS `POWER_ON_REQ` / `POWER_ON_CNF`. No SIM or GSM layer-1 activity seen
+  in 6 s. A stock task also read the charger status through ADI
+  (`ANA_CHGR_STATUS`): shared-hardware use to arbitrate later.
+- Needed on the way: user-image protected read `0x813EFC68` served from NV
+  (IMEI items 5, 0x179), serial read `0x80F35BBC` stubbed, stray
+  null-context reads in `0x20000..0x20000000` return 0 (stock reads its
+  trace level through a null MTA context before MTA init).
+- Open: what follows `0x8150B3EE` in the app's sequence (SIM power-on
+  confirm, then `0x81505DCC` / `0x815E12A6`), why lines 113/115 stay silent,
+  and making trace output readable (`h_trace` drops stock's trace calls).
