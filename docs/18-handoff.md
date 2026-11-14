@@ -1,4 +1,4 @@
-# Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image c7af0b2d awaiting flash
+# Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image 0803cd4c awaiting flash (supersedes c7af0b2d: adds app services)
 
 - **Image c7af0b2d** (`/mnt/data/agent-scratch/linux/user-linux-c7af0b2d.bin`, sha256
   c7af0b2d581eefca35ebab639f5132fe1d5294cd56a477c0fe09afcda479c181), alert sounded, NOT yet
