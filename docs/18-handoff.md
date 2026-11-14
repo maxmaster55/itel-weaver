@@ -20,7 +20,11 @@
   `userimg_align_check.py` needs `--image`.
 - Linux driver: `gd_hw_clear_shared` now zeroes 0xB0AC bytes of DSP block B
   before start, as stock's l1c_clear_td2 does (`gsmdsp_driver_check.py`
-  29/29). Not yet in a Linux image; test with the next build. The phone was
+  29/29). Linux image with it (and gsmdspd's 0xE0020000 refusal):
+  `/mnt/data/agent-scratch/linux-blockb/user-linux-0a27ed30.bin` (sha256
+  0a27ed30…), launch emu ALL PASS, dual-boot 8/8. Not flashed yet.
+- Owner rule 2026-11-14: Linux only. The hosted image 48863f57 was flashed
+  and hung after the WeaverOS screen; do not offer the hosted route again. The phone was
   frozen by a 0xE0020000 read and is off USB; it needs a battery pull.
 
 # Latest handoff — 2026-11-14 later (GSM DSP: other projects, 3 suspects ruled out)
