@@ -535,6 +535,22 @@ def main():
                 got = list(e.events)
             e.log(f"   step {fn:#x}: {sum(1 for k, *_ in got if k == 'W')} writes")
             ev += got
+        if "gsml1" in wanted:
+            # GSM layer-1 init 0x814a678e after the multimode init above; every
+            # write kept, DSP RAM and IRAM included (the earlier replays dropped them)
+            g = []
+            for fn, *args in [(0x80FEFB20, 0), (0x81476420,), (0x8147EF06,), (0x8147D13E,),
+                              (0x811ECF7C,), (0x80F79CC6,), (0x810EEB6C,), (0x8147650C,),
+                              (0x8147BFA2,), (0x814FA25E,), (0x80EB175A, 0)]:
+                try:
+                    got = e.call(fn, *args, label=f"GSM l1_init step {fn:#x}")
+                except Exception as ex:
+                    e.log(f"!! step {fn:#x} stopped: {ex} at {e.uc.reg_read(UC_ARM_REG_PC):#x}")
+                    got = list(e.events)
+                e.log(f"   GSM step {fn:#x}: {sum(1 for k, *_ in got if k == 'W')} writes")
+                g += got
+            out["gsml1"] = [[k, f"{a:#x}", f"{v:#x}", f"{pc:#x}"] for k, a, v, pc in g
+                            if k == "W" and not (0x80E00000 <= a < 0x83000000)]
         e.all_native = False
         out["l1init"] = [[k, f"{a:#x}", f"{v:#x}", f"{pc:#x}"] for k, a, v, pc in ev
                          if k == "W" and a >= 0x20000000 and not (0x80000000 <= a < 0xA0000000)]

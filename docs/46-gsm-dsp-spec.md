@@ -668,3 +668,23 @@ disassembler for this core is the missing tool.
   "started" state, so the CM4 is out of reset. Whether it still runs is
   unchecked (its memory at `0x5080xxxx` has not been read from Linux; treat
   as unsafe until checked offline).
+- **GSM layer-1 init `0x814A678E` (2026-11-14, Unicorn, `... l1init gsml1`).**
+  Steps in order:
+  1. `0x80FEFB20(0)`;
+  2. `0x81476420`: memsets IRAM `0x10C00` (`0xE00`), DSP RAM `0x80100000`
+     (`0x9CC`) and `0x8011F300` (`0xB2C`);
+  3. `0x8147EF06` and `0x8147D13E`: small DSP RAM writes;
+  4. `0x811ECF7C`: interrupt set-up, stops in Unicorn;
+  5. `0x80F79CC6`: if it returns 1, the DSP start `0x8119941E`, then mode 2;
+  6. ISR registration;
+  7. `0x810EEB6C`: NV items `0xA44 2 1 0xA45 0xA47 0xAA3`; it asserts on an
+     ADI read in Unicorn, so the calibration load reads the PMIC;
+  8. `0x8147650C`;
+  9. `0x8147BFA2`: asserts `assert_count<5000`, a wait on the DSP;
+  10. `0x814FA25E`;
+  11. `0x80EB175A`: asserts `g_mboX_inited`.
+
+  So stock loads calibration after the DSP start. Phone test: both DSP RAM
+  areas were already almost all zero; clearing them as stock does before the
+  start changes nothing (stall at `+0x50`).
+- Research on running stock's whole modem stack inside Linux: docs/47.
