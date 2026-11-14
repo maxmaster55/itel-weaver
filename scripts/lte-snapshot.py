@@ -5,18 +5,21 @@ the phone and print it, or diff it against the live registers.
   scripts/with-phone.sh python3 scripts/lte-snapshot.py           # print
   scripts/with-phone.sh python3 scripts/lte-snapshot.py --live    # + live values, changed ones marked
 
-Read only: one 4 KiB /dev/mem read of 0x83FFF000 (outside Linux's RAM) and,
+Read only: 263 devmem word reads of 0x83FFF000.. (outside Linux's RAM) and,
 with --live, single-word reads of the same PMU/AON/AHB registers (the ones
 stock reads; no ADI, no 0xE0xxxxxx, no 0x50800000)."""
-import subprocess, sys
+import re, subprocess, sys
+
+HEX = re.compile(r"^0x[0-9A-Fa-f]{1,8}$")
 
 def sh(cmd):
     return subprocess.run([sys.executable, "scripts/phone-sh.py", "--timeout", "40", cmd],
                           capture_output=True, text=True).stdout
 
-out = sh("dd if=/dev/mem bs=4096 skip=$((0x83FFF)) count=1 2>/dev/null | od -An -v -tx4")
-words = [int(w, 16) for line in out.splitlines() for w in line.split()
-         if len(w) == 8 and all(c in "0123456789abcdef" for c in w)]
+# busybox dd cannot seek past 2 GiB in /dev/mem ("Bad address"): read word by word
+out = sh("i=0; while [ $i -lt 263 ]; do devmem $(printf 0x%X $((0x83FFF000 + 4*i))) 32; "
+         "i=$((i+1)); done")
+words = [int(l.strip(), 16) for l in out.splitlines() if HEX.match(l.strip())]
 if len(words) < 3 or words[0] != 0x4C544553:
     sys.exit("no snapshot (magic %s): the launcher did not write one this boot" %
              (hex(words[0]) if words else "none"))
@@ -27,7 +30,7 @@ shared, ring = words[k:k + 128], words[k + 128:k + 160]
 live = {}
 if "--live" in sys.argv:
     cmd = "; ".join("devmem 0x%08X 32" % a for a, _ in regs)
-    vals = [l.strip() for l in sh(cmd).splitlines() if l.strip().startswith("0x")]
+    vals = [l.strip() for l in sh(cmd).splitlines() if HEX.match(l.strip())]
     live = {a: int(v, 16) for (a, _), v in zip(regs, vals)}
 print("register     hand-off    %s" % ("linux now" if live else ""))
 for a, v in regs:

@@ -7,6 +7,61 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-15 (agent 3): THE LTE DSP RUNS UNDER LINUX. It answered VERSION once under the full stack, and the stack
+camped on the LTE cell and started an attach. After that the result could not be reproduced.**
+Image: kernel #15 PREEMPT_RT (Nov 14 21:56), installed mocord 88924841 (md5), no kernel change. Logs:
+/mnt/data/agent-scratch/lte-agent3/ (v* = isolated release, f* = full stack; `f1-mocord.log` is the successful run).
+Scripts now in the repo: `scripts/phone-lte-iso.sh` (isolated release), `scripts/phone-lte-test.sh` +
+`os/linux/modem/lte-test.sh` (full LTE-mode stack run). Both stop phoned only for the run and restart it.
+
+What happened, in order (one phone boot, uptime 1.5 h, phoned GSM-only running before):
+| run | what | result |
+|---|---|---|
+| v0, v1 | isolated release (`phone-lte-iso.sh`): stack start-up 0x80F33EF2, hold reset, reload `ltedsp49.bin`, chip id, `0x81064F90(1)`, 100 ms, `0x815B90D8(1)`, vector 0x40234200, boot enable, release; no InitInterface | **DSP runs**: within 50 ms 0x80467E14 = 0xAAAAAAAA, resp ring 0xE478 index 1, slot type 7 (assert, code 0x14; expected, since the shared words were garbage), PMU 0xC0 bits 29:25 (LTE_P1) 7 -> 0, PMU 0x28 rewritten by the DSP (0x2010204 -> 0x1010204), LTE image data area changed |
+| f1 | full stack, LTE mode (phoned's arguments without AT+SPTESTMODEM=10,254, clean image reload + chip id before start-up) | **"LTEDSP_Ver[64]: Dsp branch:117a, code svn info:ddaf, AON chip id:0000, chip version:0001"**, LCONTROL released, EMM state 1 -> 2 (attach), PLMN 602-02, RACH answered (RAR TA=2, temp C-RNTI 0x2e99), contention resolution, MAC UL/DL data, AT `+CEREG: 2`. About 5 s later stock asserted in LTE_layer1_adx: **"There is no idle subframeInd buffer!"** (mar_pal_mimoon.c:2380) |
+| f4..f12, v2..v6 | every later attempt (same recipe; also with the domain powered first, a domain power cycle `0x81064F90(0)`/`(1)`, a PMU 0xB0 bits 0/2 reset pulse, 0x80467E04 = 0x8 / 0xAAC8, shared page 0x80467000 zeroed, LTE IRAM 0xE400..0x10BEF zeroed, a warm-up isolated release before the stack) | DSP silent again (no writes, 0x80467E14 stays 0x55555555, LCONTROL waits, 20 s NAS guard assert nam.c:0x37fb). **Two warm reboots (`reboot -f`, one freeze-watchdog reset) did not bring it back.** |
+
+What changed between f1 and f4 is NOT identified. Candidates, with evidence:
+1. **Something only a full power cycle clears.** The DSP never ran again after f2/f3. Those two runs used a mocord build
+   with an I/O profiler, which shifted mocord's memory layout. Both died early with SIGBUS: stock's NVM Idle task
+   (mta_settings.c, pc 0x812C37AC) read phys **0xE0010002** through a garbage pointer `**(*(0x81C25DA0)+740)`. A bus
+   error into the modem's 0xE001xxxx block may leave the modem bus or a master port wedged. A warm reboot keeps
+   DRAM and possibly that state; only the battery/power cycle is known to clear it. The profiler change was reverted,
+   and the installed mocord never showed this read.
+2. **DRAM outside the reloaded image keeps state across warm reboots** (verified: a region I zeroed in v5 was still
+   zero after the reboot). The 0x80900000/0x80A00000 MiB hashes were 068b9efb/b5fee9f9 in the working runs. f1's DSP
+   changed them, and v5 zeroed 0x80906000..0x80B00000. **v5 froze the phone: the freeze watchdog rebooted it. Don't
+   repeat that zeroing.** The original content is lost. Most of that region is stock ARM buffers (signal records with
+   sender 0x63).
+3. The upper bits of 0x80467E04 (`|= *(0x81EB42B8) & ~0xF`, "dsp stub mode" from NV type 55 =
+   NV_LTE_MODE_CFG, which is missing, so it comes from leftover DRAM) and bit 3 (`0x81118E60(v)`, where v is an
+   uninitialised stack byte in PAL init 0x8134F480, written AFTER the release). f1 had 0xAAC8. Forcing 0xAAC8
+   alone did not help in the failing state, so this is not sufficient on its own.
+Ruled out by these runs: chip id, clean image (always reloaded), LTE domain power (PMU 0xC0 bits 14:10 go to 0 on power-on
+in failing runs too), power-up race (pre-powered 200 ms), PMU/AON clock and PLL registers (PMU 0x60..0xBC, AON
+0x000..0x07C, 0x3000 bank, 0x403E0008: identical in working and failing states), hwspinlock holders (all 0).
+
+**LTE DSP facts learned:** LTE DSP VERSION branch 0x117a, svn 0xddaf. Response ring at 0xE478: u16 in-index, then
+12 slots of 8 bytes (u16 type, u16 code, u32 pointer). PMU 0xC0 fields (5 bits): bits 14:10 = LTE DSP domain,
+bits 29:25 = LTE_P1. The DSP powers LTE_P1 itself by writing PMU 0x28. Hand-off snapshot (launcher, image 57c74343):
+stock never released the LTE DSP before hand-off (AON 0x130 = 0x10000, vector 0x18000000 = reset default, PMU 0x34
+auto-shutdown). The hand-off register set equals Linux's apart from the radio power-on. `scripts/lte-snapshot.py`
+now reads the page word by word (busybox dd cannot seek past 2 GiB in /dev/mem).
+
+**Next blocker once the DSP answers: real time.** "no idle subframeInd buffer": the ADX task (prio 12) fills an
+8-slot ring at `*(0x822F34DC)` per 1 ms subframe (0x812A67E0). The consumer `0x8167D982` (LGRANT, prio 13;
+`0x812A682E` advances the read index) did not keep up: LGRANT and LCONTROL were ready but not running. Only 115
+line-69 interrupts were serviced. Suspects: the cost of mocord's emulated I/O at 0xC0000000+ (one SIGSEGV per
+access), the green-thread switch cost, and stdout logging per MAC PDU. Measure first, e.g. an emulated-access
+histogram per stock pc. A first build of such a profiler moved mocord's memory layout and exposed the 0xE0010002
+read above, so add it with care.
+
+**Honest next steps:** (1) after the next real power cycle (the owner's flash, or a battery pull), run
+`scripts/with-phone.sh scripts/phone-lte-iso.sh v0` FIRST. If it answers, run `phone-lte-test.sh f1 60` straight
+after, and dump 0x80900000..0x80B00000 and 0x80467000 before and after for the record. (2) If it works again, keep
+mocord alive past the DSP start (fix the subframe real-time problem) and exit cleanly, so the DSP is never left
+running. (3) Only then make LTE mode the default in phoned.
+
 **2026-11-14 (offline): static comparison of stock's LTE bring-up with our replay.** No phone use. Sources: decompile
 (part1/2/3.c, 0x81118C7E, 0x8167FC82/FC98/FE36, 0x8171B334, 0x812BA378, 0x815B90D8), disassembly of 0x8167FD26..FE9C and the
 image loader 0x80F4E04E..0x80F4E20E, plus the s3..s8 logs in /mnt/data/agent-scratch/lte-agent2/.
