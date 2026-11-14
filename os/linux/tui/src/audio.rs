@@ -79,6 +79,9 @@ struct Buzz {
 
 /// Fade in and out over 5 ms so the buzz starts and stops without a click.
 const BUZZ_FADE: u32 = SAMPLE_RATE / 200;
+/// Buzz amplitude (full scale 32767). 30000 shook far too hard (owner,
+/// 2026-11-15); a quarter of it is a normal phone buzz.
+const BUZZ_LEVEL: f32 = 7500.0;
 
 impl Buzz {
     fn next(&mut self) -> Option<i32> {
@@ -90,7 +93,7 @@ impl Buzz {
         let env = (self.at.min(self.left).min(BUZZ_FADE) as f32) / BUZZ_FADE as f32;
         self.at += 1;
         self.left -= 1;
-        Some((x.sin() * env * 30000.0) as i32)
+        Some((x.sin() * env * BUZZ_LEVEL) as i32)
     }
 }
 
