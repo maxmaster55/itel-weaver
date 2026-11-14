@@ -11,6 +11,7 @@
  * has no box or block glyphs we can rely on).
  */
 #define _GNU_SOURCE
+#include "fb.h"
 #include "modem.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -33,28 +34,37 @@
 #define DATA_DIR "/sdcard/.weaveros"
 #define TAP_MS 1000
 
-/* ---- colours: palette indices of the console ---------------------------- */
-enum { C_GROUND, C_DANGER, C_OK, C_ACCENT, C_LINE, C_AGENT, C_FROST, C_INK, C_DIM };
-static const char *const accent_name[3] = { "Ember", "Forge", "Frost" };
-static const char *const accent_hex[3] = { "ff8a2a", "ff9a3c", "4bc6e9" };
-static const char *const pal_hex[9] = { "0b0714", "e5484d", "7bd88f", "ff8a2a", "3b2a3f", "b48cff", "4bc6e9", "e9def0", "a493b0" };
+/* ---- colours ------------------------------------------------------------------
+ * A terminal palette of 16 entries (24-bit). On the LCD wtui draws the cells
+ * itself (fb.c); on a host terminal it writes truecolour ANSI. */
+enum { C_GROUND, C_DANGER, C_OK, C_ACCENT, C_LINE, C_FROST, C_INK, C_DIM,
+       C_BAR, C_SEL, C_WARN, C_BLACK, C_FAINT, C_A0, C_A1, C_A2, C_COUNT };	/* <= 16 (4-bit attrs) */
+static const char *const accent_name[3] = { "Ember", "Amber", "Frost" };
+static const uint32_t accent_rgb[3] = { 0xff8a3d, 0xffc857, 0x5ccfe6 };
+static const uint32_t pal_rgb[C_COUNT] = {
+	0x0e1014,	/* ground: terminal background */
+	0xff6b6b,	/* danger */
+	0x9fe07a,	/* ok */
+	0,		/* accent: from the theme */
+	0x3a3f4c,	/* line: box borders */
+	0x5ccfe6,	/* frost */
+	0xdde3ee,	/* ink */
+	0x8a93a6,	/* dim */
+	0x1b1f27,	/* bar: status and key bars */
+	0x2a3140,	/* sel: selected row */
+	0xf2cc60,	/* warn */
+	0x0e1014,	/* black: text on the accent */
+	0x262b35,	/* faint: empty gauge cells, shadows */
+	0, 0, 0,	/* the three accents, for the settings swatches */
+};
 static int theme;
-
-static void set_palette(int fd)
-{
-	char b[16 * 12], *p = b;
-	for (int i = 0; i < 16; i++) {
-		const char *h = i == C_ACCENT ? accent_hex[theme] : i < 9 ? pal_hex[i] : pal_hex[C_DIM];
-		if (i == 9) h = pal_hex[C_DIM];
-		p += sprintf(p, "\033]P%X%s", i, h);
-	}
-	if (write(fd, b, (size_t)(p - b)) < 0) { }
-}
+static uint32_t col(int i) { return i == C_ACCENT ? accent_rgb[theme] : i >= C_A0 ? accent_rgb[i - C_A0] : pal_rgb[i]; }
+static void set_palette(int fd) { (void)fd; }
 
 /* ---- screen grid ----------------------------------------------------------- */
-static int W = 40, H = 26;
+static int W = 40, H = 32;
 static uint8_t *bc, *ba, *fc, *fa;	/* back/front chars, attrs */
-static int out_fd = 1;
+static int out_fd = 1, use_fb, theme_drawn = -1;
 #define ATTR(f, b) ((uint8_t)((f) | ((b) << 4)))
 #define A_NORM ATTR(C_INK, C_GROUND)
 
@@ -68,6 +78,12 @@ static void grid_alloc(void)
 }
 static void clear_grid(void) { memset(bc, ' ', (size_t)W * H); memset(ba, A_NORM, (size_t)W * H); }
 
+static void put(int x, int y, uint8_t ch, int fg, int bg)
+{
+	if (x >= 0 && x < W && y >= 0 && y < H) { bc[y * W + x] = ch; ba[y * W + x] = ATTR(fg, bg); }
+}
+static int bg_at(int x, int y) { return x >= 0 && x < W && y >= 0 && y < H ? ba[y * W + x] >> 4 : C_GROUND; }
+/* text keeps the background already there (panels, selection bars) when bg < 0 */
 static void txt(int x, int y, int fg, int bg, const char *fmt, ...)
 {
 	char s[128];
@@ -77,7 +93,7 @@ static void txt(int x, int y, int fg, int bg, const char *fmt, ...)
 	va_end(ap);
 	if (y < 0 || y >= H) return;
 	for (int i = 0; s[i] && x + i < W; i++)
-		if (x + i >= 0) { bc[y * W + x + i] = (uint8_t)s[i]; ba[y * W + x + i] = ATTR(fg, bg); }
+		if (x + i >= 0) put(x + i, y, (uint8_t)s[i], fg, bg < 0 ? bg_at(x + i, y) : bg);
 }
 static void rtxt(int y, int fg, int bg, const char *fmt, ...)	/* right aligned, 1 col margin */
 {
@@ -90,28 +106,89 @@ static void rtxt(int y, int fg, int bg, const char *fmt, ...)	/* right aligned, 
 }
 static void fill(int y, int ch, int fg, int bg)
 {
-	if (y < 0 || y >= H) return;
-	for (int x = 0; x < W; x++) { bc[y * W + x] = (uint8_t)ch; ba[y * W + x] = ATTR(fg, bg); }
+	for (int x = 0; x < W; x++) put(x, y, (uint8_t)ch, fg, bg);
 }
-static void title(const char *l, const char *r)
+static void hline(int x0, int x1, int y, int fg)
 {
-	fill(0, ' ', C_GROUND, C_ACCENT);
-	txt(1, 0, C_GROUND, C_ACCENT, "%s", l);
-	if (r) rtxt(0, C_GROUND, C_ACCENT, "%s", r);
+	for (int x = x0; x <= x1; x++) put(x, y, 0xC4, fg, bg_at(x, y));
 }
-static void rule(int y) { fill(y, '-', C_LINE, C_GROUND); }
+
+/* ---- widgets ------------------------------------------------------------------ */
+/* rounded box with a title in the top border: ╭─ title ───╮ */
+static void box(int x, int y, int w, int h, const char *ttl, int fg)
+{
+	put(x, y, 1, fg, C_GROUND); put(x + w - 1, y, 2, fg, C_GROUND);
+	put(x, y + h - 1, 3, fg, C_GROUND); put(x + w - 1, y + h - 1, 4, fg, C_GROUND);
+	hline(x + 1, x + w - 2, y, fg); hline(x + 1, x + w - 2, y + h - 1, fg);
+	for (int j = y + 1; j < y + h - 1; j++) { put(x, j, 0xB3, fg, C_GROUND); put(x + w - 1, j, 0xB3, fg, C_GROUND); }
+	if (ttl && ttl[0]) txt(x + 2, y, C_ACCENT, C_GROUND, " %s ", ttl);
+}
+/* divider inside a box: ├─ label ──┤ */
+static void divider(int x, int w, int y, const char *label, int fg)
+{
+	put(x, y, 0xC3, fg, C_GROUND); put(x + w - 1, y, 0xB4, fg, C_GROUND);
+	hline(x + 1, x + w - 2, y, fg);
+	if (label && label[0]) txt(x + 2, y, C_DIM, C_GROUND, " %s ", label);
+}
+/* screen frame: the box between the status bar and the key bar */
+static void frame(const char *ttl) { box(0, 1, W, H - 2, ttl, C_LINE); }
+/* selected row inside the frame */
+static void selbar(int y)
+{
+	for (int x = 1; x < W - 1; x++) ba[y * W + x] = (uint8_t)((ba[y * W + x] & 15) | (C_SEL << 4));
+	put(1, y, 0xDD, C_ACCENT, C_SEL);	/* ▌ */
+}
+/* key cap: the digit in reverse, then the label */
+static int keycap(int x, int y, const char *k, const char *label, int fg)
+{
+	int n = (int)strlen(k);
+	txt(x, y, C_BLACK, C_ACCENT, "%s", k);
+	if (label) txt(x + n + 1, y, fg, -1, "%s", label);
+	return x + n + 1 + (label ? (int)strlen(label) : 0);
+}
+/* a selectable row: the selected one gets a bar, an accent edge and accent text */
+static void item(int x, int y, int w, const char *label, int on, int fg)
+{
+	if (on) { for (int i = 0; i < w; i++) put(x + i, y, ' ', C_INK, C_SEL); put(x, y, 0xDD, C_ACCENT, C_SEL); put(x + w - 2, y, 0x10, C_ACCENT, C_SEL); }
+	txt(x + 2, y, on ? C_ACCENT : fg, -1, "%.*s", w - 4, label);
+}
+/* horizontal gauge: w cells, filled part solid, the rest faint */
+static void gauge(int x, int y, int w, int pct, int fg)
+{
+	int f = (pct * w * 2 + 100) / 200;
+	if (f > w) f = w;
+	for (int i = 0; i < w; i++) put(x + i, y, i < f ? 0xDB : 0xB0, i < f ? fg : C_FAINT, C_GROUND);
+}
+/* signal bars ▂▄▆█ (n of 4 lit) */
+static void sigbars(int x, int y, int n, int fg, int bg)
+{
+	static const uint8_t g[4] = { 9, 11, 13, 0xDB };
+	for (int i = 0; i < 4; i++) put(x + i, y, g[i], i < n ? fg : C_FAINT, bg);
+}
+/* key bar at the bottom: up to three soft-key labels */
 static void footer(const char *l, const char *m, const char *r)
 {
-	rule(H - 2);
-	txt(1, H - 1, C_ACCENT, C_GROUND, "%s", l);
-	txt((W - (int)strlen(m)) / 2, H - 1, C_ACCENT, C_GROUND, "%s", m);
-	rtxt(H - 1, C_ACCENT, C_GROUND, "%s", r);
+	fill(H - 1, ' ', C_INK, C_BAR);
+	if (l && l[0]) { put(0, H - 1, 0x11, C_ACCENT, C_BAR); txt(1, H - 1, C_INK, C_BAR, "%s", l); }
+	if (m && m[0]) txt((W - (int)strlen(m) - 2) / 2, H - 1, C_BLACK, C_ACCENT, " %s ", m);
+	if (r && r[0]) { txt(W - 1 - (int)strlen(r), H - 1, C_INK, C_BAR, "%s", r); put(W - 1, H - 1, 0x10, C_ACCENT, C_BAR); }
 }
 
 static void flush(void)
 {
+	if (use_fb) {
+		if (theme_drawn != theme) { memset(fc, 0, (size_t)W * H); theme_drawn = theme; }
+		for (int i = 0; i < W * H; i++) {
+			if (bc[i] == fc[i] && ba[i] == fa[i]) continue;
+			fb_cell(i % W, i / W, bc[i], col(ba[i] & 15), col(ba[i] >> 4));
+			fc[i] = bc[i]; fa[i] = ba[i];
+		}
+		fb_sync();
+		return;
+	}
+	/* host terminal: truecolour ANSI, UTF-8 for the box glyphs */
 	static char *ob; static size_t cap;
-	size_t need = (size_t)W * H * 12 + 64;
+	size_t need = (size_t)W * H * 48 + 64;
 	if (cap < need) { ob = realloc(ob, need); cap = need; }
 	size_t o = 0;
 	int cur = -1;
@@ -126,11 +203,11 @@ static void flush(void)
 				i = y * W + x;
 				if (bc[i] == fc[i] && ba[i] == fa[i]) break;
 				if (ba[i] != cur) {
-					int f = ba[i] & 15, b = ba[i] >> 4;
-					o += (size_t)sprintf(ob + o, "\033[%d;%dm", f < 8 ? 30 + f : 90 + f - 8, 40 + (b & 7));
+					uint32_t f = col(ba[i] & 15), b = col(ba[i] >> 4);
+					o += (size_t)sprintf(ob + o, "\033[38;2;%u;%u;%u;48;2;%u;%u;%um", f >> 16, f >> 8 & 255, f & 255, b >> 16, b >> 8 & 255, b & 255);
 					cur = ba[i];
 				}
-				ob[o++] = (char)bc[i];
+				o += (size_t)sprintf(ob + o, "%s", cp437_utf8(bc[i]));
 				fc[i] = bc[i]; fa[i] = ba[i];
 			}
 		}
@@ -141,7 +218,7 @@ static void flush(void)
 /* ---- T9 (tables from t9keys.c) ---------------------------------------------- */
 enum { M_LOWER, M_UPPER, M_DIGIT, M_COUNT };
 static const char *const t9_text[10] = { " 0+", ".,?!-'@1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9" };
-static const char *const t9_shell[10] = { "0+", ".,-/_:=~1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9" };
+static const char *const t9_shell[10] = { " 0+", ".,-/_:=~1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9" };
 static const char t9_symbols[] = "*|>&;$\"'()<!?#%+@\\[]{}^`,";
 
 struct t9 {
@@ -365,6 +442,7 @@ static void to_put(void *c, char ch) { (void)c; size_t l = strlen(tobuf); if (l 
 static void to_erase(void *c) { (void)c; size_t l = strlen(tobuf); if (l) tobuf[l - 1] = 0; }
 
 static int sel;			/* generic list selection */
+static int home_sel, ctl_sel, act_sel;	/* D-pad cursors: home grid, call controls, data/power actions */
 
 /* terminal */
 #define TL 40
@@ -437,10 +515,24 @@ static void shell_start(void)
 static struct mcall calls[3];
 static int ncalls;
 
+/* the phone has no clock battery: take the time from the network once
+ * (AT+CCLK? answers local time, "yy/mm/dd,hh:mm:ss"; TZ is set by getty-loop) */
+static void network_time(void)
+{
+	char o[96];
+	struct tm t = { 0 };
+	const char *p;
+	if (host_mode || time(NULL) > 1700000000 || modem_raw("AT+CCLK?", o, sizeof o, 2000) < 0 || !(p = strstr(o, "+CCLK:"))) return;
+	if (sscanf(p, "+CCLK: \"%d/%d/%d,%d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6 || t.tm_year < 24) return;
+	t.tm_year += 100; t.tm_mon -= 1; t.tm_isdst = -1;
+	struct timespec ts = { .tv_sec = mktime(&t) };
+	if (ts.tv_sec > 1700000000) clock_settime(CLOCK_REALTIME, &ts);
+}
 static void refresh_status(void)
 {
 	modem_status(&ms);
 	batt = battery(batt_st, sizeof batt_st);
+	if (ms.up && (ms.creg == 1 || ms.creg == 5)) network_time();
 }
 static void poll_calls(void)
 {
@@ -448,15 +540,10 @@ static void poll_calls(void)
 }
 
 static int bars(void) { return ms.csq < 0 || ms.csq > 31 ? 0 : ms.csq == 0 ? 0 : ms.csq < 8 ? 1 : ms.csq < 14 ? 2 : ms.csq < 20 ? 3 : 4; }
-static const char *act_name(int a) { return a == 0 || a == 1 ? "GSM" : a == 2 || a == 3 || a == 4 || a == 5 || a == 6 ? "3G" : a == 7 ? "LTE" : ""; }
+/* 27.007 <AcT>: 0 GSM, 1 GSM compact, 2 UTRAN, 3 GSM w/EGPRS, 4-6 UTRAN HSPA, 7 E-UTRAN */
+static const char *act_name(int a) { return a == 0 || a == 1 ? "GSM" : a == 3 ? "EDGE" : a == 2 || a == 4 || a == 5 || a == 6 ? "3G" : a == 7 ? "LTE" : ""; }
 static const char *reg_name(int r) { return r == 0 ? "not registered" : r == 1 ? "registered" : r == 2 ? "searching" : r == 3 ? "denied" : r == 5 ? "roaming" : "unknown"; }
 
-static void sigbar(char *s)
-{
-	int b = bars();
-	if (!ms.up) { strcpy(s, "no modem"); return; }
-	snprintf(s, 16, "%s %.*s%.*s", act_name(ms.act), b, "||||", 4 - b, "....");
-}
 
 /* ---- calls ------------------------------------------------------------------- */
 static void call_begin(const char *num, int incoming)
@@ -464,7 +551,7 @@ static void call_begin(const char *num, int incoming)
 	snprintf(call_num, sizeof call_num, "%s", num);
 	in_call = 1; call_seen = 0; call_dir_in = incoming; call_conn_known = 0;
 	call_dial_ms = now_ms(); call_epoch = time(NULL);
-	call_muted = call_held = call_dtmf = 0;
+	call_muted = call_held = call_dtmf = 0; ctl_sel = 0;
 	incoming_pending = 0;
 	memset(&cur, 0, sizeof cur);
 	scr = S_CALL;
@@ -500,6 +587,7 @@ static void check_incoming(void)
 		if (calls[i].stat == 4 || calls[i].stat == 5) { call_begin(calls[i].num, 1); cur = calls[i]; call_seen = 1; return; }
 }
 
+static int confirm;
 /* ---- screens: drawing ---------------------------------------------------------- */
 static const char *const big[10][5] = {
 	{ "###", "# #", "# #", "# #", "###" }, { " # ", "## ", " # ", " # ", "###" }, { "###", "  #", "###", "#  ", "###" },
@@ -507,76 +595,130 @@ static const char *const big[10][5] = {
 	{ "###", "#  ", "###", "# #", "###" }, { "###", "  #", "  #", "  #", "  #" }, { "###", "# #", "###", "# #", "###" },
 	{ "###", "# #", "###", "  #", "###" },
 };
-static void bigtext(int y, int fg, const char *s)	/* digits and ':' */
+/* block digits (3x5 cells each) with a shaded drop shadow, centred */
+static void bigtext(int y, int fg, const char *s)
 {
 	int w = 0;
 	for (const char *p = s; *p; p++) w += (*p == ':' ? 1 : 3) + 1;
-	int x = (W - w + 1) / 2;
-	for (const char *p = s; *p; p++) {
-		if (*p == ':') { txt(x, y + 1, fg, C_GROUND, "#"); txt(x, y + 3, fg, C_GROUND, "#"); x += 2; continue; }
-		for (int r = 0; r < 5; r++) {
-			const char *row = big[*p - '0'][r];
-			for (int c = 0; c < 3; c++) if (row[c] == '#') txt(x + c, y + r, fg, C_GROUND, "#");
+	int x0 = (W - w + 1) / 2;
+	for (int pass = 0; pass < 2; pass++) {
+		int x = x0 + (pass ? 0 : 1), yy = y + (pass ? 0 : 1);
+		uint8_t g = pass ? 0xDB : 0xB1;
+		int c = pass ? fg : C_FAINT;
+		for (const char *p = s; *p; p++) {
+			if (*p == ':') {
+				if (pass || bc[(yy + 1) * W + x] == ' ') put(x, yy + 1, pass ? 0xFE : ' ', c, C_GROUND);
+				if (pass || bc[(yy + 3) * W + x] == ' ') put(x, yy + 3, pass ? 0xFE : ' ', c, C_GROUND);
+				x += 2; continue;
+			}
+			for (int r = 0; r < 5; r++)
+				for (int k = 0; k < 3; k++)
+					if (big[*p - '0'][r][k] == '#') put(x + k, yy + r, g, c, C_GROUND);
+			x += 4;
 		}
-		x += 4;
 	}
 }
+static void clock_str(char *tm, size_t n, const char *f) { time_t t = time(NULL); strftime(tm, n, f, localtime(&t)); }
+
+/* status bar: [ TITLE ]> ............ ▂▄▆█ GSM  ϟ 18%  03:10 */
 static void status_title(const char *l)
 {
-	char sg[16], tm[8];
-	time_t t = time(NULL);
-	struct tm *lt = localtime(&t);
-	strftime(tm, sizeof tm, "%H:%M", lt);
-	sigbar(sg);
-	char r[40];
-	snprintf(r, sizeof r, "%s %s", sg, tm);
-	title(l, r);
+	char tm[8], b[16];
+	clock_str(tm, sizeof tm, "%H:%M");
+	fill(0, ' ', C_INK, C_BAR);
+	int n = (int)strlen(l);
+	if (n > 16) n = 16;
+	txt(0, 0, C_BLACK, C_ACCENT, " %.*s ", n, l);
+	put(n + 2, 0, 5, C_ACCENT, C_BAR);
+	int x = W - 1 - 5;
+	txt(x, 0, C_INK, C_BAR, "%s", tm);
+	if (batt >= 0) {
+		snprintf(b, sizeof b, "%d%%", batt);
+		x -= (int)strlen(b) + 2;
+		int chg = batt_st[0] == 'C', c = batt < 15 && !chg ? C_DANGER : chg ? C_OK : C_INK;
+		txt(x, 0, c, C_BAR, "%s", b);
+		if (chg) put(x - 1, 0, 15, C_OK, C_BAR);
+		x -= chg ? 2 : 1;
+	}
+	if (ms.up) {
+		const char *a = act_name(ms.act);
+		x -= (int)strlen(a) + 1;
+		txt(x, 0, C_DIM, C_BAR, "%s", a);
+		x -= 5;
+		sigbars(x, 0, bars(), C_ACCENT, C_BAR);
+	} else txt(x - 9, 0, C_DANGER, C_BAR, "no modem");
 }
 static void notice(void)
 {
-	if (note[0] && now_ms() < note_until) txt(1, H - 3, C_FROST, C_GROUND, "%.*s", W - 2, note);
+	if (note[0] && now_ms() < note_until) txt(2, H - 3, C_FROST, C_GROUND, "%s %.*s", G_RIGHT, W - 6, note);
 	else note[0] = 0;
 }
 static void draw_info(const char *msg)
 {
 	status_title(info_name);
-	txt(1, 3, C_INK, C_GROUND, "%s", msg);
-	txt(1, 5, C_DIM, C_GROUND, "Not in this build.");
+	frame(info_name);
+	txt(2, 3, C_INK, C_GROUND, "%s", msg);
+	txt(2, 5, C_DIM, C_GROUND, "Not in this build.");
 	footer("", "", "Back");
+}
+
+/* a "label   value" line inside a box */
+static void kv(int y, const char *k, int vc, const char *fmt, ...)
+{
+	char s[64];
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(s, sizeof s, fmt, ap);
+	va_end(ap);
+	txt(2, y, C_DIM, C_GROUND, "%s", k);
+	txt(12, y, vc, C_GROUND, "%.*s", W - 14, s);
+}
+static void dotstate(int x, int y, int ok, const char *s)	/* ● state */
+{
+	put(x, y, 7, ok > 0 ? C_OK : ok == 0 ? C_DANGER : C_DIM, C_GROUND);
+	txt(x + 2, y, C_INK, C_GROUND, "%s", s);
 }
 
 static void draw_home(void)
 {
-	char sg[16], tm[8], r[40], line[48], dt[40];
-	time_t t = time(NULL);
-	struct tm *lt = localtime(&t);
-	strftime(tm, sizeof tm, "%H:%M", lt);
-	sigbar(sg);
-	fill(0, ' ', C_GROUND, C_ACCENT);
-	snprintf(r, sizeof r, "%s %s", sg, tm);
-	txt(1, 0, C_GROUND, C_ACCENT, "%.*s", W - 3 - (int)strlen(r), ms.up ? (ms.oper[0] ? ms.oper : "searching") : "WeaverOS");
-	rtxt(0, C_GROUND, C_ACCENT, "%s", r);
-	char bt[24];
-	if (batt >= 0) snprintf(bt, sizeof bt, "BAT %d%%%s", batt, batt_st[0] == 'C' ? " chg" : "");
-	else snprintf(bt, sizeof bt, "BAT n/a");
-	snprintf(line, sizeof line, "%s  SIM %s  DATA %s", bt, ms.sim == 1 ? "ok" : ms.sim == 0 ? "no" : "--", ms.cgatt == 1 ? "on" : ms.cgatt == 0 ? "off" : "--");
-	txt(1, 1, C_INK, C_GROUND, "%s", line);
-	rule(2);
-	bigtext(4, C_INK, tm);
-	strftime(dt, sizeof dt, "%A %d %B", lt);
-	txt((W - (int)strlen(dt)) / 2, 10, C_DIM, C_GROUND, "%s", dt);
-	rule(12);
+	char tm[8], dt[40];
+	clock_str(tm, sizeof tm, "%H:%M");
+	clock_str(dt, sizeof dt, "%a %d %b");
+	status_title(ms.up ? (ms.oper[0] ? ms.oper : "searching") : "WeaverOS");
+	box(0, 1, W, 10, dt, C_LINE);
+	bigtext(3, C_ACCENT, tm);
+	{
+		char l[40];
+		snprintf(l, sizeof l, "%s", !ms.up ? "modem off" : ms.creg == 1 || ms.creg == 5 ? (ms.oper[0] ? ms.oper : "registered") : reg_name(ms.creg));
+		int x = (W - (int)strlen(l) - 2) / 2;
+		dotstate(x, 9, !ms.up ? 0 : ms.creg == 1 || ms.creg == 5 ? 1 : -1, l);
+	}
+	box(0, 11, W, 6, "status", C_LINE);
+	txt(2, 12, C_DIM, C_GROUND, "signal");
+	sigbars(10, 12, bars(), C_ACCENT, C_GROUND);
+	if (ms.up && ms.csq >= 0 && ms.csq <= 31) txt(15, 12, C_INK, C_GROUND, "%d dBm  %s", -113 + 2 * ms.csq, act_name(ms.act));
+	else txt(15, 12, C_DIM, C_GROUND, "--");
+	txt(2, 13, C_DIM, C_GROUND, "battery");
+	if (batt >= 0) {
+		int chg = batt_st[0] == 'C';
+		gauge(10, 13, 16, batt, batt < 15 && !chg ? C_DANGER : chg ? C_OK : C_ACCENT);
+		txt(27, 13, C_INK, C_GROUND, "%3d%%", batt);
+		if (chg) { put(32, 13, 15, C_OK, C_GROUND); txt(33, 13, C_OK, C_GROUND, "chg"); }
+	} else txt(10, 13, C_DIM, C_GROUND, "n/a");
+	txt(2, 14, C_DIM, C_GROUND, "sim");
+	dotstate(10, 14, ms.sim == 1 ? 1 : ms.sim == 0 ? 0 : -1, ms.sim == 1 ? "ready" : ms.sim == 0 ? "not ready" : "--");
+	txt(2, 15, C_DIM, C_GROUND, "data");
+	dotstate(10, 15, ms.cgatt == 1 ? 1 : ms.cgatt == 0 ? 0 : -1, ms.cgatt == 1 ? "on" : ms.cgatt == 0 ? "off" : "--");
+	box(0, 17, W, 13, "apps", C_LINE);
 	static const char *const apps[10] = { "Power", "Call", "Messages", "Contacts", "Data", "Music", "Files", "Torch", "Settings", "Terminal" };
 	static const int order[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 0 };
 	for (int i = 0; i < 10; i++) {
 		int k = order[i];
-		int x = (i % 2) ? W / 2 : 2, y = 13 + i / 2;
-		txt(x, y, C_ACCENT, C_GROUND, "%d", k);
-		txt(x + 2, y, C_INK, C_GROUND, "%s", apps[k]);
+		int dim = k == 5 || k == 6 || k == 7;
+		item((i % 2) ? W / 2 : 2, 18 + (i / 2) * 2, W / 2 - 2, apps[k], i == home_sel, dim ? C_DIM : C_INK);
 	}
-	if (!ms.up) txt(1, 19, C_DANGER, C_GROUND, "modem not running");
 	notice();
-	footer("Menu", "", "Lock");
+	footer("Menu", "Open", "Lock");
 }
 
 static void contact_matches(int *idx, int *n, int max)
@@ -590,27 +732,39 @@ static void contact_matches(int *idx, int *n, int max)
 		if (strstr(c, d)) idx[(*n)++] = i;
 	}
 }
+/* input line: ❯ text█ */
+static void inputline(int y, const char *s, int max)
+{
+	int l = (int)strlen(s);
+	txt(2, y, C_ACCENT, C_GROUND, "%s", G_RIGHT);
+	txt(4, y, C_INK, C_GROUND, "%s", l > max ? s + l - max : s);
+	put(4 + (l > max ? max : l), y, 0xDB, C_ACCENT, C_GROUND);
+}
 static void draw_dial(void)
 {
 	status_title("CALL");
-	txt(1, 2, C_DIM, C_GROUND, "Number:");
-	txt(1, 4, C_INK, C_GROUND, "> %s_", dialbuf);
-	txt(1, 6, C_DIM, C_GROUND, "-- recent ----------------------------");
+	frame("dial");
+	txt(2, 3, C_DIM, C_GROUND, "number");
+	inputline(4, dialbuf, W - 8);
+	divider(0, W, 6, "recent", C_LINE);
 	for (int i = 0; i < nrecent; i++) {
 		const char *nm = name_of(recent[i].num);
 		char tm[16];
 		time_t w = recent[i].when;
 		strftime(tm, sizeof tm, "%d/%m %H:%M", localtime(&w));
-		txt(1, 7 + i, i == dial_sel ? C_ACCENT : C_INK, C_GROUND, "%c %-12.12s %-3s %s", i == dial_sel ? '>' : ' ',
-		    nm ? nm : recent[i].num, recent[i].dir == 'o' ? "out" : recent[i].dir == 'i' ? "in" : "mis", tm);
+		int c = recent[i].dir == 'm' ? C_DANGER : recent[i].dir == 'i' ? C_OK : C_FROST;
+		txt(3, 7 + i, i == dial_sel ? C_ACCENT : C_INK, C_GROUND, "%-14.14s", nm ? nm : recent[i].num);
+		txt(18, 7 + i, c, C_GROUND, "%s", recent[i].dir == 'o' ? "out" : recent[i].dir == 'i' ? "in " : "mis");
+		txt(23, 7 + i, C_DIM, C_GROUND, "%s", tm);
+		if (i == dial_sel) selbar(7 + i);
 	}
-	if (!nrecent) txt(3, 7, C_DIM, C_GROUND, "(no calls yet)");
+	if (!nrecent) txt(3, 7, C_DIM, C_GROUND, "no calls yet");
 	int idx[3], n;
 	contact_matches(idx, &n, 3);
-	txt(1, 12, C_DIM, C_GROUND, "-- contacts -------------------------");
-	for (int i = 0; i < n; i++) txt(3, 13 + i, C_INK, C_GROUND, "%-12.12s %s", con[idx[i]].name, con[idx[i]].num);
-	if (!n) txt(3, 13, C_DIM, C_GROUND, dialbuf[0] ? "(none)" : "(type digits)");
-	if (!ms.up) txt(1, 17, C_DANGER, C_GROUND, "modem not running");
+	divider(0, W, 12, "contacts", C_LINE);
+	for (int i = 0; i < n; i++) { txt(3, 13 + i, C_INK, C_GROUND, "%-14.14s", con[idx[i]].name); txt(18, 13 + i, C_DIM, C_GROUND, "%s", con[idx[i]].num); }
+	if (!n) txt(3, 13, C_DIM, C_GROUND, dialbuf[0] ? "no match" : "type digits to search");
+	if (!ms.up) txt(2, 17, C_DANGER, C_GROUND, "modem not running");
 	notice();
 	footer("Call", "Del", "Back");
 }
@@ -618,33 +772,40 @@ static void draw_dial(void)
 static void draw_call(void)
 {
 	const char *nm = name_of(call_num);
-	const char *st = !call_seen ? "dialling..." : cur.stat == 0 ? (call_held ? "on hold" : "connected") : cur.stat == 1 ? "held" : cur.stat == 2 ? "dialling..." : cur.stat == 3 ? "ringing..." : "incoming call";
-	char r[40], sg[16];
-	sigbar(sg);
-	snprintf(r, sizeof r, "%s", sg);
-	title(cur.stat >= 4 && call_seen ? "INCOMING" : "IN CALL", r);
-	txt(1, 3, C_INK, C_GROUND, "%.*s", W - 2, nm ? nm : call_num[0] ? call_num : "unknown");
-	if (nm) txt(1, 4, C_DIM, C_GROUND, "%s", call_num);
+	const char *st = !call_seen ? "dialling" : cur.stat == 0 ? (call_held ? "on hold" : "connected") : cur.stat == 1 ? "held" : cur.stat == 2 ? "dialling" : cur.stat == 3 ? "ringing" : "incoming call";
+	int incoming = cur.stat >= 4 && call_seen;
+	status_title(incoming ? "INCOMING" : "IN CALL");
+	frame(incoming ? "incoming" : "call");
+	txt(2, 3, C_INK, C_GROUND, "%.*s", W - 4, nm ? nm : call_num[0] ? call_num : "unknown");
+	if (nm) txt(2, 4, C_DIM, C_GROUND, "%s", call_num);
 	if (call_conn_known) {
 		long d = (now_ms() - call_conn_ms) / 1000;
 		char t[24];
 		snprintf(t, sizeof t, "%02ld:%02ld", d / 60, d % 60);
-		bigtext(6, C_INK, t);
-	}
-	txt(1, 12, C_ACCENT, C_GROUND, "%s", st);
-	rule(13);
-	if (cur.stat >= 4 && call_seen) {
-		txt(2, 14, C_ACCENT, C_GROUND, "Call/OK"); txt(10, 14, C_INK, C_GROUND, "Answer");
-		txt(2, 15, C_ACCENT, C_GROUND, "Red"); txt(10, 15, C_INK, C_GROUND, "Reject");
+		bigtext(6, C_OK, t);
 	} else {
-		txt(2, 14, C_ACCENT, C_GROUND, "1"); txt(4, 14, C_INK, C_GROUND, "Mute mic [%s]", call_muted ? "on" : "off");
-		txt(2, 15, C_ACCENT, C_GROUND, "2"); txt(4, 15, C_DIM, C_GROUND, "Speaker (not in this build)");
-		txt(2, 16, C_ACCENT, C_GROUND, "3"); txt(4, 16, C_INK, C_GROUND, "Hold [%s]", call_held ? "on" : "off");
-		txt(2, 17, C_ACCENT, C_GROUND, "4"); txt(4, 17, C_INK, C_GROUND, "Keypad (DTMF) [%s]", call_dtmf ? "on" : "off");
-		if (call_dtmf) txt(1, 18, C_DIM, C_GROUND, "press 0-9 * # to send tones");
+		static const char spin[] = "|/-\\";
+		txt(2, 8, C_ACCENT, C_GROUND, "%c", spin[(now_ms() / 1000) % 4]);
+	}
+	dotstate(2, 12, cur.stat == 0 && call_seen ? 1 : -1, st);
+	divider(0, W, 13, incoming ? "answer?" : "controls", C_LINE);
+	if (incoming) {
+		keycap(3, 15, " OK ", "answer", C_INK);
+		keycap(3, 17, " Red ", "reject", C_INK);
+	} else {
+		char b[32];
+		snprintf(b, sizeof b, "Mute       %s", call_muted ? "on" : "off");
+		item(2, 15, W - 4, b, ctl_sel == 0, C_INK);
+		item(2, 17, W - 4, "Speaker    not yet", ctl_sel == 1, C_DIM);
+		snprintf(b, sizeof b, "Hold       %s", call_held ? "on" : "off");
+		item(2, 19, W - 4, b, ctl_sel == 2, C_INK);
+		snprintf(b, sizeof b, "Keypad     %s", call_dtmf ? "on" : "off");
+		item(2, 21, W - 4, b, ctl_sel == 3, C_INK);
+		if (call_dtmf) txt(3, 23, C_DIM, C_GROUND, "0-9 * # send tones, Del closes");
+		txt(3, 25, C_DIM, C_GROUND, "red key ends the call");
 	}
 	notice();
-	footer("", "End", "");
+	footer("", incoming ? "Answer" : "Select", incoming ? "Reject" : "");
 }
 
 static void load_sms(void)
@@ -661,14 +822,18 @@ static void load_sms(void)
 static void draw_msgs(void)
 {
 	status_title("MESSAGES");
-	if (nsm < 0) txt(1, 3, C_DANGER, C_GROUND, ms.up ? "cannot read messages" : "modem not running");
-	else if (!nconv) txt(1, 3, C_DIM, C_GROUND, "(no messages)");
-	for (int i = 0; i < nconv && 2 + i * 2 + 1 < H - 3; i++) {
+	frame("inbox");
+	if (nsm < 0) txt(2, 3, C_DANGER, C_GROUND, ms.up ? "cannot read messages" : "modem not running");
+	else if (!nconv) txt(2, 3, C_DIM, C_GROUND, "no messages");
+	for (int i = 0; i < nconv && 2 + i * 3 + 1 < H - 3; i++) {
 		const char *nm = name_of(convn[i]);
 		int last = -1, cnt = 0;
 		for (int k = 0; k < nsm; k++) if (!strcmp(sm[k].num, convn[i])) { last = k; cnt++; }
-		txt(1, 2 + i * 2, i == sel ? C_ACCENT : C_INK, C_GROUND, "%c %-20.20s %2d msg", i == sel ? '>' : ' ', nm ? nm : convn[i], cnt);
-		if (last >= 0) txt(3, 3 + i * 2, C_DIM, C_GROUND, "%.*s", W - 4, sm[last].text);
+		int y = 2 + i * 3;
+		txt(3, y, i == sel ? C_ACCENT : C_INK, C_GROUND, "%-24.24s", nm ? nm : convn[i]);
+		rtxt(y, C_DIM, C_GROUND, "%d ", cnt);
+		if (last >= 0) txt(3, y + 1, C_DIM, C_GROUND, "%.*s", W - 5, sm[last].text);
+		if (i == sel) { selbar(y); selbar(y + 1); }
 	}
 	notice();
 	footer("New", "Open", "Back");
@@ -676,8 +841,9 @@ static void draw_msgs(void)
 static void draw_newto(void)
 {
 	status_title("NEW MESSAGE");
-	txt(1, 3, C_DIM, C_GROUND, "To (number):");
-	txt(1, 5, C_INK, C_GROUND, "> %s_", tobuf);
+	frame("to");
+	txt(2, 3, C_DIM, C_GROUND, "number");
+	inputline(5, tobuf, W - 8);
 	footer("Del", "OK", "Back");
 }
 static int wrap_lines(const char *t, int w, int (*emit)(const char *, int, void *), void *u)
@@ -700,111 +866,152 @@ static int chat_draw_emit(const char *s, int l, void *u)
 	struct cl *c = u;
 	int y = c->y0 + c->n - c->y1;	/* c->y1 holds the first visible line index */
 	c->n++;
-	if (y < 2 || y >= H - 5) return 1;
-	if (c->mine) txt(W - 1 - l, y, C_ACCENT, C_GROUND, "%.*s", l, s);
-	else txt(1, y, C_INK, C_GROUND, "%.*s", l, s);
+	if (y < 2 || y >= H - 6) return 1;
+	if (c->mine) { txt(W - 3 - l, y, C_BLACK, C_ACCENT, "%.*s", l, s); put(W - 4 - l, y, ' ', C_BLACK, C_ACCENT); put(W - 3, y, ' ', C_BLACK, C_ACCENT); }
+	else { put(2, y, ' ', C_INK, C_SEL); txt(3, y, C_INK, C_SEL, "%.*s", l, s); put(3 + l, y, ' ', C_INK, C_SEL); }
 	return 1;
 }
 static void draw_chat(void)
 {
 	const char *nm = name_of(chat_num);
-	status_title(nm ? nm : chat_num);
-	int total = 0, w = W - 8;
+	status_title("MESSAGES");
+	frame(nm ? nm : chat_num);
+	int total = 0, w = W - 10;
 	struct cl c = { 0, 0, 0, 0 };
-	for (int i = 0; i < nsm; i++) if (!strcmp(sm[i].num, chat_num)) { c.n = 0; wrap_lines(sm[i].text, w, chat_count_emit, &c); total += c.n; }
-	int vis = H - 7, first = total - vis - chat_scroll;
+	for (int i = 0; i < nsm; i++) if (!strcmp(sm[i].num, chat_num)) { c.n = 0; wrap_lines(sm[i].text, w, chat_count_emit, &c); total += c.n + 1; }
+	int vis = H - 8, first = total - vis - chat_scroll;
 	if (first < 0) first = 0;
 	c.n = 0; c.y0 = 2;
-	/* n counts absolute line index; y = 2 + n - first */
 	c.y1 = first;
-	for (int i = 0; i < nsm; i++) if (!strcmp(sm[i].num, chat_num)) { c.mine = sm[i].mine; wrap_lines(sm[i].text, w, chat_draw_emit, &c); }
-	if (!total) txt(1, 3, C_DIM, C_GROUND, "(no messages yet)");
-	rule(H - 5);
-	txt(1, H - 4, C_INK, C_GROUND, "> %.*s_", W - 4, strlen(cbuf) > (size_t)(W - 4) ? cbuf + strlen(cbuf) - (W - 4) : cbuf);
-	txt(1, H - 3, C_DIM, C_GROUND, "%s T9  %d/160  ", t9_label(&chat_t9), (int)strlen(cbuf));
-	if (note[0] && now_ms() < note_until) rtxt(H - 3, C_FROST, C_GROUND, "%s", note);
+	for (int i = 0; i < nsm; i++) if (!strcmp(sm[i].num, chat_num)) { c.mine = sm[i].mine; wrap_lines(sm[i].text, w, chat_draw_emit, &c); c.n++; }
+	if (!total) txt(2, 3, C_DIM, C_GROUND, "no messages yet");
+	divider(0, W, H - 6, "write", C_LINE);
+	inputline(H - 5, cbuf, W - 8);
+	txt(2, H - 3, C_BLACK, C_FROST, " %s ", t9_label(&chat_t9));
+	txt(8, H - 3, C_DIM, C_GROUND, "%d/160", (int)strlen(cbuf));
+	if (note[0] && now_ms() < note_until) rtxt(H - 3, C_FROST, C_GROUND, "%s ", note);
 	footer("Del", "Send", "Back");
 }
 
 static const char *toggle_state(void) { return ms.cgatt == 1 ? "attached" : ms.cgatt == 0 ? "detached" : "unknown"; }
 static void draw_data(void)
 {
-	status_title("DATA & NETWORK");
-	if (!ms.up) { txt(1, 3, C_DANGER, C_GROUND, "modem not running"); txt(1, 4, C_DIM, C_GROUND, "(mocord is not listening on :4750)"); footer("", "", "Back"); return; }
-	txt(1, 2, C_DIM, C_GROUND, "operator"); txt(12, 2, C_INK, C_GROUND, "%s", ms.oper[0] ? ms.oper : "-");
-	txt(1, 3, C_DIM, C_GROUND, "radio"); txt(12, 3, C_INK, C_GROUND, "%s", ms.act >= 0 ? act_name(ms.act) : "-");
-	txt(1, 4, C_DIM, C_GROUND, "signal");
-	if (ms.csq >= 0 && ms.csq <= 31) txt(12, 4, C_INK, C_GROUND, "%d dBm %.*s%.*s", -113 + 2 * ms.csq, bars() * 2, "########", 8 - bars() * 2, "........");
-	else txt(12, 4, C_INK, C_GROUND, "unknown");
-	txt(1, 5, C_DIM, C_GROUND, "voice"); txt(12, 5, C_INK, C_GROUND, "%s", reg_name(ms.creg));
-	txt(1, 6, C_DIM, C_GROUND, "packet"); txt(12, 6, C_INK, C_GROUND, "%s", reg_name(ms.cgreg));
-	txt(1, 7, C_DIM, C_GROUND, "attach"); txt(12, 7, C_INK, C_GROUND, "%s", toggle_state());
-	txt(1, 8, C_DIM, C_GROUND, "APN"); txt(12, 8, C_INK, C_GROUND, "%.*s", W - 13, ms.apn[0] ? ms.apn : "-");
-	txt(1, 9, C_DIM, C_GROUND, "address"); txt(12, 9, C_DIM, C_GROUND, "not read");
-	txt(1, 10, C_DIM, C_GROUND, "sent/recv"); txt(12, 10, C_DIM, C_GROUND, "not read");
-	rule(12);
-	txt(2, 13, C_ACCENT, C_GROUND, "1"); txt(4, 13, C_INK, C_GROUND, "Mobile data [%s]", ms.cgatt == 1 ? "on" : "off");
-	txt(2, 14, C_ACCENT, C_GROUND, "2"); txt(4, 14, C_DIM, C_GROUND, "Edit APN (not in this build)");
-	txt(2, 15, C_ACCENT, C_GROUND, "3"); txt(4, 15, C_DIM, C_GROUND, "Share to PC (not in this build)");
+	status_title("DATA");
+	frame("network");
+	if (!ms.up) { txt(2, 3, C_DANGER, C_GROUND, "modem not running"); txt(2, 4, C_DIM, C_GROUND, "phoned start  (or mocord :4750)"); footer("", "", "Back"); return; }
+	kv(3, "operator", C_INK, "%s", ms.oper[0] ? ms.oper : "-");
+	kv(4, "radio", C_INK, "%s", ms.act >= 0 ? act_name(ms.act) : "-");
+	txt(2, 5, C_DIM, C_GROUND, "signal");
+	if (ms.csq >= 0 && ms.csq <= 31) { gauge(12, 5, 12, ms.csq * 100 / 31, C_ACCENT); txt(25, 5, C_INK, C_GROUND, "%d dBm", -113 + 2 * ms.csq); }
+	else txt(12, 5, C_DIM, C_GROUND, "unknown");
+	kv(6, "voice", ms.creg == 1 || ms.creg == 5 ? C_OK : C_WARN, "%s", reg_name(ms.creg));
+	kv(7, "packet", ms.cgreg == 1 || ms.cgreg == 5 ? C_OK : C_WARN, "%s", reg_name(ms.cgreg));
+	kv(8, "attach", ms.cgatt == 1 ? C_OK : C_DIM, "%s", toggle_state());
+	kv(9, "APN", C_INK, "%s", ms.apn[0] ? ms.apn : "-");
+	divider(0, W, 11, "actions", C_LINE);
+	item(2, 13, W - 4, ms.cgatt == 1 ? "Mobile data  on" : "Mobile data  off", act_sel == 0, C_INK);
+	item(2, 15, W - 4, "Edit APN     not yet", act_sel == 1, C_DIM);
+	item(2, 17, W - 4, "Share to PC  not yet", act_sel == 2, C_DIM);
 	notice();
-	footer("Toggle", "", "Back");
+	footer("", "Select", "Back");
+}
+
+/* what the keys type, for the T9 helper line: the letters of the key being
+ * tapped with the current one highlighted, else the mode and hints */
+static void t9_hint(int y, const struct t9 *t)
+{
+	fill(y, ' ', C_DIM, C_BAR);
+	txt(0, y, C_BLACK, C_FROST, " %s ", t9_label(t));
+	int x = 6;
+	int d = t->last >= 0 ? digit_of(t->last) : -1;
+	const char *set = d >= 0 ? (t->shell ? t9_shell : t9_text)[d] : t->last == KEY_KPASTERISK ? t9_symbols : NULL;
+	if (set && t->mode != M_DIGIT && now_ms() - t->ms < TAP_MS) {
+		for (int i = 0; set[i] && x < W - 1; i++) {
+			char ch = set[i];
+			if (t->mode == M_UPPER && ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+			if (i == t->idx) put(x, y, (uint8_t)ch, C_BLACK, C_ACCENT);
+			else put(x, y, (uint8_t)ch, C_INK, C_BAR);
+			x += 2;
+		}
+	} else txt(x, y, C_DIM, C_BAR, "# mode  * symbols  hold=digit");
 }
 
 static void draw_term(void)
 {
-	char tm[8];
-	time_t t = time(NULL);
-	strftime(tm, sizeof tm, "%H:%M", localtime(&t));
 	char r[24];
-	snprintf(r, sizeof r, "%s %s %s", tshell_dead ? "exited" : "sh", t9_label(&term_t9), tm);
-	title("TERMINAL", r);
+	snprintf(r, sizeof r, "%s", tshell_dead ? "exited" : "sh");
+	status_title(tshell_dead ? "SHELL exited" : "SHELL");
 	int vis = H - 3, first = trow - (vis - 1);
 	if (first < 0) first = 0;
-	for (int i = 0; i < vis && first + i <= trow; i++) txt(0, 1 + i, C_INK, C_GROUND, "%.*s", W, tl[first + i]);
+	for (int i = 0; i < vis && first + i <= trow; i++) {
+		const char *l = tl[first + i];
+		int pr = l[0] == '#' && l[1] == ' ';
+		if (pr) { txt(0, 1 + i, C_ACCENT, C_GROUND, "#"); txt(2, 1 + i, C_INK, C_GROUND, "%.*s", W - 2, l + 2); }
+		else txt(0, 1 + i, C_OK, C_GROUND, "%.*s", W, l);
+	}
 	int cy = 1 + trow - first;
-	if (cy < H - 2 && tcol < W) { bc[cy * W + tcol] = bc[cy * W + tcol] ? bc[cy * W + tcol] : ' '; ba[cy * W + tcol] = ATTR(C_GROUND, C_INK); }
-	rule(H - 2);
-	txt(1, H - 1, C_ACCENT, C_GROUND, "Del");
-	txt(6, H - 1, C_DIM, C_GROUND, "OK Enter  Call Tab");
-	rtxt(H - 1, C_ACCENT, C_GROUND, "Home");
+	if (cy < H - 2 && tcol < W) put(tcol, cy, 0xDB, C_ACCENT, C_GROUND);
+	t9_hint(H - 2, &term_t9);
+	fill(H - 1, ' ', C_INK, C_BAR);
+	int x = keycap(0, H - 1, "L", "del", C_INK) + 1;
+	x = keycap(x, H - 1, "OK", "enter", C_INK) + 1;
+	x = keycap(x, H - 1, "Call", "tab", C_INK) + 1;
+	keycap(x, H - 1, "R", "home", C_INK);
 }
 
 static void draw_contacts(void)
 {
 	status_title("CONTACTS");
-	if (!ncon) { txt(1, 3, C_DIM, C_GROUND, "(no contacts)"); txt(1, 4, C_DIM, C_GROUND, "%.*s", W - 2, path("contacts.vcf")); }
+	frame(ncon ? "" : "contacts");
+	if (ncon) { char t[16]; snprintf(t, sizeof t, " %d ", ncon); txt(2, 1, C_ACCENT, C_GROUND, " contacts "); txt(12, 1, C_DIM, C_GROUND, "%s", t); }
+	if (!ncon) { txt(2, 3, C_DIM, C_GROUND, "no contacts"); txt(2, 4, C_DIM, C_GROUND, "%.*s", W - 4, path("contacts.vcf")); }
 	int vis = H - 5, first = sel >= vis ? sel - vis + 1 : 0;
 	for (int i = 0; i < vis && first + i < ncon; i++) {
 		int k = first + i;
-		txt(1, 2 + i, k == sel ? C_ACCENT : C_INK, C_GROUND, "%c %-14.14s %s", k == sel ? '>' : ' ', con[k].name, con[k].num);
+		txt(3, 2 + i, k == sel ? C_ACCENT : C_INK, C_GROUND, "%-16.16s", con[k].name);
+		txt(20, 2 + i, C_DIM, C_GROUND, "%.18s", con[k].num);
+		if (k == sel) selbar(2 + i);
 	}
 	footer("Call", "", "Back");
 }
 static void draw_settings(void)
 {
 	status_title("SETTINGS");
-	txt(1, 3, C_DIM, C_GROUND, "Accent colour (left/right):");
-	for (int i = 0; i < 3; i++) txt(3, 5 + i, i == theme ? C_ACCENT : C_INK, C_GROUND, "%c %s", i == theme ? '>' : ' ', accent_name[i]);
-	txt(1, 10, C_DIM, C_GROUND, "Saved to %.*s", W - 10, path("prefs.txt"));
-	footer("", "OK Save", "Back");
+	frame("accent colour");
+	for (int i = 0; i < 3; i++) {
+		int y = 3 + i * 2;
+		txt(3, y, i == theme ? C_ACCENT : C_INK, C_GROUND, "%s %s", i == theme ? G_DOT : G_MID, accent_name[i]);
+		for (int k = 0; k < 4; k++) put(14 + k, y, 0xDB, C_A0 + i, C_GROUND);
+		if (i == theme) selbar(y);
+	}
+	divider(0, W, 10, "preview", C_LINE);
+	keycap(3, 12, " 1 ", "key cap", C_INK);
+	sigbars(3, 14, 3, C_ACCENT, C_GROUND);
+	gauge(9, 14, 12, 60, C_ACCENT);
+	txt(2, 17, C_DIM, C_GROUND, "saved to %.*s", W - 13, path("prefs.txt"));
+	footer("", "Save", "Back");
 }
 static void draw_power(void)
 {
 	status_title("POWER");
-	txt(2, 3, C_ACCENT, C_GROUND, "1"); txt(4, 3, C_INK, C_GROUND, "Reboot");
-	txt(2, 4, C_ACCENT, C_GROUND, "2"); txt(4, 4, C_INK, C_GROUND, "Power off");
-	txt(1, 7, C_DIM, C_GROUND, "Press the number twice to confirm.");
+	frame("power");
+	item(2, 3, W - 4, confirm == 1 ? "Reboot     press OK again" : "Reboot", act_sel == 0, confirm == 1 ? C_WARN : C_INK);
+	item(2, 5, W - 4, confirm == 2 ? "Power off  press OK again" : "Power off", act_sel == 1, confirm == 2 ? C_WARN : C_INK);
+	txt(2, 8, C_DIM, C_GROUND, "OK twice to confirm");
 	notice();
 	footer("", "", "Back");
 }
 static void draw_locked(void)
 {
-	char tm[8];
-	time_t t = time(NULL);
-	strftime(tm, sizeof tm, "%H:%M", localtime(&t));
-	bigtext(8, C_INK, tm);
-	txt((W - 12) / 2, 16, C_DIM, C_GROUND, "Locked");
-	txt((W - 22) / 2, H - 2, C_DIM, C_GROUND, unlock_arm ? "now press *" : "left soft key, then *");
+	char tm[8], dt[40];
+	clock_str(tm, sizeof tm, "%H:%M");
+	clock_str(dt, sizeof dt, "%A %d %B");
+	status_title("LOCKED");
+	bigtext(9, C_ACCENT, tm);
+	txt((W - (int)strlen(dt)) / 2, 16, C_DIM, C_GROUND, "%s", dt);
+	box(6, 20, W - 12, 5, "", C_LINE);
+	if (unlock_arm) { txt(10, 22, C_INK, C_GROUND, "now press"); txt(20, 22, C_BLACK, C_ACCENT, " * "); }
+	else { txt(9, 22, C_INK, C_GROUND, "unlock:"); txt(17, 22, C_BLACK, C_ACCENT, " L "); txt(21, 22, C_INK, C_GROUND, "then"); txt(26, 22, C_BLACK, C_ACCENT, " * "); }
 }
 
 static void draw(void)
@@ -829,10 +1036,9 @@ static void draw(void)
 }
 
 /* ---- keys ---------------------------------------------------------------------- */
-static int confirm;
 static void goto_screen(int s)
 {
-	scr = s; sel = 0; confirm = 0;
+	scr = s; sel = 0; confirm = 0; act_sel = 0;
 	if (s == S_DIAL) { load_recent(); dial_sel = -1; dialbuf[0] = 0; dialt9.last = -1; }
 	if (s == S_MSGS) { refresh_status(); load_sms(); }
 	if (s == S_NEWTO) { tobuf[0] = 0; to_t9.last = -1; }
@@ -870,7 +1076,12 @@ static void key_home(int code)
 		}
 		return;
 	}
-	if (code == KEY_TAB) goto_screen(S_DIAL);
+	static const int order[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 0 };
+	if (code == KEY_UP) home_sel = (home_sel + 8) % 10;
+	else if (code == KEY_DOWN) home_sel = (home_sel + 2) % 10;
+	else if (code == KEY_LEFT || code == KEY_RIGHT) home_sel ^= 1;
+	else if (code == KEY_ENTER) key_home(order[home_sel] == 0 ? KEY_0 : KEY_1 + order[home_sel] - 1);
+	else if (code == KEY_TAB) goto_screen(S_DIAL);
 	else if (code == KEY_BACKSPACE) goto_screen(S_SETTINGS);	/* Menu */
 	else if (code == KEY_SPACE) { locked = 1; unlock_arm = 0; }
 }
@@ -895,16 +1106,19 @@ static void key_call(int code, int val)
 	if (val != 1) return;
 	int incoming = call_seen && cur.stat >= 4;
 	char c[24];
-	if (code == KEY_ESC || (!incoming && (code == KEY_ENTER)) || (incoming && code == KEY_ESC)) { modem_hangup(); call_tick(); if (in_call) call_end("call ended"); return; }
+	if (code == KEY_ESC) { modem_hangup(); call_tick(); if (in_call) call_end("call ended"); return; }
 	if (incoming && (code == KEY_TAB || code == KEY_ENTER)) { if (modem_answer() < 0) say("answer failed"); call_tick(); return; }
 	if (incoming) return;
 	int d = digit_of(code);
 	if (call_dtmf && (d >= 0 || code == KEY_KPASTERISK || code == KEY_NUMERIC_POUND)) {
 		snprintf(c, sizeof c, "AT+VTS=%c", d >= 0 ? '0' + d : code == KEY_KPASTERISK ? '*' : '#');
 		if (modem_raw(c, c, sizeof c, 2000) < 0) say("tone failed");
-		if (d == 4 || code == KEY_BACKSPACE) call_dtmf = 0;
 		return;
 	}
+	if (call_dtmf && code == KEY_BACKSPACE) { call_dtmf = 0; return; }
+	if (code == KEY_UP) { ctl_sel = (ctl_sel + 3) % 4; return; }
+	if (code == KEY_DOWN) { ctl_sel = (ctl_sel + 1) % 4; return; }
+	if (code == KEY_ENTER) d = ctl_sel + 1;
 	if (d == 1) { char o[40]; if (modem_raw(call_muted ? "AT+CMUT=0" : "AT+CMUT=1", o, sizeof o, 2000) == 0) call_muted = !call_muted; else say("mute: %.28s", modem_err()); }
 	else if (d == 2) say("speaker: not in this build");
 	else if (d == 3) { char o[40]; if (modem_raw(call_held ? "AT+CHLD=2" : "AT+CHLD=2", o, sizeof o, 3000) == 0) call_held = !call_held; else say("hold: %.28s", modem_err()); }
@@ -956,11 +1170,17 @@ static void key_newto(int code, int val)
 static void key_data(int code)
 {
 	int d = digit_of(code);
-	if (d == 1 || code == KEY_BACKSPACE) {
-		char o[40];
+	if (code == KEY_UP) { act_sel = (act_sel + 2) % 3; return; }
+	if (code == KEY_DOWN) { act_sel = (act_sel + 1) % 3; return; }
+	if (code == KEY_ENTER) d = act_sel + 1;
+	if (d == 1) {
 		if (!ms.up) { say("modem not running"); return; }
-		if (modem_raw(ms.cgatt == 1 ? "AT+CGATT=0" : "AT+CGATT=1", o, sizeof o, 20000) < 0) say("attach: %.28s", modem_err());
-		refresh_status();
+		/* the modem service does attach + PDP + mdm0 (os/linux/modem/phoned) */
+		const char *ph = "/sdcard/.weaveros/mocord/phoned";
+		if (access(ph, X_OK)) { say("phoned not installed"); return; }
+		if (host_mode) { say("(host test: phoned data)"); return; }
+		if (fork() == 0) { setsid(); execl("/bin/sh", "sh", ph, "data", ms.cgatt == 1 ? "off" : "on", (char *)NULL); _exit(127); }
+		say(ms.cgatt == 1 ? "turning data off" : "connecting data...");
 	} else if (d == 2 || d == 3) say("not in this build");
 	else if (code == KEY_SPACE || code == KEY_ESC) scr = S_HOME;
 }
@@ -1020,8 +1240,10 @@ static void key(int code, int val)
 		return;
 	case S_POWER: {
 		int d = digit_of(code);
+		if (code == KEY_UP || code == KEY_DOWN) { act_sel ^= 1; confirm = 0; return; }
+		if (code == KEY_ENTER) d = act_sel + 1;
 		if (d == 1 || d == 2) {
-			if (confirm != d) { confirm = d; say("press %d again to confirm", d); }
+			if (confirm != d) { confirm = d; act_sel = d - 1; }
 			else if (host_mode) say("(host test: not executed)");
 			else { sync(); reboot(d == 1 ? RB_AUTOBOOT : RB_POWER_OFF); }
 		} else if (code == KEY_SPACE || code == KEY_ESC) scr = S_HOME;
@@ -1066,10 +1288,11 @@ static int stdin_key(char c, int *val)
 }
 
 static void on_term(int s) { (void)s; need_exit = 1; }
+static void on_crash(int s) { fb_close(); signal(s, SIG_DFL); raise(s); }
 
 int main(int argc, char **argv)
 {
-	const char *dev = "/dev/input/event0", *ttyname = NULL;
+	const char *dev = "/dev/input/event0", *ttyname = NULL, *fbdev = "/dev/fb0", *fbout = NULL;
 	int fake = 0, ifd = 0;
 
 	for (int i = 1; i < argc; i++) {
@@ -1078,7 +1301,10 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "--input") && i + 1 < argc) dev = argv[++i];
 		else if (!strcmp(argv[i], "--tty") && i + 1 < argc) ttyname = argv[++i];
 		else if (!strcmp(argv[i], "--data") && i + 1 < argc) data_dir = argv[++i];
-		else { fprintf(stderr, "usage: wtui [--host] [--fake] [--input DEV] [--tty DEV] [--data DIR]\n"); return 2; }
+		else if (!strcmp(argv[i], "--fb") && i + 1 < argc) fbdev = argv[++i];
+		else if (!strcmp(argv[i], "--fbout") && i + 1 < argc) fbout = argv[++i];
+		else if (!strcmp(argv[i], "--text")) fbdev = NULL;
+		else { fprintf(stderr, "usage: wtui [--host] [--fake] [--input DEV] [--tty DEV] [--data DIR] [--fb DEV | --fbout FILE | --text]\n"); return 2; }
 	}
 	if (fake) modem_use_fake();
 	if (ttyname) {
@@ -1101,8 +1327,16 @@ int main(int argc, char **argv)
 		unsigned int rep[2] = { 600, 120 };
 		ioctl(ifd, EVIOCSREP, rep);
 	}
-	struct winsize ws;
-	if (ioctl(out_fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col >= 20 && ws.ws_row >= 16) { W = ws.ws_col; H = ws.ws_row; }
+	/* the LCD: draw the cells ourselves (fb.c); else ANSI on the terminal */
+	if (fbout) use_fb = fb_open_file(fbout, 240, 320) == 0;
+	else if (fbdev && !host_mode) use_fb = fb_open(fbdev, ttyname) == 0;
+	if (use_fb) { W = fb_cols(); H = fb_rows(); atexit(fb_close); signal(SIGSEGV, on_crash); signal(SIGABRT, on_crash); }
+	else {
+		struct winsize ws;
+		if (ioctl(out_fd, TIOCGWINSZ, &ws) == 0 && ws.ws_col >= 20 && ws.ws_row >= 16) { W = ws.ws_col; H = ws.ws_row; }
+		if (H > 32) H = 32;
+		if (W > 40) W = 40;
+	}
 	if (W > 64) W = 64;	/* terminal line buffer width */
 	grid_alloc();
 	load_prefs();
@@ -1111,7 +1345,7 @@ int main(int argc, char **argv)
 	chat_t9 = (struct t9){ .last = -1, .put = cb_put, .erase = cb_erase };
 	to_t9 = (struct t9){ .last = -1, .mode = M_DIGIT, .put = to_put, .erase = to_erase };
 	term_t9 = (struct t9){ .last = -1, .shell = 1, .put = term_put, .erase = term_erase };
-	{ const char *s = "\033[?25l\033[?7l\033[2J"; if (write(out_fd, s, strlen(s)) < 0) { } }
+	if (!use_fb) { const char *s = "\033[?25l\033[?7l\033[2J"; if (write(out_fd, s, strlen(s)) < 0) { } }
 	set_palette(out_fd);
 
 	refresh_status();
@@ -1168,6 +1402,7 @@ int main(int argc, char **argv)
 		if (ms.up != was_up) { was_up = ms.up; dirty = 1; }
 		if (dirty) draw();
 	}
-	if (!host_mode) { const char *s = "\033[?25h\033[?7h\033[0m\033[2J\033[H"; if (write(out_fd, s, strlen(s)) < 0) { } }
+	if (use_fb) fb_close();
+	else if (!host_mode || !fbout) { const char *s = "\033[?25h\033[?7h\033[0m\033[2J\033[H"; if (write(out_fd, s, strlen(s)) < 0) { } }
 	return 0;
 }

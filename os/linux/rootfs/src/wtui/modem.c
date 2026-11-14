@@ -204,6 +204,10 @@ int modem_status(struct mstatus *s)
 		const char *q = strrchr(p, ',');
 		if (q && strchr(p, '"') && q > strrchr(p, '"')) s->act = atoi(q + 1);
 	}
+	/* numeric operator ("60202"): ask for names from now on (+COPS=3,0) */
+	if (s->oper[0] >= '0' && s->oper[0] <= '9' && ops->cmd("AT+COPS=3,0", o, sizeof o, 2000) == 0 &&
+	    ops->cmd("AT+COPS?", o, sizeof o, 2000) == 0 && (p = find(o, "+COPS:")))
+		quoted(p, s->oper, sizeof s->oper);
 	if (ops->cmd("AT+CREG?", o, sizeof o, 2000) == 0 && (p = find(o, "+CREG:")) && (p = strchr(p, ','))) s->creg = atoi(p + 1);
 	if (ops->cmd("AT+CGREG?", o, sizeof o, 2000) == 0 && (p = find(o, "+CGREG:")) && (p = strchr(p, ','))) s->cgreg = atoi(p + 1);
 	if (ops->cmd("AT+CGATT?", o, sizeof o, 2000) == 0 && (p = find(o, "+CGATT:"))) s->cgatt = atoi(p);

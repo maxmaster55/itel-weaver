@@ -57,7 +57,7 @@ rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}strip" "$rd/t9keys"
 # wtui: the terminal interface on tty1 (default; ui=gui on the command line for the old GUI)
 "${CROSS}gcc" -static -std=gnu11 -Os -Wall -Wextra -D_FILE_OFFSET_BITS=64 -o "$rd/wtui" \
-    os/linux/rootfs/src/wtui/wtui.c os/linux/rootfs/src/wtui/modem.c
+    os/linux/rootfs/src/wtui/wtui.c os/linux/rootfs/src/wtui/modem.c os/linux/rootfs/src/wtui/fb.c
 "${CROSS}strip" "$rd/wtui"
 # gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
