@@ -13,8 +13,20 @@
 - The next run (layer-1 init + stock mailbox init 0x815252c2 + GSM l1_init
   steps with stock DSP start 0x8119941e and calibration 0x810eeb6c) FROZE the
   phone. Every call returned; the freeze came a few ms after stock's DSP
-  start (docs/47 §7). The owner must reboot it. Next: push the new mocord
-  (`sleep:` command) and run `scripts/phone-mocord-dspstart.sh A`, then B, C.
+  start (docs/47 §7).
+- **DSP stall root cause found and confirmed on the phone (docs/47 §7.1 to
+  7.3):** the Linux driver set the ready word 0x801b8000 to 1 before a cold
+  start; the DSP then answers 2 and waits. With stock's layer-1 init run by
+  mocord and the word left at 0, the DSP writes marker 2 (0x87654321) and
+  boots on. Driver fix 006b7cc (29/29), not in any flashed image yet.
+- **Open blocker:** the phone freezes 1 to 5 ms after that full DSP boot
+  (3 of 3). Suspect: sleep vote with no AP-awake vote. Untested.
+- The SD card's FAT is damaged (a freeze during a write): the kernel turns
+  it read-only on the first delete. mocord and hooks.txt are run from /tmp
+  (hooks.txt bind-mounted over the old copy). Needs fsck.
+- Owner asked for a watchdog / self-update so freezes need no manual reset,
+  and agreed to discuss the docs/47 route as the main plan (issue list given
+  in chat). Phone runs Linux image 5bdc8bd2.
 
 # Latest handoff — 2026-11-14 evening (MOCOR route: hosted image rebuilt and checked)
 

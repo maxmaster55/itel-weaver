@@ -256,3 +256,17 @@ after its DSP release). Check stock's sleep-vote registers against Linux's.
 
 DSP code: CEVA TeakLite-4. No public disassembler, Ghidra or IDA module was
 found for it (2026-11-14 search); only CEVA's own toolchain.
+
+### 7.3 Confirmed: the ready word caused the stall (2026-11-14, fifth boot)
+
+Stock's init, GSM steps and shm init 0x80f3f6b8, then `set:0x801b8000:1`
+(the ready word, as the Linux driver's cold start wrote it) and stock's
+start 0x8119941e with a fresh image: the DSP answered 2 at once, wrote
+0xa5a51111 at image+0x50 and nothing at +0x54 for 2.6 s; no freeze. That is
+exactly the driver's long-standing stall, now with stock's own start code.
+Without the preset the same sequence gives marker 2 within 1 ms (section 7.2).
+
+So a ready word of 1 at release sends the DSP into the restart handshake
+(answer 2, then wait), and a cold boot needs it at 0. The driver fix is
+006b7cc (not on the phone yet: needs a new Linux image). Still open: the
+freeze 1 to 5 ms after the full boot.
