@@ -1,3 +1,12 @@
+# Latest handoff — 2026-11-14, LTE clean reload tested
+
+- User asked to prioritize 4G. A clean reload of the phone's LTE DSP image
+  with boot disabled and reset held did not make the DSP version response
+  arrive; LCONTROL remained waiting. Details and limitations in docs/55 §0;
+  log `/mnt/data/agent-scratch/lte-clean/run.log`. Phone reachable. No flash.
+- Next investigate stock boot-time clock/power state and CM4 dependency, and
+  capture post-start LTE queue and shared-word state. LTE is not working.
+
 # Latest handoff — 2026-11-14, REGISTERED on the GSM network under Linux
 
 - `scripts/with-phone.sh scripts/phone-mocord-serve.sh start`, wait 30 s, then

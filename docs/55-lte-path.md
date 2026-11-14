@@ -7,6 +7,19 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**Clean reload test, 2026-11-14:** With the previous GSM mocord stopped,
+`0x812DAF50(0)` disabled LTE boot and `0x812DAF44(1)` held reset. We then
+loaded the first `0x49e000` bytes of the phone's own `ltedsp.bin` into
+`0x80468000`, called the chip-ID initializer, powered the SIM and started
+the stock stack in its default LTE-capable mode. The transfer was verified
+by SHA-256 (`c614c8bcfad8166f…`); the loader reported the full length.
+Stock logged LTE DSP first power-on, but after a 12-second run LCONTROL was
+still waiting (state 6) and LTE_layer1_adx had run only once. No DSP version
+message was logged. A clean image alone therefore does not resolve startup.
+The extra queue and loading-state reads in this run occurred **before** the
+threads ran, so they cannot establish the post-start queue state. Full log:
+`/mnt/data/agent-scratch/lte-clean/run.log`. The phone remained reachable.
+
 The LTE access stratum never confirms because the task that powers LTE ("LCONTROL Task", prio 140) sits forever in
 `LTE_adx_InitInterface` (0x81118C7E) waiting on a semaphore that only the LTE DSP's first VERSION response can post.
 Stock released the LTE DSP from reset exactly as it does at a real boot, but on the phone the DSP produces no
