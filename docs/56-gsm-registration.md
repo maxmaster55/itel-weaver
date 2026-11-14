@@ -29,7 +29,7 @@ No code hook is needed. Add these commands before `txrun` (in scripts/phone-moco
 the command line before the `later:`/`at:` items):
 
     set:0x82665304:0x11D00  set:0x82665308:0x11D04  set:0x8266530C:0  set:0x82665310:0      # core 2 index pointers + saved values
-    set:0x82665314:0x11D08  set:0x82665318:0x11D0C  set:0x8266531C:0  set:0x82665320:0      # core 3 (same table, third entry)
+    set:0x82665324:0x11D08  set:0x82665328:0x11D0C  set:0x8266532C:0  set:0x82665330:0      # core 3 (table entry i=2; the i=1 slot at 0x82665314 is unused; fixed 2026-11-14)
     set:0x81C437EC:0x812D9D55                                                             # mailbox HISR hook (Thumb address of 0x812D9D54)
     later:500:0x8121566C                                                                  # creates the "DoIdleOnPage" timer (see 4.)
 
@@ -37,7 +37,7 @@ Working command (run10):
 
     cd /mnt/data/proj/itel && MOCORD_WHERE=1 MOCORD_TRACE=24,96 LOG=.../run10.log scripts/with-phone.sh \
       scripts/phone-mocord-run.sh 40000 set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 \
-      set:0x82665314:0x11D08 set:0x82665318:0x11D0C set:0x8266531C:0 set:0x82665320:0 set:0x81C437EC:0x812D9D55 \
+      set:0x82665324:0x11D08 set:0x82665328:0x11D0C set:0x8266532C:0 set:0x82665330:0 set:0x81C437EC:0x812D9D55 \
       later:500:0x8121566C later:1000:0x80F19004:0:0 at:3000:AT+SPTESTMODEM=10,254 later:6000:0x8150B3EE:0 \
       at:20000:AT+CREG? at:26000:AT+CSQ at:32000:AT+COPS?
     (run10 used MOCORD_OUT=.../l1reg/mo, which differs from the repo's mocord only in the assert dump; the stock-sets

@@ -34,8 +34,9 @@ start)
     ps=""; [ "${PS_AT:-6000}" = 0 ] || ps="later:${PS_AT:-6000}:0x8150B3EE:0"
     # what stock's mailbox HAL init 0x812BA320 and the "DoIdleOnPage" timer creation
 # 0x8121566C do in the full boot function 0x80F4E31C, which mocord does not run
-# (docs/56): without them the GSM DSP's responses are never read
-MBOXHAL="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665314:0x11D08 set:0x82665318:0x11D0C set:0x8266531C:0 set:0x82665320:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
+# (docs/56): without them the GSM DSP's responses are never read. Slots are
+# 0x826652F4+16*i+16: i=0 GSM (core 2), i=1 unused, i=2 LTE (core 3)
+MBOXHAL="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665324:0x11D08 set:0x82665328:0x11D0C set:0x8266532C:0 set:0x82665330:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
 PARK=${PARK-park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG park:T_AUDIO}
     # AUDIO=1: stock's audio init (0x80F4E66A in the full boot calls user 0x88B738C5:
     # AUDIO_HAL_Init + AUDIO_Init tables) before thread creation, and T_AUDIO runs
