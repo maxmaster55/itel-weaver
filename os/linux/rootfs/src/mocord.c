@@ -16,6 +16,9 @@
  *           load:FILE:ADDR       copy a file into the process at ADDR
  *           trace:1 | trace:0    print every register access of later calls
  *                                (I/O below 0xC0000000 is then emulated too)
+ *           txinit               start stock's ThreadX kernel (docs/48)
+ *           txrun:MS             run stock's threads for MS milliseconds
+ *           txtest               self-test: two threads, sleeps, tick
  *           dump:ADDR:LEN:FILE   write process memory (DSP RAM, on-chip RAM) to a file
  *           sleep:MS             wait
  *           timeout:SECONDS      abort later calls that run longer (default 5)
@@ -50,6 +53,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
@@ -453,8 +457,15 @@ static uint32_t h_sprintf(uint32_t buf)
 	return 0;
 }
 
+static volatile int tx_running_fwd;	/* set with tx_running (defined below) */
+
+/* SCI_Sleep. Raw hook (caller's stack): in a stock thread it is stock's own
+ * tx_thread_sleep, which switches threads; 1 tick = 1 ms. */
 static uint32_t h_sleep(uint32_t ms)
 {
+	if (tx_running_fwd && *(volatile uint32_t *)0x81C21F78u &&
+	    !*(volatile uint32_t *)0x81C21F94u)
+		return ((uint32_t (*)(uint32_t))0x80F33061u)(ms);
 	usleep(ms * 1000);
 	return 0;
 }
@@ -567,14 +578,367 @@ static uint32_t h_irq_disable(uint32_t irq)
 	return 0;
 }
 
-static const struct { const char *name; void *fn; } impls[] = {
-	{ "isr_reg", h_isr_reg }, { "irq_enable", h_irq_enable },
-	{ "irq_disable", h_irq_disable },
-	{ "zero", h_zero }, { "trace", h_trace }, { "printf", h_printf },
-	{ "sprintf", h_sprintf }, { "sleep", h_sleep }, { "assert", h_assert },
-	{ "irq_off", h_zero }, { "irq_restore", h_zero },
-	{ "nv_size", h_nv_size }, { "nv_read", h_nv_read },
-	{ "alloc", h_alloc }, { "sci_alloc", h_sci_alloc }, { "free", h_zero }, { "os_fatal", h_os_fatal },
+
+/* ---- stock's scheduler (ThreadX) in this process: docs/48 ----
+ *
+ * Stock's port layer switches tasks with privileged instructions. Here a task
+ * switch happens inside a signal handler: the handler's ucontext is swapped
+ * for the next task's saved one and the kernel's signal return restores it
+ * (registers, CPSR with the Thumb and IT bits, VFP). The CPSR interrupt bit is
+ * the flag virq_off; "interrupts" are signals that are remembered while it is
+ * set. Replaced hooks run on their own stack with interrupts held off, since
+ * stock task stacks can be as small as 1.5 KB.
+ */
+#define TX_CUR		(*(volatile uint32_t *)0x81C21F78u)	/* _tx_thread_current_ptr */
+#define TX_EXEC		(*(volatile uint32_t *)0x81C21F7Cu)	/* _tx_thread_execute_ptr */
+#define TX_PREEMPT_OFF	(*(volatile uint32_t *)0x81C21F8Cu)
+#define TX_STATE	(*(volatile uint32_t *)0x81C21F94u)	/* interrupt nesting / init */
+#define TX_INIT_STATE	0xF0F0F0F0u
+#define TX_HIGH_INIT	0x80E68761u	/* _tx_initialize_high_level */
+#define TX_TICK		0x80E67105u	/* timer interrupt: wake the timer thread */
+#define TX_THREAD_CREATE 0x80F32F61u
+#define TX_THREAD_SLEEP	0x80F33061u
+#define HISR_QUEUE	0x80EA3025u	/* int_hal_hisr.c: queue line's HISR, by table index */
+#define LISR_WANTS_HISR	0xE05A05A5u
+
+#define SIG_SWITCH	SIGUSR1
+#define SIG_IRQ		SIGUSR2			/* deliver what irq_pending holds */
+#define SIG_TICK	(SIGRTMIN + 2)
+#define IRQ_TICK	1u
+
+volatile int in_hook;			/* used by hook_common (assembly) */
+volatile uint32_t irq_pending;
+uint32_t hook_stack_top;
+static volatile int virq_off, tx_running;
+static volatile unsigned long tx_switches, tx_ticks, tx_irqs;
+
+struct txctx {
+	uint32_t thread;		/* TX_THREAD *, 0 = the idle loop */
+	int live, virq;
+	unsigned long regs[17];		/* r0..r15, cpsr */
+	unsigned long regspace[128];	/* the signal frame's VFP block */
+};
+static struct txctx tx_idle, tx_slots[160], *tx_now = &tx_idle;
+
+static void tgkill_self(int sig)
+{
+	syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), sig);
+}
+
+void deliver_pending(void)		/* also called from hook_common */
+{
+	if (irq_pending && !virq_off && !in_hook && tx_running)
+		tgkill_self(SIG_IRQ);
+}
+
+static struct txctx *tx_slot(uint32_t thread)
+{
+	struct txctx *free = NULL;
+
+	for (size_t i = 0; i < sizeof(tx_slots) / sizeof(tx_slots[0]); i++) {
+		if (tx_slots[i].thread == thread)
+			return &tx_slots[i];
+		if (!tx_slots[i].thread && !free)
+			free = &tx_slots[i];
+	}
+	if (!free)
+		die("more stock threads than context slots");
+	memset(free, 0, sizeof(*free));
+	free->thread = thread;
+	return free;
+}
+
+static void tx_save(ucontext_t *uc)
+{
+	memcpy(tx_now->regs, &uc->uc_mcontext.arm_r0, sizeof(tx_now->regs));
+	memcpy(tx_now->regspace, uc->uc_regspace, sizeof(tx_now->regspace));
+	tx_now->virq = virq_off;
+	tx_now->live = 1;
+}
+
+/* Put the next context into @uc: the thread stock chose, or the idle loop. */
+static void tx_load(ucontext_t *uc)
+{
+	uint32_t next = TX_EXEC;
+	struct txctx *c = next ? tx_slot(next) : &tx_idle;
+
+	if (next && !c->live) {
+		/* never ran: stock's stack builder left an interrupt frame
+		 * (1, cpsr, r0..r12, lr, pc) at [thread + 8] */
+		uint32_t *f = *(uint32_t **)(uintptr_t)(next + 8);
+
+		if (f[0] != 1)
+			die("thread %#x: unexpected first frame type %#x", next, f[0]);
+		for (int i = 0; i < 13; i++)
+			c->regs[i] = f[2 + i];
+		c->regs[13] = (uint32_t)(uintptr_t)(f + 17);
+		c->regs[14] = f[15];
+		c->regs[15] = f[16] & ~1u;
+		c->regs[16] = 0x10 | ((f[1] & 0x20) || (f[16] & 1) ? 0x20 : 0);
+		memcpy(c->regspace, uc->uc_regspace, sizeof(c->regspace));
+		c->virq = 0;
+		c->live = 1;
+	}
+	if (next)
+		(*(volatile uint32_t *)(uintptr_t)(next + 4))++;	/* run count */
+	TX_CUR = next;
+	memcpy(&uc->uc_mcontext.arm_r0, c->regs, sizeof(c->regs));
+	memcpy(uc->uc_regspace, c->regspace, sizeof(c->regspace));
+	virq_off = c->virq;
+	tx_now = c;
+	tx_switches++;
+}
+
+static void on_switch(int sig, siginfo_t *si, void *ctx)
+{
+	(void)sig; (void)si;
+	tx_save(ctx);
+	TX_CUR = 0;
+	tx_load(ctx);
+}
+
+/* stock's line table (int_hal.c): 128 entries of 28 bytes */
+#define ISR_TABLE	0x81C222A4u
+
+static void tx_service(uint32_t bits)
+{
+	TX_STATE++;
+	if (bits & IRQ_TICK) {
+		tx_ticks++;
+		((void (*)(void))TX_TICK)();
+	}
+	for (int k = 0; k < n_isrs; k++) {
+		uint32_t bit = 2u << k;
+
+		if (!(bits & bit))
+			continue;
+		tx_irqs++;
+		if (((uint32_t (*)(uint32_t))(uintptr_t)(isrs[k].handler | 1))(isrs[k].irq) ==
+		    LISR_WANTS_HISR)
+			for (uint32_t i = 0; i < 128; i++)
+				if (*(uint32_t *)(ISR_TABLE + 28 * i + 4) == isrs[k].irq) {
+					((void (*)(uint32_t))HISR_QUEUE)(i);
+					break;
+				}
+	}
+	TX_STATE--;
+}
+
+static void on_irq(int sig, siginfo_t *si, void *ctx)
+{
+	uint32_t bits;
+
+	(void)si;
+	if (sig == SIG_TICK)
+		irq_pending |= IRQ_TICK;
+	if (!tx_running || virq_off || in_hook)
+		return;			/* delivered when the lock opens */
+	bits = irq_pending;
+	irq_pending = 0;
+	if (!bits)
+		return;
+	virq_off = 1;			/* stock handlers run with interrupts off */
+	tx_service(bits);
+	virq_off = 0;
+	if (TX_CUR && !TX_PREEMPT_OFF && TX_EXEC != TX_CUR) {	/* preempt */
+		tx_save(ctx);
+		TX_CUR = 0;
+		tx_load(ctx);
+	}
+}
+
+/* raise an interrupt line stock registered (mailbox, modem timers): by index */
+static void tx_raise(int k)
+{
+	irq_pending |= 2u << k;
+	deliver_pending();
+}
+
+/* _tx_thread_system_return: runs on the thread's own stack, must stay small */
+static uint32_t h_tx_sysret(void)
+{
+	if (!tx_running)
+		return 0;
+	tgkill_self(SIG_SWITCH);	/* returns when this thread is chosen again */
+	return 0;
+}
+
+/* the three CPSR writers 0x81244a48/68/88 and the reader 0x81244aa8 */
+static uint32_t h_tx_intctl(uint32_t new_bits)
+{
+	uint32_t old = virq_off ? 0x80 : 0;
+
+	virq_off = (new_bits & 0x80) != 0;
+	return old;		/* pending interrupts go out when the hook returns */
+}
+
+/*
+ * Stock's ThreadX is tickless: its timer thread keeps a sorted list and asks
+ * the hardware for one interrupt after N ms (0x80e67230), which ends in
+ * TX_TICK. Time is the 1 kHz system counter 0x4023000c (0x80e684ce).
+ */
+static timer_t tx_timer;
+static int fake_hw;
+
+static uint32_t h_tx_timer_set(uint32_t ms)
+{
+	struct itimerspec its = { { 0, 0 }, { ms / 1000, (ms % 1000) * 1000000 } };
+
+	if (!tx_timer) {
+		struct sigevent ev = { .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIG_TICK };
+
+		if (timer_create(CLOCK_MONOTONIC, &ev, &tx_timer))
+			die("timer_create: %s", strerror(errno));
+	}
+	if (!ms)
+		its.it_value.tv_nsec = 1000;
+	timer_settime(tx_timer, 0, &its, NULL);
+	return 0;
+}
+
+static uint32_t h_tick_read(void)
+{
+	struct timespec t;
+
+	if (!fake_hw)
+		return prd(0x4023000Cu, 4);
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+}
+
+/* tx_kernel_enter up to the scheduler: low-level values, high-level init */
+static void tx_init(void)
+{
+	*(volatile uint32_t *)0x81C21F74u = 0x83FE1208u;	/* system stack (unused here) */
+	*(volatile uint32_t *)0x81C21F9Cu = 0x83FE120Cu;	/* timer thread stack */
+	*(volatile uint32_t *)0x81C21FA0u = 0x800;
+	*(volatile uint32_t *)0x81C21FA4u = *(uint32_t *)0x8194A7F4u;	/* its priority */
+	*(volatile uint32_t *)0x81C21FB8u = 0x83FE1A0Cu;	/* first unused memory */
+	TX_STATE = TX_INIT_STATE;
+	((void (*)(void))TX_HIGH_INIT)();
+	printf("  ThreadX initialised (timer thread priority %u)\n",
+	       *(uint32_t *)0x81C21FA4u);
+}
+
+/* Run stock's threads for @ms milliseconds of wall time (0 = until idle). */
+static void tx_run(unsigned ms)
+{
+	struct timespec t0, t;
+	sigset_t async, old;
+
+	sigemptyset(&async);
+	sigaddset(&async, SIG_TICK);
+	sigaddset(&async, SIG_IRQ);
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	TX_STATE = 0;
+	virq_off = 0;
+	tx_running = tx_running_fwd = 1;
+	for (;;) {
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		if ((t.tv_sec - t0.tv_sec) * 1000 + (t.tv_nsec - t0.tv_nsec) / 1000000 >= (long)ms)
+			break;
+		if (TX_EXEC) {
+			tgkill_self(SIG_SWITCH);	/* back here when all threads wait */
+			continue;
+		}
+		sigprocmask(SIG_BLOCK, &async, &old);
+		if (!TX_EXEC && !irq_pending)
+			sigsuspend(&old);
+		sigprocmask(SIG_SETMASK, &old, NULL);
+		deliver_pending();
+	}
+	if (tx_timer) {
+		struct itimerspec off = { { 0, 0 }, { 0, 0 } };
+
+		timer_settime(tx_timer, 0, &off, NULL);
+	}
+	tx_running = tx_running_fwd = 0;
+	TX_STATE = TX_INIT_STATE;	/* later single calls are "initialisation" again */
+	printf("  ran %u ms: %lu switches, %lu ticks, %lu interrupts\n", ms, tx_switches,
+	       tx_ticks, tx_irqs);
+}
+
+/* PC self-test: two threads made by stock's own tx_thread_create */
+static volatile int txtest_done;
+static char txtest_log[256];
+
+static void txtest_entry(uint32_t id)
+{
+	for (int i = 0; i < 5; i++) {
+		size_t n = strlen(txtest_log);
+
+		if (n + 4 < sizeof(txtest_log))
+			sprintf(txtest_log + n, "%c%d ", (int)id, i);
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(id == 'A' ? 30 : 50);
+	}
+	txtest_done++;
+	for (;;)
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(1000);
+}
+
+static void tx_test(void)
+{
+	typedef uint32_t (*create_fn)(void *, const char *, void (*)(uint32_t), uint32_t,
+				      void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+	static uint8_t cb[2][0x200];
+	static uint8_t stacks[2][0x4000];
+
+	for (int i = 0; i < 2; i++) {
+		uint32_t r = ((create_fn)TX_THREAD_CREATE)(cb[i], i ? "test B" : "test A",
+				txtest_entry, i ? 'B' : 'A', stacks[i], sizeof(stacks[i]),
+				10 + i, 10 + i, 0, 1);
+
+		printf("  tx_thread_create %c -> %u\n", 'A' + i, r);
+	}
+	tx_run(400);
+	printf("  order: %s(%d threads finished)\n", txtest_log, txtest_done);
+}
+
+__asm__(
+"	.text\n"
+"	.arm\n"
+"	.align 2\n"
+"	.global hook_common\n"
+"	.type hook_common, %function\n"
+"hook_common:\n"			/* ip = the C hook; r0..r3 its arguments */
+"	push {r4, r5, r6, lr}\n"
+"	mov r4, sp\n"
+"	ldr r5, =in_hook\n"
+"	ldr r6, [r5]\n"
+"	cmp r6, #0\n"
+"	ldreq lr, =hook_stack_top\n"
+"	ldreq sp, [lr]\n"
+"	add r6, r6, #1\n"
+"	str r6, [r5]\n"
+"	blx ip\n"
+"	ldr r6, [r5]\n"
+"	sub r6, r6, #1\n"
+"	str r6, [r5]\n"
+"	mov sp, r4\n"
+"	cmp r6, #0\n"
+"	bne 1f\n"
+"	ldr r5, =irq_pending\n"
+"	ldr r5, [r5]\n"
+"	cmp r5, #0\n"
+"	beq 1f\n"
+"	push {r0, r1}\n"
+"	bl deliver_pending\n"
+"	pop {r0, r1}\n"
+"1:	pop {r4, r5, r6, pc}\n"
+"	.ltorg\n"
+"	.thumb\n");
+extern void hook_common(void);
+
+static const struct { const char *name; void *fn; int raw; } impls[] = {
+	{ "isr_reg", h_isr_reg, 0 }, { "irq_enable", h_irq_enable, 0 },
+	{ "irq_disable", h_irq_disable, 0 },
+	{ "zero", h_zero, 0 }, { "trace", h_trace, 0 }, { "printf", h_printf, 0 },
+	{ "sprintf", h_sprintf, 0 }, { "sleep", h_sleep, 1 }, { "assert", h_assert, 0 },
+	{ "irq_off", h_zero, 0 }, { "irq_restore", h_zero, 0 },
+	{ "nv_size", h_nv_size, 0 }, { "nv_read", h_nv_read, 0 },
+	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
+	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
+	{ "alloc", h_alloc, 0 }, { "sci_alloc", h_sci_alloc, 0 }, { "free", h_zero, 0 }, { "os_fatal", h_os_fatal, 0 },
 };
 
 /* Patch a Thumb function entry with "ldr.w pc, [pc, #k]" and the address. */
@@ -611,7 +975,28 @@ static void load_hooks(void)
 				break;
 		if (i == sizeof(impls) / sizeof(impls[0]))
 			die("hooks.txt: unknown %s", name);
-		hook(addr, impls[i].fn);
+		if (impls[i].raw) {
+			hook(addr, impls[i].fn);
+		} else {	/* ARM stub: ip = the hook, jump to hook_common */
+			static uint32_t *stubs;
+			static unsigned used;
+
+			if (!stubs) {
+				stubs = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC,
+					     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				if (stubs == MAP_FAILED)
+					die("stub page: %s", strerror(errno));
+			}
+			if (used + 4 > 0x4000 / 4)
+				die("too many hooks");
+			stubs[used] = 0xE59FC000;	/* ldr ip, [pc]     */
+			stubs[used + 1] = 0xE59FF000;	/* ldr pc, [pc]     */
+			stubs[used + 2] = (uint32_t)(uintptr_t)impls[i].fn;
+			stubs[used + 3] = (uint32_t)(uintptr_t)hook_common;
+			__builtin___clear_cache((char *)&stubs[used], (char *)&stubs[used + 4]);
+			hook(addr, &stubs[used]);
+			used += 4;
+		}
 		n++;
 	}
 	fclose(f);
@@ -622,7 +1007,18 @@ static void load_hooks(void)
 
 static void setup(const char *fake)
 {
-	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER };
+	fake_hw = fake != NULL;
+	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK };
+	static uint8_t sigstack[0x20000], hookstack[0x20000];
+	stack_t ss = { .ss_sp = sigstack, .ss_size = sizeof(sigstack) };
+
+	sigaltstack(&ss, NULL);
+	hook_stack_top = (uint32_t)(uintptr_t)(hookstack + sizeof(hookstack) - 16);
+	sigemptyset(&sa.sa_mask);
+	sigaddset(&sa.sa_mask, SIG_SWITCH);
+	sigaddset(&sa.sa_mask, SIG_IRQ);
+	sigaddset(&sa.sa_mask, SIG_TICK);
+	sigaddset(&sa.sa_mask, SIGALRM);
 	char path[512];
 	struct stat st;
 	int fd;
@@ -682,6 +1078,11 @@ static void setup(const char *fake)
 	sigaction(SIGILL, &sa, NULL);
 	sa.sa_sigaction = on_alarm;
 	sigaction(SIGALRM, &sa, NULL);
+	sa.sa_sigaction = on_switch;
+	sigaction(SIG_SWITCH, &sa, NULL);
+	sa.sa_sigaction = on_irq;
+	sigaction(SIG_IRQ, &sa, NULL);
+	sigaction(SIG_TICK, &sa, NULL);
 	load_hooks();
 }
 
@@ -714,6 +1115,7 @@ static void run(char *cmd)
 		if (sigsetjmp(abort_call, 1)) {
 			alarm(0);
 			in_call = 0;
+			in_hook = 0;
 			printf("  aborted\n");
 			return;
 		}
@@ -751,6 +1153,16 @@ static void run(char *cmd)
 		}
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
+	} else if (n == 1 && !strcmp(f[0], "txinit")) {
+		tx_init();
+	} else if (n == 2 && !strcmp(f[0], "txrun")) {	/* txrun:MS */
+		tx_run(num(f[1]));
+	} else if (n == 1 && !strcmp(f[0], "txtest")) {
+		tx_test();
+	} else if (n == 2 && !strcmp(f[0], "raise")) {	/* raise:LINE while txrun is... */
+		for (int k = 0; k < n_isrs; k++)
+			if (isrs[k].irq == num(f[1]))
+				tx_raise(k);
 	} else if (n == 4 && !strcmp(f[0], "dump")) {	/* dump:ADDR:LEN:FILE */
 		int fd = open(f[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		uint32_t a = num(f[1]), len = num(f[2]);

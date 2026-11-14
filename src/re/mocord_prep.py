@@ -25,7 +25,12 @@ HOOKS = {
     0x81523192: "trace", 0x81519B5C: "trace", 0x81519AE4: "trace", 0x81519C9E: "trace",
     0x812C87F4: "trace", 0x816FEBE0: "trace",
     0x81523068: "printf",
-    0x81519DDA: "irq_off", 0x81519D8A: "irq_restore",
+    # ThreadX port (docs/48): the CPSR writers and reader, and system return.
+    # SCI's irq_off 0x81519dda / irq_restore 0x81519d8a run natively on top of them.
+    0x81244A48: "tx_intctl", 0x81244A68: "tx_intctl", 0x81244A88: "zero", 0x81244AA8: "zero",
+    0x80E6A5A8: "tx_sysret",
+    0x80E67230: "tx_timer_set",      # one-shot hardware timer for ThreadX's timer thread
+    0x80E684CE: "tick_read",         # 1 kHz system counter 0x4023000c
     0x8151CA76: "sleep",             # the tick (0x80e684ce) runs natively: it reads the AP timer
     0x815205AE: "assert",            # 0x815208c0 / 0x81522554 branch here
     0x815224AC: "sprintf",
