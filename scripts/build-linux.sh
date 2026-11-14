@@ -37,7 +37,9 @@ ARM_EABI=${ARM_EABI:-}
 STOCK_KEY=${STOCK_KEY:-0x30}
 launch_cflags=()
 [ "$STOCK_KEY" = none ] || launch_cflags=(-DWOS_STOCK_KEY="$STOCK_KEY")
-wcn_fw=${WCN_FW:-$root/dump/backup-20261106-093440/wcn.bin}
+# Wi-Fi firmware is 580 KB of RAM (the rootfs is a RAM disk) and nothing uses
+# Wi-Fi yet: WCN_FW=path to put it back
+wcn_fw=${WCN_FW:-none}
 eabi() { "${ARM_EABI:+$ARM_EABI/}arm-none-eabi-$1" "${@:2}"; }
 mkdir -p "$out"
 
@@ -69,12 +71,20 @@ rm -rf "$rd"; mkdir -p "$rd"
     RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
     cargo build -q --release --target armv7-unknown-linux-gnueabihf)
 cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
+# The rootfs is a RAM disk: every file in it stays in RAM. wtui runs from the
+# card (/bin/wtui is a launcher, rootfs/wtui-launch); the image carries it
+# xz-compressed only as the no-card fallback. Card files: $out/card/
+xz -9e -T1 --check=crc32 -c "$rd/wtui" > "$rd/wtui.xz"
+mkdir -p "$out/card/.weaveros/bin"
+cp "$rd/wtui" "$out/card/.weaveros/bin/wtui"
 # atc: AT command client for the modem service's AT server (phoned, port 4750)
 "${CROSS}gcc" -static -Os -Wall -Wextra -o "$rd/atc" os/linux/rootfs/src/atc.c
 "${CROSS}strip" "$rd/atc"
+cp "$rd/atc" "$out/card/.weaveros/bin/atc"
 # gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
 "${CROSS}strip" "$rd/gsmdspd"
+cp "$rd/gsmdspd" "$out/card/.weaveros/bin/gsmdspd"
 list="$out/initramfs.list"
 {
     for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /proc /sys /dev /tmp /run /root /mnt; do
@@ -85,10 +95,12 @@ list="$out/initramfs.list"
     echo "nod /dev/null 0666 0 0 c 1 3"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
-    echo "file /bin/wtui $rd/wtui 0755 0 0"
-    echo "file /bin/atc $rd/atc 0755 0 0"
+    echo "file /bin/wtui $root/os/linux/rootfs/wtui-launch 0755 0 0"
+    echo "file /bin/wtui.xz $rd/wtui.xz 0644 0 0"
+    # atc and gsmdspd are only used by phoned, which lives on the card too
+    echo "slink /bin/atc /sdcard/.weaveros/bin/atc 0777 0 0"
     echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"
-    echo "file /bin/gsmdspd $rd/gsmdspd 0755 0 0"
+    echo "slink /bin/gsmdspd /sdcard/.weaveros/bin/gsmdspd 0777 0 0"
     # wasm apps for wtui's Apps screen (os/linux/wapps)
     echo "dir /usr/share 0755 0 0"
     echo "dir /usr/share/weaveros 0755 0 0"
