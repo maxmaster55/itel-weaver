@@ -14,6 +14,7 @@
 # Was: needs the image with interrupt line 93 (GPRS cipher engine) forwarded,
 # 1bad9998 or later; without it the attach goes out but ciphered replies fail.
 #   scripts/phone-gprs-attach.sh        then AT+CGATT? / AT+CGREG?
+# Data after attach: scripts/phone-gprs-data.sh (PDP context on cid 2; cid 1 is rejected).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 at() { python3 scripts/phone-at.py "$@" 2>/dev/null | grep '^!\|^+\|OK\|ERROR' || true; }
