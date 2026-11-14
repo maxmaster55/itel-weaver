@@ -421,6 +421,8 @@ fn main() {
                 }
                 devlink::Dev::Home => sh.apply(Nav::Home, &mut cx),
                 devlink::Dev::Notify(num, text) => {
+                    // a text too, so the message can be read later
+                    cx.modem.send(modem::Req::SmsSend(num.clone(), text.clone()));
                     if cx.asleep {
                         wake(&mut cx, &mut lcd);
                     }
