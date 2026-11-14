@@ -1,5 +1,9 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- Readback retains the tested IRAM clock-initializer bits; E4DC bit 0 is a
+  stock sleep veto, not LTE-ready. Missing NV type 55 expects 72 bytes in
+  0x80F37B60; downstream effects remain to trace. Details in docs/55 §0.
+
 - Phone recovered after owner reconnected it; setup diagnostic passed.
   Verified CPU-awake LTE test still produced no VERSION (docs/55 §0).
   Temporary busy-loop worker killed; phone responsive. Continue LTE hardware

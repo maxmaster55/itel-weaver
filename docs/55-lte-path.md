@@ -7,6 +7,18 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**IRAM setup readback after recovery:** 0x20E00010=0x183B;
+0x20E00088..0x20E000A0 (step 4)=0x30080; AON 0x140=0x44170000,
+0x524=3; PMU 0x230=0x1F041D. These retain the bits set by IRAM 0x6E0,
+so that subset is not missing. IRAM 0xE4DC=1; IDA at 0x81A8FFEA shows
+bit 0 vetoes stock's sleep selection (returns 0 on that branch), rather
+than being an LTE boot-ready response. Do not clear it as a guessed fix.
+
+IDA located missing NV mode config handling at 0x80F37B60: type 55, id 0,
+expected length 72 bytes. Failure is logged and execution continues with
+defaults. Its downstream effects are still untraced; this is not proof that
+the missing item causes the DSP startup failure.
+
 **CPU kept awake, 2026-11-14:** `lte-clean/awake-confirmed.log` reached LTE
 init with a continuously runnable shell loop. Its /proc/133/stat user ticks
 increased from 3643 to 5809 across the run; it was then killed and `ps`
