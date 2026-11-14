@@ -801,6 +801,9 @@ static uint32_t h_irq_disable(uint32_t irq);
 #define SIG_TICK	(SIGRTMIN + 2)
 #define IRQ_TICK	1u
 
+static int tun_fd = -1;			/* data bridge (tun:CID), below */
+static uint32_t tun_cid = 1;
+static unsigned long tun_up, tun_down, tun_down_dropped;
 volatile int in_hook;			/* used by hook_common (assembly) */
 uint32_t hook_caller_sp;		/* the hooked function's caller: sp at entry - 16 */
 volatile uint32_t irq_pending;
@@ -1594,9 +1597,6 @@ extern void hook_common(void);
 
 static uint32_t h_dsm_down(uint32_t msg);
 static uint32_t h_dsm_down_chain(uint32_t sim, uint32_t cid, uint32_t chain);
-static int tun_fd = -1;			/* data bridge (tun:CID), below */
-static uint32_t tun_cid = 1;
-static unsigned long tun_up, tun_down, tun_down_dropped;
 
 static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "isr_reg", h_isr_reg, 0 }, { "irq_enable", h_irq_enable, 0 },
