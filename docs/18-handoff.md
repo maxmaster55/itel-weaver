@@ -10,7 +10,8 @@
   gives OK, then `AT+CGACT=1,2` (answers ^CEND ...,29 "PDP deactive" while not attached).
 - **Sessions die** to `dsp assert 0x1c20` (stock pages in the SD swap file) and once to an ADI
   read assert in "NVM Idle task" (adi_phy.c, likely a race with Linux's PMIC driver). Testing
-  with `swapoff -a` before start. Flash 1bad9998 (zram) still needed; command below.
+  `swapoff -a` before start: DON'T. Mocord plus stock don't fit in 42 MB without swap, and the phone
+  hung off USB (the watchdog didn't recover it; it needed a power-cycle). Flash 1bad9998 (zram).
 - IDA: headless analysed DB /mnt/data/agent-scratch/ida-work/fresh/user.elf.i64 (bin/q). The ida
   MCP needs `/mcp` reconnect (uv path fixed in .mcp.json).
 
