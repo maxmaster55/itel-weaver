@@ -220,3 +220,39 @@ is behind this: its LTE DSP never executes and the AP hangs 1.1 s after the
 release; it suspects a watchdog (PMU 0x402b3080 bit 4 = LTE watchdog reset
 flag) and ECC-uncorrected DSP images. No open GSM stack exists for Unisoc
 chips (OsmocomBB: TI Calypso only).
+
+### 7.2 Stock's start against the Linux driver's start (2026-11-14, third and fourth boot)
+
+New mocord commands: `trace:1` (every register access of later calls is
+emulated and printed), `dump:ADDR:LEN:FILE`, `sleep:MS`; `scripts/phone-sh.py
+--live`; `scripts/phone-pull-mem.py`; test scripts
+`scripts/phone-mocord-dspstart.sh` and `scripts/phone-mocord-driverstart.sh`.
+
+| Start | Result |
+|---|---|
+| stock layer-1 init, then the Linux driver's `start` | no freeze; `mbox from_dsp 3` (payload `0001 0000 0000 0000`); image+0x50 = 0xa5a51111, +0x54 stays 0: stalled as always |
+| same plus the five GSM l1_init steps before the driver's `start` | same stall |
+| stock init, GSM steps, stock's start 0x8119941e (fresh image) | +0x50 and +0x54 = 0x87654321 within 1 ms, then the phone freezes (2 of 2) |
+| same with `sleep:3000` before stock's start | same: both markers, then freeze. So nothing set by the init wears off |
+| stock's start with the image zero-filled, traced | no freeze during the run; the phone restarted by itself some time later |
+
+Trace of stock's start on the phone (real read values): 0x402e0130 0x30000
+-> 0x30000; 0x402e0254 := 0; 0x402e006c 0x80009620 (already set) ; 0x402e0250
+:= 0x40090040; 0x402e0254 := 1; 0x402e0130 := 0x10000. These are the driver's
+register writes too. Shared block A (0x80100000+0x20000) and block B
+(0x803a8000+0xc000) are byte-identical after both starts (zeroed image), and
+the driver's start does not change the dual-port area 0x10000+0x2000.
+
+So what makes the DSP pass its stall is something stock's start does and the
+driver's does not (or the reverse). Known differences left: the driver writes
+the ready word := 1 before the start (stock's cold start does not; only the
+restart 0x80f3f8a8 does), runs `gd_hw_clear_shared`, and unmasks and serves
+the mailbox. Next: make the driver's cold start leave the ready word alone.
+
+The freeze follows the DSP's full boot by 1 to 5 ms. Leading suspect (not
+tested): the booted DSP votes for sleep and, with no "AP awake" vote from
+Linux, the PMU stops the clocks (the f286 project's AP also dies a fixed time
+after its DSP release). Check stock's sleep-vote registers against Linux's.
+
+DSP code: CEVA TeakLite-4. No public disassembler, Ghidra or IDA module was
+found for it (2026-11-14 search); only CEVA's own toolchain.

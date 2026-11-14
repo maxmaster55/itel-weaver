@@ -14,6 +14,9 @@
  *           pr:PHYS              32-bit physical read through /dev/mem
  *           isr:LINE             run the handler stock registered for LINE once
  *           load:FILE:ADDR       copy a file into the process at ADDR
+ *           trace:1 | trace:0    print every register access of later calls
+ *                                (I/O below 0xC0000000 is then emulated too)
+ *           dump:ADDR:LEN:FILE   write process memory (DSP RAM, on-chip RAM) to a file
  *           sleep:MS             wait
  *           timeout:SECONDS      abort later calls that run longer (default 5)
  *     --fake FILE  use a sparse file as "physical memory" instead of /dev/mem
@@ -191,6 +194,9 @@ static void low_wr(uint32_t a, uint32_t v, int size)
 }
 
 static uint32_t last_pa, last_size, last_load, last_stock_pc, last_stock_lr;	/* for fault reports */
+static int tracing;			/* trace:1: every I/O access is emulated and printed */
+static uint32_t io_pages[512];
+static unsigned n_io_pages;
 
 static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uint32_t a)
 {
@@ -205,13 +211,21 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 	if (load) {
 		uint32_t v = prd(a, size);
 
+		if (tracing)
+			printf("  %08lx R%d %#x -> %#x\n", mc->arm_pc & ~1ul, size * 8, a, v);
 		if (sign && size == 1)
 			v = (int8_t)v;
 		if (sign && size == 2)
 			v = (int16_t)v;
 		*reg(mc, rt) = v;
 	} else {
-		pwr(a, *reg(mc, rt), size);
+		uint32_t v = *reg(mc, rt);
+
+		if (size < 4)
+			v &= (1u << (size * 8)) - 1;
+		if (tracing)
+			printf("  %08lx W%d %#x = %#x\n", mc->arm_pc & ~1ul, size * 8, a, v);
+		pwr(a, v, size);
 	}
 }
 
@@ -349,7 +363,12 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	if (fa < 0x2000 || fa >= 0xC0000000u) {
 		if (!emulate_ls(mc, fa))
 			return;
+	} else if (tracing && fa >= 0x20000000u && fa < 0x80000000u) {
+		if (!emulate_ls(mc, fa))
+			return;
 	} else if (fa >= 0x20000000u && fa < 0x80000000u) {
+		if (n_io_pages < 512)
+			io_pages[n_io_pages++] = fa & ~(PG - 1);
 		if (mmap((void *)(fa & ~(PG - 1)), PG, PROT_READ | PROT_WRITE,
 			 MAP_SHARED | MAP_FIXED, memfd, (off_t)(fa & ~(PG - 1))) != MAP_FAILED) {
 			mapped_pages++;
@@ -732,6 +751,21 @@ static void run(char *cmd)
 		}
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
+	} else if (n == 4 && !strcmp(f[0], "dump")) {	/* dump:ADDR:LEN:FILE */
+		int fd = open(f[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		uint32_t a = num(f[1]), len = num(f[2]);
+
+		if (fd < 0 || write(fd, (void *)(uintptr_t)a, len) != (ssize_t)len)
+			die("%s: %s", f[3], strerror(errno));
+		close(fd);
+		printf("  dumped %#x+%#x to %s\n", a, len, f[3]);
+	} else if (n == 2 && !strcmp(f[0], "trace")) {	/* trace:1 | trace:0 */
+		tracing = num(f[1]);
+		if (tracing) {		/* unmap the I/O pages so every access traps */
+			for (unsigned k = 0; k < n_io_pages; k++)
+				munmap((void *)(uintptr_t)io_pages[k], PG);
+			n_io_pages = 0;
+		}
 	} else if (n == 2 && !strcmp(f[0], "sleep")) {	/* sleep:MS */
 		usleep(num(f[1]) * 1000);
 		printf("  slept %u ms\n", num(f[1]));
