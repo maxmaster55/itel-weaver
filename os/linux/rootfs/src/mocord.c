@@ -454,6 +454,18 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		it_advance(mc);
 		return;
 	}
+	if (!(mc->arm_cpsr & 0x20)) {	/* ARM mode MRC/MCR p15 (cache maintenance, */
+		uint32_t w = *(uint32_t *)mc->arm_pc;	/* e.g. the v7 flush-all in _VBC_DMA_Open) */
+
+		if ((w & 0x0F000F10) == 0x0E000F10) {
+			uint32_t rt = (w >> 12) & 15;
+
+			if ((w & (1u << 20)) && rt != 15)	/* MRC reads as 0: CLIDR 0 ends the loop */
+				*reg(mc, rt) = 0;
+			mc->arm_pc += 4;
+			return;
+		}
+	}
 	if ((mc->arm_cpsr & 0x20) && (h1 == 0xBF30 || h1 == 0xBF20)) {	/* WFI / WFE */
 		mc->arm_pc += 2;
 		it_advance(mc);
