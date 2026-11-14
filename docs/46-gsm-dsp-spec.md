@@ -568,3 +568,21 @@ disassembler for this core is the missing tool.
 - The modem frame counter at `0xE0020010` could not be read: the read of
   `0xE0020000` hung the phone (see the hazard at the top). Whether the
   counter runs under Linux is unknown.
+
+### 14.4 Phone tests 2026-11-14 (image 5bdc8bd2; the phone did not get 0a27ed30)
+
+- Same stall as before with the firmware from `/sdcard/.weaveros/gsmdsp-3m.bin`:
+  ready 2 after 1 ms, marker `0xA5A51111` at image `+0x50`, nothing at `+0x54`,
+  no queue movement. Block B still `0xFF` after start, which shows the running
+  image is the old one (the new driver clears it). The by-hand block B clear
+  (§13) already showed that clearing it does not change the stall.
+- PMU `0x402B00CC = 0xC2` (stock's value, bit 1) before load and start: no
+  change; the marker stays at `+0x50` for 2.5 s. After `stop` the register
+  reads `0xC0` again.
+- The GPTA block `0xE0020000` is read directly by stock's
+  `drv_bb_frc_wcdma.c` init `0x812D29EC` (called from `0x810693FA` and
+  `0x81129D64`; the latter first sets `0xE0022000+8 |= 0x1000`). The setup
+  functions run before it (`0x810636FA`: `0xE00F0000`, `0xE0026000`,
+  `0xE0762000`; `0x810D3C52`: `0xE0024000`; `0x815475F0`: `0xE00F2000`)
+  write registers only; none is a clock enable. What enables the
+  `0xE002xxxx` block for AP reads is still not found.
