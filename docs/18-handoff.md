@@ -1,3 +1,25 @@
+# Latest handoff — 2026-11-14 (late night), MOBILE DATA WORKS, call connects on image 1bad9998
+
+- **Image 1bad9998 is flashed** (zram, TUN, line 93). Its init's `swapon -p` failed (busybox has
+  no -p); fixed in bcd53c8 (next image). Until then, after boot: `swapon /dev/zram0; swapon
+  /sdcard/.weaveros/swap` (zram first = higher priority).
+- **Data:** `EXTRA=tun:1` session (mocord `tun:1`), then `scripts/phone-gprs-data.sh`: attach,
+  stock helper `0x815E01F8(0, apn, 0)` (defines + activates context 1), address/DNS from stock's
+  tcpip record 0x81E70BEC, mdm0 up, default route. Result: ping 8.8.8.8 4/4 (265-765 ms),
+  nslookup and `wget http://example.com` work.
+- **Attach fix:** the SIM-ready replay set MNC's app-present byte 0x81C26A56; while set, the SIM
+  layer's GMM auth entry 0x80F177E0 fails every PS authentication (signal 0x244A). The attach
+  script now restores it; attach succeeds every time.
+- **ATC quirks:** AT+CGACT=1,<cid> becomes MN_GPRS_PDP_DEACTIVATE_REQ; cid 1 and 11 rejected by
+  the parameter check (sub_88B4112C, "AT command type mismatch"); the AT side never shows the
+  address. Hence the direct calls.
+- **Stability:** mocord now runs stock at SCHED_FIFO 50 (`MOCORD_RT`, 0 = off). Before that the
+  DSP deadline assert (`dsp assert 0x1c20`, dspintisr.c:0x24b) hit under load even with zram
+  (logging, a 39 MB /proc/pid/mem read). Also don't run MOCORD_TRACE=92 unlimited (100% CPU).
+- **Call 5** (AUDIO=1, test number, alert first): dialled, alerting, connected at 8 s, held 30 s,
+  ATH, "normal clearing", no assert. Voice opened with `!call:0x8174EA48:0` at alerting.
+  Audio quality not yet confirmed by the owner.
+
 # Latest handoff — 2026-11-14 (night), GPRS attached once; PDP context defined on cid 2
 
 - **GPRS attach worked once** without a flash (+CGATT: 1, CGREG 2,1 on cell 8BF5, ARFCN 70):
