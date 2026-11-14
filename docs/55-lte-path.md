@@ -7,6 +7,50 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-14 (offline): static comparison of stock's LTE bring-up with our replay.** No phone use. Sources: decompile
+(part1/2/3.c, 0x81118C7E, 0x8167FC82/FC98/FE36, 0x8171B334, 0x812BA378, 0x815B90D8), disassembly of 0x8167FD26..FE9C and the
+image loader 0x80F4E04E..0x80F4E20E, plus the s3..s8 logs in /mnt/data/agent-scratch/lte-agent2/.
+
+Stock path, in order (R = replayed identically, D = replayed differently, N = not replayed):
+| # | stock step | us |
+|---|---|---|
+| 1 | Boot, before Linux: loader 0x80F4E04E reads the four partitions (CM4, CM4 AB, GSM DSP, LTE DSP) with raw page reads (ceil(size/page) pages, no header, no decompression, no checksum, no relocation) straight to their fixed RAM addresses; LTE DSP to 0x80468000 | R (state inherited; our reload of the first 0x49E000 bytes of ltedsp.bin is byte-identical, verified by cmp and SHA-256) |
+| 2 | Boot: CM4 start 0x80F4E00C (PMU 0xCC clr 0x200000, 8 bytes to 0x50800000, PMU 0xB0 clr 0x100, AON 0x114 clr 1) | inherited; S1 readback consistent (0xCC=0xC0, 0xB0=2, 0x114=0) |
+| 3 | Boot: IRAM 0x6E0/0x878 clock setup, 0x81064FB4 (let PMU domains auto-shutdown), DMC MPU 0x80F4DE7C | inherited; 0x6E0 outputs read back OK; 0x878 outputs and MPU never read back (N-verify) |
+| 4 | Boot: mailbox HAL init 0x812BA320 (core 0..3 slots), idle timer 0x8121566C | D: mocord sets the slots by hand (core-3 slot fixed at 0x82665324) |
+| 5 | Radio power-on 0x8106469A (PMU 0xCC, 0x44, 0x3C; AON 0x144/0xB0/0x244=0x10100; 0x210; E010/D15E registers) | R by running stock's 0x80F33EF2; AON 0x244 read back OK |
+| 6 | LTE_adx_InitInterface 0x81118C7E: IRAM 0x10BF8 = mode, 0x80467E0C = 0, rings, sema, then 0x8167FE36 | R (full stock run) |
+| 7 | 0x812BA378(3,..): register core-3 callback 0x81866EC4 | R |
+| 8 | 0x8167FC98 first power-on: AON 0x24C &= ~1, AON 0x130 |= 0x10000 (0x8167FC82), 0x81064F90(1) (PMU 0x44 clr bits 25,24; 0xCC clr 0x20000; 0x34 clr 0x3000000), no wait | R (PMU 0x34/0x44 readback as written) |
+| 9 | 0x8171B334: copy LTE NV items 34,21,26..29,40,44,49,51,52,... to 0x806B0000 (every length asserted) | R in full runs; skipped only in my stack-less tests (s5/s6) |
+| 10 | 0x815B90D8(1): AON 0x6C |= 0x9620 | R |
+| 11 | AON 0x24C &= ~1, 0x130 |= 0x10000, AON 0x248 = literal>>1 (0x40234200 = image+0x400), 0x24C |= 1, 0x130 &= ~0x10000 | R (readback AON 0x248/0x24C/0x130 as written; vector +0 also tried) |
+| 12 | flags 0x81C8E47C/D = 1; LCONTROL waits on semaphore 0x81C8E498 for VERSION (resp id 5) | R; waits forever |
+Shared handshake words stock writes: 0x80467E04=0xAAC0, 0x80467E0C=0, 0x80467E10=0xAAAAAAAA, 0x80467E18=chip id,
+IRAM 0x10BF8=mode. Stock never writes 0x80467E14 (0x55555555 on the phone at every run; a zero written by us stays zero, so
+the DSP never writes it either). On the non-first power-on path stock instead wakes the DSP (0x812BA3F4) and polls
+0x80467E14 == 0x22222222 for up to 1 s: 0x55555555 is therefore neither "sleeping" nor "awake".
+
+**Result:** every LTE-specific step of stock's path is replayed in the right order with the right values (and read back).
+There is no image header, decompression, relocation or checksum step that we skip. What is left is state that stock had
+before Linux and we cannot see: steps 2/3 (0x878 outputs, DMC MPU, CM4 actually executing) and the unknown
+origin of 0x80467E14=0x55555555. Ranked suspects and the exact tests (not run):
+1. **Hardware state changed between stock's hand-off and Linux's first register read (steps 2/3, AON 0x134 bit 9 set by
+   our loader, any Linux-side touch).** Test: make the launcher (os/userimg/src/launch.c) store the section-3 register list
+   of power.md plus 0x80467E00..FFF and 0xE400..0xE47F into a RAM page at hand-off, and read that page from Linux before
+   anything else; diff against the Linux first-read values. Needs a UserImg flash (owner).
+2. **0x878 outputs and DMC MPU never read back.** Test: `pr:` of 0x71400008, 0x71500008, 0x71600008, 0x71700008, 0x40200008,
+   0x40500008, 0x404C0008..0x404F0008 and 0x300E31B4/0x300E32E8 after start-up, expect the 0x878 values listed in power.md.
+   Low safety margin on the 0x7140 block: do these last with the watchdog armed.
+3. **Origin of 0x80467E14=0x55555555 (a DSP boot-time write would mean the DSP ran once).** Test: same launcher snapshot as
+   1; if it is already 0x55555555 at hand-off something at stock boot wrote it, otherwise Linux/loader did.
+4. **CM4 does not really execute (WCN side).** Test: read the CM4 boot stub is unsafe (0x50800000 is forbidden), so only
+   re-check PMU 0xCC bit 21, 0xB0 bit 8, AON 0x114 bit 0 (currently as stock writes them); low odds.
+5. **NV type 55 mode config missing.** ARM-side defaults only; cannot explain a silent DSP. Test: inject a 72-byte item
+   (needs NV image change); lowest odds.
+Not worth testing again: image reload, vector +0, delays in the release, CPU kept awake, PMU 0x81064F90 pre-wait
+(all done, no effect). PMU 0xC0 is a status register stock never uses beyond field 0.
+
 **2026-11-14 (agent 2): register snapshot diff and isolated release tests.** Scripts/logs in
 /mnt/data/agent-scratch/lte-agent2/ (snap.sh, s3..s7 .log/.run). All runs stopped phoned, used a private mocord copy
 (/tmp/mocord-lte, /tmp/mcd with symlinks to the installed images, own hooks copy, mailbox slot 0x82665324 fix, clean first
