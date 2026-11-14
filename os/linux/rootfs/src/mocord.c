@@ -826,6 +826,9 @@ volatile int in_hook;			/* used by hook_common (assembly) */
 uint32_t hook_caller_sp;		/* the hooked function's caller: sp at entry - 16 */
 volatile uint32_t irq_pending;
 static int cipher_poll;			/* line 93 not forwarded: poll (tx_service) */
+static volatile uint32_t *cipher_regs;	/* own mapping of 0x21C00000: prd()'s alias
+					 * cache is not reentrant (a tick inside an
+					 * emulated access got SIGBUS) */
 static unsigned long cipher_irqs;
 
 static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
@@ -1092,8 +1095,15 @@ static void fwd_open(void)
 		if (bit < 0 || bit > 15) {
 			printf("  line %d: not in the mocirq node%s\n", line,
 			       line == 93 ? " (cipher engine polled instead)" : "");
-			if (line == 93)
-				cipher_poll = 1;
+			if (line == 93) {
+				void *m = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED,
+					       memfd, (off_t)0x21C00000u);
+
+				if (m != MAP_FAILED) {
+					cipher_regs = m;
+					cipher_poll = 1;
+				}
+			}
 			continue;
 		}
 		fwd_line[bit] = line;
@@ -1133,7 +1143,7 @@ static void tx_service(uint32_t bits)
 		 * 0x81C635C0 set; reading the engine before that hung mocord), else every ciphered LLC frame waits out a
 		 * 500-tick timeout and is lost (GPRS attach never completes) */
 		if (cipher_poll && *(volatile uint32_t *)0x81C635C0u &&
-		    prd(0x21C00020u, 4)) {
+		    cipher_regs[0x20 / 4]) {
 			cipher_irqs++;
 			run_line(93);
 		}

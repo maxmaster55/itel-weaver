@@ -15,7 +15,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 at() { python3 scripts/phone-at.py "$@" 2>/dev/null | grep '^!\|^+\|OK\|ERROR' || true; }
-val() { python3 scripts/phone-at.py "!get:$1" 2>/dev/null | grep -o '= 0x[0-9a-f]*' | cut -c3-; }
+val() {   # a zero reads back as "= 0"
+    local v; v=$(python3 scripts/phone-at.py "!get:$(printf 0x%x "$1")" 2>/dev/null | grep -o '= [0-9a-fx]*' | cut -c3- || true)
+    echo "${v:-0}"
+}
 hex() { printf 0x%x "$1"; }
 p=$(val 0x81C3B374); w=$(val $((p + 12)))
 g=$(val 0x81C49E40); x=$(val 0x81C3B4C8); f=$(val $((g + 2224)))
