@@ -2104,6 +2104,9 @@ int main(int argc, char **argv)
 		else
 			die("usage: mocord [--fake FILE] [-d DIR] call:ADDR[:ARG..] set:A:V get:A pw:P:V pr:P ...");
 	}
+	/* the AT client may close its socket while stock writes a URC to it:
+	 * without this, SIGPIPE ends mocord silently (it did mid-call) */
+	signal(SIGPIPE, SIG_IGN);
 	setup(fake);
 	lock_memory();
 	for (; i < argc; i++)
