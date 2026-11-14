@@ -16,6 +16,7 @@
  *           load:FILE:ADDR       copy a file into the process at ADDR
  *           trace:1 | trace:0    print every register access of later calls
  *                                (I/O below 0xC0000000 is then emulated too)
+ *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds
  *           txtest               self-test: two threads, sleeps, tick
@@ -499,6 +500,29 @@ static uint32_t h_alloc(uint32_t ent, uint32_t id, uint32_t type, uint32_t size)
 	return p;
 }
 
+/* osa_mem_set 0x8151fe14: stock zeroes its 25 MB of pools at start-up. Fresh
+ * anonymous pages are zero already, so whole pages are dropped instead of
+ * written (the phone has about 6 MB free). */
+static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
+{
+	if (!dst) {
+		printf("!! stock: osa_mem_set for NULL pointer (%#x bytes)\n", size);
+		if (in_call)
+			siglongjmp(abort_call, 1);
+		exit(4);
+	}
+	if (!(val & 0xff) && size >= 0x10000 && dst >= DATA_HI && dst + size <= 0x83FE0000u) {
+		uint32_t lo = (dst + PG - 1) & ~(PG - 1), hi = (dst + size) & ~(PG - 1);
+
+		memset((void *)(uintptr_t)dst, 0, lo - dst);
+		madvise((void *)(uintptr_t)lo, hi - lo, MADV_DONTNEED);
+		memset((void *)(uintptr_t)hi, 0, dst + size - hi);
+	} else {
+		memset((void *)(uintptr_t)dst, (int)val, size);
+	}
+	return dst;
+}
+
 static uint32_t h_sci_alloc(uint32_t size)
 {
 	return h_alloc(0, 0, 0, size);
@@ -942,11 +966,15 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "irq_off", h_zero, 0 }, { "irq_restore", h_zero, 0 },
 	{ "nv_size", h_nv_size, 0 }, { "nv_read", h_nv_read, 0 },
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
+	{ "mem_set", h_mem_set, 0 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
 	{ "alloc", h_alloc, 0 }, { "sci_alloc", h_sci_alloc, 0 }, { "free", h_zero, 0 }, { "os_fatal", h_os_fatal, 0 },
 };
 
 /* Patch a Thumb function entry with "ldr.w pc, [pc, #k]" and the address. */
+static struct { uint32_t at; char name[20]; uint8_t orig[12]; } hooked[128];
+static unsigned n_hooked;
+
 static void hook(uint32_t at, void *fn)
 {
 	uint16_t *p = (uint16_t *)at;
@@ -980,6 +1008,11 @@ static void load_hooks(void)
 				break;
 		if (i == sizeof(impls) / sizeof(impls[0]))
 			die("hooks.txt: unknown %s", name);
+		if (n_hooked == 128)
+			die("too many hooks");
+		hooked[n_hooked].at = addr;
+		snprintf(hooked[n_hooked].name, sizeof(hooked[0].name), "%s", name);
+		memcpy(hooked[n_hooked++].orig, (void *)(uintptr_t)addr, 12);
 		if (impls[i].raw) {
 			hook(addr, impls[i].fn);
 		} else {	/* ARM stub: ip = the hook, jump to hook_common */
@@ -1063,6 +1096,10 @@ static void setup(const char *fake)
 	load_file("rw.bin", RW_VA, 0x6F000);
 	map_fixed(0x83FE0000u, 0x20000, PROT_READ | PROT_WRITE,
 		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	/* stock's memory pools (INFRA, STACK, OSA: 0x8276d000 up), used once its
+	 * own memory managers are initialised (docs/48); pages come on first use */
+	map_fixed(DATA_HI, 0x83FE0000u - DATA_HI, PROT_READ | PROT_WRITE | PROT_EXEC,
+		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	map_fixed(POOL_VA, POOL_SIZE, PROT_READ | PROT_WRITE,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 
@@ -1158,6 +1195,17 @@ static void run(char *cmd)
 		}
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
+	} else if (n == 2 && !strcmp(f[0], "native")) {	/* native:NAME  undo those hooks */
+		unsigned k = 0;
+
+		for (unsigned i = 0; i < n_hooked; i++)
+			if (!strcmp(hooked[i].name, f[1])) {
+				memcpy((void *)(uintptr_t)hooked[i].at, hooked[i].orig, 12);
+				__builtin___clear_cache((char *)(uintptr_t)hooked[i].at,
+							(char *)(uintptr_t)hooked[i].at + 12);
+				k++;
+			}
+		printf("  %u \"%s\" hooks removed: stock's own code runs there\n", k, f[1]);
 	} else if (n == 1 && !strcmp(f[0], "txinit")) {
 		tx_init();
 	} else if (n == 2 && !strcmp(f[0], "txrun")) {	/* txrun:MS */

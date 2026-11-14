@@ -29,6 +29,7 @@ HOOKS = {
     # SCI's irq_off 0x81519dda / irq_restore 0x81519d8a run natively on top of them.
     0x81244A48: "tx_intctl", 0x81244A68: "tx_intctl", 0x81244A88: "zero", 0x81244AA8: "zero",
     0x80E6A5A8: "tx_sysret",
+    0x8151FE14: "mem_set",           # osa_mem_set: page-dropping zero fill for the big pools
     0x80E67230: "tx_timer_set",      # one-shot hardware timer for ThreadX's timer thread
     0x80E684CE: "tick_read",         # 1 kHz system counter 0x4023000c
     0x8151CA76: "sleep",             # the tick (0x80e684ce) runs natively: it reads the AP timer

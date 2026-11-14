@@ -96,3 +96,50 @@ Frames on a thread's stack (`[thread+8]` points at them):
 3. Interrupt delivery from Linux; run layer 1 on the phone; target: the
    DSP's frame queue moves and a cell search starts.
 4. Then SIM, registration, calls, data (docs/47 §3, §4).
+
+## Progress (2026-11-14)
+
+**Step 1 done.** `mocord` runs stock's scheduler (`txinit`, `txrun:MS`,
+`txtest`). Build: `scripts/build-mocord.sh`.
+
+- Extra facts found on the way:
+  - `tx_kernel_enter` is `0x80E67158`: state := `0xF0F0F0F0`, low-level init
+    `0x80E6610C` (mode stacks; sets `0x81C21F74`, timer stack `0x81C21F9C`
+    / size `0x81C21FA0` / priority `0x81C21FA4`, unused memory
+    `0x81C21FB8`), high-level init `0x80E68760`, application define
+    `0x8151D6F4` -> `0x80F4E6E4` (the init above runs here, before any
+    thread), state := 0, scheduler.
+  - `_tx_thread_create` `0x80F32F60`, stack builder `0x80F3777C` (frame of
+    18 words, CPSR `0x33`), `_tx_thread_system_resume` `0x8102FAE8`,
+    `tx_thread_sleep` `0x80F33060`.
+  - The CPSR writers do not trap in user mode, they silently do nothing:
+    `0x81244A48` (I and F), `0x81244A68` (I), `0x81244A88` (F), reader
+    `0x81244AA8` (F bit). Hooked.
+  - Stock's ThreadX is **tickless**: the timer thread `0x80E69398` keeps a
+    sorted list (`0x81C21FB0`) and asks for one interrupt after N ms
+    (`0x8151E06A` -> `0x80E67230`); the interrupt ends in `0x80E67104`
+    (expired flag `0x81C21F98`, resume the timer thread). Time is the 1 kHz
+    counter `0x4023000C` (`0x80E684CE`); it runs under Linux at 1000/s.
+- Self-test, two threads made by stock's `tx_thread_create`, sleeping 30 and
+  50 ms: correct order and times on the PC (qemu-arm) and on the phone
+  (within 1 ms). One phone run stalled 44 ms at the start (first read of
+  code pages from the SD card): real-time work needs the code in RAM.
+
+**Step 2 started (PC).** With `native:alloc native:sci_alloc native:free`
+(stock's own allocators) and `call:0x810105A4` (memory layout: pools at
+`0x8276D000`: INFRA 1.5 MB, STACK 7.7 MB, OSA 16.4 MB, now mapped lazily),
+these run natively: SCI kernel init `0x8151A9AA` (creates `RTOS_Manage`),
+the static thread table `0x80F473F8`, `0x80F2B98C`, `0x815A392C`,
+`0x8154400E`, `0x80FB241E`, `0x811F5C3A`. Fake hardware stops the rest
+(layer-1 NV/RF asserts), so the next runs are on the phone.
+
+Open points found:
+
+- `0x813EF820` in the start-up list is a veneer into stock's **user image**
+  (`0x88A575F1`); mocord does not map `user.bin` yet (`0x88000200` up).
+- Stock's threads use the mailbox as soon as they run (`g_mboX_inited`), so
+  stock must own the mailbox and the DSP start, and the mailbox and modem
+  timer interrupts (68, 69, 113, 115) must reach mocord. That needs a small
+  kernel driver (claim a line, signal the process, re-enable on request)
+  and the gsmdsp driver giving up 68/69: a new Linux image.
+- `call:` assumes Thumb; ARM-mode entries need their own command.
