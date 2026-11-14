@@ -10,6 +10,7 @@
 //! modem or the next quarter second.
 
 mod app;
+mod usbbanner;
 mod audio;
 mod sound;
 mod apps;
@@ -137,6 +138,7 @@ struct Shell {
     toast: Option<(String, Instant)>,
     toast_y: Spring,
     keybar_cache: (String, String, String),
+    usb: usbbanner::UsbBanner,
 }
 
 impl Shell {
@@ -344,6 +346,7 @@ fn main() {
         toast: None,
         toast_y: Spring::resting(0.0, SpringConfig::from_duration_bounce(0.3, 0.15).unwrap()),
         keybar_cache: Default::default(),
+        usb: usbbanner::UsbBanner::new(host),
     };
     sh.top().enter(&mut cx);
     let mut g = Canvas::new();
@@ -444,6 +447,7 @@ fn main() {
             }
             let nav = sh.top().tick(&mut cx);
             sh.apply(nav, &mut cx);
+            sh.usb.poll(host);
             if last_batt.elapsed() >= Duration::from_secs(5) {
                 last_batt = Instant::now();
                 cx.batt = battery(host);
@@ -505,6 +509,7 @@ fn main() {
             sh.toast_y.set_target(0.0);
         }
         moving |= sh.toast_y.advance(dt);
+        moving |= sh.usb.active();
         if sh.toast_y.value() < 0.01 && sh.toast_y.target() == 0.0 {
             sh.toast = None;
         }
@@ -558,6 +563,7 @@ fn main() {
             draw_keybar(&mut g, &cx, &k);
             sh.keybar_cache = k;
         }
+        sh.usb.draw(&mut g, &cx.t);
         if let Some((t, _)) = &sh.toast {
             let y = H - KEYBAR_H - (sh.toast_y.value() * 22.0) as i32;
             let w = (6 * t.chars().count() as i32 + 14).min(W - 8);
