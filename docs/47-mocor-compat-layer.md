@@ -179,8 +179,10 @@ start. Not the cause: 0x8147650c and the on-chip routine 0xbc4 (both `bx lr`);
 Linux's mailbox interrupts (the gsmdsp driver had them disabled after `stop`,
 and stock's interrupt enables are only recorded by mocord). Open: the DSP
 itself, now started after stock's full init, doing something that stops the
-AP (compare f286-bringup, §6); or NV item 0x1b1 (TCXO/DCXO type), which is
-missing from the NV backup, so stock's DSP start used an unset value.
+AP (compare f286-bringup, §6). NV item 0x1b1 (TCXO/DCXO type) is missing from
+the NV backup, but that is ruled out: its reader 0x80f4e74c zeroes the value
+first and takes its default path when the read fails, which mocord's hook
+reports.
 
 Next test: `scripts/phone-mocord-dspstart.sh A` (then B, C). It reads the DSP
 run word 0x80119ca4 and the image markers at 1, 5, 20 and 100 ms after the
