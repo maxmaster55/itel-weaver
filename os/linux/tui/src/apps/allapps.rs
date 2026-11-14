@@ -14,6 +14,17 @@ pub struct App {
 
 pub const APPS: &[App] = &[
     App { name: "Music", hint: "mp3 wav ogg player", icon: &ICON_MUSIC, open: |_| Box::new(super::music::Music::new()) },
+    App { name: "FM radio", hint: "dial, presets (no driver yet)", icon: &ICON_RADIO, open: |_| Box::new(super::radio::Radio::new()) },
+    App { name: "Calculator", hint: "keypad arithmetic", icon: &ICON_CALC, open: |_| Box::new(super::calc::Calc::new()) },
+    App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |_| Box::new(super::calendar::Calendar::new()) },
+    App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |_| Box::new(super::notes::Notes::new()) },
+    App { name: "Recorder", hint: "voice notes (mic not ready)", icon: &ICON_MIC, open: |_| Box::new(super::recorder::Recorder::new()) },
+    App { name: "Browser", hint: "text web pages and links", icon: &ICON_GLOBE, open: |_| Box::new(super::browser::Browser::new()) },
+    App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |_| Box::new(super::reader::Reader::new()) },
+    App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |_| Box::new(super::units::Units::new()) },
+    App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |_| Box::new(super::worldclock::WorldClock::new()) },
+    App { name: "SIM tools", hint: "PIN, PUK, USSD codes", icon: &ICON_SIMCARD, open: |_| Box::new(super::simtools::SimTools::new()) },
+    App { name: "Games", hint: "Trail and Fuse", icon: &ICON_GAME, open: |_| Box::new(super::games::Games::new()) },
 ];
 
 pub struct AllApps {

@@ -19,6 +19,18 @@ pub mod term;
 pub mod torch;
 pub mod usbhid;
 pub mod wapps;
+pub mod browser;
+pub mod calc;
+pub mod calendar;
+pub mod games;
+pub mod notes;
+pub mod radio;
+pub mod reader;
+pub mod recorder;
+pub mod simtools;
+pub mod textview;
+pub mod units;
+pub mod worldclock;
 
 use crate::gfx::Canvas;
 use crate::input::{Ev, Key};
