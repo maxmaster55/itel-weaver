@@ -58,6 +58,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -1342,6 +1343,23 @@ static void tx_run(unsigned ms)
 	sigaddset(&async, SIG_IRQ);
 	sigaddset(&async, SIG_HW);
 	later_start();
+	/* Real-time priority: the GSM DSP wants its frame instruction every
+	 * 4.6 ms; as a normal task mocord was preempted by telnetd, shells, zram
+	 * reclaim or a big read past that deadline (dsp assert 0x1c20,
+	 * dspintisr.c:0x24b). mocord sleeps in sigsuspend when stock is idle,
+	 * and the kernel's RT throttling still leaves Linux 5% of the CPU.
+	 * MOCORD_RT=0 turns it off. */
+	{
+		const char *e = getenv("MOCORD_RT");
+		struct sched_param sp = { .sched_priority = e ? atoi(e) : 50 };
+
+		if (sp.sched_priority > 0) {
+			if (sched_setscheduler(0, SCHED_FIFO, &sp))
+				printf("  real-time priority: %s\n", strerror(errno));
+			else
+				printf("  real-time priority %d (SCHED_FIFO)\n", sp.sched_priority);
+		}
+	}
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	TX_STATE = 0;
 	virq_off = 0;
