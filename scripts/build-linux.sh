@@ -85,6 +85,12 @@ cp "$rd/atc" "$out/card/.weaveros/bin/atc"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
 "${CROSS}strip" "$rd/gsmdspd"
 cp "$rd/gsmdspd" "$out/card/.weaveros/bin/gsmdspd"
+# wcnctl: raw access to the Marlin2 Wi-Fi/BT/FM chip through /dev/wcn (docs/61)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnctl" os/linux/rootfs/src/wcnctl.c
+"${CROSS}strip" "$rd/wcnctl"
+cp "$rd/wcnctl" "$out/card/.weaveros/bin/wcnctl"
+# the chip's firmware and the phone's own calibration block: on the card, not in RAM
+[ -f dump/backup-20261106-093440/wcn.bin ] && scripts/wcn-card-files.sh "$out/card" >/dev/null
 list="$out/initramfs.list"
 {
     for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /proc /sys /dev /tmp /run /root /mnt; do
@@ -101,6 +107,7 @@ list="$out/initramfs.list"
     echo "slink /bin/atc /sdcard/.weaveros/bin/atc 0777 0 0"
     echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"
     echo "slink /bin/gsmdspd /sdcard/.weaveros/bin/gsmdspd 0777 0 0"
+    echo "slink /bin/wcnctl /sdcard/.weaveros/bin/wcnctl 0777 0 0"
     # wasm apps for wtui's Apps screen (os/linux/wapps)
     echo "dir /usr/share 0755 0 0"
     echo "dir /usr/share/weaveros 0755 0 0"

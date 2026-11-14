@@ -24,9 +24,12 @@ config ITEL_UMS9117_WCN
 	depends on ITEL_UMS9117_MMC && FW_LOADER
 	default ITEL_UMS9117_MMC
 	help
-	  Stage 1 for the Unisoc Marlin2 chip behind SDIO1 (docs/45): finds
-	  the chip, reads its id, loads the phone's own firmware
-	  (itel/wcn.bin) and starts it. No Wi-Fi interface yet.
+	  The Unisoc Marlin2 chip behind SDIO1 (docs/45, docs/61): finds the
+	  chip, reads its id, loads the phone's own firmware (itel/wcn.bin,
+	  optional) and starts it, and gives root user space /dev/wcn: raw
+	  CMD52/CMD53 access, the chip's interrupt line, power and reset. The
+	  protocol (calibration, packets, Wi-Fi, Bluetooth, FM) is user space
+	  (wcnctl). No network interface yet.
 
 config ITEL_UMS9117_PMIC
 	tristate "itel IT9220 PMIC: RTC, battery, LEDs, power off"

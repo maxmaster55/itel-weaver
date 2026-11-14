@@ -136,7 +136,9 @@
 	mmc@20400000 {
 		compatible = "itel,ums9117-sdio-wcn";
 		reg = <0x20400000 0x1000>;
-		interrupts = <0 58 4>;		/* SDIO1, not used */
+		/* SDIO1 (not used: polled) and the GPIO block, for the chip's
+		 * interrupt line GPIO 18 (/dev/wcn, requested only on demand) */
+		interrupts = <0 58 4>, <0 35 4>;
 		bus-width = <4>;
 		non-removable;
 		no-sd;
