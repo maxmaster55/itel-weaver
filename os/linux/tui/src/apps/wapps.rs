@@ -244,6 +244,10 @@ impl Screen for Run {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         if self.error.is_none() {
+            let st = self.app.state();
+            st.signal = if cx.st.registered() { cx.st.bars() as i32 * 25 } else { -1 };
+            st.oper = cx.st.oper.clone();
+            st.modem = format!("{} {}", if cx.st.registered() { "registered" } else { "searching" }, cx.st.radio());
             let ms = self.start.elapsed().as_millis() as i32;
             if let Err(e) = self.app.render(ms) {
                 self.fail(e);

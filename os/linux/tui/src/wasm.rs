@@ -97,6 +97,65 @@ pub struct HostState {
     pub toast: Option<String>,
     pub app_id: String,
     pub data_dir: String,
+    /// From wtui's modem status each frame: signal 0..100 (-1 none),
+    /// operator, registration words.
+    pub signal: i32,
+    pub oper: String,
+    pub modem: String,
+}
+
+fn sys(p: &str) -> Option<String> {
+    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+}
+fn sys_i(p: &str) -> Option<i64> {
+    sys(p)?.parse().ok()
+}
+const BAT: &str = "/sys/class/power_supply/battery";
+/// /proc/meminfo field in MB.
+fn mem_mb(key: &str) -> Option<i32> {
+    let m = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let l = m.lines().find(|l| l.starts_with(key))?;
+    Some((l.split_whitespace().nth(1)?.parse::<i64>().ok()? / 1024) as i32)
+}
+
+/// The services weaver-sdk's `svc_i32` asks for (numbers as in the SDK).
+fn svc_i32(st: &HostState, which: i32) -> i32 {
+    let o = |v: Option<i32>| v.unwrap_or(-1);
+    match which {
+        1 => o(sys_i(&format!("{BAT}/capacity")).map(|v| v as i32)),
+        // current_now is uA, positive while discharging on this PMIC driver
+        2 => o(sys_i(&format!("{BAT}/current_now")).map(|v| (v / 1000).abs() as i32)),
+        3 => st.signal,
+        4 => i32::from(sys("/run/usbmode").is_some_and(|m| m != "charge")),
+        5 => i32::from(matches!(sys("/run/usbmode").as_deref(), Some("keyboard" | "mouse"))),
+        6 => o(sys("/proc/uptime").and_then(|u| u.split('.').next()?.parse().ok())),
+        11 => o(mem_mb("MemTotal:")),
+        12 => o(mem_mb("MemTotal:").zip(mem_mb("MemAvailable:")).map(|(t, a)| t - a)),
+        13 => o(mem_mb("SwapTotal:")),
+        14 => o(mem_mb("SwapTotal:").zip(mem_mb("SwapFree:")).map(|(t, f)| t - f)),
+        15 | 17 | 22..=24 | 27 => 0,
+        16 => -1,
+        25 => o(sys_i("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").map(|k| (k / 1000) as i32)),
+        26 => match sys(&format!("{BAT}/status")).as_deref() {
+            Some("Charging" | "Full") => 1,
+            Some(_) => 0,
+            None => -1,
+        },
+        _ => -1,
+    }
+}
+
+fn svc_str(st: &HostState, which: i32) -> Option<String> {
+    match which {
+        1 => Some(if st.oper.is_empty() { "no network".into() } else { st.oper.clone() }),
+        2 => Some(st.modem.clone()),
+        3 => sys("/run/usbmode").or(Some("net".into())),
+        4 => sys("/proc/sys/kernel/osrelease").map(|r| format!("Linux {r}")),
+        10 => sys("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"),
+        11 => sys(&format!("{BAT}/status")),
+        16 => sys("/run/usbmode").filter(|m| m != "charge").map(|m| format!("USB {m}")),
+        _ => None,
+    }
 }
 
 fn mem_of(c: &mut Caller<HostState>) -> Option<wasmi::Memory> {
@@ -327,6 +386,33 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<HostState>, String>
             let _ = std::fs::create_dir_all(d);
         }
         if std::fs::write(&path, &buf).is_ok() { dl } else { -1 }
+    });
+    def!("svc_i32", |c: Caller<HostState>, which: i32| -> i32 { svc_i32(c.data(), which) });
+    def!("svc_str", |mut c: Caller<HostState>, which: i32, out: i32, cap: i32| -> i32 {
+        match svc_str(c.data(), which) {
+            Some(v) => write_bytes(&mut c, out, cap, v.as_bytes()),
+            None => 0,
+        }
+    });
+    // capability state: 0 unsupported, 2 ready. Ready here: display, keypad,
+    // storage (the card), USB gadget (usbmode); the rest has no driver yet.
+    def!("platform_i32", |_c: Caller<HostState>, cap: i32| -> i32 {
+        match cap {
+            1 | 2 | 6 | 12 => 2,
+            _ => 0,
+        }
+    });
+    def!("platform_str", |mut c: Caller<HostState>, which: i32, out: i32, cap: i32| -> i32 {
+        if which != 1 {
+            return 0;
+        }
+        write_bytes(&mut c, out, cap, b"itel IT9220")
+    });
+    def!("notify_post", |mut c: Caller<HostState>, tp: i32, tl: i32, bp: i32, bl: i32, _urg: i32| -> i32 {
+        let t = read_str(&mut c, tp, tl).unwrap_or_default();
+        let b = read_str(&mut c, bp, bl).unwrap_or_default();
+        c.data_mut().toast = Some(if b.is_empty() { t } else { format!("{t}: {b}") });
+        1
     });
     // everything else the module imports: a stub answering 0
     for imp in module.imports() {
