@@ -825,6 +825,9 @@ static unsigned long tun_up, tun_down, tun_down_dropped;
 volatile int in_hook;			/* used by hook_common (assembly) */
 uint32_t hook_caller_sp;		/* the hooked function's caller: sp at entry - 16 */
 volatile uint32_t irq_pending;
+static int cipher_poll;			/* line 93 not forwarded: poll (tx_service) */
+static unsigned long cipher_irqs;
+
 static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
 static volatile int virq_off, tx_running;
@@ -1029,6 +1032,8 @@ static void tx_irq_report(void)
 		if (fwd_line[n])
 			printf(" line %u: %lu%s;", fwd_line[n], fwd_count[n],
 			       fwd_off & (1u << n) ? " (off)" : "");
+	if (cipher_poll)
+		printf(" cipher (polled): %lu;", cipher_irqs);
 	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
 }
 
@@ -1085,7 +1090,10 @@ static void fwd_open(void)
 		 * dropped and the line stays masked for good) */
 		bit = ioctl(fwd_fd, MOCIRQ_IOC_INDEX, &line);
 		if (bit < 0 || bit > 15) {
-			printf("  line %d: not in the mocirq node\n", line);
+			printf("  line %d: not in the mocirq node%s\n", line,
+			       line == 93 ? " (cipher engine polled instead)" : "");
+			if (line == 93)
+				cipher_poll = 1;
 			continue;
 		}
 		fwd_line[bit] = line;
@@ -1118,6 +1126,17 @@ static void tx_service(uint32_t bits)
 	if (bits & IRQ_TICK) {
 		tx_ticks++;
 		((void (*)(void))TX_TICK)();
+		/* GPRS LLC cipher engine (0x21C00000, llc_cipher.c): on an image
+		 * that does not forward its interrupt line 93, poll its status
+		 * register (stock's LISR 0x81916672 just clears it) each tick and
+		 * run stock's handler (only once stock has started an op: mode word
+		 * 0x81C635C0 set; reading the engine before that hung mocord), else every ciphered LLC frame waits out a
+		 * 500-tick timeout and is lost (GPRS attach never completes) */
+		if (cipher_poll && *(volatile uint32_t *)0x81C635C0u &&
+		    prd(0x21C00020u, 4)) {
+			cipher_irqs++;
+			run_line(93);
+		}
 	}
 	for (int n = 0; n < 16; n++)
 		if ((bits & (2u << n)) && fwd_line[n]) {
