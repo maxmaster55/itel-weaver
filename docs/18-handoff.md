@@ -1,4 +1,4 @@
-# Latest handoff — 2026-11-14 (late night), MOBILE DATA WORKS, call connects on image 1bad9998
+# Latest handoff — 2026-11-14 (late night), CALLS AND MOBILE DATA WORK on image 1bad9998
 
 - **Image 1bad9998 is flashed** (zram, TUN, line 93). Its init's `swapon -p` failed (busybox has
   no -p); fixed in bcd53c8 (next image). Until then, after boot: `swapon /dev/zram0; swapon
@@ -18,7 +18,8 @@
   (logging, a 39 MB /proc/pid/mem read). Also don't run MOCORD_TRACE=92 unlimited (100% CPU).
 - **Call 5** (AUDIO=1, test number, alert first): dialled, alerting, connected at 8 s, held 30 s,
   ATH, "normal clearing", no assert. Voice opened with `!call:0x8174EA48:0` at alerting.
-  Audio quality not yet confirmed by the owner.
+  **Owner answered: voice was good.** Log: 1528 downlink / 1527 uplink speech frames through
+  stock's voice processing (Handset, volume 4), main mic + line out, 8 kHz.
 
 # Latest handoff — 2026-11-14 (night), GPRS attached once; PDP context defined on cid 2
 
