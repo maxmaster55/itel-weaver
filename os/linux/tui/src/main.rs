@@ -10,6 +10,7 @@
 //! modem or the next quarter second.
 
 mod app;
+mod devlink;
 mod usbbanner;
 mod audio;
 mod sound;
@@ -335,6 +336,9 @@ fn main() {
         snd: audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")),
     };
     cx.apply_tz();
+    let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
+    let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into());
+    let mut shots: Vec<std::sync::mpsc::Sender<Vec<u16>>> = Vec::new();
     apps::clock::load_alarm(&mut cx);
     cx.apply_display();
 
@@ -388,6 +392,39 @@ fn main() {
                 cx.say(t.clone());
             }
             sh.top().event(&e, &mut cx);
+        }
+        // devlink: apps pushed from a computer or an agent
+        while let Some(r) = dev.as_ref().and_then(|d| d.rx.try_recv().ok()) {
+            match r {
+                devlink::Dev::Run(p) => {
+                    if cx.asleep {
+                        wake(&mut cx, &mut lcd);
+                    }
+                    match apps::wapps::open_file(&p, &cx) {
+                        Ok(s) => {
+                            if sh.top().kind() != Kind::Call {
+                                // a fresh copy replaces the app it updates
+                                if sh.stack.len() > 1 && sh.top().title() == s.title() {
+                                    sh.apply(Nav::Replace(s), &mut cx);
+                                } else {
+                                    sh.apply(Nav::Push(s), &mut cx);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!("devlink: {}: {e}", p.display());
+                            cx.say(e);
+                        }
+                    }
+                }
+                devlink::Dev::Home => sh.apply(Nav::Home, &mut cx),
+                devlink::Dev::Shot(tx) => {
+                    if cx.asleep {
+                        wake(&mut cx, &mut lcd);
+                    }
+                    shots.push(tx);
+                }
+            }
         }
         // an incoming call takes the screen
         if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && !sh.has(Kind::Call) {
@@ -576,6 +613,9 @@ fn main() {
         let drawn = t_draw.elapsed();
         let was_animating = animating;
         lcd.show(&g.px);
+        for tx in shots.drain(..) {
+            let _ = tx.send(g.px.clone());
+        }
         animating = moving || sh.trans.is_active();
         if debug && animating {
             stats.0 += 1;

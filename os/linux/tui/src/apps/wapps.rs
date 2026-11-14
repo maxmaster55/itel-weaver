@@ -99,6 +99,16 @@ impl Wapps {
     }
 }
 
+/// Load a .wasm file and make its run screen (devlink, Files).
+pub fn open_file(p: &std::path::Path, cx: &Cx) -> Result<Box<dyn Screen>, String> {
+    let bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let engine = wasm::engine();
+    let module = Module::new(&engine, &bytes[..]).map_err(|e| e.to_string())?;
+    let data = cx.path("wapps").to_string_lossy().into_owned();
+    let app = App::new(&engine, &module, &data, true)?;
+    Ok(Box::new(Run::new(app)))
+}
+
 fn short(p: &str) -> String {
     p.rsplit('/').next().unwrap_or(p).to_string()
 }
