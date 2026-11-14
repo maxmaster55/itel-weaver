@@ -20,7 +20,8 @@ while true; do
         sleep 1
         continue
     fi
-    if [ "$gui" = 1 ]; then
+    # ui=gui: the old interface, if an image still carries /bin/weaveros
+    if [ "$gui" = 1 ] && [ -x /bin/weaveros ]; then
         dmesg -n 1
         # settings and contacts live on the card when it is mounted, at
         # the same path as the bare-metal build (os/phone), else in RAM

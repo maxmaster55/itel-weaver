@@ -29,6 +29,7 @@
 #include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/spinlock.h>
+#include <linux/wait.h>
 
 #include "ums9117-adi.h"
 
@@ -104,9 +105,19 @@ struct ulcd {
 	struct fb_info *info;
 	void *fb;
 	dma_addr_t fb_dma;
+	/* The thread copies fb here and the DMA reads this copy, so a frame
+	 * drawn while the panel is being written never tears. */
+	void *shadow;
+	dma_addr_t shadow_dma;
+	wait_queue_head_t kick;		/* fb marked dirty: wake the thread */
+	wait_queue_head_t vsync;	/* a frame finished */
+	unsigned long done_frames;
 	struct task_struct *thread;
 	atomic_t dirty;
-	spinlock_t hw_lock;	/* LCDC/SPI programming: thread vs. console/panic */
+	/* LCDC/SPI programming: thread vs. console/panic. Raw: under
+	 * PREEMPT_RT a spinlock_t sleeps, and the console and panic paths
+	 * cannot. */
+	raw_spinlock_t hw_lock;
 	bool busy;		/* a frame is in flight */
 	unsigned long timeouts, frames, sync_frames;
 	unsigned long con_seen, con_stall;
@@ -345,7 +356,7 @@ static bool ulcd_marked(struct ulcd *l)
 
 /* Start pushing the framebuffer (hw_lock held). A frame still in flight
  * is waited for first (bounded). */
-static void ulcd_start(struct ulcd *l)
+static void ulcd_start(struct ulcd *l, dma_addr_t src)
 {
 	if (l->busy) {
 		WAIT_US(l, !(rd(l->lcdc, LCDC_IRQ_RAW) & 1), 150000);
@@ -360,7 +371,7 @@ static void ulcd_start(struct ulcd *l)
 	spi_send(l, 0, 0x2c);
 	rmw(l->spi, SPI_CTL7, 0, BIT(14));
 	spi_set_chnl_len(l, 17);
-	wr(l->lcdc, LCDC_IMG_YBASE, (u32)l->fb_dma >> 2);
+	wr(l->lcdc, LCDC_IMG_YBASE, (u32)src >> 2);
 	rmw(l->lcdc, LCDC_IMG_CTRL, 0, 1);
 	WAIT_US(l, !(rd(l->spi, SPI_STS2) & BIT(7)), 20000);
 	WAIT_US(l, rd(l->spi, SPI_STS2) & BIT(8), 20000);
@@ -389,17 +400,17 @@ static void ulcd_push_sync(struct ulcd *l)
 {
 	unsigned long flags;
 
-	spin_lock_irqsave(&l->hw_lock, flags);
+	raw_spin_lock_irqsave(&l->hw_lock, flags);
 	if (!l->ready) {
-		spin_unlock_irqrestore(&l->hw_lock, flags);
+		raw_spin_unlock_irqrestore(&l->hw_lock, flags);
 		return;
 	}
-	ulcd_start(l);
+	ulcd_start(l, l->fb_dma);
 	WAIT_US(l, !(rd(l->lcdc, LCDC_IRQ_RAW) & 1), 150000);
 	ulcd_done(l);
 	l->busy = false;
 	l->sync_frames++;
-	spin_unlock_irqrestore(&l->hw_lock, flags);
+	raw_spin_unlock_irqrestore(&l->hw_lock, flags);
 }
 
 /* Push one frame from the thread: start under the lock, then sleep while
@@ -410,16 +421,20 @@ static void ulcd_push(struct ulcd *l)
 	ktime_t end;
 	bool done;
 
-	spin_lock_irqsave(&l->hw_lock, flags);
-	ulcd_start(l);
-	spin_unlock_irqrestore(&l->hw_lock, flags);
+	/* the previous thread frame is done (we waited for it), and console
+	 * pushes read fb itself, so the shadow is free to fill */
+	if (l->shadow)
+		memcpy(l->shadow, l->fb, LCD_W * LCD_H * 2);
+	raw_spin_lock_irqsave(&l->hw_lock, flags);
+	ulcd_start(l, l->shadow ? l->shadow_dma : l->fb_dma);
+	raw_spin_unlock_irqrestore(&l->hw_lock, flags);
 
 	end = ktime_add_ms(ktime_get(), 150);
 	for (;;) {
 		usleep_range(2000, 4000);
-		spin_lock_irqsave(&l->hw_lock, flags);
+		raw_spin_lock_irqsave(&l->hw_lock, flags);
 		done = ulcd_done(l);
-		spin_unlock_irqrestore(&l->hw_lock, flags);
+		raw_spin_unlock_irqrestore(&l->hw_lock, flags);
 		if (done)
 			break;
 		if (ktime_after(ktime_get(), end)) {
@@ -427,6 +442,8 @@ static void ulcd_push(struct ulcd *l)
 			break;
 		}
 	}
+	l->done_frames++;
+	wake_up_all(&l->vsync);
 }
 
 /* 20 ms between frames. TASK_IDLE, not msleep()'s uninterruptible sleep,
@@ -435,6 +452,15 @@ static void ulcd_push(struct ulcd *l)
 static void ulcd_nap(void)
 {
 	schedule_timeout_idle(msecs_to_jiffies(20));
+}
+
+/* Sleep until the fb is marked dirty (or 200 ms pass), so a frame starts
+ * as soon as it is drawn instead of up to 20 ms later: that delay varied
+ * frame to frame and showed as judder in animations. */
+static void ulcd_wait_dirty(struct ulcd *l)
+{
+	wait_event_idle_timeout(l->kick, atomic_read(&l->dirty) || kthread_should_stop(),
+				msecs_to_jiffies(200));
 }
 
 static int ulcd_thread(void *data)
@@ -456,19 +482,19 @@ static int ulcd_thread(void *data)
 
 				/* keep console/panic pushes out while we reprogram:
 				 * after this, ulcd_push_sync() sees !ready under the lock */
-				spin_lock_irqsave(&l->hw_lock, flags);
+				raw_spin_lock_irqsave(&l->hw_lock, flags);
 				l->ready = false;
 				l->busy = false;
-				spin_unlock_irqrestore(&l->hw_lock, flags);
+				raw_spin_unlock_irqrestore(&l->hw_lock, flags);
 				ulcd_setup(l);
-				spin_lock_irqsave(&l->hw_lock, flags);
+				raw_spin_lock_irqsave(&l->hw_lock, flags);
 				l->ready = true;
-				spin_unlock_irqrestore(&l->hw_lock, flags);
+				raw_spin_unlock_irqrestore(&l->hw_lock, flags);
 			}
 			ulcd_push(l);
 			last = jiffies;
 		}
-		ulcd_nap();
+		ulcd_wait_dirty(l);
 	}
 	return 0;
 }
@@ -480,6 +506,7 @@ static void ulcd_touch(struct fb_info *info)
 	struct ulcd *l = info->par;
 
 	atomic_set(&l->dirty, 1);
+	wake_up(&l->kick);
 }
 
 static void ulcd_fillrect(struct fb_info *info, const struct fb_fillrect *r)
@@ -601,9 +628,31 @@ static int ulcd_blank(int blank, struct fb_info *info)
 	 * notifier (it sets BL_CORE_FBBLANK, which makes brightness 0, and
 	 * calls ulcd_bl_update) right after this returns. */
 	WRITE_ONCE(l->blanked, off);
-	if (!off)
+	if (!off) {
 		atomic_set(&l->dirty, 1);
+		wake_up(&l->kick);
+	}
 	return 0;
+}
+
+/* FBIO_WAITFORVSYNC: wait for the next frame to finish on the panel
+ * (100 ms at most; blanked: at once). */
+static int ulcd_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
+{
+	struct ulcd *l = info->par;
+	unsigned long n;
+	long t;
+
+	if (cmd != FBIO_WAITFORVSYNC)
+		return -ENOTTY;
+	if (READ_ONCE(l->blanked))
+		return 0;
+	n = READ_ONCE(l->done_frames);
+	t = wait_event_interruptible_timeout(l->vsync, READ_ONCE(l->done_frames) != n,
+					     msecs_to_jiffies(100));
+	if (t < 0)
+		return t;
+	return t ? 0 : -ETIMEDOUT;
 }
 
 static const struct fb_ops ulcd_ops = {
@@ -616,6 +665,7 @@ static const struct fb_ops ulcd_ops = {
 	.fb_mmap	= ulcd_mmap,
 	.fb_setcolreg	= ulcd_setcolreg,
 	.fb_blank	= ulcd_blank,
+	.fb_ioctl	= ulcd_ioctl,
 };
 
 /*
@@ -678,7 +728,7 @@ static int ulcd_probe(struct platform_device *pdev)
 	l = info->par;
 	l->dev = dev;
 	l->info = info;
-	spin_lock_init(&l->hw_lock);
+	raw_spin_lock_init(&l->hw_lock);
 
 	l->lcdc = map_reg(pdev, 0);
 	l->spi = map_reg(pdev, 1);
@@ -702,6 +752,10 @@ static int ulcd_probe(struct platform_device *pdev)
 		goto err;
 	}
 	memset(l->fb, 0, LCD_W * LCD_H * 2);
+	/* no shadow (low memory): frames come straight from fb, as before */
+	l->shadow = dma_alloc_coherent(dev, PAGE_ALIGN(LCD_W * LCD_H * 2), &l->shadow_dma, GFP_KERNEL);
+	init_waitqueue_head(&l->kick);
+	init_waitqueue_head(&l->vsync);
 
 	strscpy(info->fix.id, "ums9117-lcd", sizeof(info->fix.id));
 	info->fix.type = FB_TYPE_PACKED_PIXELS;
@@ -761,6 +815,8 @@ static int ulcd_probe(struct platform_device *pdev)
 	return 0;
 
 err_dma:
+	if (l->shadow)
+		dma_free_coherent(dev, PAGE_ALIGN(LCD_W * LCD_H * 2), l->shadow, l->shadow_dma);
 	dma_free_coherent(dev, PAGE_ALIGN(LCD_W * LCD_H * 2), l->fb, l->fb_dma);
 err:
 	framebuffer_release(info);

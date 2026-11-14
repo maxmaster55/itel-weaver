@@ -25,7 +25,12 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 out=${OUT:-/mnt/data/agent-scratch/linux}
-LINUX_SRC=${LINUX_SRC:-$root/../linux}
+# The kernel is PREEMPT_RT (itel.config): v6.12 + the RT patch set, from
+# scripts/linux-rt-tree.sh. LINUX_SRC=... builds another tree.
+if [ -z "${LINUX_SRC:-}" ]; then
+    LINUX_SRC=$root/../linux-rt
+    "$root/scripts/linux-rt-tree.sh" "$LINUX_SRC"
+fi
 CROSS=${CROSS:-arm-linux-gnueabihf-}
 BUSYBOX=${BUSYBOX:-$root/tools/busybox-armhf}
 ARM_EABI=${ARM_EABI:-}
@@ -38,9 +43,7 @@ mkdir -p "$out"
 
 if [ "${LAUNCHER_ONLY:-0}" != 1 ]; then
 echo "=== 1. kernel tree ==="
-if [ ! -d "$LINUX_SRC" ]; then
-    git clone --depth 1 -b v6.12 https://github.com/torvalds/linux.git "$LINUX_SRC"
-fi
+[ -d "$LINUX_SRC" ] || { echo "no kernel tree at $LINUX_SRC"; exit 1; }
 rm -rf "$LINUX_SRC/drivers/itel"
 cp -r os/linux/kernel/drivers/itel "$LINUX_SRC/drivers/itel"
 grep -q 'drivers/itel/Kconfig' "$LINUX_SRC/drivers/Kconfig" ||
@@ -70,14 +73,6 @@ cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
 # gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
 "${CROSS}strip" "$rd/gsmdspd"
-# the WeaverOS interface (os/linux/gui), static armhf; clock fallback = build time.
-# Not static-pie: the static glibc in `nix develop .#linux` has no rcrt1.o.
-(cd os/linux/gui &&
-    WOS_BUILD_TIME="$(TZ=${WOS_TZ:-Africa/Cairo} date +'%Y %m %d %H %M %S')" \
-    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
-    RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
-    cargo build -q --release --target armv7-unknown-linux-gnueabihf)
-cp os/linux/gui/target/armv7-unknown-linux-gnueabihf/release/weaveros "$rd/weaveros"
 list="$out/initramfs.list"
 {
     for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /proc /sys /dev /tmp /run /root /mnt; do
@@ -90,8 +85,15 @@ list="$out/initramfs.list"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
     echo "file /bin/wtui $rd/wtui 0755 0 0"
     echo "file /bin/atc $rd/atc 0755 0 0"
+    echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"
     echo "file /bin/gsmdspd $rd/gsmdspd 0755 0 0"
-    echo "file /bin/weaveros $rd/weaveros 0755 0 0"
+    # wasm apps for wtui's Apps screen (os/linux/wapps)
+    echo "dir /usr/share 0755 0 0"
+    echo "dir /usr/share/weaveros 0755 0 0"
+    echo "dir /usr/share/weaveros/apps 0755 0 0"
+    for w in "$root"/os/linux/wapps/*.wasm; do
+        echo "file /usr/share/weaveros/apps/$(basename "$w") $w 0644 0 0"
+    done
     # sample files for the interface's Files and Reader (RAM only: lost at power off)
     echo "dir /sdcard 0755 0 0"
     echo "dir /sdcard/apps 0755 0 0"

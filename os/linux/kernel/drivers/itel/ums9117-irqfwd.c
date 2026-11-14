@@ -23,6 +23,10 @@
  */
 #include <linux/fs.h>
 #include <linux/interrupt.h>
+#include <linux/irq.h>
+#include <linux/irqdesc.h>
+#include <uapi/linux/sched/types.h>
+#include <linux/sched.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -79,6 +83,28 @@ static irqreturn_t mocirq_handler(int irq, void *data)
 	if (m->pid && m->signo)
 		kill_pid(m->pid, m->signo, 1);
 	return IRQ_HANDLED;
+}
+
+/*
+ * Under PREEMPT_RT the handler runs in an interrupt thread, by default at
+ * SCHED_FIFO 50: the same priority as mocord's stock threads, so the GSM
+ * DSP's mailbox interrupt would wait behind whichever stock thread is
+ * running, and the DSP answers within 4.6 ms or asserts. Run it above them.
+ * (Without forced threading there is no thread and nothing to do.)
+ */
+#define MOCIRQ_THREAD_PRIO	80
+
+static void mocirq_boost(unsigned int irq, void *cookie)
+{
+	struct sched_param sp = { .sched_priority = MOCIRQ_THREAD_PRIO };
+	struct irq_desc *desc = irq_to_desc(irq);
+	struct irqaction *a;
+
+	if (!desc)
+		return;
+	for (a = desc->action; a; a = a->next)
+		if (a->dev_id == cookie && a->thread)
+			sched_setscheduler_nocheck(a->thread, SCHED_FIFO, &sp);
 }
 
 static struct mocirq *mocirq_of(struct file *file)
@@ -153,6 +179,7 @@ static long mocirq_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		ret = request_irq(m->irq[idx], mocirq_handler, 0, "mocirq", &mocirq_cookie[idx]);
 		if (ret)
 			return ret;
+		mocirq_boost(m->irq[idx], &mocirq_cookie[idx]);
 		m->claimed |= BIT(idx);
 		return idx;
 	case MOCIRQ_IOC_ACK:

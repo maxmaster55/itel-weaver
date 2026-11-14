@@ -272,7 +272,9 @@ static int umusb_exit(struct musb *musb)
  * data (ICMP checksum errors, ARP requests from the PC never answered),
  * while endpoints used one way worked; os/usbdbg, proven on the phone, also
  * keeps IN and OUT on separate endpoints. CDC ACM + CDC ECM need six:
- * two interrupt IN, two bulk IN, two bulk OUT; seven are offered.
+ * two interrupt IN, two bulk IN, two bulk OUT; mass storage (two bulk) or
+ * a keyboard and a mouse (two interrupt IN) come on top (usbmode), so all
+ * eleven stock endpoints are offered.
  */
 static struct musb_fifo_cfg umusb_fifo_cfg[] = {
 	{ .hw_ep_num = 1, .style = FIFO_RXTX, .maxpacket = 512, },
@@ -282,6 +284,10 @@ static struct musb_fifo_cfg umusb_fifo_cfg[] = {
 	{ .hw_ep_num = 5, .style = FIFO_RXTX, .maxpacket = 512, },
 	{ .hw_ep_num = 6, .style = FIFO_RXTX, .maxpacket = 512, },
 	{ .hw_ep_num = 7, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 8, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 9, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 10, .style = FIFO_RXTX, .maxpacket = 512, },
+	{ .hw_ep_num = 11, .style = FIFO_RXTX, .maxpacket = 512, },
 };
 
 static const struct musb_hdrc_config umusb_config = {
