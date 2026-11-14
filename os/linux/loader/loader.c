@@ -13,7 +13,7 @@
  *  4. copy zImage to 0x81c00000 and the tree to 0x82500000, wait for the
  *     last LCD frame, and jump to the zImage (r0 = 0, r1 = ~0, r2 = dtb).
  *
- * Linux (with os/linux/kernel's drivers) then uses RAM 0x81000000..0x82600000
+ * Linux (with os/linux/kernel's drivers) then uses RAM 0x81000000..0x83fe0000
  * only, the area the stock AP kernel owned.
  */
 #include <stdint.h>
@@ -26,7 +26,7 @@
 #define DTB_ADDR    0x82500000u
 #define FB_ADDR     0x82580000u	/* loader's own screen; Linux reuses the RAM */
 #define RAM_START   0x81000000u
-#define RAM_END     0x82600000u
+#define RAM_END     0x83fe0000u
 #define RATE_MARK   0xf7ee0001u
 
 #define LCD_W 240

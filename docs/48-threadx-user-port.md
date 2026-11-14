@@ -143,3 +143,21 @@ Open points found:
   kernel driver (claim a line, signal the process, re-enable on request)
   and the gsmdsp driver giving up 68/69: a new Linux image.
 - `call:` assumes Thumb; ARM-mode entries need their own command.
+
+### Later the same day
+
+- `mocord` maps stock's user image (`user.bin`, read-only, `0x88000000`) and
+  has `acall:` for ARM-mode entries; stock's handler table is used directly
+  (its registration `0x811EAACA` only writes the table, at `0x81C202A4`).
+- **The whole start-up list ran on the phone** (real hardware, image
+  0cd64906): memory layout, ThreadX init, SCI init (2.9 s, swapping), static
+  threads, `0x80F2B98C`, `0x815A392C`, layer-1 init `0x8104B65E` in one call
+  (7,758 emulated register accesses), `0x815A3B9A` (efuse, LDOs; 10,412
+  accesses), `0x8154400E`, `0x8105DC5A`, the user-image call, `0x80FB241E`,
+  `0x811F5C3A`. No assert, no freeze. Memory after: 5.6 MB in swap.
+- Memory: without swap the process is killed while stock sets up its pools.
+  A 64 MB swap file on the card fixes that for now; the next image gives
+  Linux 48 MB (the range `0x82600000..0x83FE0000` and `0x80906000..0x81000000`
+  showed no writes in 20 s under Linux; the first is added).
+- New kernel piece: `ums9117-irqfwd.c` (`/dev/mocirq`), mocord commands
+  `irqfwd`, `lines`, `raise:LINE`. In image e8c24538, not flashed yet.

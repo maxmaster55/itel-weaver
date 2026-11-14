@@ -17,6 +17,7 @@
  *           load:FILE:ADDR       copy a file into the process at ADDR
  *           trace:1 | trace:0    print every register access of later calls
  *                                (I/O below 0xC0000000 is then emulated too)
+ *           physsum:PHYS:LEN     checksum physical memory per MiB (who still writes there?)
  *           native:NAME          remove the hooks called NAME (hooks.txt)
  *           txinit               start stock's ThreadX kernel (docs/48)
  *           txrun:MS             run stock's threads for MS milliseconds
@@ -1198,8 +1199,10 @@ static void setup(const char *fake)
 	snprintf(path, sizeof(path), "%s/user.bin", dir);
 	fd = open(path, O_RDONLY);
 	if (fd >= 0 && !fstat(fd, &st)) {
+		/* read-only: a writable private map of 18 MB does not fit the
+		 * phone's commit limit */
 		map_fixed(0x88000000u, (st.st_size + PG - 1) & ~(PG - 1),
-			  PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE, fd, 0);
+			  PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
 		close(fd);
 		printf("user image mapped at 0x88000000 (%#llx bytes)\n", (long long)st.st_size);
 	}
@@ -1304,6 +1307,20 @@ static void run(char *cmd)
 		}
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
+	} else if (n == 3 && !strcmp(f[0], "physsum")) {	/* physsum:PHYS:LEN  hash per MiB */
+		uint32_t pa = num(f[1]), len = num(f[2]);
+
+		for (uint32_t o = 0; o < len; o += 0x100000) {
+			uint32_t k = len - o < 0x100000 ? len - o : 0x100000, h = 2166136261u;
+			uint8_t *p = mmap(NULL, k, PROT_READ, MAP_SHARED, memfd, (off_t)(pa + o));
+
+			if (p == MAP_FAILED)
+				die("physsum %#x: %s", pa + o, strerror(errno));
+			for (uint32_t i = 0; i < k; i++)
+				h = (h ^ p[i]) * 16777619u;
+			munmap(p, k);
+			printf("  %#x %08x\n", pa + o, h);
+		}
 	} else if (n == 2 && !strcmp(f[0], "native")) {	/* native:NAME  undo those hooks */
 		unsigned k = 0;
 

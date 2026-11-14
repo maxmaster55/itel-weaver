@@ -36,6 +36,10 @@ for d in /dev/mmcblk0p1 /dev/mmcblk0; do
 done
 echo "$status" >/run/sdcard
 cat /run/sdcard >/dev/kmsg 2>/dev/null
+# Swap file on the card, if the owner made one (docs/48: mocord's copy of
+# stock's memory pools is bigger than the free RAM):
+#   dd if=/dev/zero of=/sdcard/.weaveros/swap bs=1M count=64; mkswap /sdcard/.weaveros/swap
+[ -f /sdcard/.weaveros/swap ] && swapon /sdcard/.weaveros/swap 2>/dev/kmsg
 # USB device port (ums9117-musb + g_cdc, docs/40): a shell for the PC on
 # the serial function, and the network link usb0 with telnet. PC side:
 # a terminal on /dev/ttyACM0; or give the new interface 192.168.7.1/24 and

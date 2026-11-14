@@ -38,12 +38,13 @@ def push(local, remote):
             time.sleep(0.2)
     else:
         raise SystemExit(f"phone port {PORT} never opened")
+    c.settimeout(600)                    # a slow SD card takes its time
     c.sendall(data)
     c.shutdown(socket.SHUT_WR)
     c.close()
     time.sleep(1)
     got = ""
-    for _ in range(30):
+    for _ in range(30 + len(data) // 500000):
         out = phone(f"sha256sum {remote}.part")
         got = out.split()[0] if out.split() else ""
         if got == want:

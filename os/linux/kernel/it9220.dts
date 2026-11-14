@@ -23,12 +23,15 @@
 	};
 
 	/*
-	 * Only RAM the stock AP kernel owned (code, data, bss): the modem side
-	 * keeps running after the hand-off and may use the rest.
+	 * RAM the stock AP kernel owned: code, data and bss up to 0x82600000,
+	 * and since 2026-11-14 its memory pools up to 0x83fe0000 (docs/48:
+	 * nothing wrote there during a 20 s watch under Linux, and mocord needs
+	 * about 25 MB for stock's pools). Not Linux's: the DSP RAMs and stock
+	 * code below 0x81000000, and the top 128 KiB.
 	 */
 	memory@81000000 {
 		device_type = "memory";
-		reg = <0x81000000 0x01600000>;
+		reg = <0x81000000 0x02fe0000>;
 	};
 
 	cpus {

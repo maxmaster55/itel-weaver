@@ -1,3 +1,28 @@
+# Latest handoff — 2026-11-14, stock's modem start-up runs on the phone; image e8c24538 built
+
+- Read docs/48 first. Owner: "do whatever you want, get calls and internet".
+- **On the phone (image 0cd64906 + swap):** stock's whole modem start-up
+  list ran in mocord with real hardware, no assert, no freeze:
+  `native:alloc native:sci_alloc native:free call:0x810105A4 txinit
+  call:0x8151A9AA call:0x80F473F8 call:0x80F2B98C call:0x815A392C
+  call:0x80feddd8 set:0x81c3d43c:2 call:0x8104B65E call:0x815A3B9A:0
+  call:0x8154400E call:0x8105DC5A acall:0x813EF820 call:0x80FB241E
+  call:0x811F5C3A`. Not run yet: the threads (`txrun`), because they use the
+  mailbox and need the interrupt lines.
+- **Swap:** 64 MB file `/sdcard/.weaveros/swap` (made 2026-11-14, on). Stock's
+  pools need about 25 MB; without swap mocord is killed (OOM).
+- **Built, not flashed:** `/mnt/data/agent-scratch/linux-blockb/user-linux-e8c24538.bin`
+  (sha256 e8c24538044f9c545de1d7ce95592ee2be093f7661c6e378d98c2915f96d308c):
+  0cd64906 plus `/dev/mocirq` (lines 68, 69, 113, 115), gsmdsp taking the
+  mailbox lines at open, Linux RAM 0x81000000..0x83fe0000 (48 MB instead of
+  22; a 20 s checksum watch showed no writer in the added range), swapon at
+  boot. Launch emu ALL PASS, loader 9 PASS, dual-boot 8/8. Supersedes
+  32448001. The irqfwd driver and the bigger RAM have never run.
+- After the flash: `free`, `cat /sys/devices/platform/mocirq/lines`; push
+  mocord + hooks.txt to /tmp (user.bin is on the card); gsmdspd `close`;
+  then the list above + `call:0x815252C2` (stock's mailbox init) + `irqfwd`
+  + stock's DSP start + `txrun:MS`, watchdog armed, live output.
+
 # Latest handoff — 2026-11-14, stock's scheduler runs in mocord; irqfwd image built
 
 - Owner: "do whatever you want, just get the phone working: calls and
