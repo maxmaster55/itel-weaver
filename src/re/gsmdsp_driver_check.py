@@ -46,8 +46,10 @@ def main():
     mmio = lambda seq: [w for w in seq if not w[0].startswith("0x80")]
     check("cold start = stock 0x8119941e (7 register writes, same order and values)",
           mmio(drv["cold_start"]), stock["boot"])
-    check("cold start writes the ready word first (stock restart's handshake)",
-          drv["cold_start"][0], [stock["ready_word_mode0"], "0x1"])
+    # stock's cold start never writes the ready word (only the restart does); with
+    # it set to 1 first the DSP stalls after its first boot marker (docs/47 §7.2)
+    check("cold start leaves the ready word alone, as stock 0x8119941e does",
+          [w for w in drv["cold_start"] if w[0] == stock["ready_word_mode0"]], [])
     check("restart = stock 0x80f3f8a8, layer-1 mode 0 (6 writes)",
           drv["restart"], stock["restart_mode0"])
     check("stop = the first two writes of the stock start",

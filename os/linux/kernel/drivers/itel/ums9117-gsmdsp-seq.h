@@ -143,7 +143,13 @@ static inline void gd_hw_clear_shared(struct gd_hw *hw)
  */
 static inline void gd_hw_start(struct gd_hw *hw, u32 entry, bool cold)
 {
-	gd_w32(hw, GD_RAM, GD_READY, 1);
+	/*
+	 * Only the restart sets the ready word. On the phone (docs/47 section
+	 * 7.2) the DSP passes its boot stall when stock's cold start 0x8119941e
+	 * runs, and stalls when this word was set to 1 first.
+	 */
+	if (!cold)
+		gd_w32(hw, GD_RAM, GD_READY, 1);
 	gd_hw_stop(hw);
 	if (cold) {
 		gd_w32(hw, GD_APB, GD_APB_RST,
