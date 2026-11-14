@@ -1,3 +1,21 @@
+# Latest handoff — 2026-11-14 (evening), DSP crash fixed, SIM ready, attach blocked in GMM
+
+- **DSP assert fixed (4/4 starts clean):** the GSM DSP's own assert (`dspintisr.c:0x24B`,
+  `dsp assert 0x1c20,...`) followed ~27 major page faults right after stack power-on (RAM:
+  mocord needs ~35 MB of 43). mocord now mlock2(ONFAULT)s CODE_VA..DATA_HI (e347682);
+  mlockall OOM-kills it. Owner allows stopping the WeaverOS GUI during modem tests.
+- **Live commands** on the AT socket: `scripts/phone-at.py '!call:ADDR:A..' '!get:A' '!set:A:V'`.
+- **SIM ready reaches the AT layer:** set MNC field `[[0x81C49948]+0x74]=1` before
+  `0x80F19004(0,0)` -> `+CPIN: READY`, IMSI readable (start with `SIM_AT=0 PS_AT=0`, then
+  the live calls, then `!call:0x8150B3EE:0`). IMEI in NV is valid.
+- **GPRS attach:** `!call:0x8150A118:0:0` reaches GMM (MM msg 0x2410, handler 0x817B217C) but
+  GMM is in main state `[gmm+2144]=5`, sub-state `[gmm+2148]=7` (gmm=[0x81C49E40]) and
+  0x81816F48 refuses (case 7). PS enabled (+2229=1), IMSI cached, cell-PS byte 1. Next: what
+  moves sub-state 7 on (agent researching; suspect missing RR/GRR "GPRS cell" indication / SI13).
+  Research: /mnt/data/agent-scratch/research/gprs/.
+- **Calls:** `AUDIO=1 scripts/phone-mocord-serve.sh start` runs stock audio init (user 0x88B738C5)
+  and un-parks T_AUDIO; starts and registers cleanly. Plan: /mnt/data/agent-scratch/research/calls/report.md.
+
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
 - Readback retains the tested IRAM clock-initializer bits; E4DC bit 0 is a
