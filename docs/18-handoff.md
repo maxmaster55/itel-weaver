@@ -1,3 +1,31 @@
+# Latest handoff — 2026-11-14 (late), GPRS goes over the air, image 1bad9998 awaiting flash
+
+- **Image 1bad9998** (`/mnt/data/agent-scratch/linux-blockb/user-linux-1bad9998.bin`, sha256
+  1bad99980c70ad75cfeb18774e3f988992830fedf087822540c4959d77fff9f9), alert sounded, NOT yet
+  flashed: CONFIG_TUN, zram swap first (init; card swap file as overflow), interrupt line 93
+  (GPRS LLC GEA cipher engine 0x21C00000) in the mocirq node and claimed by mocord, wtui as
+  the default screen UI (`ui=gui` for the old GUI; `touch /tmp/wtui.off; killall wtui` frees
+  the screen and mocord's single AT client slot), TZ=EET-2.
+- **Why zram:** during a session 12.9 MB of stock's pools/thread stacks (826b7000-83fe0000)
+  sat in the SD-card swap file; a cold page touched in a layer-1/audio path is a slow SD read,
+  past the GSM DSP's 4.6 ms deadline (call 4 died with `dsp assert 0x1c20` right when the
+  voice path opened). Not enough RAM to mlock it all (7 MB available).
+- **GPRS:** `scripts/phone-gprs-attach.sh` forces GMM's local gates (comments in the script:
+  config byte `[[0x81C3B374]+12]`, GMM PS-available/sub-state, RAT field). With them the attach
+  goes out: PACKET_CHAN_REQ, TBF, PACKET_TRANSFER, Authentication & Ciphering Request/Response
+  (traces MOCORD_TRACE=48,92). Then ciphered (GEA3) downlink frames fail: the cipher engine's
+  completion interrupt 93 was never forwarded (research/gprs/stall.md). Next: flash 1bad9998,
+  run `scripts/phone-gprs-attach.sh`, then `AT+CGDCONT=1,"IP","internet.vodafone.net"`,
+  `AT+CGACT=1,1`, mocord `tun:1`. Root cause of the gates (first cell info sent while the SIM is
+  still busy) is a workaround only.
+- **LTE:** mailbox core-3 slot fixed (i=2, 0x82665324; was the unused i=1 slot). LTE DSP still
+  silent (no memory writes). research/lte/power.md: no Linux-side gating found; next is a
+  read-only PMU 0xC0/AON 0x244 snapshot diff around the LTE power-on, then a stock-call-only
+  LTE release test.
+- **Calls:** ATD works; audio path opens with AUDIO=1 (PROD_InitProdParam + audio init). Call 4
+  died at the DSP deadline (see zram). Retest on 1bad9998 (alert first, test number only).
+- **wtui** checked on the phone from RAM: home screen draws correctly at 240x320.
+
 # Latest handoff — 2026-11-14 (evening), DSP crash fixed, SIM ready, attach blocked in GMM
 
 - **DSP assert fixed (4/4 starts clean):** the GSM DSP's own assert (`dspintisr.c:0x24B`,
