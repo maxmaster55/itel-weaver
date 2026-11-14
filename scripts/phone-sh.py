@@ -52,7 +52,7 @@ def main(argv):
     rc = 0
     for cmd in argv:
         marker = f"__DONE_{int(time.time() * 1000)}__"
-        s.sendall(f"{cmd}; echo {marker} $?\n".encode())
+        s.sendall(f"{cmd}\necho {marker} $?\n".encode())
         buf = b""
         end = time.time() + timeout
         done = re.compile(re.escape(marker).encode() + rb" (\d+)\r?\n")

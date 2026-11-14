@@ -13,11 +13,14 @@
  *           pw:PHYS:VAL          32-bit physical write through /dev/mem
  *           pr:PHYS              32-bit physical read through /dev/mem
  *           isr:LINE             run the handler stock registered for LINE once
+ *           load:FILE:ADDR       copy a file into the process at ADDR
  *     --fake FILE  use a sparse file as "physical memory" instead of /dev/mem
  *                  (PC test under qemu-arm; nothing reaches hardware)
  *
  * Memory (virtual = physical where hardware or the DSPs can see it):
- *   0x00000000..0x00002000  private: stock's on-chip RAM code (iram.bin)
+ *   0x00000000..0x00002000  not mappable on ARM Linux: stock's on-chip RAM code
+ *                           (iram.bin) lives at IRAM_ALIAS; jumps redirected,
+ *                           data accesses emulated
  *   0x00002000..0x00020000  /dev/mem: on-chip RAM (DSP dual-port queues)
  *   0x80000000..0x80E65000  /dev/mem: DSP RAMs, CM4 code, stock buffers
  *   0x80E65000..            private: code.bin (stock image, copy-on-write)
@@ -50,6 +53,9 @@
 #define RW_VA 0x81C20000u
 #define DATA_LO 0x81A92000u
 #define DATA_HI 0x826B7000u
+#define IRAM_ALIAS 0x8F000000u	/* stock's code for on-chip RAM 0..0x2000 (ARM Linux
+				 * cannot map the first two pages): jumps there are
+				 * redirected here, data accesses emulated against it */
 
 static int memfd = -1;
 static const char *dir = "/sdcard/.weaveros/mocord";
@@ -162,8 +168,34 @@ static void it_advance(mcontext_t *mc)
 	mc->arm_cpsr = cpsr;
 }
 
+static uint32_t low_rd(uint32_t a, int size)
+{
+	volatile uint8_t *p = (volatile uint8_t *)(IRAM_ALIAS + a);
+
+	return size == 1 ? *p : size == 2 ? *(volatile uint16_t *)p : *(volatile uint32_t *)p;
+}
+
+static void low_wr(uint32_t a, uint32_t v, int size)
+{
+	volatile uint8_t *p = (volatile uint8_t *)(IRAM_ALIAS + a);
+
+	if (size == 1)
+		*p = v;
+	else if (size == 2)
+		*(volatile uint16_t *)p = v;
+	else
+		*(volatile uint32_t *)p = v;
+}
+
 static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uint32_t a)
 {
+	if (a < 0x2000) {
+		if (load)
+			*reg(mc, rt) = low_rd(a, size);
+		else
+			low_wr(a, *reg(mc, rt), size);
+		return;
+	}
 	if (load) {
 		uint32_t v = prd(a, size);
 
@@ -304,7 +336,11 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	uint32_t fa = (uint32_t)(uintptr_t)si->si_addr;
 
 	(void)sig;
-	if (fa >= 0xC0000000u) {
+	if (fa < 0x2000 && (mc->arm_pc & ~1ul) == fa) {	/* a jump into on-chip RAM code */
+		mc->arm_pc = IRAM_ALIAS + fa;
+		return;
+	}
+	if (fa < 0x2000 || fa >= 0xC0000000u) {
 		if (!emulate_ls(mc, fa))
 			return;
 	} else if (fa >= 0x20000000u && fa < 0x80000000u) {
@@ -529,9 +565,9 @@ static void setup(const char *fake)
 		}
 	}
 
-	map_fixed(0, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC,
+	map_fixed(IRAM_ALIAS, 0x2000, PROT_READ | PROT_WRITE | PROT_EXEC,
 		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	load_file("iram.bin", 0, 0x2000);
+	load_file("iram.bin", IRAM_ALIAS, 0x2000);
 	map_fixed(0x2000, 0x1E000, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0x2000);
 	map_fixed(0x80000000u, CODE_VA - 0x80000000u, PROT_READ | PROT_WRITE,
 		  MAP_SHARED, memfd, (off_t)0x80000000u);
@@ -614,6 +650,22 @@ static void run(char *cmd)
 				snprintf(c, sizeof(c), "call:%#x:%u", isrs[k].handler & ~1u, isrs[k].irq);
 				run(c);
 			}
+	} else if (n == 3 && !strcmp(f[0], "load")) {	/* load:FILE:ADDR */
+		int fd = open(f[1], O_RDONLY);
+		struct stat st;
+
+		if (fd < 0 || fstat(fd, &st))
+			die("%s: %s", f[1], strerror(errno));
+		for (off_t done = 0; done < st.st_size;) {
+			ssize_t k = pread(fd, (char *)(uintptr_t)num(f[2]) + done,
+					  st.st_size - done, done);
+
+			if (k <= 0)
+				die("%s: read failed", f[1]);
+			done += k;
+		}
+		close(fd);
+		printf("  loaded %s (%#llx bytes) at %#x\n", f[1], (long long)st.st_size, num(f[2]));
 	} else if (n == 3 && !strcmp(f[0], "set")) {
 		*(volatile uint32_t *)(uintptr_t)num(f[1]) = num(f[2]);
 	} else if (n == 2 && !strcmp(f[0], "get")) {
