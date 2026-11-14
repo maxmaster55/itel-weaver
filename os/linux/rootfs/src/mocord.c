@@ -1300,6 +1300,8 @@ __asm__(
 "	.thumb\n");
 extern void hook_common(void);
 
+#include "mocord_trace.h"
+
 static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "isr_reg", h_isr_reg, 0 }, { "irq_enable", h_irq_enable, 0 },
 	{ "irq_disable", h_irq_disable, 0 },
@@ -1307,6 +1309,8 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "sprintf", h_sprintf, 0 }, { "sleep", h_sleep, 1 }, { "assert", h_assert, 0 },
 	{ "irq_off", h_zero, 0 }, { "irq_restore", h_zero, 0 },
 	{ "nv_size", h_nv_size, 0 }, { "nv_read", h_nv_read, 0 },
+	{ "tr_d", h_tr_d, 0 }, { "tr_f", h_tr_f, 0 }, { "tr_0", h_tr_0, 0 }, { "tr_w", h_tr_w, 0 },
+	{ "tr_e", h_tr_e, 0 }, { "tr_r", h_tr_r, 0 },
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
 	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },

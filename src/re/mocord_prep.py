@@ -22,8 +22,9 @@ import scatter  # noqa: E402
 
 # Stock functions mocord replaces (names as gsmdsp_boot_emu.py NAMES).
 HOOKS = {
-    0x81523192: "trace", 0x81519B5C: "trace", 0x81519AE4: "trace", 0x81519C9E: "trace",
-    0x812C87F4: "trace", 0x816FEBE0: "trace",
+    # stock's compressed trace calls, printed readably when MOCORD_TRACE selects them (docs/49)
+    0x81523192: "tr_d", 0x81519B5C: "tr_f", 0x81519AE4: "tr_0", 0x81519C9E: "tr_w",
+    0x812C87F4: "tr_e", 0x816FEBE0: "tr_r",
     0x81523068: "printf",
     # ThreadX port (docs/48): the CPSR writers and reader, and system return.
     # SCI's irq_off 0x81519dda / irq_restore 0x81519d8a run natively on top of them.
@@ -76,6 +77,8 @@ def main():
 
     nv = image_path.parent.parent / "backup-20261106-093440" / "nv.trimmed.bin"
     (out / "nv.bin").write_bytes(nv.read_bytes())
+    for name in ("trace_ids.bin", "trace_files.txt", "trace_mods.txt"):
+        (out / name).write_bytes((Path(__file__).parent / "data" / "trace" / name).read_bytes())
     (out / "hooks.txt").write_text("".join(f"{a:#010x} {n}\n" for a, n in sorted(HOOKS.items())))
     for name in ("code.bin", "rw.bin", "iram.bin", "nv.bin"):
         print(f"{name}: {(out / name).stat().st_size:#x} bytes")
