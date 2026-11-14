@@ -54,6 +54,7 @@
             packages = [
               rustStrict
               pkgs.gh               # GitHub CLI (repo create / push); login is interactive
+              pkgs.uv               # runs the IDA MCP server (.mcp.json -> .tools/uv)
               pkgs.gcc-arm-embedded
               pkgs.binutils
               pkgs.gnumake
