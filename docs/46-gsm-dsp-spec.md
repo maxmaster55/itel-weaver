@@ -632,3 +632,20 @@ disassembler for this core is the missing tool.
   through, no freeze, but the DSP still stalls at `+0x50`. Next: make the
   Unicorn frame counter tick so the init continues past the poll (MDAR
   `0xD15C0000` set-up and the DSP parameter download come after it).
+- **All layer-1 init steps (2026-11-14).** With a ticking GPTA counter, I/O
+  pages mapped on demand and stock's OS wrappers (`osa_exit` `0x810DFD04`,
+  null callbacks) returning 0, `l1init` runs `0x8104B65E`'s 22 steps one by
+  one. 7317 32-bit I/O writes (`src/re/data/stock-l1init-all-writes.json`):
+  GPTA/timers (`0x810693B4`), `0xE0740000`/`0xE0748000` (`0x8123B6F2`),
+  `0x60800000` (`0x816F2D98`), `0xE06xxxxx`/`0xE07xxxxx` multimode blocks
+  (`0x81167ACA`, `0x81168206`, `0x81233E06`, `0x810D8A86`, `0x810D8D8E`).
+  `0x8117F286` only zeroes IRAM `0x11C00..0x1240F` (already 0 on Linux).
+  `0x81267DC8` and `0x8112AB7A` stop in OS code. Item `0x514`'s loader also
+  asserts on `g_rf_common_init_params.has_load` (a loader not run yet).
+- **Phone:** `scripts/phone-radio-on.py --l1all --start`: radio power-on plus
+  all 7317 writes, no freeze, every write accepted. The DSP still stalls at
+  `+0x50` (ready 2 after 4 ms, no mailbox, queues idle). So the ARM-side
+  hardware set-up that layer-1 init does is not what the DSP waits for.
+  Left: what stock does between ready = 2 and the first frame (the layer-1
+  task's start-up commands and parameter download, OS-driven), and the
+  DSP's own wait (needs TL4 decoding).

@@ -70,6 +70,7 @@ NATIVE = [
 
 NAMES = {
     0x80E6B666: "nv_size", 0x80E6BCCC: "nv_read",
+    0x810DFD04: "trace", 0x0: "trace",   # osa_exit and the null OS callback it guards
     0x81523192: "trace", 0x81523068: "printf", 0x812C87F4: "mark",
     0x816FEBE0: "mark", 0x81519B5C: "trace", 0x81519AE4: "trace",
     0x81519DDA: "irq_off", 0x81519D8A: "irq_restore", 0x8151E24E: "tick",
@@ -190,6 +191,11 @@ class Emu:
         pc = uc.reg_read(UC_ARM_REG_PC)
         self.log(f"!! unmapped {'write' if access == UC_MEM_WRITE else 'read'} "
                  f"{address:#x} at {pc:#x}")
+        if getattr(self, "automap", False) and address >= 0x20000000:
+            uc.mem_map(address & ~0xFFF, 0x1000)     # an I/O page nobody mapped yet
+            uc.hook_add(UC_HOOK_MEM_WRITE | UC_HOOK_MEM_READ, self.on_mmio,
+                        begin=address & ~0xFFF, end=(address | 0xFFF))
+            return True
         return False
 
     def on_mmio(self, uc, access, address, size, value, _):
@@ -503,12 +509,32 @@ def main():
         for fn in (0x811F86E0, 0x811F8760, 0x811F87E8, 0x811F8C84, 0x811F8D88,
                    0x811F8E0C, 0x811F8E9C, 0x811F8F2A, 0x811F8F7A):
             e.call(fn, label=f"NV loader {fn:#x}")
+        # the GPTA frame counter (0xE0020010) ticks: each read advances it, so
+        # stock's waits on it end (a frozen counter kept the init in a loop)
+        def tick(addr, e=e):
+            if addr == 0xE0020010:
+                e.wr32(addr, (e.rd32(addr) + 0x40) & 0xFFFFFFFF)
+        e.read_hook = tick
+        e.automap = True
         e.all_native = True
-        try:
-            ev = e.call(0x8104B65E, label="layer-1 init 0x8104b65e")
-        except Exception as ex:
-            e.log(f"!! stopped: {ex} at {e.uc.reg_read(UC_ARM_REG_PC):#x}")
-            ev = list(e.events)
+        # 0x8104b65e's steps one by one (a step that hits stock's OS layer stops
+        # alone; the rest still run). Layer-1 mode word 0x81c3d43c := 2 first.
+        e.wr32(0x81C3D43C, 2)
+        steps = [(0x8106469A,), (0x81077F3C,), (0x8117F286,), (0x810D74E4,),
+                 (0x810693B4,), (0x8123B6F2,), (0x8123B7A8,), (0x8123B7A0,),
+                 (0x8123B7A4,), (0x8106494A,), (0x816F2D98, 1), (0x81267DC8, 0),
+                 (0x81267ECC, 0), (0x81167ACA, 0), (0x81168206, 0), (0x81233E06, 0),
+                 (0x810D8A86, 0), (0x810D8D8E,), (0x8112AB7A,), (0x81069378,),
+                 (0x81065110,), (0x81063A70,)]
+        ev = []
+        for fn, *args in steps:
+            try:
+                got = e.call(fn, *args, label=f"layer-1 init step {fn:#x}")
+            except Exception as ex:
+                e.log(f"!! step {fn:#x} stopped: {ex} at {e.uc.reg_read(UC_ARM_REG_PC):#x}")
+                got = list(e.events)
+            e.log(f"   step {fn:#x}: {sum(1 for k, *_ in got if k == 'W')} writes")
+            ev += got
         e.all_native = False
         out["l1init"] = [[k, f"{a:#x}", f"{v:#x}", f"{pc:#x}"] for k, a, v, pc in ev
                          if k == "W" and a >= 0x20000000 and not (0x80000000 <= a < 0xA0000000)]

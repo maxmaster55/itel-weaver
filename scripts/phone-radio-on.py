@@ -84,6 +84,23 @@ def radio_on(p):
     p.orr(0x404D0008, 0x80, "0x404D0008 bit 7")
 
 
+def l1_all(p):
+    """Every 32-bit I/O write of the layer-1 init steps after the radio power-on
+    (src/re/data/stock-l1init-all-writes.json), in stock order."""
+    import json
+    w = json.load(open(Path(__file__).parent.parent /
+                       "src/re/data/stock-l1init-all-writes.json"))["writes"]
+    last = None
+    for n, (a, v, pc, step) in enumerate(w):
+        if step != last:
+            print(f"  step {step} (write {n})", flush=True)
+            last = step
+        ok, out = p.d.cmd(f"pwr32 {int(a, 16):x} {int(v, 16):x}", timeout=10)
+        if not ok:
+            raise SystemExit(f"write {a} failed: {out}")
+    print(f"layer-1 init (all steps): {len(w)} writes")
+
+
 def l1_init(p):
     """Stock layer-1 init writes after the radio power-on, up to the frame-timer
     wait (src/re/data/stock-l1init-writes.json, recorded in Unicorn with the phone's NV).
@@ -106,6 +123,8 @@ def main(argv):
     print("radio power-on done")
     if "--l1" in argv:
         l1_init(p)
+    if "--l1all" in argv:
+        l1_all(p)
     if "--start" in argv:
         for c in ("stop", "load /sdcard/.weaveros/gsmdsp-3m.bin", "start 200",
                   "watch ram 20050 8 100 10", "state", "rd32 ram 119de0 1",
