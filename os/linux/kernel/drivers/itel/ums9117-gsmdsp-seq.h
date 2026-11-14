@@ -63,6 +63,8 @@ enum gd_region {
 #define GD_READY		0x000b8000u	/* 0x80f3f8e8 / 0x80f3f88e */
 #define GD_IMAGE_44		0x00020044u	/* 0x80f3f6ca: := 0 */
 #define GD_IMAGE_48		0x00020048u	/* 0x80f3f6e8: := 0xbb */
+#define GD_BLOCK_B		0x002a8000u	/* shared block B, 0x803a8000 */
+#define GD_BLOCK_B_CLEAR	0x0000b0acu	/* l1c_clear_td2 */
 
 #define GD_FI_SLOTS		26
 #define GD_FI_SIZE		36
@@ -122,6 +124,13 @@ static inline void gd_hw_clear_shared(struct gd_hw *hw)
 	gd_w32(hw, GD_RAM, GD_IMAGE_44, 0);
 	gd_w32(hw, GD_RAM, GD_READY, 0);
 	gd_w32(hw, GD_RAM, GD_IMAGE_48, 0xbb);
+	/*
+	 * l1c_clear_td2, called from 0x80f3f6b8: zero 0xb0ac bytes of shared
+	 * block B (second response queue at +0x1c9c, indices +0x1d14/+0x1d18).
+	 * Our 3 MB image load leaves the file's 0xff padding there (docs/46).
+	 */
+	for (off = 0; off < GD_BLOCK_B_CLEAR; off += 2)
+		gd_w16(hw, GD_RAM, GD_BLOCK_B + off, 0);
 	for (off = 0; off < GD_DP_USED; off += 2)
 		gd_w16(hw, GD_DP, off, 0);
 }

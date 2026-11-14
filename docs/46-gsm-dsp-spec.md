@@ -405,7 +405,8 @@ content ends; loading 3 MB fills it with the file's `0xFF` padding. Stock's
 `l1c_clear_td2` = **zero `0xB0AC` bytes of block B**. Our driver does not.
 Block B holds the second response queue: 10 x 12 B at `+0x1C9C`, DSP write
 index `+0x1D14`, AP read index `+0x1D18` (reader `sub_8147936E`, called by
-the GSM ISR). **Add the block B clear to the driver's start sequence.**
+the GSM ISR). The driver's `gd_hw_clear_shared` now zeroes it (2026-11-14;
+`gsmdsp_driver_check.py` 29/29); takes effect with the next Linux image build.
 
 Tests with block B zeroed before `start` (RAM only, DSP stopped after):
 - run word stays 0;

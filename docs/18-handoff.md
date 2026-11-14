@@ -18,6 +18,10 @@
 - Note: run the emulators without `python3 -I` inside `nix develop .#kernel`
   (-I hides the shell's unicorn); `userimg_calls_emu.py` takes only the image;
   `userimg_align_check.py` needs `--image`.
+- Linux driver: `gd_hw_clear_shared` now zeroes 0xB0AC bytes of DSP block B
+  before start, as stock's l1c_clear_td2 does (`gsmdsp_driver_check.py`
+  29/29). Not yet in a Linux image; test with the next build. The phone was
+  frozen by a 0xE0020000 read and is off USB; it needs a battery pull.
 
 # Latest handoff — 2026-11-14 later (GSM DSP: other projects, 3 suspects ruled out)
 
