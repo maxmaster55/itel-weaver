@@ -80,6 +80,8 @@
 #include <unistd.h>
 
 #define PG 0x1000u
+
+static uint32_t user_len;	/* bytes of user.bin mapped at 0x88000000 */
 #define CODE_VA 0x80E65000u
 #define RW_VA 0x81C20000u
 #define DATA_LO 0x81A92000u
@@ -2060,8 +2062,8 @@ static void setup(const char *fake)
 	if (fd >= 0 && !fstat(fd, &st)) {
 		/* read-only: a writable private map of 18 MB does not fit the
 		 * phone's commit limit */
-		map_fixed(0x88000000u, (st.st_size + PG - 1) & ~(PG - 1),
-			  PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+		user_len = (st.st_size + PG - 1) & ~(PG - 1);
+		map_fixed(0x88000000u, user_len, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
 		close(fd);
 		printf("user image mapped at 0x88000000 (%#llx bytes)\n", (long long)st.st_size);
 	}
@@ -2301,7 +2303,11 @@ static void run(char *cmd)
  * assert. Locking everything (mlockall) needs about 35 MB and the OOM killer
  * ends mocord (43 MB of RAM in all), so only the stock kernel image and its
  * RAM (CODE_VA..DATA_HI) are locked, each page when first touched
- * (MLOCK_ONFAULT); the pools and the user image can still be paged.
+ * (MLOCK_ONFAULT). So are mocord's own code and data (its SIGSEGV handler
+ * emulates every modem I/O access: a page of it read back from the SD card
+ * stalls the whole stack) and the touched pages of stock's user image
+ * (file-backed from the card too; about 3 MB are used). The pools stay
+ * pageable: they go to zram, which reads back in microseconds.
  * MOCORD_LOCK=0 turns this off; MOCORD_LOCK=all uses mlockall instead.
  * MOCORD_PREFAULT=1 also touches every page of the stock kernel image now
  * (12.7 MB), so layer 1 never faults on first use either.
@@ -2320,7 +2326,15 @@ static void lock_memory(void)
 	} else if (syscall(SYS_mlock2, CODE_VA, DATA_HI - CODE_VA, 1 /* MLOCK_ONFAULT */)) {
 		printf("mlock2: %s\n", strerror(errno));
 	} else {
+		extern char __executable_start[], _end[];
+		uintptr_t lo = (uintptr_t)__executable_start & ~(uintptr_t)(PG - 1);
+		uintptr_t hi = ((uintptr_t)_end + PG - 1) & ~(uintptr_t)(PG - 1);
+
 		printf("stock kernel image and RAM locked on fault\n");
+		if (syscall(SYS_mlock2, lo, hi - lo, 1))
+			printf("mlock2 (mocord): %s\n", strerror(errno));
+		if (user_len && syscall(SYS_mlock2, 0x88000000u, user_len, 1))
+			printf("mlock2 (user image): %s\n", strerror(errno));
 	}
 	e = getenv("MOCORD_PREFAULT");
 	if (e && !strcmp(e, "1")) {
