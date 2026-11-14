@@ -661,3 +661,10 @@ disassembler for this core is the missing tool.
   `+0x44` bits 11:0, `|0x30000`, wait, `&~0x20000 |0x2000`; caller
   `0x815F35BC`, period from the mode table `0x821E6DF0`) was also replayed
   with period 0xA: `+0x44` reads `0x4300A`.
+- **CM4 (2026-11-14):** stock starts it in `init.c` `0x80F4E00C`: PMU clr
+  `0xCC` `0x200000`, 8-byte copy to `0x50800000` (its boot vector), PMU clr
+  `0xB0` `0x100` (reset release), AON clr `0x114` `0x10` and `0x1`. Under
+  Linux: AON `0x114 = 0`, PMU `0xB0 = 2`, PMU `0xCC = 0xC0`: all in stock's
+  "started" state, so the CM4 is out of reset. Whether it still runs is
+  unchecked (its memory at `0x5080xxxx` has not been read from Linux; treat
+  as unsafe until checked offline).
