@@ -565,11 +565,15 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 	return 0;
 }
 
-static uint32_t h_sprintf(uint32_t buf)
+/* SCI assert-message formatter 0x815224AC: fmt, varargs -> stock buffer.
+ * This is not sprintf(dst, fmt, ...); its first argument is read-only text. */
+static uint32_t h_sprintf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 {
-	if (buf)
-		*(char *)buf = 0;
-	return 0;
+	uint32_t regs[3] = { a1, a2, a3 };
+	char *buf = (char *)(uintptr_t)0x81C90751u;
+
+	stock_format(buf, 100, str(fmt), regs, 3);
+	return 0x81C90751u;
 }
 
 static volatile int tx_running_fwd;
@@ -623,6 +627,8 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 	uint32_t cur = *(volatile uint32_t *)0x81C21F78u;
 
 	printf("!! stock assert: %s / %s / %#x / %#x\n", str(a), str(b), c, d);
+	if (d)
+		printf("   detail: %s\n", str(d));
 	hook_backtrace();
 	if (cur)
 		printf("   in thread %#x \"%s\", system state %#x\n", cur,

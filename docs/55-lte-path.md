@@ -7,6 +7,14 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**Assert details recovered:** 0x815224AC is stock's varargs assert formatter
+(IDA-confirmed), not sprintf(dst, ...). Its old mocord hook zeroed the format
+string and returned zero, losing the DSP diagnostic arguments. Corrected
+hook returns stock buffer 0x81C90751 and h_assert prints its contents. This
+does not establish the cause of intermittent GSM asserts, but future runs
+can now expose their DSP error codes. `lte-clean/assert-detail.log` reached
+LTE initialization without a GSM assert; loading still 1, response ring 0.
+
 **Boot inheritance caveat (IDA + launcher source):** 0x80F4E31C calls
 0x80F3C564 (including the IRAM initializer) and later calls 0x80F4E04E
 (DSP image loads), immediately followed by 0x80F4E00C (CM4 start).

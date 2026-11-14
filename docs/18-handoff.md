@@ -1,5 +1,12 @@
 # Latest handoff — 2026-11-14, LTE clean reload tested
 
+- Fixed assert formatter hook 0x815224AC: IDA shows `fmt, ...` returning
+  buffer 0x81C90751, whereas the old hook cleared its first argument as if
+  it were sprintf's destination. Hook now formats into stock's buffer;
+  asserts print the detail string. QEMU proved original format unchanged,
+  correct return pointer and `LTE diag 2a 7` detail. Build 1cbded79b192b8f5…
+  deployed; one phone run reached LTE's original VERSION wait.
+
 - mocord now logs NV-load, hook-installation and ready stages, plus a marker
   before `get`/`pr` accesses, to distinguish setup stalls from probe failures.
   Built `af54433ef2514bc9…`; fake-memory QEMU run reached all stages and read
