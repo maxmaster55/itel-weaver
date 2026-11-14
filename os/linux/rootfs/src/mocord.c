@@ -72,6 +72,7 @@
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <sys/stat.h>
+#include <termios.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -713,7 +714,32 @@ static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
 
 /* MUX_Write 0x81790360(data, len, link): everything stock's AT task answers
  * (and PPP bytes later) goes out here; under Linux there is no serial port. */
-static int cli_fd_fwd = -1;	/* mirrors cli_fd (defined with serve:) */
+#define AT_LINK		1		/* not an app channel: answers go out through MUX_Write */
+#define NCLI 4			/* AT clients on the serve socket (wtui, phoned, tools) */
+static int cli[NCLI] = { -1, -1, -1, -1 };
+static int at_owner = -1;	/* client whose AT command is in flight, -1 none */
+static char at_tail[64];	/* end of the answer so far, for the final result */
+
+static void cli_send(int i, const void *p, size_t len)
+{
+	if (i >= 0 && i < NCLI && cli[i] >= 0 && write(cli[i], p, len) < 0 && errno != EAGAIN) {
+		/* gone; serve_entry closes it on its next read */
+	}
+}
+
+/* final result code of an AT answer (or the SMS text prompt) */
+static int at_final(const char *t)
+{
+	static const char *const fin[] = { "\nOK\r", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER",
+					   "NO DIALTONE", "CONNECT", "\n> " };
+
+	if (!strncmp(t, "OK\r", 3) || !strncmp(t, "> ", 2))
+		return 1;
+	for (unsigned i = 0; i < sizeof(fin) / sizeof(fin[0]); i++)
+		if (strstr(t, fin[i]))
+			return 1;
+	return 0;
+}
 
 static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
 {
@@ -732,8 +758,26 @@ static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
 	}
 	line[k] = 0;
 	printf("  AT< link %u: %s\n", link, line);
-	if (cli_fd_fwd >= 0 && write(cli_fd_fwd, p, len) < 0)
-		cli_fd_fwd = -1;
+	/* answers (link 1) go to the client that asked; unsolicited lines
+	 * (link 0: RING, ^CEND, +CMTI ...) and answers nobody waits for go to all */
+	if (link == AT_LINK && at_owner >= 0) {
+		size_t t = strlen(at_tail), n = len < sizeof(at_tail) - 1 ? len : sizeof(at_tail) - 1;
+
+		cli_send(at_owner, p, len);
+		if (t + n >= sizeof(at_tail)) {
+			size_t keep = sizeof(at_tail) - 1 - n;
+
+			memmove(at_tail, at_tail + t - keep, keep);
+			t = keep;
+		}
+		memcpy(at_tail + t, p + len - n, n);
+		at_tail[t + n] = 0;
+		if (at_final(at_tail))
+			at_owner = -1;
+	} else {
+		for (int i = 0; i < NCLI; i++)
+			cli_send(i, p, len);
+	}
 	return len;
 }
 
@@ -1403,7 +1447,6 @@ static void tx_run(unsigned ms)
  * order given.
  */
 #define ATC_RECEIVE	0x88B3E52Fu	/* user image: ATC receive callback (link, len, data), docs/50 */
-#define AT_LINK		1		/* not an app channel: answers go out through MUX_Write */
 static struct { uint32_t ms, fn, a[4]; char at[100]; } later[40];
 static unsigned n_later;
 
@@ -1467,16 +1510,17 @@ static void later_start(void)
  * AT task writes (MUX_Write) is sent back. A stock thread polls the sockets:
  * Linux calls must not block inside a stock thread.
  */
-static int srv_fd = -1, cli_fd = -1;
+static int srv_fd = -1;
+static int pty_slot = -1, pty_sl = -1;	/* cli[] index of /dev/ttyMODEM0's master, never closed */
 static uint32_t num(const char *s);
 
 /*
  * Live commands on the serve socket (a line starting with '!'):
  *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
  *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
- * The result goes to the log and back to the client as "! ..." text.
+ * The result goes to the log and back to that client as "! ..." text.
  */
-static void serve_cmd(char *s)
+static void serve_cmd(char *s, int who)
 {
 	char *f[6], out[120];
 	int n = 0;
@@ -1514,53 +1558,115 @@ static void serve_cmd(char *s)
 	fflush(stdout);
 	virq_off = 0;
 	deliver_pending();
-	if (cli_fd >= 0 && write(cli_fd, out, strlen(out)) < 0) {
-		/* client went away; serve_entry notices on its next read */
-	}
+	cli_send(who, out, strlen(out));
 }
 
+static long serve_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000L + t.tv_nsec / 1000000;
+}
+
+/*
+ * serve:PORT  AT commands over TCP while stock runs (txrun:0 = until killed).
+ * Up to NCLI clients. Each line a client sends goes to stock's AT task; one
+ * AT command is in flight at a time (stock has one AT channel here), the
+ * answer goes back to the client that sent it, and other clients' lines wait
+ * until its final result code (or 60 s). Unsolicited lines go to every client.
+ * A stock thread polls the sockets: Linux calls must not block inside a stock
+ * thread.
+ */
 static void serve_entry(uint32_t arg)
 {
-	static char line[200];
-	size_t len = 0;
+	static char line[NCLI][300];
+	static size_t len[NCLI];
+	static int ready[NCLI];		/* a complete AT line waits in line[i] */
+	static long sent_ms;
+	int rr = 0;
 
 	(void)arg;
 	for (;;) {
-		char c;
-		ssize_t k;
+		int fd = accept4(srv_fd, NULL, NULL, SOCK_NONBLOCK);
 
-		if (cli_fd < 0) {
-			cli_fd = accept4(srv_fd, NULL, NULL, SOCK_NONBLOCK);
-			cli_fd_fwd = cli_fd;
-			len = 0;
+		if (fd >= 0) {
+			int i;
+
+			for (i = 0; i < NCLI && (cli[i] >= 0 || i == pty_slot); i++)
+				;
+			if (i == NCLI) {
+				close(fd);	/* full */
+			} else {
+				cli[i] = fd;
+				len[i] = 0;
+				ready[i] = 0;
+			}
 		}
-		while (cli_fd >= 0 && (k = read(cli_fd, &c, 1)) != -1) {
-			if (k == 0) {			/* client gone */
-				close(cli_fd);
-				cli_fd = cli_fd_fwd = -1;
-				break;
+		if (at_owner >= 0 && serve_ms() - sent_ms > 60000)
+			at_owner = -1;	/* no final result: don't block the others forever */
+		for (int i = 0; i < NCLI; i++) {
+			char c;
+			ssize_t k = 0;
+
+			while (cli[i] >= 0 && !ready[i] && (k = read(cli[i], &c, 1)) == 1) {
+				if (c == '\r')
+					continue;
+				if (c != '\n') {
+					if (len[i] + 2 < sizeof(line[i]))
+						line[i][len[i]++] = c;
+					continue;
+				}
+				line[i][len[i]] = 0;
+				if (line[i][0] == '!') {	/* live mocord command, answered now */
+					serve_cmd(line[i] + 1, i);
+					len[i] = 0;
+					continue;
+				}
+				if (len[i])
+					ready[i] = 1;
 			}
-			if (c == '\r')
-				continue;
-			if (c != '\n') {
-				if (len + 2 < sizeof(line))
-					line[len++] = c;
-				continue;
+			if (cli[i] >= 0 && k == 0 && i != pty_slot) {	/* client gone */
+				close(cli[i]);
+				cli[i] = -1;
+				ready[i] = 0;
+				len[i] = 0;
+				if (at_owner == i)
+					at_owner = -1;
 			}
-			line[len] = 0;
-			if (line[0] == '!') {	/* live mocord command, from this stock thread */
-				serve_cmd(line + 1);
-				len = 0;
-				continue;
-			}
-			line[len++] = '\r';
-			line[len] = 0;
-			if (len > 1)
-				((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(
-					AT_LINK, len, line);
-			len = 0;
 		}
-		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(50);
+		/* send one waiting AT line, clients in turn */
+		for (int j = 0; j < NCLI && at_owner < 0; j++) {
+			int i = (rr + j) % NCLI;
+
+			if (!ready[i])
+				continue;
+			line[i][len[i]++] = '\r';
+			line[i][len[i]] = 0;
+			/* whatever piled up on the tty while nobody read it is stale:
+			 * drop it so the answer is what the reader sees next */
+			if (i == pty_slot && pty_sl >= 0)
+				tcflush(pty_sl, TCIFLUSH);
+			at_owner = i;
+			at_tail[0] = 0;
+			sent_ms = serve_ms();
+			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(AT_LINK, len[i], line[i]);
+			ready[i] = 0;
+			len[i] = 0;
+			rr = i + 1;
+		}
+		/* a line typed after the SMS prompt belongs to the same command */
+		if (at_owner >= 0 && ready[at_owner] && strstr(at_tail, "> ")) {
+			int i = at_owner;
+
+			line[i][len[i]++] = '\r';
+			line[i][len[i]] = 0;
+			at_tail[0] = 0;
+			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(AT_LINK, len[i], line[i]);
+			ready[i] = 0;
+			len[i] = 0;
+		}
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(20);
 	}
 }
 
@@ -1574,8 +1680,33 @@ static void serve_start(unsigned port)
 
 	srv_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
 	setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	if (srv_fd < 0 || bind(srv_fd, (struct sockaddr *)&a, sizeof(a)) || listen(srv_fd, 1))
+	if (srv_fd < 0 || bind(srv_fd, (struct sockaddr *)&a, sizeof(a)) || listen(srv_fd, NCLI))
 		die("serve port %u: %s", port, strerror(errno));
+	/* the same AT channel as a serial device, like a USB modem's AT port:
+	 * a pty whose slave is linked to /dev/ttyMODEM0 (raw, no echo). mocord
+	 * keeps the slave open itself so the master never sees a hang-up. */
+	{
+		int m = posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK), sl;
+		const char *name;
+		struct termios t;
+
+		if (m >= 0 && !grantpt(m) && !unlockpt(m) && (name = ptsname(m)) &&
+		    (sl = open(name, O_RDWR | O_NOCTTY)) >= 0) {
+			tcgetattr(sl, &t);
+			cfmakeraw(&t);
+			tcsetattr(sl, TCSANOW, &t);
+			chmod(name, 0660);
+			unlink("/dev/ttyMODEM0");
+			if (symlink(name, "/dev/ttyMODEM0"))
+				printf("  /dev/ttyMODEM0: %s\n", strerror(errno));
+			pty_slot = NCLI - 1;
+			pty_sl = sl;
+			cli[pty_slot] = m;
+			printf("  AT commands on /dev/ttyMODEM0 (%s)\n", name);
+		} else {
+			printf("  no AT tty: %s\n", strerror(errno));
+		}
+	}
 	((create_fn)TX_THREAD_CREATE)(cb, "mocord serve", serve_entry, 0, stack, sizeof(stack),
 				      221, 221, 0, 1);
 	printf("  AT commands on TCP port %u\n", port);
