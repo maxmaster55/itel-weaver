@@ -547,7 +547,8 @@ impl Screen for Agent {
             Some(_) => "View",
             None => "",
         };
-        let left = if self.retry_path(_cx).is_some() { "Retry" } else { "Check" };
+        // voice is one key away: the left soft key (or green) starts listening
+        let left = if self.retry_path(_cx).is_some() { "Retry" } else { "Speak" };
         (left.into(), mid.into(), "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
@@ -658,16 +659,12 @@ impl Screen for Agent {
                 self.submit(cx);
                 return Nav::Stay;
             }
+            // Speak (requests are checked on their own every poll_s)
             Ev::Press(Key::SoftL) if !typing => {
                 if self.conf.is_err() {
                     cx.say("Agent not set up (agent.conf)");
-                } else if self.busy {
-                    cx.say("Checking...");
-                } else if self.reqs.iter().any(|r| r.st.open()) {
-                    self.check(cx);
-                    cx.say("Checking");
                 } else {
-                    cx.say("Nothing waiting");
+                    self.listen(cx);
                 }
                 return Nav::Stay;
             }
@@ -713,7 +710,7 @@ impl Screen for Agent {
             Ok(_) if self.take.is_some() => ("Got it. Send it?".into(), "Play to hear it first".into()),
             Ok(_) if self.reqs.iter().any(|r| r.st == St::Sending) => ("Sending\u{2026}".into(), self.reqs.iter().find(|r| r.st == St::Sending).map_or(String::new(), |r| r.msg.clone())),
             Ok(_) if self.busy => ("On it\u{2026}".into(), "the agent is building".into()),
-            Ok(_) => ("What should I build?".into(), "type it, or green to speak".into()),
+            Ok(_) => ("What should I build?".into(), "type it, or press Speak".into()),
         };
         let bw = W - 70;
         ui::bubble(g, t, 62, 8, bw, 38, 26);
