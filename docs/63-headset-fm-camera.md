@@ -3,8 +3,30 @@
 Status 2026-11-15. Kernel: `ums9117-pmic.c` (jack), `ums9117-audio.c`
 (route, headphone, FM recording). wtui: `src/headset.rs`, status bar,
 Music/FM follow the jack. Apps: `dev_headset_i32` (perm `audio`), SDK
-`weaver_phone::headset`, devlink `GET /headset`. Results on the phone are
-in "Phone results" below.
+`weaver_phone::headset`, devlink `GET /headset`.
+
+**Not run on the phone yet:** the owner held all OTAs and reboots when this
+was written, so the kernel side (jack, headphone, FM recording) is built
+but untested, and wtui without that kernel only shows nothing (no
+`headset` file: the jack code stays idle). First steps after the OTA:
+"Phone test" below, and the FM recording check. Image built from this
+tree: `/mnt/data/agent-scratch/hw/user-linux-1ab140e1.bin` (sha256
+1ab140e1a82ab96334beed915bc6cc5a26c3487ab2bf7868e118597e423f9db4); rebuild
+from the branch head before flashing so other agents' kernel work is in.
+
+FM recording check (after the OTA, headset in as the antenna):
+
+```sh
+wcnctl fm play 100.6          # a strong local station
+wrec -r 48000 -s 10 /sdcard/fm.wav   # levels must move with the audio
+cat /sys/bus/platform/devices/40020000.audio/mic   # "source FM input"
+wcnctl fm stop
+```
+
+Then on the PC: `python3 scripts/wavstat.py fm.wav`: silence or
+a constant = the chip-to-VBC link carries nothing (pins or the chip's
+audio output not set up); flat spectrum = noise; speech/music shows energy
+variation and low spectral flatness, and the right pitch tells the rate.
 
 ## Headset jack
 

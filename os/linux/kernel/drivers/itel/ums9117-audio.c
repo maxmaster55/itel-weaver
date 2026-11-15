@@ -770,8 +770,7 @@ static int uaud_hp_on(struct uaud *a)
 	if (uaud_sts2_wait(a, BIT(12) | BIT(10), 20, 15, true))
 		a->hp_cal_ms = max_t(unsigned int, 1, ktime_ms_delta(ktime_get(), t0));
 	else
-		dev_warn(a->dev, "headphone DC calibration timed out
-");
+		dev_warn(a->dev, "headphone DC calibration timed out\n");
 	aupd(a, ANA_CDC2, 0xffff, 0);			/* 0x817829e4 */
 	/* output capacitor charge 0x817829f8 */
 	if (uaud_sts2_wait(a, BIT(10), 20, 5, false)) {
@@ -781,14 +780,12 @@ static int uaud_hp_on(struct uaud *a)
 		usleep_range(2000, 2500);
 		aupd(a, ANA_STS2, 0, 0x0200);
 		if (!uaud_sts2_wait(a, BIT(5) | BIT(4), 30, 20, false))
-			dev_warn(a->dev, "headphone capacitor charge timed out
-");
+			dev_warn(a->dev, "headphone capacitor charge timed out\n");
 	}
 	/* 0x81782b4e: the outputs back */
 	aupd(a, ANA_CDC2, 0xffff, cdc2);
 	aupd(a, ANA_CDC3, 0xffff, cdc3);
-	dev_info(a->dev, "headphone on (DC calibration %u ms, depop %lld ms)
-",
+	dev_info(a->dev, "headphone on (DC calibration %u ms, depop %lld ms)\n",
 		 a->hp_cal_ms, ktime_ms_delta(ktime_get(), t0));
 	return a->adi_err;
 }
