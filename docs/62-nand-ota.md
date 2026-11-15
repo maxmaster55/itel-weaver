@@ -5,8 +5,10 @@ partition from the SPI NAND, and later writes a new image there, without
 USB download mode. This page has what the NAND looks like, how the driver
 is kept from damaging anything else, and the test plan.
 
-State (2026-11-15): read-only driver and tool built, **not phone-tested**.
-Writes are not compiled into the image.
+State (2026-11-15): read path phone-tested (image d158ca3f: `wota verify`
+MATCH). The spare/ECC format on the chip is now modelled exactly (section 7).
+The next image (write build, section 8) has the program/erase ioctls
+compiled in, still off until `allow_write=1`; **no write has run yet**.
 
 | Piece | File |
 |---|---|
@@ -16,7 +18,8 @@ Writes are not compiled into the image.
 | tool `wota` (card: `/sdcard/.weaveros/bin/wota`) | `os/linux/rootfs/src/wota.c` |
 | stock FDL2 NAND code in Unicorn | `src/re/nand_ota_emu.py` |
 | driver vs stock, write for write | `src/re/nand_ota_check.py` + `.c` |
-| config | `CONFIG_ITEL_UMS9117_NAND=y`, `CONFIG_ITEL_UMS9117_NAND_WRITE` not set |
+| the chip's BCH and spare, as stored | `src/re/nand_bch.py` (section 7) |
+| config | `CONFIG_ITEL_UMS9117_NAND=y`, `CONFIG_ITEL_UMS9117_NAND_WRITE=y` (since ae88e47; runtime gate `allow_write` default 0) |
 | DT | `nand@21a00000` in `os/linux/kernel/it9220.dts` |
 
 ## 1. Where the facts come from
@@ -106,7 +109,9 @@ write the FTL uses for UserImg (`0x8010cd08`), block erase (`0x80100fe0`).
 ```
 
 runs FDL2 in Unicorn and the driver's header on the PC and compares: 16/16
-pass. Register writes are equal in order and value, the micro-program at
+pass. It emulates the phone's own chip id `C881` (an optional second argument
+picks another); FDL2's sequences for C881 and C8C1 differ only in the chip
+record's block count. Register writes are equal in order and value, the micro-program at
 every start is equal, the spare buffer equals the stock HAL's, and the range
 lock refuses every row/block outside UserImg without a single register
 access.
@@ -131,10 +136,10 @@ Layers, outer to inner:
    hang there costs one `wota` run, not the boot.
 2. **No write(2).** `/dev/userimg` is mode 0400, open needs
    `CAP_SYS_RAWIO` and refuses a writable fd.
-3. **Write code not compiled.** Program/erase ioctls exist only with
-   `CONFIG_ITEL_UMS9117_NAND_WRITE` (default n; not set in `itel.config`).
-   In the shipped image the program/erase sequences are not even in the
-   object (`nm`: no `un_status`, no program/erase code).
+3. **Write code compiled only on purpose.** Program/erase ioctls exist only
+   with `CONFIG_ITEL_UMS9117_NAND_WRITE` (Kconfig default n). Image d158ca3f
+   had it off (no program/erase code in the object); `itel.config` turns it
+   on from the write build (section 8) on.
 4. **Write gate at run time** (write builds): parameter
    `ums9117_nand.allow_write` (default 0) must be 1, the chip id must be in
    the stock table, `VBM_BOOT` must say UserImg is id 4, 0x160..0x1eb, attr
@@ -201,3 +206,93 @@ file), `echo 1 > /sys/module/ums9117_nand/parameters/allow_write` first.
   `/mnt/data/agent-scratch/nand-ota-out/phone/raw-0x160.bin`, sha256 78d61556...
 - Next: write build (`CONFIG_ITEL_UMS9117_NAND_WRITE`), checked against this raw dump (the driver's BCH output for
   these pages must equal the parity bytes stored on the chip) before the first `wota write`.
+
+## 7. The spare and ECC on the chip, modelled exactly (2026-11-15)
+
+The controller computes the BCH parity in hardware, so the emulator cannot
+show it. Instead the code was recovered from the phone's raw dump
+(`raw-0x160.bin`, blocks 0x160..0x161, ECC off): the GCD of the differences of
+stored code words gave the generator; `src/re/nand_bch.py` has it.
+
+- one code word per 1024-byte sector; BCH over GF(2^14), field polynomial
+  0x6111 (x^14+x^13+x^8+x^4+1), t = 12, g = lcm(m1..m24), 168 bits
+  (`nand_bch.py selftest` derives g from 0x6111 and gets the constant)
+- message = the sector's bytes from last to first, each MSB first; parity =
+  message * x^168 mod g, 21 bytes MSB first at spare bytes 4..24
+- no mask or scrambler; spare bytes 0..3 (`ff d4 40 ff`) and 25..31 (ff) are
+  not covered
+
+Verified:
+
+- PC: `python3 src/re/nand_bch.py expect user-linux.bin 0 128 X` (built from
+  the image alone) equals `raw-0x160.bin` **byte for byte** (270336 bytes,
+  256/256 sectors).
+- Phone (read-only, kernel d158ca3f, new `wota`): `wota rawcheck 0x160 0x1eb`
+  = the C copy of the model against the raw spare of all 140 blocks: **every
+  sector matches**, including the 0xff padding pages past the payload (stock
+  programmed them too, with parity). 6 blocks (0x163, 0x170, 0x199, 0x1ae,
+  0x1bd, 0x1e1) have one raw data byte with a bit error the ECC corrects.
+- The driver hands the controller the same spare buffer as the stock HAL and
+  the same register/micro-program sequence for program and erase
+  (`nand_ota_check.py`, 16/16, chip C881).
+
+*Inferred*: that the controller, driven with that identical sequence from
+Linux, writes this same parity. It is the only part not seen yet; the first
+on-phone write test (`wota rewrite-block`, section 8) checks it on the chip.
+
+`wota` now checks the model on the phone: `rawcheck` (read only),
+`checkdump FILE`, the pre/post checks of `rewrite-block`, and after every
+block `wota write` programs (stops if a block's spare is systematically not
+the model's; single bit errors are reported, the ECC handles them).
+
+## 8. Write build (ready, not flashed)
+
+Built from commit ae88e47 in a clean worktree (another agent's uncommitted
+`wcnctl.c` is not in it):
+
+```
+OUT=/mnt/data/agent-scratch/nand-ota-write LINUX_SRC=../linux-rt nix develop .#linux -c scripts/build-linux.sh
+```
+
+- `/mnt/data/agent-scratch/nand-ota-write/user-linux.bin`, 18350080 bytes,
+  sha256 `2a06375434e1c0574fd1f3f2b8284ec70032d40681762530ae23645b27364725`
+  (payload 0x1136904, ends in UserImg block 137; blocks 0x1ea/0x1eb are 0xff)
+- `.config`: `CONFIG_ITEL_UMS9117_NAND_WRITE=y`; vmlinux has
+  `ums9117_nand.allow_write` (bss, default 0) and the erase/program paths
+- `userimg_image.py check`: DHTB v1 ok; `linux_loader_emu.py --decompress`:
+  4/4 PASS
+- on the card: `/sdcard/ota/user-linux-2a063754.bin` (sha checked on the
+  phone) and the new `wota` (sha256 d25449c1..., works with both kernels)
+
+### Test steps after the owner flashes 2a063754
+
+Nothing writes until step 4. Stop at the first surprise and keep the output.
+
+1. `dmesg | grep -i userimg` - expect `read only (write ioctls built, allow_write=0)`.
+2. `wota info` - chip c8 81, UserImg as expected, 0 replaced blocks,
+   `write  built, not allowed`.
+3. `wota verify /sdcard/ota/user-linux-2a063754.bin` - MATCH, sha 2a063754...;
+   `wota rawcheck 0x160 0x1eb` - every block `spare = model`.
+4. First write, one block whose content does not change, in the padding past
+   the payload (a failure there cannot stop the boot):
+   ```
+   echo 1 > /sys/module/ums9117_nand/parameters/allow_write
+   wota rewrite-block 0x1eb
+   echo 0 > /sys/module/ums9117_nand/parameters/allow_write
+   ```
+   It refuses unless the stored spare equals the model, saves
+   `/sdcard/ota/block-0x1eb-{ecc,raw-before}.bin`, erases, programs the same
+   64 pages, then expects `ECC read after: MATCH`, `raw after vs model: spare =
+   model, 0 ...`, `raw after vs raw before: IDENTICAL` and `PASS`. It saves
+   `block-0x1eb-raw-after.bin`; on the PC
+   `python3 src/re/nand_bch.py check block-0x1eb-raw-after.bin` must say all match.
+5. Only after a PASS: the same for a payload block, e.g.
+   `wota rewrite-block 0x1e0`, then `wota verify` again (MATCH).
+6. Then a real OTA: `wota write IMAGE SHA256` with an image that differs in a
+   few blocks; it rewrites only those and compares the whole partition.
+
+If step 4 or 5 fails mid-way: Linux runs from RAM, keep the phone on and run
+`wota write /sdcard/ota/user-linux-2a063754.bin 2a063754...(full sha) repair`
+(rewrites just the broken block, even if it no longer reads), or reflash
+UserImg over USB. BOOT0/BOOT1/KernelImg/NV are never touched, so the hold-key
+USB recovery always stays.
