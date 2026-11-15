@@ -14,7 +14,7 @@
 //! | `vibrate`  | [`vibrate`]                                              |
 //! | `audio`    | [`audio`]: files, tones, PCM, analysis of what plays     |
 //! | `mic`      | [`mic`], and [`audio::analyze`] with [`audio::MIC`]       |
-//! | `calls`    | [`call`], [`calllog`]                                    |
+//! | `calls`    | [`call`], [`calllog`], [`incall`] (speaker, mute, hold…) |
 //! | `sms`      | [`sms`]                                                  |
 //! | `contacts` | [`contacts`]                                             |
 //! | `net`      | [`http`], [`net::set_data`]                              |
@@ -450,6 +450,8 @@ pub mod call {
         super::text(buf, n)
     }
 }
+
+pub mod incall;
 
 /// The call log, newest first (perm `calls`).
 pub mod calllog {

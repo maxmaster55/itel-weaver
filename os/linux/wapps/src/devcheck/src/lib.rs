@@ -104,6 +104,11 @@ fn step(n: i32, t: i32) -> i32 {
             }
             say!("call log {} last {}", n, if n > 0 { ph::calllog::kind(0) } else { '-' });
             say!("call state {}", ph::call::state());
+            let (mut r, mut nb) = ([0u8; 48], [0u8; 40]);
+            let mut num = [0u8; 24];
+            let last = if n > 0 { ph::calllog::number(0, &mut num) } else { "" };
+            say!("incall n {} vol {} spk {} mute {}", ph::incall::count(), ph::incall::volume(), ph::incall::is_speaker() as u8, ph::incall::is_muted() as u8);
+            say!("reply0 '{}' last '{}'", ph::incall::quick_reply(0, &mut r).get(..16).unwrap_or(""), ph::incall::contact_name(last, &mut nb));
             100
         }
         7 => {
