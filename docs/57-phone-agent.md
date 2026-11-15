@@ -236,10 +236,14 @@ goes away (closed, crashed, replaced) `Dev::shutdown` turns the torch,
 vibration, app sound, music it started, mic and FM off and restores both
 lights. Nothing runs while an app is closed except an alarm/timer it set.
 
-Measured on the phone (2026-11-15): one analysis 0.27 ms (`fft 275 us` in
-Torch beat, smoothed); wtui used about 12 % CPU in all while playing an mp3
-at 30 fps with Torch beat open (decode + analysis + drawing); the torch
-followed the beat (15 of 60 samples lit at 100 ms). Device check
+Measured on the phone (2026-11-15): one analysis 0.27-0.55 ms (Torch
+beat's smoothed `fft .. us`; the higher figure while mocord ran an LTE
+test), so 30 polls a second cost about 1-1.7 % of the CPU. wtui as a whole
+used 15.5 % CPU (155 ticks in 10 s) with Torch beat open playing an mp3
+(decode + analysis + 30 fps drawing), against 10.7 % on the idle home
+screen. The torch followed the beat (15 of 60 samples lit at 100 ms
+intervals); a 440 Hz tone from `audio::tone` landed in band 6 (377-530 Hz)
+at level 780. Device check
 (`os/linux/wapps/src/devcheck`) went through torch, lights, vibration,
 tone, network, battery, contacts (52), call log, SMS inbox, HTTP 200 over
 EDGE, the permission prompts and an undeclared perm (-2).
