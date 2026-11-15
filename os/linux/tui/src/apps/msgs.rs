@@ -174,10 +174,10 @@ impl Screen for Inbox {
             if let Some(d) = &m.draft {
                 // the unsent text, marked
                 let dw = g.tx(&M11, 50, y + 32, "Draft:", t.warn) + 4;
-                g.tx_fit(&R11, 50 + dw, y + 32, &d.replace('\n', " "), W - 64 - nw - dw, if sel { t.ink } else { t.dim });
+                g.tx_fit(&R11, 50 + dw, y + 32, &d.replace('\n', " "), W - 68 - nw - dw, if sel { t.ink } else { t.dim });
             } else {
                 let last: String = m.last.replace('\n', " ");
-                g.tx_fit(&R11, 50, y + 32, &last, W - 64 - nw, if sel { t.ink } else { t.dim });
+                g.tx_fit(&R11, 50, y + 32, &last, W - 68 - nw, if sel { t.ink } else { t.dim });
             }
             if m.n > 1 {
                 let x = ui::CX1 - nw;
