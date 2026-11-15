@@ -7,6 +7,16 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-15, r19 (LTE agent 5): THE LTE ATTACH COMPLETES.** The SEC engine stall was DMA into mocord-private
+memory. Stock gives the engine link-list nodes and data in its heap (0x8327xxxx). Under mocord that is a private
+mapping, so physically those addresses are Linux's RAM. The new mocord command `secbounce` copies each job into a
+bounce area at physical 0x80FF0000 (unused: the first part of stock's kernel image as loaded by the boot) and copies
+the output back on completion. With it, r19 ran this sequence: NAS SMC check -> SECURITY MODE COMPLETE (UL 29 B) ->
+RRC SecurityModeCommand/Complete -> 28 B DL / 85 B UL -> RRCConnectionReconfiguration with ATTACH ACCEPT (229 B; T3410 stopped,
+"EPS Registered Type" set) -> ATTACH COMPLETE on SRB2 (UL LCID 2, 51 B, acked). 11 SEC jobs bounced, 10 completions.
+mocord then died on `LTE_ADX: CMD REGION IS FULL` (layer1_adx_api.c 0xdd), which is the next blocker. Details in
+the last section.
+
 **2026-11-15, later (LTE agent 5, runs r10..r15): correction and new blocker.** The AUTHENTICATION RESPONSE does
 go up (UL SRB1, 17 bytes, RLC-acked). The attach stops one step later, at the NAS SECURITY MODE COMMAND (DL SRB1,
 37 bytes, EMM msg 0x5D). EMM accepts it (HashMME check OK, scm.c result 0). It then asks the LRRC HAL to
@@ -607,3 +617,52 @@ in 30 s. Its origin is not known.
 **Run recipe now:** `bash /mnt/data/agent-scratch/lte5/cycle.sh` (power-off recipe with phoned copy/restore), then
 `LTE_ENV="LTE_MODE=21,254 MOCORD=<build> MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_RTPROF=1"
 scripts/with-phone.sh scripts/phone-lte-test.sh NAME 70 prio:LGRANT+Task:11`.
+
+### 2026-11-15: SEC engine fixed with bounce buffers, attach completes (runs r16..r19)
+
+**Correction to the section above.** The `!sec` counters 0x81C5B6C0/0x81C5B6C4 read 1/0 from start-up on, before
+any submit. That is their idle value, not a stuck first job. What was really going on:
+- New mocord command `spy:ADDR` (up to 4): it logs the arguments and the descriptor, then runs the original. On
+  0x8183FCAE (r17/r18) it showed the first SEC job only at SMC time.
+- Descriptor (staging struct 0x826B51FC, 40 B): +4 COUNT, +8 bearer/direction, +12/+16 key pointers (FCAE copies the
+  keys into the FIFO, so they need no DMA), +20..+27 packed flags, **+28 input node, +32 output node**.
+- A node is 32 B: {0, 0, data, len, len, 0, ctx, 0}. First job: input data 0x83279E00, 27 B. It is the received DL SMC
+  (`37 57f402a1 00 07 5d 22 ...`), so the job is the integrity check of the SMC with the new key. Output 0x8327C600, 21 B.
+- All of these are in stock's heap (DATA_HI 0x826B7000..0x83FE0000), which mocord maps private and anonymous.
+  Physically they are Linux RAM (Linux has 0x81000000..0x83FE0000), so the engine is told to DMA Linux's memory and
+  never completes. It is probably stopped by a bus or memory-firewall error (I). It never wrote there as far as we know.
+- LTE UL data buffers (0x80906xxx..0x80907xxx, "UL data memory") are physical already and were not the problem.
+
+**Fix (V, r19): `secbounce` (mocord command, LTE only).** It hooks 0x8183FCAE. For each command it:
+1. copies the input node and data into a slot at physical **0x80FF0000** (8 slots of 4 KB, /dev/mem, uncached) and
+   prepares an output node there;
+2. points +28/+32 at the bounce slot, runs stock's writer, then restores the descriptor;
+3. when the engine raises a status bit (MOCORD_SECPOLL, before stock's line-54 handler), copies the outputs back.
+The 0x80E65000..0x81000000 range is the start of stock's kernel image as the boot loaded it. mocord runs a private copy,
+Linux's RAM starts at 0x81000000, and no DSP uses it.
+Known limitation: on each completion every busy slot is copied back. That is right while jobs complete in order and
+one at a time, as seen. A busier PDCP data path needs the per-job status entries (0x60813000/0x60813800,
+`sub_8183FB5C`).
+
+**r19 air log:**
+- DL SMC (37) -> bounce 1 (check, 27 B) and 2 (protect, 19 B) -> UL SRB1 29 B = NAS SECURITY MODE COMPLETE.
+- DL 10 B = RRC SecurityModeCommand -> bounces 3/4 (AS integrity) -> UL 9 B = RRC SMC Complete.
+- DL 28 B -> bounces 5/6 -> UL 85 B (ESM INFORMATION / UE capability, not decoded).
+- DL 229 B -> bounces 7..9 = RRCConnectionReconfiguration + ATTACH ACCEPT. EMM: `Timer type to be stopped = 19`
+  (T3410), `EPS Registered Type 3 -> 2`. NV writes of the EPS context follow (fail as usual: no flash NV).
+- bounces 10/11 -> UL SRB2 (LCID 2) 51 B = ATTACH COMPLETE, acked by the network (DL LCID 2, 2 B).
+- Then `!! stock assert: LTE_ADX: CMD REGION IS FULL` (layer1_adx_api.c 0xdd), about 10 s after the stack power-on,
+  before lte-test.sh's first status poll. So +CEREG 1 was never polled.
+
+**Next blocker: `CMD REGION IS FULL`.** The ARM->LTE DSP command region has 6 slots (in/out index). It killed 4 of 9
+runs in this session: r12, r14 and r16 within 2 s of the start, and r19 right after the attach, when the data bearer is
+set up and more DSP commands are queued. The DSP did not take commands for a while; earlier runs showed 20/40 ms DSP
+silences. Next: find the out-index consumer and what the DSP waits for (a mailbox ack, the LTE timer lines 113/115 that
+mocord holds masked, DRAM latency), and measure with the RTPROF timeline around the assert.
+
+**Static side (asked by the lead), for the record:** stock writes only 0x60810010/24/2C/210 of the SEC block, and the
+0x6083 clock enable/reset through 0x6083x034/0x6083x060. No key-load or start step was missing. The 0x7150xxxx
+interconnect was not read (not needed).
+
+**Recipe:** `LTE_ENV="LTE_MODE=21,254 MOCORD=<build> MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1"
+scripts/with-phone.sh scripts/phone-lte-test.sh NAME 60 prio:LGRANT+Task:11 secbounce` after cycle.sh.

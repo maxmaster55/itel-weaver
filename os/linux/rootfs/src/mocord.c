@@ -991,6 +991,8 @@ static unsigned long cipher_irqs;
 static int sec_poll;			/* MOCORD_SECPOLL: LTE security engine (line 54) */
 static volatile uint32_t *sec_regs;	/* own mapping of 0x60810000 */
 static unsigned long sec_irqs, sec_polls;
+static volatile uint8_t *secb;		/* secbounce area (uncached /dev/mem) */
+static unsigned secb_next, secb_n, secb_back;
 
 static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
@@ -1266,6 +1268,8 @@ static void tx_irq_report(void)
 		printf(" cipher (polled): %lu;", cipher_irqs);
 	if (sec_poll)
 		printf(" sec engine (polled): %lu of %lu checks;", sec_irqs, sec_polls);
+	if (secb)
+		printf(" secbounce: %u bounced, %u copied back;", secb_n, secb_back);
 	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
 }
 
@@ -1370,6 +1374,8 @@ static void run_line(uint32_t line)
 #define SEC_SUBMITTED	(*(volatile uint32_t *)0x81C5B6C0u)
 #define SEC_COMPLETED	(*(volatile uint32_t *)0x81C5B6C4u)
 
+static void secb_copy_back(void);
+
 static void sec_check(int from_idle)
 {
 	volatile uint32_t st = 0;	/* survives siglongjmp */
@@ -1395,6 +1401,8 @@ static void sec_check(int from_idle)
 	if (!st)
 		return;
 	sec_irqs++;
+	if (secb)
+		secb_copy_back();
 	if (rtp)
 		rtp_log(EV_IRQ, 54, st);
 	if (from_idle) {
@@ -2698,6 +2706,196 @@ static void hook(uint32_t at, void *fn)
 	__builtin___clear_cache((char *)at, (char *)at + 12);
 }
 
+/* spy:ADDR (up to 4): log a stock function's arguments, then run it unchanged
+ * (the entry is unpatched for the call and patched again after). Made for the
+ * LTE security engine's command writers 0x8183FCAE / 0x8183FDBC (docs/55):
+ * r0 = the 40-byte job descriptor; the dump says for each pointer field
+ * whether it is physical memory the engine can reach (/dev/mem, below
+ * 0x80E65000) or mocord-private memory (stock code/data/pool: the engine
+ * would read Linux's RAM at that physical address). */
+#define SPY_MAX 4
+static uint32_t spy_at[SPY_MAX];
+static uint8_t spy_orig[SPY_MAX][12];
+static unsigned spy_calls[SPY_MAX];
+
+static const char *spy_where(uint32_t a)
+{
+	if (a == 0xFFFFFFFFu || a == 0)
+		return "none";
+	if (a >= 0x80000000u && a < 0x80E65000u)
+		return "phys";
+	if (a >= 0x80E65000u && a < 0x826B7000u)
+		return "PRIVATE(stock data)";
+	if (a >= 0x84100000u && a < 0x84900000u)
+		return "PRIVATE(pool)";
+	if (a >= 0x826B7000u && a < 0x83FE0000u)
+		return "PRIVATE(stock heap)";
+	if (a >= 0x2000 && a < 0x20000)
+		return "iram";
+	return "?";
+}
+
+/* a page of the lazily populated stock heap that was never touched: reading it
+ * would only show zeros, but skip it anyway (no need to fault pages in) */
+static int mincore_miss(uint32_t a)
+{
+	unsigned char v = 0;
+
+	return mincore((void *)(uintptr_t)(a & ~(PG - 1)), PG, &v) || !(v & 1);
+}
+
+static int spy_readable(uint32_t a, uint32_t len)
+{
+	return (a >= 0x80000000u && a + len <= 0x826B7000u) ||
+	       (a >= 0x826B7000u && a + len <= 0x83FE0000u && !mincore_miss(a)) ||
+	       (a >= 0x84100000u && a + len <= 0x84900000u);
+}
+
+static void spy_hexdump(const char *what, uint32_t a, uint32_t len)
+{
+	if (!spy_readable(a, len))
+		return;
+	printf("    %s @%#x:", what, a);
+	for (uint32_t i = 0; i < len; i++)
+		printf(" %02x", ((volatile uint8_t *)(uintptr_t)a)[i]);
+	printf("\n");
+}
+
+static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3);
+static uint32_t h_spy0(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return spy_call(0, a, b, c, d); }
+static uint32_t h_spy1(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return spy_call(1, a, b, c, d); }
+static uint32_t h_spy2(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return spy_call(2, a, b, c, d); }
+static uint32_t h_spy3(uint32_t a, uint32_t b, uint32_t c, uint32_t d) { return spy_call(3, a, b, c, d); }
+static void *const spy_fn[SPY_MAX] = { h_spy0, h_spy1, h_spy2, h_spy3 };
+static void hook(uint32_t at, void *fn);
+
+static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t r3)
+{
+	uint32_t at = spy_at[i], ret;
+
+	if (spy_calls[i]++ < 24) {
+		printf("  spy %#x(%#x, %#x, %#x, %#x) call %u\n", at, r0, r1, r2, r3, spy_calls[i]);
+		if (spy_readable(r0, 40)) {
+			const volatile uint32_t *w = (const volatile uint32_t *)(uintptr_t)r0;
+
+			spy_hexdump("r0", r0, 40);
+			for (int k = 1; k <= 9; k++)
+				if (k != 5 && k != 6)	/* +20..+27: byte fields */
+					printf("    +%d = %#x %s\n", 4 * k, w[k], spy_where(w[k]));
+			if (w[3] != 0xFFFFFFFFu) spy_hexdump("key[+12]", w[3], 16);
+			if (w[4] != 0xFFFFFFFFu) spy_hexdump("key[+16]", w[4], 16);
+			for (int k = 7; k <= 8; k++) {	/* input / output: HW link lists? */
+				const volatile uint32_t *l = (const volatile uint32_t *)(uintptr_t)w[k];
+
+				if (!spy_readable(w[k], 32))
+					continue;
+				spy_hexdump(k == 7 ? "in[+28]" : "out[+32]", w[k], 32);
+				for (int j = 0; j < 8; j++)
+					if (spy_readable(l[j], 32) && l[j] != w[k]) {
+						printf("    ->word %d %#x %s\n", j, l[j], spy_where(l[j]));
+						spy_hexdump("     ", l[j], 32);
+					}
+			}
+		}
+	}
+	memcpy((void *)(uintptr_t)at, spy_orig[i], 12);
+	__builtin___clear_cache((char *)(uintptr_t)at, (char *)(uintptr_t)at + 12);
+	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(at | 1))(r0, r1, r2, r3);
+	hook(at, spy_fn[i]);
+	return ret;
+}
+
+/* secbounce (LTE, docs/55): the SEC engine is a DMA master. Stock hands it
+ * link-list nodes {0, 0, data, len, len, 0, ctx, 0} and data in its heap, which
+ * under mocord is private memory: physically those addresses are Linux's RAM,
+ * and the engine never completes. This hook copies each command's input node
+ * and data into a slot of a bounce area in physical memory nobody uses (the
+ * first part of stock's kernel image as loaded by the boot, 0x80FF0000; mocord
+ * runs a private copy of that code), points the command there, and copies the
+ * output back when the engine signals (sec_check). */
+#define SECB_PHYS	0x80FF0000u
+#define SECB_SLOTS	8
+#define SECB_SLOT	0x1000u
+/* secb: uncached /dev/mem mapping of the bounce area (declared above) */
+static struct { uint32_t out_node, out_data, len; int busy; } secb_job[SECB_SLOTS];
+static uint8_t secb_orig[12];
+static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e);
+
+static int secb_node_ok(uint32_t node)
+{
+	const volatile uint32_t *n = (const volatile uint32_t *)(uintptr_t)node;
+
+	return spy_readable(node, 32) && n[0] == 0 && n[1] == 0 && n[3] && n[3] <= 0x700 &&
+	       spy_readable(n[2], n[3]);
+}
+
+static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
+{
+	volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)d;
+	uint32_t in = w[7], out = w[8], ret, k = secb_next;
+	int bounced = 0;
+
+	if (secb && secb_node_ok(in) && secb_node_ok(out) && !secb_job[k].busy) {
+		volatile uint8_t *slot = secb + k * SECB_SLOT;
+		uint32_t pslot = SECB_PHYS + k * SECB_SLOT;
+		const uint32_t *ni = (const uint32_t *)(uintptr_t)in, *no = (const uint32_t *)(uintptr_t)out;
+		volatile uint32_t *bi = (volatile uint32_t *)slot, *bo = (volatile uint32_t *)(slot + 0x20);
+
+		for (int j = 0; j < 8; j++) { bi[j] = ni[j]; bo[j] = no[j]; }
+		bi[2] = pslot + 0x100;
+		bo[2] = pslot + 0x800;
+		for (uint32_t j = 0; j < ni[3]; j++) slot[0x100 + j] = ((const uint8_t *)(uintptr_t)ni[2])[j];
+		for (uint32_t j = 0; j < no[3]; j++) slot[0x800 + j] = 0;
+		secb_job[k].out_node = out;
+		secb_job[k].out_data = no[2];
+		secb_job[k].len = no[3];
+		secb_job[k].busy = 1;
+		secb_next = (k + 1) % SECB_SLOTS;
+		w[7] = pslot;
+		w[8] = pslot + 0x20;
+		bounced = 1;
+		secb_n++;
+		if (secb_n <= 16)
+			printf("  secbounce %u: slot %u in %#x(%u) out %#x(%u) -> %#x\n", secb_n, k,
+			       ni[2], ni[3], no[2], no[3], pslot);
+	} else if (secb_n < 16) {
+		printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
+	}
+	memcpy((void *)(uintptr_t)0x8183FCAEu, secb_orig, 12);
+	__builtin___clear_cache((char *)0x8183FCAEu, (char *)0x8183FCAEu + 12);
+	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8183FCAFu)(d, mod, c, e);
+	hook(0x8183FCAEu, h_secbounce);
+	if (bounced) {
+		w[7] = in;
+		w[8] = out;
+		if (ret)	/* not queued (fifo full): free the slot */
+			secb_job[k].busy = 0;
+	}
+	return ret;
+}
+
+/* engine signalled: copy finished outputs back (all busy slots: the engine
+ * works in order, and a copy of an unfinished slot is repeated later) */
+static void secb_copy_back(void)
+{
+	for (int k = 0; k < SECB_SLOTS; k++) {
+		volatile uint8_t *slot = secb + k * SECB_SLOT;
+		volatile uint32_t *bo = (volatile uint32_t *)(slot + 0x20);
+		uint32_t *no;
+
+		if (!secb_job[k].busy)
+			continue;
+		no = (uint32_t *)(uintptr_t)secb_job[k].out_node;
+		for (uint32_t j = 0; j < secb_job[k].len; j++)
+			((uint8_t *)(uintptr_t)secb_job[k].out_data)[j] = slot[0x800 + j];
+		for (int j = 3; j < 8; j++)
+			if (j != 6)
+				no[j] = bo[j];
+		secb_job[k].busy = 0;
+		secb_back++;
+	}
+}
+
 static void load_hooks(void)
 {
 	char path[512], name[64];
@@ -2967,6 +3165,32 @@ static void run(char *cmd)
 				k++;
 			}
 		printf("  %u \"%s\" hooks removed: stock's own code runs there\n", k, f[1]);
+	} else if (n == 1 && !strcmp(f[0], "secbounce")) {	/* LTE SEC engine DMA bounce */
+		void *m = mmap(NULL, SECB_SLOTS * SECB_SLOT, PROT_READ | PROT_WRITE, MAP_SHARED,
+			       memfd, (off_t)SECB_PHYS);
+
+		if (m == MAP_FAILED) {
+			printf("  secbounce: mmap %#x: %s\n", SECB_PHYS, strerror(errno));
+		} else {
+			secb = m;
+			memcpy(secb_orig, (void *)(uintptr_t)0x8183FCAEu, 12);
+			hook(0x8183FCAEu, h_secbounce);
+			printf("  secbounce on: %u slots at phys %#x\n", SECB_SLOTS, SECB_PHYS);
+		}
+	} else if (n == 2 && !strcmp(f[0], "spy")) {	/* spy:ADDR  log calls, run them unchanged */
+		uint32_t at = num(f[1]) & ~1u;
+		int i = 0;
+
+		while (i < SPY_MAX && spy_at[i])
+			i++;
+		if (i == SPY_MAX) {
+			printf("  spy: all %d slots used\n", SPY_MAX);
+		} else {
+			spy_at[i] = at;
+			memcpy(spy_orig[i], (void *)(uintptr_t)at, 12);
+			hook(at, spy_fn[i]);
+			printf("  spy %d on %#x\n", i, at);
+		}
 	} else if (n == 1 && !strcmp(f[0], "txinit")) {
 		tx_init();
 	} else if (n == 2 && !strcmp(f[0], "txrun")) {	/* txrun:MS */
