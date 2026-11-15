@@ -11,7 +11,8 @@ gets a `/bin/wcnd` link.
 | Step | State |
 |---|---|
 | Chip up, GET_INFO, `WIFI_CMD_OPEN` (station, our MAC) | **seen on the phone** 2026-11-15: open answered status 0, first credit event `20 4 4` |
-| Scan, connect (open / WPA2-PSK CCMP), data path, DHCP, routes | written from the stock code; **not yet run** (the owner paused phone work) |
+| Scan | **works on the phone** 2026-11-15: 3-4 WPA2 networks nearby with SSID, channel and signal (e.g. -35 dBm); the results come up the data path, not as event 0x83 (section 3) |
+| Connect (open / WPA2-PSK CCMP), data path, DHCP, routes | written from the stock code; **not yet run**: every network nearby is WPA2 and no test password was given |
 | Crypto (SHA-1, PBKDF2 PMK, 802.11 PRF, AES key unwrap) | checked on the PC against the IEEE 802.11 / RFC 3394 test vectors |
 | wtui Settings > Network > Wi-Fi (on/off, scan list, password typing, connect, disconnect, forget), status-bar bars, start at launch when left on | built (ARM), not run on the phone |
 | Apps: `dev_wifi_*` / `dev_bt_*` (perms `wifi`, `bluetooth`, owner asked), SDK `weaver_phone::{wifi, bt}`, PROMPT.md, docs/57 | built; the PROMPT.md example compiles |
@@ -65,6 +66,13 @@ id and `byte0 & 7 == 0`.
 | 0x81 DISCONNECT | u16 reason |
 | 0x82 SCAN_DONE | 1 done, 2/4 other, else aborted |
 | 0x83 MGMT_FRAME | type (4 = scan result), channel, s8 signal, ?, bssid[6], u16 len, then the 802.11 frame (IEs at +36) (`0x885e1b36`) |
+
+On the phone this firmware never sent 0x83 during a scan. The beacons and
+probe answers come as data packets of type 0x40 (byte 1 bits 7..5 = 2):
+8-byte data header, the 802.11 frame, then a trailer whose length is the
+low 5 bits of byte 1 (12). The trailer starts like 0x83: `04` (scan),
+channel, s8 signal, e.g. `04 01 b4 00 .. eb 00` = channel 1, -76 dBm.
+wcnd reads both forms.
 | 0xb3 FLOWCON | credits: shared, data list 1, data list 2 (`0x880f6bf8`) |
 
 ## 4. Data (packet type 2, subtype 1)
@@ -134,8 +142,7 @@ for now.
 
 ## 8. To test when the phone is free (in this order)
 
-1. `wcnd -v daemon; wcnd scan` shows networks (MGMT_FRAME type 4 parsing,
-   channel bits).
+1. Done: `wcnd -v daemon; wcnd scan` shows networks.
 2. `wcnd connect SSID` on an open network: CONNECT event, then
    `ip addr show wlan0` and `ping -I wlan0`. This checks the data header
    (offset 2, credits).

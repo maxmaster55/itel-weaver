@@ -280,6 +280,7 @@ static int data_queue(const uint8_t *frame, size_t len)
 }
 
 static void eapol_rx(const uint8_t *f, size_t len);
+static void scan_frame(const uint8_t *f, size_t fl, const uint8_t *tr, unsigned tl);
 
 static void data_rx(const uint8_t *p, size_t len)
 {
@@ -295,6 +296,12 @@ static void data_rx(const uint8_t *p, size_t len)
 		return;
 	f = p + 8 + off;
 	fl = len - 8 - off;
+	if (type == 0x40 && len >= 8 + 24 + 12) {
+		/* management frames the firmware hands up during a scan: 8-byte header,
+		   the 802.11 frame, then a short trailer (low 5 bits of byte 1) */
+		scan_frame(p + 8, len - 8 - off, p + len - off, off);
+		return;
+	}
 	if (type) {
 		char t[48];
 
@@ -443,31 +450,18 @@ static void parse_ies(struct bss *b, uint16_t cap, const uint8_t *ie, size_t len
 		b->sec = 0;
 }
 
-/* WIFI_EVENT_MGMT_FRAME (stock 0x885e1b36): {type, channel, signal, ?, bssid[6], u16 len} + frame */
-static void scan_result(const uint8_t *p, size_t len)
+static void bss_add(const uint8_t *f, size_t fl, unsigned ch, int8_t rssi)
 {
 	struct bss b;
-	uint16_t fl, cap;
+	uint16_t cap;
 	int i, slot = -1;
 
-	if (len < 12 + 36)
-		return;
-	memcpy(&fl, p + 10, 2);
-	if (fl + 12u > len)
-		fl = len - 12;
-	if (p[0] != 4) {	/* 4 = scan; others are frames for an AP mode we do not run */
-		if (verbose)
-			L("mgmt frame type %u len %u", p[0], fl);
-		return;
-	}
-	if (fl < 36)
-		return;
 	memset(&b, 0, sizeof(b));
-	memcpy(b.bssid, p + 12 + 16, 6);
-	b.ch = p[1];
-	b.rssi = (int8_t)p[2];
-	cap = p[12 + 34] | p[12 + 35] << 8;
-	parse_ies(&b, cap, p + 12 + 36, fl - 36);
+	memcpy(b.bssid, f + 16, 6);
+	b.ch = ch;
+	b.rssi = rssi;
+	cap = f[34] | f[35] << 8;
+	parse_ies(&b, cap, f + 36, fl - 36);
 	b.seen = now_ms();
 	for (i = 0; i < W.nbss; i++)
 		if (!memcmp(W.bss[i].bssid, b.bssid, 6))
@@ -483,10 +477,41 @@ static void scan_result(const uint8_t *p, size_t len)
 			if (W.bss[slot].rssi > b.rssi)
 				return;
 		}
+	} else if (W.bss[slot].slen && !b.slen) {
+		return;		/* keep the named entry over a hidden one */
 	}
 	W.bss[slot] = b;
 	if (verbose)
 		L("bss %s ch %u %d dBm %s '%.*s'", macs(b.bssid), b.ch, b.rssi, sec_name[b.sec], b.slen, b.ssid);
+}
+
+/* WIFI_EVENT_MGMT_FRAME (stock 0x885e1b36): {type, channel, signal, ?, bssid[6], u16 len} + frame */
+static void scan_result(const uint8_t *p, size_t len)
+{
+	uint16_t fl;
+
+	if (len < 12 + 36)
+		return;
+	memcpy(&fl, p + 10, 2);
+	if (fl + 12u > len)
+		fl = len - 12;
+	if (p[0] != 4) {	/* 4 = scan; others are frames for an AP mode we do not run */
+		if (verbose)
+			L("mgmt frame type %u len %u", p[0], fl);
+		return;
+	}
+	if (fl < 36)
+		return;
+	bss_add(p + 12, fl, p[1], (int8_t)p[2]);
+}
+
+/* the same, from a beacon / probe answer that came up the data path (type 0x40) */
+static void scan_frame(const uint8_t *f, size_t fl, const uint8_t *tr, unsigned tl)
+{
+	/* the trailer starts like WIFI_EVENT_MGMT_FRAME: {type 4 = scan, channel, signal} */
+	if (fl < 36 || (f[0] != 0x80 && f[0] != 0x50))
+		return;
+	bss_add(f, fl, tl >= 3 ? tr[1] : 0, tl >= 3 ? (int8_t)tr[2] : 0);
 }
 
 static int scan_start(void)
@@ -500,7 +525,8 @@ static int scan_start(void)
 	r = wl_cmd(MODE_STA, CMD_SCAN, pl, sizeof(pl), 4000);
 	if (r)
 		return r;
-	if (W.st == S_IDLE)
+	/* the scan-done event can come in while we wait for the answer */
+	if (W.st == S_IDLE && !W.scan_done)
 		set_state(S_SCANNING);
 	W.scan_end = now_ms() + 8000;
 	return 0;
