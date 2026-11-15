@@ -58,6 +58,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -67,6 +68,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <linux/if.h>
@@ -228,9 +230,90 @@ static int tracing;			/* trace:1: every I/O access is emulated and printed */
 static uint32_t io_pages[512];
 static unsigned n_io_pages;
 
+/*
+ * Real-time profile (MOCORD_RTPROF=1, docs/55 "real time"): where mocord's time
+ * goes while LTE runs. Per stock thread: run time, longest run; interrupts:
+ * service time and how long they waited behind the interrupt lock or a hook;
+ * timer lateness; interrupt-off stretches; emulated I/O per stock pc; major
+ * page faults; the LTE subframe-indication ring's fill level; and a timeline
+ * of the last events, printed on a stock assert or with "!rtprof".
+ */
+static int rtp;
+static uint64_t rtp_base;
+
+static uint64_t rtp_now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000 - rtp_base;
+}
+
+#define RTP_EV 4096
+enum { EV_RUN = 1, EV_IRQ, EV_INTOFF, EV_TICK, EV_LONG, EV_LONG2 };
+static struct { uint32_t t, kind, a, b; } rtp_ev[RTP_EV];
+static struct rusage rtp_ru;		/* at the start of the running thread's turn */
+static uint64_t rtp_cpu0;		/* process CPU time then (us) */
+static unsigned long rtp_emu0, rtp_printf0, rtp_sigs, rtp_sigs0;
+
+static uint64_t rtp_cpu(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+	return (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000;
+}
+static uint32_t rtp_nev;
+
+static void rtp_log(uint32_t kind, uint32_t a, uint32_t b)
+{
+	uint32_t i = rtp_nev++ % RTP_EV;
+
+	rtp_ev[i].t = (uint32_t)rtp_now();
+	rtp_ev[i].kind = kind;
+	rtp_ev[i].a = a;
+	rtp_ev[i].b = b;
+}
+
+static void rtp_report(unsigned last_events);
+static unsigned long lte_polled, lte_poll_hits;
+static uint64_t printf_us;
+static unsigned long printf_n;
+
+#define EMU_N 512
+static struct { uint32_t pc, n; } emu_tab[EMU_N];
+static uint64_t emu_us;
+static unsigned long emu_n, unaligned_io;
+
+static void emu_count(uint32_t pc)
+{
+	uint32_t h = ((pc >> 1) * 2654435761u) >> 23;
+
+	for (unsigned k = 0; k < EMU_N; k++, h = (h + 1) % EMU_N)
+		if (emu_tab[h].pc == pc || !emu_tab[h].pc) {
+			emu_tab[h].pc = pc;
+			emu_tab[h].n++;
+			return;
+		}
+}
+
 static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uint32_t a)
 {
 	last_pa = a; last_size = size; last_load = load; last_stock_pc = mc->arm_pc; last_stock_lr = mc->arm_lr;
+	if (a >= 0x20000u && (a & (size - 1))) {
+		/* an unaligned access to device memory faults on the real chip
+		 * too: it is a garbage pointer (stock's NVM Idle task once read
+		 * 0xE0010002 that way and mocord died of SIGBUS, docs/55). Reads
+		 * give 0, writes are dropped. */
+		if (unaligned_io++ < 8)
+			printf("  unaligned I/O %s at %#x (pc %#lx): %s\n", load ? "read" : "write", a,
+			       mc->arm_pc & ~1ul, load ? "0" : "dropped");
+		if (load)
+			*reg(mc, rt) = 0;
+		return;
+	}
+	if (rtp)
+		emu_count((uint32_t)mc->arm_pc & ~1u);
 	if (a < 0x2000) {
 		if (load)
 			*reg(mc, rt) = low_rd(a, size);
@@ -414,7 +497,15 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		return;
 	}
 	if (fa < 0x2000 || fa >= 0xC0000000u || (fa >= 0x20000 && fa < 0x20000000u)) {
-		if (!emulate_ls(mc, fa))
+		if (rtp) {
+			uint64_t t0 = rtp_now();
+			int r = emulate_ls(mc, fa);
+
+			emu_us += rtp_now() - t0;
+			emu_n++;
+			if (!r)
+				return;
+		} else if (!emulate_ls(mc, fa))
 			return;
 	} else if (tracing && fa >= 0x20000000u && fa < 0x80000000u) {
 		if (!emulate_ls(mc, fa))
@@ -585,6 +676,7 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 {
 	uint32_t regs[3] = { a1, a2, a3 };
 	char line[400];
+	uint64_t t0 = rtp ? rtp_now() : 0;
 
 	stock_format(line, sizeof(line), str(fmt), regs, 3);
 	if (!strncmp(line, "Error", 5))	/* where stock reports it: caller's lr */
@@ -592,6 +684,10 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 		       ((const uint32_t *)(uintptr_t)hook_caller_sp)[3]);
 	else
 		printf("  stock: %s\n", line);
+	if (rtp) {
+		printf_n++;
+		printf_us += rtp_now() - t0;
+	}
 	return 0;
 }
 
@@ -660,6 +756,7 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 	if (d)
 		printf("   detail: %s\n", str(d));
 	hook_backtrace();
+	rtp_report(800);
 	if (cur)
 		printf("   in thread %#x \"%s\", system state %#x\n", cur,
 		       str(*(uint32_t *)(uintptr_t)(cur + 0x28)), *(volatile uint32_t *)0x81C21F94u);
@@ -902,6 +999,8 @@ struct txctx {
 	int live, virq;
 	unsigned long regs[17];		/* r0..r15, cpsr */
 	unsigned long regspace[128];	/* the signal frame's VFP block */
+	uint64_t since, run_us;		/* MOCORD_RTPROF */
+	uint32_t max_us, max_at, n;
 };
 static struct txctx tx_idle, tx_slots[160], *tx_now = &tx_idle;
 
@@ -939,6 +1038,56 @@ static void tx_save(ucontext_t *uc)
 	memcpy(tx_now->regspace, uc->uc_regspace, sizeof(tx_now->regspace));
 	tx_now->virq = virq_off;
 	tx_now->live = 1;
+	if (rtp && tx_now->since) {
+		uint64_t now = rtp_now();
+		uint32_t d = (uint32_t)(now - tx_now->since);
+
+		tx_now->run_us += d;
+		tx_now->n++;
+		if (d > tx_now->max_us) {
+			tx_now->max_us = d;
+			tx_now->max_at = (uint32_t)now;
+		}
+		if (d > 2000 && tx_now != &tx_idle) {
+			/* a long turn: was mocord off the CPU (other tasks, page
+			 * faults, reclaim) or did the thread compute? */
+			struct rusage ru;
+			uint32_t st = (uint32_t)(rtp_cpu() - rtp_cpu0);
+
+			getrusage(RUSAGE_SELF, &ru);
+			rtp_log(EV_LONG, tx_now->thread, d);
+			rtp_log(EV_LONG2, (uint32_t)(ru.ru_minflt - rtp_ru.ru_minflt) << 16 |
+				(uint32_t)(ru.ru_majflt - rtp_ru.ru_majflt),
+				(uint32_t)(ru.ru_nivcsw - rtp_ru.ru_nivcsw) << 16 |
+				(uint32_t)(ru.ru_nvcsw - rtp_ru.ru_nvcsw));
+			rtp_log(EV_LONG2 + 1, st, (uint32_t)tx_now->regs[15]);
+			rtp_log(EV_LONG2 + 2, (uint32_t)(emu_n - rtp_emu0) << 16 | (uint32_t)(printf_n - rtp_printf0),
+				(uint32_t)(rtp_sigs - rtp_sigs0));
+		}
+		tx_now->since = 0;
+	}
+}
+
+/* fill level of stock's LTE subframe-indication ring (8 slots at
+ * *(0x822F34DC): byte 0 write index, byte 1 read index; 7 = full) */
+static unsigned sf_max, sf_hist[8];
+
+static unsigned sf_level(void)
+{
+	uint32_t p = *(volatile uint32_t *)0x822F34DCu;
+	volatile uint8_t *r = (volatile uint8_t *)(uintptr_t)p;
+
+	if (p < DATA_LO || p >= 0x84000000u)
+		return 0;
+	return (unsigned)(r[0] - r[1]) & 7;
+}
+
+static unsigned long rtp_majflt(void)
+{
+	struct rusage ru;
+
+	getrusage(RUSAGE_SELF, &ru);
+	return ru.ru_majflt;
 }
 
 /* Stock threads that must not run under Linux (the phone's own apps, serial
@@ -1022,6 +1171,20 @@ static void tx_load(ucontext_t *uc)
 	virq_off = c->virq;
 	tx_now = c;
 	tx_switches++;
+	if (rtp) {
+		unsigned lv = sf_level();
+
+		c->since = rtp_now();
+		sf_hist[lv]++;
+		if (lv > sf_max)
+			sf_max = lv;
+		getrusage(RUSAGE_SELF, &rtp_ru);
+		rtp_cpu0 = rtp_cpu();
+		rtp_emu0 = emu_n;
+		rtp_printf0 = printf_n;
+		rtp_sigs0 = rtp_sigs;
+		rtp_log(EV_RUN, next, (uint32_t)(rtp_ru.ru_majflt & 0xffff) | lv << 16);
+	}
 }
 
 /* where a waiting thread stopped: its saved pc/lr and the stock return
@@ -1269,11 +1432,38 @@ static uint32_t h_irq_disable(uint32_t irq)
 	return 0;
 }
 
+/* MOCORD_RTPROF: interrupt statistics */
+static uint64_t irq_since, irq_us, tick_due;
+static uint32_t irq_max_us, defer_max_us, defer_hist[6], tick_late_max, tick_late_hist[6];
+static unsigned long defer_virq, defer_hook, irq_n;
+
+static unsigned hist_bucket(uint32_t us)	/* <100us, <500us, <1ms, <2ms, <5ms, more */
+{
+	return us < 100 ? 0 : us < 500 ? 1 : us < 1000 ? 2 : us < 2000 ? 3 : us < 5000 ? 4 : 5;
+}
+
 static void on_irq(int sig, siginfo_t *si, void *ctx)
 {
 	uint32_t bits;
+	uint64_t t0 = 0;
 
 	(void)si;
+	if (rtp) {
+		t0 = rtp_now();
+		rtp_sigs++;
+		if (!irq_since && (sig == SIG_TICK || sig == SIG_HW))
+			irq_since = t0;
+		if (sig == SIG_TICK && tick_due) {
+			uint32_t late = t0 > tick_due ? (uint32_t)(t0 - tick_due) : 0;
+
+			tick_late_hist[hist_bucket(late)]++;
+			if (late > tick_late_max)
+				tick_late_max = late;
+			if (late > 1000)
+				rtp_log(EV_TICK, late, 0);
+			tick_due = 0;
+		}
+	}
 	if (sig == SIG_TICK)
 		irq_pending |= IRQ_TICK;
 	if (sig == SIG_HW && fwd_fd >= 0) {
@@ -1284,8 +1474,15 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	}
 	/* before txrun (stock's init runs with interrupts on) only once the
 	 * hardware lines are ours */
-	if ((!tx_running && fwd_fd < 0) || virq_off || in_hook)
+	if ((!tx_running && fwd_fd < 0) || virq_off || in_hook) {
+		if (rtp && irq_pending) {
+			if (virq_off)
+				defer_virq++;
+			else if (in_hook)
+				defer_hook++;
+		}
 		return;			/* delivered when the lock opens */
+	}
 	bits = irq_pending;
 	irq_pending = 0;
 	if (!bits)
@@ -1293,6 +1490,23 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	virq_off = 1;			/* stock handlers run with interrupts off */
 	tx_service(bits);
 	virq_off = 0;
+	if (rtp) {
+		uint64_t t1 = rtp_now();
+		uint32_t d = (uint32_t)(t1 - t0), w = irq_since ? (uint32_t)(t0 - irq_since) : 0;
+
+		irq_n++;
+		irq_us += d;
+		if (d > irq_max_us)
+			irq_max_us = d;
+		defer_hist[hist_bucket(w)]++;
+		if (w > defer_max_us)
+			defer_max_us = w;
+		if (bits & ~IRQ_TICK)
+			rtp_log(EV_IRQ, bits, w << 12 | (d > 4095 ? 4095 : d));
+		irq_since = 0;
+		if (tx_now->since)	/* the handlers' time is not the thread's */
+			tx_now->since += d;
+	}
 	if (tx_running && TX_CUR && !TX_PREEMPT_OFF && TX_EXEC != TX_CUR) {	/* preempt */
 		tx_save(ctx);
 		TX_CUR = 0;
@@ -1320,10 +1534,30 @@ static uint32_t h_tx_sysret(void)
 }
 
 /* the three CPSR writers 0x81244a48/68/88 and the reader 0x81244aa8 */
+static uint64_t off_t0;
+static uint32_t off_lr, off_max_us, off_max_lr, off_hist[6];
+
 static uint32_t h_tx_intctl(uint32_t new_bits)
 {
 	uint32_t old = virq_off ? 0x80 : 0;
 
+	if (rtp) {
+		if (!old && (new_bits & 0x80)) {
+			off_t0 = rtp_now();
+			off_lr = ((const uint32_t *)(uintptr_t)hook_caller_sp)[3];
+		} else if (old && !(new_bits & 0x80) && off_t0) {
+			uint32_t d = (uint32_t)(rtp_now() - off_t0);
+
+			off_hist[hist_bucket(d)]++;
+			if (d > off_max_us) {
+				off_max_us = d;
+				off_max_lr = off_lr;
+			}
+			if (d > 1000)
+				rtp_log(EV_INTOFF, d, off_lr);
+			off_t0 = 0;
+		}
+	}
 	virq_off = (new_bits & 0x80) != 0;
 	return old;		/* pending interrupts go out when the hook returns */
 }
@@ -1349,7 +1583,119 @@ static uint32_t h_tx_timer_set(uint32_t ms)
 	if (!ms)
 		its.it_value.tv_nsec = 1000;
 	timer_settime(tx_timer, 0, &its, NULL);
+	if (rtp)
+		tick_due = rtp_now() + ms * 1000u;
 	return 0;
+}
+
+/* MOCORD_RTPROF report: to stdout (the log), on a stock assert or "!rtprof" */
+static void rtp_report(unsigned last_events)
+{
+	static const char *const hb[6] = { "<0.1", "<0.5", "<1", "<2", "<5", ">=5" };
+	struct txctx *top[24] = { 0 };
+	uint64_t now;
+
+	if (!rtp)
+		return;
+	now = rtp_now();
+	printf("rtprof: %llu ms since start, %lu major faults, %lu switches\n",
+	       (unsigned long long)now / 1000, rtp_majflt(), tx_switches);
+	for (size_t i = 0; i < sizeof(tx_slots) / sizeof(tx_slots[0]) + 1; i++) {
+		struct txctx *c = i < sizeof(tx_slots) / sizeof(tx_slots[0]) ? &tx_slots[i] : &tx_idle;
+
+		if (!c->run_us)
+			continue;
+		for (int k = 0; k < 24; k++)
+			if (!top[k] || c->run_us > top[k]->run_us) {
+				memmove(top + k + 1, top + k, (23 - k) * sizeof(top[0]));
+				top[k] = c;
+				break;
+			}
+	}
+	for (int k = 0; k < 24 && top[k]; k++)
+		printf("rtprof:  %-22s %8llu us in %6u runs, longest %6u us (at %u ms)\n",
+		       top[k]->thread ? tx_name(top[k]->thread) : "(mocord idle loop)",
+		       (unsigned long long)top[k]->run_us, top[k]->n, top[k]->max_us,
+		       top[k]->max_at / 1000);
+	printf("rtprof: interrupts %lu, handlers %llu us, longest %u us; waited:", irq_n,
+	       (unsigned long long)irq_us, irq_max_us);
+	for (int k = 0; k < 6; k++)
+		printf(" %s ms %u;", hb[k], defer_hist[k]);
+	printf(" max %u us (lock %lu, hook %lu)\n", defer_max_us, defer_virq, defer_hook);
+	printf("rtprof: timer lateness:");
+	for (int k = 0; k < 6; k++)
+		printf(" %s ms %u;", hb[k], tick_late_hist[k]);
+	printf(" max %u us\n", tick_late_max);
+	printf("rtprof: interrupts off:");
+	for (int k = 0; k < 6; k++)
+		printf(" %s ms %u;", hb[k], off_hist[k]);
+	printf(" max %u us from %#x\n", off_max_us, off_max_lr);
+	printf("rtprof: emulated I/O %lu traps, %llu us; printf %lu lines, %llu us; unaligned %lu\n",
+	       emu_n, (unsigned long long)emu_us, printf_n, (unsigned long long)printf_us, unaligned_io);
+	printf("rtprof: LTE ring polls %lu, found waiting %lu\n", lte_polled, lte_poll_hits);
+	printf("rtprof: subframe ring max %u, levels", sf_max);
+	for (int k = 0; k < 8; k++)
+		printf(" %u", sf_hist[k]);
+	printf("\nrtprof: emulated I/O by stock pc:");
+	for (int k = 0; k < 16; k++) {
+		unsigned best = 0;
+
+		for (unsigned i = 1; i < EMU_N; i++)
+			if (emu_tab[i].n > emu_tab[best].n)
+				best = i;
+		if (!emu_tab[best].n)
+			break;
+		printf(" %#x:%u", emu_tab[best].pc, emu_tab[best].n);
+		emu_tab[best].n = 0;	/* (destructive: the report is the end) */
+	}
+	printf("\n");
+	if (last_events > RTP_EV)
+		last_events = RTP_EV;
+	if (last_events > rtp_nev)
+		last_events = rtp_nev;
+	for (uint32_t i = rtp_nev - last_events; i != rtp_nev; i++) {
+		uint32_t k = i % RTP_EV, a = rtp_ev[k].a, b = rtp_ev[k].b;
+
+		switch (rtp_ev[k].kind) {
+		case EV_RUN:
+			printf("rtev %9u run %-20.20s majflt %u sf %u\n", rtp_ev[k].t,
+			       a ? tx_name(a) : "-", b & 0xffff, b >> 16);
+			break;
+		case EV_IRQ:
+			if (!a) {
+				printf("rtev %9u LTE ring poll: DSP index %u, stock's %u\n", rtp_ev[k].t,
+				       b >> 20, (b >> 12) & 0xff);
+				break;
+			}
+			printf("rtev %9u irq", rtp_ev[k].t);
+			for (int n = 0; n < 16; n++)
+				if (a & (2u << n))
+					printf(" %u", fwd_line[n]);
+			printf(" waited %u us, handlers %u us\n", b >> 12, b & 4095);
+			break;
+		case EV_INTOFF:
+			printf("rtev %9u interrupts were off %u us (from %#x)\n", rtp_ev[k].t, a, b);
+			break;
+		case EV_TICK:
+			printf("rtev %9u timer %u us late\n", rtp_ev[k].t, a);
+			break;
+		case EV_LONG:
+			printf("rtev %9u long run %-20.20s %u us\n", rtp_ev[k].t, tx_name(a), b);
+			break;
+		case EV_LONG2:
+			printf("rtev %9u   in it: %u minor + %u major faults, %u preempted + %u blocked\n",
+			       rtp_ev[k].t, a >> 16, a & 0xffff, b >> 16, b & 0xffff);
+			break;
+		case EV_LONG2 + 1:
+			printf("rtev %9u   in it: %u us CPU time, ends at pc %#x\n", rtp_ev[k].t, a, b);
+			break;
+		case EV_LONG2 + 2:
+			printf("rtev %9u   in it: %u emulated I/O, %u printf, %u async signals\n", rtp_ev[k].t,
+			       a >> 16, a & 0xffff, b);
+			break;
+		}
+	}
+	fflush(stdout);
 }
 
 /* Stock's ADI read 0x8102F91E (adi_phy.c): write the address to 0x28, poll
@@ -1405,6 +1751,44 @@ static void tx_init(void)
 
 static void later_start(void);
 
+/*
+ * MOCORD_LTEPOLL=1 (LTE mode, docs/55): the LTE DSP's responses (subframe
+ * indications, one per 1 ms in connected mode) reach stock through mailbox
+ * core 3 on line 69. Under mocord that interrupt sometimes does not come for
+ * 20..40 ms while the DSP keeps filling its 12-slot response ring; the next
+ * interrupt then hands the LTE ADX task 8+ subframe indications at once and
+ * stock asserts ("no idle subframeInd buffer", mar_pal_mimoon.c:2380). So
+ * while stock is idle mocord wakes every 1 ms and, if the ring holds
+ * responses stock has not taken, runs stock's core-3 callback 0x81866EC4
+ * itself, as an interrupt would (the callback walks the ring to the DSP's
+ * index and signals the ADX task, so a later real interrupt finds nothing).
+ */
+#define LTE_RESP_Q	(*(volatile uint32_t *)0x81C8E4A0u)	/* -> IRAM 0xE478: u16 DSP in-index */
+#define LTE_RESP_OUT	(*(volatile uint8_t *)0x81C8E47Eu)	/* stock's read index (0..11) */
+#define LTE_CORE3_CB	0x81866EC5u
+static int lte_poll;
+
+static void lte_resp_poll(void)
+{
+	uint32_t q = LTE_RESP_Q;
+	unsigned in;
+
+	lte_polled++;
+	if (q < 0xE000u || q >= 0x11000u || !*(volatile uint8_t *)0x81C8E496u)	/* DSP not up */
+		return;
+	in = *(volatile uint16_t *)(uintptr_t)q;
+	if (in >= 12 || in == LTE_RESP_OUT)
+		return;
+	lte_poll_hits++;
+	if (rtp)
+		rtp_log(EV_IRQ, 0, (in << 8 | LTE_RESP_OUT) << 12);
+	TX_STATE++;
+	virq_off = 1;
+	((void (*)(void))LTE_CORE3_CB)();
+	virq_off = 0;
+	TX_STATE--;
+}
+
 /* Run stock's threads for @ms milliseconds of wall time (0 = until idle). */
 static void tx_run(unsigned ms)
 {
@@ -1446,9 +1830,18 @@ static void tx_run(unsigned ms)
 			continue;
 		}
 		sigprocmask(SIG_BLOCK, &async, &old);
-		if (!TX_EXEC && !irq_pending)
-			sigsuspend(&old);
+		if (!TX_EXEC && !irq_pending) {
+			if (lte_poll) {
+				struct timespec ms1 = { 0, 1000000 };
+
+				ppoll(NULL, 0, &ms1, &old);
+			} else {
+				sigsuspend(&old);
+			}
+		}
 		sigprocmask(SIG_SETMASK, &old, NULL);
+		if (lte_poll && !TX_EXEC && !irq_pending)
+			lte_resp_poll();
 		deliver_pending();
 	}
 	if (tx_timer) {
@@ -1460,6 +1853,9 @@ static void tx_run(unsigned ms)
 	TX_STATE = TX_INIT_STATE;	/* later single calls are "initialisation" again */
 	printf("  ran %u ms: %lu switches, %lu ticks, %lu interrupts\n", ms, tx_switches,
 	       tx_ticks, tx_irqs);
+	if (lte_poll)
+		printf("  LTE response ring polled %lu times, %lu with responses waiting\n", lte_polled,
+		       lte_poll_hits);
 	if (tun_fd >= 0)
 		printf("  data bridge: %lu packets up, %lu down, %lu down dropped\n", tun_up,
 		       tun_down, tun_down_dropped);
@@ -1752,7 +2148,13 @@ static void serve_cmd(char *s, int who)
 	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
 		f[n++] = t;
 	out[0] = 0;
-	if (n >= 2 && !strcmp(f[0], "say")) {
+	if (n == 1 && !strcmp(f[0], "rtprof")) {
+		virq_off = 1;
+		rtp_report(0);
+		virq_off = 0;
+		deliver_pending();
+		snprintf(out, sizeof(out), "! rtprof %s\r\n", rtp ? "written to the log" : "off (MOCORD_RTPROF=1)");
+	} else if (n >= 2 && !strcmp(f[0], "say")) {
 		if (!strcmp(f[1], "stop")) {
 			say_stop();
 			snprintf(out, sizeof(out), "! say: stopped after %u frames\r\n", say_frames);
@@ -2261,7 +2663,10 @@ static void setup(const char *fake)
 {
 	fake_hw = fake != NULL;
 	struct sigaction sa = { .sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK };
-	static uint8_t sigstack[0x20000], hookstack[0x20000];
+	/* 8-byte aligned (AAPCS): printf of 64-bit values from a hook went wrong on a
+	 * 4-aligned hook stack */
+	static uint8_t sigstack[0x20000] __attribute__((aligned(16))),
+		hookstack[0x20000] __attribute__((aligned(16)));
 	stack_t ss = { .ss_sp = sigstack, .ss_size = sizeof(sigstack) };
 
 	sigaltstack(&ss, NULL);
@@ -2504,6 +2909,40 @@ static void run(char *cmd)
 					*c = ' ';
 			n_parked++;
 		}
+	} else if (n == 3 && !strcmp(f[0], "prio")) {	/* prio:NAME:N (spaces as +) */
+		/* stock's _tx_thread_priority_change 0x80E68870 (Thumb; the
+		 * error-checking entry 0x80E67F18 refuses callers outside a thread;
+		 * before txrun the system state is "initialising", so nothing is
+		 * preempted here). LTE mode: LGRANT (13) above the ADX task (12), so
+		 * each subframe indication the ADX task queues is taken at once;
+		 * a burst of 8 from the DSP otherwise overflows stock's 8-slot
+		 * ring (docs/55) */
+		uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head, old = 0;
+		char want[24];
+		unsigned k = 0;
+
+		snprintf(want, sizeof(want), "%s", f[1]);
+		for (char *c = want; *c; c++)
+			if (*c == '+')
+				*c = ' ';
+		while (t && k++ < 300) {
+			const char *nm = tx_name(t);
+
+			if (!strncmp(nm, want, strlen(want)) &&
+			    (!nm[strlen(want)] || nm[strlen(want)] == ' ')) {
+				uint32_t r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t *))0x80E68871u)(
+					t, num(f[2]), &old);
+
+				printf("  thread %#x \"%s\": priority %u -> %u (status %#x)\n", t, nm, old,
+				       num(f[2]), r);
+				break;
+			}
+			t = ((uint32_t *)(uintptr_t)t)[42];
+			if (t == head)
+				t = 0;
+		}
+		if (!t)
+			printf("  prio: no thread \"%s\"\n", want);
 	} else if (n == 1 && !strcmp(f[0], "threads")) {	/* stock's thread list */
 		tx_dump_threads();
 	} else if (n == 1 && !strcmp(f[0], "irqfwd")) {	/* claim stock's lines from Linux */
@@ -2625,6 +3064,15 @@ int main(int argc, char **argv)
 	/* the AT client may close its socket while stock writes a URC to it:
 	 * without this, SIGPIPE ends mocord silently (it did mid-call) */
 	signal(SIGPIPE, SIG_IGN);
+	if (getenv("MOCORD_RTPROF") && strcmp(getenv("MOCORD_RTPROF"), "0")) {
+		rtp_base = rtp_now();
+		rtp = 1;
+		printf("real-time profile on (MOCORD_RTPROF)\n");
+	}
+	if (getenv("MOCORD_LTEPOLL") && strcmp(getenv("MOCORD_LTEPOLL"), "0")) {
+		lte_poll = 1;
+		printf("LTE response ring polled while idle (MOCORD_LTEPOLL)\n");
+	}
 	setup(fake);
 	lock_memory();
 	for (; i < argc; i++)

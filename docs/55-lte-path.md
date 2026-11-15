@@ -7,6 +7,15 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-15 (LTE agent 5): the subframe real-time problem is solved; attach now stalls after AUTHENTICATION
+RESPONSE.** Details in the last section ("real-time measurements"). Use
+`MOCORD_PREFAULT=1` + `prio:LGRANT+Task:11`. With both, a 60 s LTE run (r9) had no assert: the subframe ring never
+held more than 1 entry and 31005 interrupts were serviced. It made 5 attach attempts and got 5 network AUTHENTICATE
+challenges. It ended on `+CEREG: 2,8,"3B10","04D8B520",7` (searching, not registered). Two causes were verified:
+(1) first-touch page faults of stock code read from the SD card stalled stock threads for 3..12 ms; (2) the LTE DSP
+sometimes goes quiet for 20/40 ms, then delivers a burst of 8+ subframe indications, and the ADX producer (prio 12)
+outran LGRANT (prio 13).
+
 **2026-11-15 (agent 3): THE LTE DSP RUNS UNDER LINUX. It answered VERSION once under the full stack, and the stack
 camped on the LTE cell and started an attach. After that the result could not be reproduced.**
 Image: kernel #15 PREEMPT_RT (Nov 14 21:56), installed mocord 88924841 (md5), no kernel change. Logs:
@@ -441,3 +450,78 @@ Results on that boot:
   cell search output.
 Next: the subframe real-time problem (section 0 "Next blocker"). Every experiment that ends in an assert may leave the
 DSP stuck again: repeat the power-off recipe before each attempt.
+
+### 2026-11-15: real-time measurements in LTE mode (LTE agent 5), runs r1..r9
+
+Logs: /mnt/data/agent-scratch/lte/rN.log (script output) and rN-mocord.log (mocord's whole log). Each run followed the
+power-off recipe above. Run with
+`LTE_ENV="MOCORD=<test build> MOCORD_RTPROF=1 MOCORD_PREFAULT=1 MOCORD_LTEPOLL=1" scripts/with-phone.sh scripts/phone-lte-test.sh rN 60 prio:LGRANT+Task:11`
+(the test binary must be named `mocord`: lte-test.sh checks `pidof mocord`, and a differently named binary let phoned
+start a second mocord in r1). Images: r1..r5 on the old UserImg, r6..r9 on e0c9a9ff (wcn uapi 2, FM); no LTE
+difference between the two.
+
+**New mocord switches (all off by default; GSM path unchanged apart from the unaligned guard):**
+- `MOCORD_RTPROF=1`: real-time profiler. Per stock thread: run time, longest run, where it ended. IRQ deferral and
+  handler time histograms, timer lateness, interrupts-off stretches (`h_tx_intctl`), emulated I/O count/time per stock
+  pc, printf count/time, subframe ring level (`*(0x822F34DC)`, byte 0 = write index, byte 1 = read index), and a
+  4096-entry event timeline. Every run longer than 2 ms records page faults, voluntary/involuntary switches
+  (getrusage), CPU time, end pc and the signals received. Report: on a stock assert, or the AT-port command `!rtprof`
+  (lte-test.sh sends it at the end).
+- `MOCORD_LTEPOLL=1`: the idle loop uses a 1 ms ppoll instead of sigsuspend. While idle it runs the core-3 callback
+  0x81866EC4 if the LTE response ring has entries (`*(u16*)*(0x81C8E4A0)` != `*(u8*)0x81C8E47E` and 0x81C8E496 set).
+  It found 0 waiting responses in r6..r9, so it is probably unnecessary (I).
+- command `prio:NAME:N` (spaces as `+`): calls stock `_tx_thread_priority_change` 0x80E68871 (Thumb, the
+  non-checking core). The error-checking entries 0x80E67F18/0x80E67EA4 return 0x13 when the caller is not a thread.
+  `prio:LGRANT+Task:11` prints "LGRANT Task: priority 13 -> 11 (status 0)".
+- Unaligned guard in `access_reg` (always on): an unaligned access to device space (>= 0x20000) reads 0 and drops
+  writes, logging the first 8. Stock's NVM Idle task reads **0xE0010002** from pc 0x81519C3A and 0x812C37AC (390+
+  times per LTE run, 8 logged in GSM mode too). It is an alignment fault (SIGBUS), not a bus wedge, which settles
+  candidate 1 in section 0 (V). GSM verified with this build (c44e8fd7, installed 2026-11-15): COPS 602-02, data
+  10.39.128.77, ping OK.
+- signal/hook stacks aligned to 16 (a 4-aligned hook stack broke `%llu` in printf).
+
+**Measurements (V):** steady connected mode, per 1 ms subframe: IRQ 69 -> hisr0 -> ADX -> LGRANT -> LDATA -> idle in
+about 300 us. IRQ deferral max < 1 ms. Handlers 30..90 us. Emulated I/O about 3.7 us per trap (140..315 ms per run):
+not the bottleneck. printf costs 40..78 us per line. The clocksource is 32 kHz (30.5 us resolution). Stock's
+"cpu_percent:100%" means nothing.
+
+**Cause 1, page faults (V, r2..r4):** stock threads (LCONTROL, LDATA, MM, ...) had "runs" of 3..12 ms with 0 us of CPU
+time, 0 signals and 3..4 voluntary blocks. Each ended at a stock function entry (0x813D7FF4, 0x8162CFEE,
+0x812D0ED4, 0x810FD156): first-touch page faults on code.bin, which is a file mapping read from the SD card. No signal
+(IRQ 69) is delivered while the process waits for I/O, so 8 subframe indications queued and stock asserted
+(mar_pal_mimoon.c:2380). Fix: `MOCORD_PREFAULT=1` (existing switch: touches all 12.7 MB of code at start).
+MemAvailable stayed about 8 MB and swap was not needed.
+
+**Cause 2, DSP bursts (V pattern, I cause):** with prefault there were still occasional 20/40 ms gaps. The AP was idle,
+no IRQ arrived and the ring in-index did not move (checked every 1 ms by LTEPOLL). Then one IRQ came with 8 or more
+subframe indications, and ADX (prio 12) filled the 8-slot ring before LGRANT (13) ran -> assert (r5, r7). Probably a
+connected-mode DRX-like pause in the DSP (I). Fix: raise LGRANT above ADX with `prio:LGRANT+Task:11`. In r9 the ring
+never held more than 1 entry.
+
+**How far LTE got:**
+- r2..r4 (profiler only): DSP VERSION, RAR, assert about 1 s into connected mode.
+- r5 (+prefault): 48 s, RRC connected, network AUTHENTICATION REQUEST ("Receive usim_al_usim_api_AUTHENTICATE_ASYNC"),
+  T3410 expiry "New EMM cause = 17", then a subframe assert after a 40 ms DSP gap.
+- r6 (+LTEPOLL, 90 s): no subframe assert for about 70 s, 5 attach attempts. Died on the WCDMA fallback:
+  `drv_rf_ic_comanche.c 0x633: wcdma apply GPTA fail, because gpta is busy!` (WTX Task ran 228 ms).
+- r7 (NAS/SIM traces `MOCORD_TRACE=20,64,84,88,104,156`): the USIM got AUTHENTICATE APDU `00 88 00 81 22 10 <RAND> 10 <AUTN>`
+  and EMM sent message 0x53 (AUTHENTICATION RESPONSE). Then the network was silent.
+- r8: prio refused (0x13, checking entry), WCDMA GPTA assert at about 70 s.
+- r9 (prefault + LTEPOLL + LGRANT 11, 60 s): **no assert, ran the whole time**. 31005 interrupts, 5 attach attempts,
+  5 AUTHENTICATE, final `+CEREG: 2,8,"3B10","04D8B520",7`. PLMN 602-02, PCI 0x19A, CSQ about 40.
+
+**Next blocker: attach stops after AUTHENTICATION RESPONSE.** After authentication, UL MAC carries only padding/BSR
+(LCID 30/31, Long BSR 0): the UL NAS message (RRC ULInformationTransfer on SRB) apparently never reaches the network.
+The network retransmits AUTH REQUEST about 4 times, then the attach fails (I). Next steps, in order:
+1. Trace RRC/PDCP/RLC UL (find their trace modules) to see whether the RRC encodes the ULInformationTransfer and
+   whether RLC queues it on SRB1. Also check if a security/integrity step (the SNOW/AES engine, an emulated I/O
+   block) silently returns 0 under Linux.
+2. Avoid the WCDMA fallback (GPTA assert): set an LTE+GSM network mode without WCDMA (AT+SPTESTMODEM or NV mode).
+3. Timer lateness up to 300 ms (POSIX timers expire in the ktimers FIFO 1 thread, delayed while mocord runs at FIFO 50):
+   consider a FIFO helper thread with clock_nanosleep for the tick. Interrupts-off stretches reach 5..14 ms
+   (0x81567347, 0x81519DFF).
+4. Only then put LTE mode (prefault + LGRANT priority) into phoned, behind an LTE-only switch.
+
+**Power-off recipe caution:** a `mv phoned phoned.off` followed directly by `poweroff -f` once left phoned as a 0-byte
+file after the reboot (FAT not flushed), and GSM stayed down until phoned was restored from the repo. Keep a copy
+(`cp phoned phoned.keep`), `sync; sleep 3; sync` before the power-off, and check `[ -s phoned ]` after the boot.
