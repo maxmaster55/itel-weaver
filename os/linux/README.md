@@ -9,6 +9,14 @@ Design and hardware facts: [docs/40-linux.md](../../docs/40-linux.md).
     nix develop .#linux -c scripts/build-linux.sh      # -> out/user-linux.bin + card files
     scripts/userimg-write.sh out/user-linux.bin        # USB download mode, UserImg only
 
+Or without USB, on the running phone (docs/62): copy the image to
+`/sdcard/ota/`, then
+
+    echo 1 > /sys/module/ums9117_nand/parameters/allow_write
+    wota write /sdcard/ota/user-linux.bin <sha256>
+    echo 0 > /sys/module/ums9117_nand/parameters/allow_write
+    wota verify /sdcard/ota/user-linux.bin              # then reboot
+
 Card files (tools too big for the image) go to `/sdcard/.weaveros/` with
 `scripts/phone-push.py`. Shell access: `scripts/phone-sh.py` over the USB
 network (192.168.7.2), always through `scripts/with-phone.sh`.
@@ -36,8 +44,8 @@ network (192.168.7.2), always through `scripts/with-phone.sh`.
 | `ums9117-audio.c` | ALSA card "IT9220", speaker playback | works | 42 |
 | `ums9117-irqfwd.c` | `/dev/mocirq`, modem interrupts to mocord | works | 47, 48 |
 | `ums9117-gsmdsp.c` | `/dev/gsmdsp`, GSM DSP firmware and queues | works (bring-up tool) | 44, 46 |
-| `ums9117-wcn.c` | `/dev/wcn`, raw access to the Wi-Fi/BT/FM chip | built, untested on the phone | 61 |
-| `ums9117-nand.c` | `/dev/userimg`, read UserImg (OTA groundwork) | built read-only, untested on the phone | 62 |
+| `ums9117-wcn.c` | `/dev/wcn`, raw access to the Wi-Fi/BT/FM chip | works: firmware load and handshake; BT, FM and Wi-Fi answer commands (via `wcnctl`); no Wi-Fi/BT network interface yet | 61 |
+| `ums9117-nand.c` | `/dev/userimg`, read and rewrite UserImg only (OTA) | works: verify MATCH, writes checked against the stock BCH parity; writes need `allow_write=1` | 62 |
 
 ## Programs
 
@@ -49,8 +57,8 @@ network (192.168.7.2), always through `scripts/with-phone.sh`.
 | `wtui` | `tui/` | the phone interface: calls, messages, terminal with T9, apps |
 | `t9keys` | `rootfs/src/t9keys.c` | keypad typing on the plain Linux console |
 | `wsay` | `rootfs/src/wsay.c` | text to speech into a call (docs/59) |
-| `wcnctl` | `rootfs/src/wcnctl.c` | Wi-Fi/BT/FM chip bring-up through `/dev/wcn` |
-| `wota` | `rootfs/src/wota.c` | read and verify UserImg; later, updates without USB |
+| `wcnctl` | `rootfs/src/wcnctl.c` | Wi-Fi/BT/FM chip: `power cycle`, `probe`, `fm open/tune`, `bt reset`, `info`, `dump` |
+| `wota` | `rootfs/src/wota.c` | updates without USB: `wota write IMAGE SHA256` (only changed blocks), `verify`, `rawcheck`, `info` |
 | `gsmdspd` | `rootfs/src/gsmdspd.c` | GSM DSP and memory access from the PC (bring-up) |
 
 ## Typing
