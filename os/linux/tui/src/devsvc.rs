@@ -285,9 +285,16 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
                 return Some(err(403, "Settings > Developer > Agent: calls & SMS is off"));
             }
             audit(&ctx.data, &route);
-            m.send(if route.ends_with("answer") { Req::Answer } else { Req::Hangup });
+            if route.ends_with("answer") {
+                // a waiting call: the current one goes on hold (crate::incall)
+                crate::incall::answer_call();
+            } else {
+                m.send(Req::Hangup);
+            }
             ok(json!({ "ok": true }))
         }
+        // in-call controls (crate::incall, docs/65)
+        "POST /call/speaker" | "POST /call/mute" | "POST /call/volume" | "POST /call/hold" | "POST /call/merge" | "POST /call/end" | "POST /call/reject" => call_ctl(ctx, &route, &a),
         "GET /sms" => sms_list(ctx, &a),
         "GET /sms/read" => sms_read(ctx, &a),
         "POST /sms/send" => sms_send(ctx, &a),
@@ -427,11 +434,74 @@ fn call_state(ctx: &Ctx) -> Value {
         .iter()
         .map(|c| {
             let st = ["active", "held", "dialling", "ringing out", "incoming", "waiting"].get(c.stat as usize).copied().unwrap_or("?");
-            json!({ "idx": c.idx, "number": c.num, "state": st, "incoming": c.incoming })
+            let name = crate::apps::contacts::name_in(&ctx.data, &c.num);
+            json!({ "idx": c.idx, "number": c.num, "name": name, "state": st, "incoming": c.incoming })
         })
         .collect();
     let state = calls.first().and_then(|c| c["state"].as_str()).unwrap_or("idle").to_string();
-    json!({ "state": state, "calls": calls })
+    let s = crate::incall::state();
+    json!({ "state": state, "calls": calls, "speaker": s.speaker, "muted": s.muted, "volume": s.vol })
+}
+
+/// `POST /call/speaker|mute|volume|hold|merge|end|reject` (crate::incall).
+fn call_ctl(ctx: &Ctx, route: &str, a: &Map<String, Value>) -> Answer {
+    use crate::incall::{self, Op};
+    if !COMMS.load(Ordering::Relaxed) {
+        return err(403, "Settings > Developer > Agent: calls & SMS is off");
+    }
+    let calls = incall::calls();
+    let what = route.trim_start_matches("POST /call/");
+    if calls.is_empty() && what != "volume" {
+        return err(409, "no call");
+    }
+    audit(&ctx.data, &format!("{route} {}", Value::Object(a.clone())));
+    match what {
+        "speaker" | "mute" => {
+            let Some(on) = a_bool(a, "on") else { return err(400, "on=true|false") };
+            if what == "speaker" {
+                incall::set_speaker(on);
+            } else {
+                incall::set_mute(on);
+            }
+            ok(json!({ what: on }))
+        }
+        "volume" => {
+            let v = match (a_i64(a, "value"), a_i64(a, "step")) {
+                (Some(v), _) => incall::set_volume(v as i32),
+                (None, Some(d)) => incall::volume_step(d.clamp(-7, 7) as i32),
+                _ => return err(400, "value=0..7 or step=+1/-1"),
+            };
+            ok(json!({ "volume": v }))
+        }
+        // hold / resume / swap between two calls / answer a waiting one
+        "hold" => {
+            incall::chld(Op::Swap);
+            ok(json!({ "sent": "AT+CHLD=2" }))
+        }
+        "merge" => {
+            incall::chld(Op::Merge);
+            ok(json!({ "sent": "AT+CHLD=3" }))
+        }
+        // which=active (default: end it, take the other), held (end held /
+        // turn a waiting call away), or idx=N (that call)
+        "end" => {
+            if let Some(i) = a_i64(a, "idx") {
+                if !calls.iter().any(|c| c.idx as i64 == i) {
+                    return err(404, "no such call idx (GET /call)");
+                }
+                incall::chld(Op::EndOne(i as u8));
+                return ok(json!({ "sent": format!("AT+CHLD=1{i}") }));
+            }
+            let held = a_str(a, "which").is_some_and(|w| w == "held" || w == "waiting");
+            incall::chld(if held { Op::EndHeld } else { Op::EndActive });
+            ok(json!({ "sent": if held { "AT+CHLD=0" } else { "AT+CHLD=1" } }))
+        }
+        "reject" => match incall::reject_with(a_i64(a, "reply").unwrap_or(0).clamp(0, 3) as usize) {
+            Ok(()) => ok(json!({ "rejected": true, "reply": incall::replies()[a_i64(a, "reply").unwrap_or(0).clamp(0, 3) as usize] })),
+            Err(e) => err(409, e),
+        },
+        _ => err(404, "unknown call control"),
+    }
 }
 
 fn dial(ctx: &Ctx, route: &str, a: Map<String, Value>) -> Answer {

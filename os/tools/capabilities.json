@@ -133,6 +133,28 @@
       "mcp_why": null
     },
     {
+      "id": "incall",
+      "what": "in-call controls: loudspeaker, mute, call volume (kept), hold / swap / merge / end one call, answer a waiting call, reject a ringing call with a quick reply SMS, each call one by one, the quick replies",
+      "imports": ["dev_call_ctl", "dev_call_ctl_i32", "dev_call_at", "dev_call_at_str", "dev_quickreply_str", "dev_quickreply_set"],
+      "sdk": ["incall::speaker", "incall::mute", "incall::set_volume", "incall::volume_step", "incall::hold_swap", "incall::merge", "incall::end_active", "incall::end_held", "incall::end_one", "incall::answer", "incall::reject_with_reply", "incall::is_speaker", "incall::is_muted", "incall::volume", "incall::count", "incall::index_of", "incall::state_of", "incall::is_incoming", "incall::number_of", "incall::name_of", "incall::quick_reply", "incall::set_quick_reply"],
+      "perm": "calls",
+      "prompt": ["incall::speaker", "incall::hold_swap", "incall::reject_with_reply"],
+      "devlink": ["POST /call/speaker", "POST /call/mute", "POST /call/volume", "POST /call/hold", "POST /call/merge", "POST /call/end", "POST /call/reject"],
+      "mcp": ["call_control"],
+      "mcp_why": null
+    },
+    {
+      "id": "contact_lookup",
+      "what": "the contact name for a number in any form (+20..., 0020..., 0...)",
+      "imports": ["dev_contact_lookup"],
+      "sdk": ["incall::contact_name"],
+      "perm": "contacts",
+      "prompt": ["incall::contact_name"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "call_state already gives each call's contact name, and contacts_list searches the book"
+    },
+    {
       "id": "sms",
       "what": "send SMS, read the inbox and sent messages",
       "imports": ["dev_sms_send", "dev_sms_refresh", "dev_sms_i32", "dev_sms_str"],

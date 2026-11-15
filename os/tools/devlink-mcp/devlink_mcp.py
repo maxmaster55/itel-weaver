@@ -193,6 +193,22 @@ def t_call_hangup(a):
     return jcall("POST", "/call/hangup", {})
 
 
+def t_call_control(a):
+    """In-call controls: one action per call (crate::incall on the phone)."""
+    act = a["action"]
+    if act in ("speaker", "mute"):
+        return jcall("POST", "/call/" + act, {"on": bool(a.get("on", True))})
+    if act == "volume":
+        return jcall("POST", "/call/volume", pick(a, "value", "step"))
+    if act in ("hold", "merge"):
+        return jcall("POST", "/call/" + act, {})
+    if act == "end":
+        return jcall("POST", "/call/end", pick(a, "idx", "which"))
+    if act == "reject":
+        return jcall("POST", "/call/reject", {"reply": a.get("reply", 0)})
+    return txt("action: speaker, mute, volume, hold, merge, end, reject", True)
+
+
 def t_sms_list(a):
     return jcall("GET", "/sms", query=pick(a, "limit", "number"), timeout=40)
 
@@ -376,6 +392,25 @@ TOOLS = [
     ),
     ("call_answer", "Answer the ringing call (needs the calls & SMS scope).", {}, [], t_call_answer),
     ("call_hangup", "End the call in progress or reject the ringing one (needs the calls & SMS scope).", {}, [], t_call_hangup),
+    (
+        "call_control",
+        "Control the call in progress (needs the calls & SMS scope): action=speaker|mute with on=true/false; "
+        "volume with value=0..7 or step=+1/-1 (kept for later calls; works without a call); hold (hold, resume, "
+        "swap between two calls, take a waiting call); merge (conference); end with which=active (default: end it, "
+        "the held/waiting one comes back) or which=held (end held / turn a waiting call away) or idx=N; reject a "
+        "ringing call with quick reply=0..3 sent as an SMS. call_state shows speaker, muted, volume and contact names.",
+        {
+            "action": {"type": "string", "enum": ["speaker", "mute", "volume", "hold", "merge", "end", "reject"]},
+            "on": {"type": "boolean"},
+            "value": I,
+            "step": I,
+            "which": {"type": "string", "enum": ["active", "held"]},
+            "idx": I,
+            "reply": I,
+        },
+        ["action"],
+        t_call_control,
+    ),
     (
         "sms_list",
         "List text messages, newest first (text cut at 160 chars; sms_read gives one in full). Asks the modem: a few seconds.",

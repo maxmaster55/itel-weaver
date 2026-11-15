@@ -190,7 +190,7 @@ feature with its import, SDK function, permission and devlink/MCP name is
 | `vibrate` | `vibrate::ms(ms)`, `vibrate::pattern(&[on, off, on, ...])`, `stop()` | no |
 | `audio` | `audio::*` play/tone/pcm/analyze(OUTPUT), `headset::*` | no |
 | `mic` | `mic::*`, `audio::analyze(audio::MIC)` | **yes** |
-| `calls` | `call::dial/answer/hang_up/state/number`, `calllog::*` | **yes** |
+| `calls` | `call::dial/answer/hang_up/state/number`, `calllog::*`, `incall::*` (speaker, mute, volume, hold, quick replies) | **yes** |
 | `sms` | `sms::send/send_state/refresh/count/number/body/date/mine` | **yes** |
 | `contacts` | `contacts::count/name/number/add` | **yes** |
 | `net` | `http::get/post/poll/status/len/body/body_at/text/error`, `net::set_data` | **yes** |
@@ -257,6 +257,24 @@ text)` (max 640 chars, 5 per hour, 10 s apart), then poll `sms::send_state()`
 arrives a second later in `sms::count()`/`number(i)`/`body(i)`/`date(i)`/`mine(i)`
 (newest first). Never dial or text on your own initiative: only when the
 owner presses a key that clearly says so.
+
+**In a call** (`weaver_phone::incall`, perm `calls`; the phone's call screen
+shows every change and the owner can undo it). `incall::speaker(on)`,
+`incall::mute(on)` (`NONE` without a call up), `incall::set_volume(0..7)` /
+`incall::volume_step(+1|-1)` (returns the volume; kept for later calls, works
+without a call), `is_speaker()`, `is_muted()`, `volume()`. Two calls (call
+waiting): `incall::hold_swap()` holds, resumes, swaps, and answers a waiting
+call while holding this one; `merge()` (conference), `end_active()` (the
+held/waiting one comes back), `end_held()` (also turns a waiting call away),
+`end_one(index_of(i))`, `answer()`. Each call: `incall::count()`,
+`state_of(i)` (`ACTIVE` 0, `HELD` 1, `DIALLING` 2, `ALERTING` 3, `INCOMING` 4,
+`WAITING` 5), `is_incoming(i)`, `number_of(i, &mut buf)`, `name_of(i, &mut
+buf)` (contact name, "" if none; perm `contacts` too). Ringing:
+`incall::reject_with_reply(0..3)` turns the call away and texts quick reply
+n (`quick_reply(i, &mut buf)`, `set_quick_reply(i, text)`, max 160 bytes).
+`incall::contact_name(number, &mut buf)` (perm `contacts`) finds the contact
+for any form of a number (+20…, 0020…, 0…). At most 20 controls a second.
+Example: `if incall::count() > 0 && key == KEY_5 { incall::speaker(!incall::is_speaker()); }`.
 
 **Arabic** (the owner is in Egypt; no permission). Apps show and accept
 Arabic text: `draw_text`, `px::text` and `px::text_width` shape it (joined
