@@ -4,6 +4,10 @@
 //! state the main loop works out from what is going on (a call ringing, music,
 //! the Agent busy, night, a long idle).
 //!
+//! Every one of mascot-core's 49 states has a place: see `Ev::reaction`,
+//! `app_state` and the ambient choice in main.rs (the table in
+//! `tests::every_state_is_used` keeps it that way).
+//!
 //! Drawing goes through a small cache per size: the mascot is rendered
 //! (vendor/mascot-core, Clay when big, Flat when small) only when its frame
 //! changes, at 12 fps (6 fps in calm mode, still when nothing happens), and
@@ -24,25 +28,35 @@ pub enum Ev {
     Lock,
     Unlock,
     Incoming,
+    /// a ringing call with no number shown
+    IncomingPrivate,
     CallUp,
-    CallEnd,
+    /// a call ended; long = it lasted a minute or more
+    CallEnd { long: bool },
     Missed,
-    Sms { known: bool },
+    /// funny = the text laughs (haha, lol, :D)
+    Sms { known: bool, funny: bool },
+    SmsSent,
     Notice,
     BattLow,
-    Charging,
+    Charging { low: bool },
     Full,
     NetLost,
     NetBack,
     DataUp,
     DataDown,
     CmdRun,
+    Saved,
     Error,
     Toast,
     AgentSent,
     AgentReady,
     AgentFailed,
     Alarm,
+    WrongPin,
+    Loading,
+    LookChanged,
+    LookReset,
 }
 
 impl Ev {
@@ -56,28 +70,44 @@ impl Ev {
             Ev::Lock => (Sleepy, 1000, 4),
             Ev::Unlock => (Greet, 1500, 4),
             Ev::Incoming => (Excited, 1500, 8),
+            Ev::IncomingPrivate => (Ghost, 1500, 8),
             Ev::CallUp => (Happy, 1500, 7),
-            Ev::CallEnd => (Smile, 2000, 6),
+            Ev::CallEnd { long: true } => (Heart, 2000, 6),
+            Ev::CallEnd { long: false } => (Smile, 2000, 6),
             Ev::Missed => (Sad, 3000, 6),
-            Ev::Sms { known: true } => (Love, 2500, 6),
-            Ev::Sms { known: false } => (Notify, 2500, 6),
+            Ev::Sms { funny: true, .. } => (Laugh, 2500, 6),
+            Ev::Sms { known: true, .. } => (Love, 2500, 6),
+            Ev::Sms { known: false, .. } => (Notify, 2500, 6),
+            Ev::SmsSent => (Proud, 1500, 4),
             Ev::Notice => (Notify, 2500, 5),
-            Ev::BattLow => (Sad, 3000, 6),
-            Ev::Charging => (Bolt, 2000, 5),
-            Ev::Full => (Proud, 2000, 4),
+            Ev::BattLow => (Exclaim, 3000, 6),
+            Ev::Charging { low: true } => (Droplet, 2000, 5),
+            Ev::Charging { low: false } => (Bolt, 2000, 5),
+            Ev::Full => (Star, 2000, 4),
             Ev::NetLost => (Confused, 2000, 4),
-            Ev::NetBack => (Happy, 1500, 4),
-            Ev::DataUp => (Star, 1500, 3),
+            Ev::NetBack => (Burst, 1500, 4),
+            Ev::DataUp => (Comet, 1500, 3),
             Ev::DataDown => (Cloud, 1500, 3),
             Ev::CmdRun => (Working, 1500, 3),
-            Ev::Error => (Dizzy, 1500, 3),
+            Ev::Saved => (Check, 1500, 3),
+            Ev::Error => (Cross, 1500, 3),
             Ev::Toast => (Wink, 1200, 2),
             Ev::AgentSent => (Thinking, 2500, 6),
-            Ev::AgentReady => (Proud, 3000, 6),
+            Ev::AgentReady => (Responding, 3000, 6),
             Ev::AgentFailed => (Sad, 3000, 6),
             Ev::Alarm => (Bell, 2000, 8),
+            Ev::WrongPin => (Angry, 1500, 5),
+            Ev::Loading => (Swirl, 1500, 2),
+            Ev::LookChanged => (Diamond, 1200, 3),
+            Ev::LookReset => (Egg, 1500, 3),
         }
     }
+}
+
+/// Text that laughs.
+pub fn is_funny(s: &str) -> bool {
+    let l = s.to_lowercase();
+    ["haha", "hehe", "lol", "lmao", ":d", "xd", "\u{1f602}", "\u{1f923}"].iter().any(|w| l.contains(w))
 }
 
 /// The face an app gets when it opens.
@@ -85,17 +115,25 @@ fn app_state(title: &str) -> State {
     use State::*;
     match title {
         "Messages" | "Inbox" => Bubble,
-        "Settings" | "Appearance" => Gear,
+        "Settings" => Gear,
+        "Appearance" => Diamond,
         "Torch" => Bulb,
         "Clock" => Hourglass,
-        "Files" => Magnifier,
+        "Files" | "Browser" => Magnifier,
         "Music" => Play,
-        "Radio" => Narrating,
-        "Games" => Excited,
+        "FM radio" | "Radio" => Narrating,
+        "Games" => Cat,
         "Notes" | "Reader" => Reading,
-        "Agent" => Listening,
+        "Agent" | "Recorder" => Listening,
         "Terminal" => Working,
         "Calculator" => Thinking,
+        "Converter" => Hexagon,
+        "World clock" | "Network" => Orbit,
+        "Contacts" => Heart,
+        "Alerts" => Alert,
+        "Power" => Bolt,
+        "Calendar" => Star,
+        "SIM tools" => Diamond,
         _ => Smile,
     }
 }
@@ -108,7 +146,7 @@ pub fn is_error(s: &str) -> bool {
 
 struct Cache {
     size: u32,
-    key: (u64, State, u32, bool),
+    key: (u64, State, u32, bool, u8, u8),
     px: Vec<u16>,
     a: Vec<u8>,
 }
@@ -125,18 +163,41 @@ pub struct Mood {
     caches: RefCell<Vec<Cache>>,
     /// rendering cost, for WTUI_DEBUG
     pub cost_us: std::cell::Cell<(u64, u64)>,
+    keys: Vec<u64>,
+    errors: Vec<u64>,
+    /// a state shown on demand (Settings > Appearance's mood preview)
+    pub preview: Option<State>,
 }
 
 impl Mood {
     pub fn new() -> Mood {
-        Mood { m: Mascot::new(State::Idle), t0: Instant::now(), react: None, ambient: State::Idle, agent_busy: false, morph_at: std::cell::Cell::new(None), caches: RefCell::new(Vec::new()), cost_us: std::cell::Cell::new((0, 0)) }
+        Mood { m: Mascot::new(State::Idle), t0: Instant::now(), react: None, ambient: State::Idle, agent_busy: false, morph_at: std::cell::Cell::new(None), caches: RefCell::new(Vec::new()), cost_us: std::cell::Cell::new((0, 0)), keys: Vec::new(), errors: Vec::new(), preview: None }
     }
     pub fn now(&self) -> u64 {
         self.t0.elapsed().as_millis() as u64
     }
     pub fn react(&mut self, e: Ev) {
-        let (st, ms, prio) = e.reaction();
+        // the mood preview shows its state, not the keys that pick it
+        if self.preview.is_some() && matches!(e, Ev::Key | Ev::Open(_)) {
+            return;
+        }
         let now = self.now();
+        let (mut st, mut ms, mut prio) = e.reaction();
+        // streaks: mashing keys makes it silly, then dizzy; errors in a row set it alight
+        let streak = |v: &mut Vec<u64>, win: u64| {
+            v.retain(|&t| now - t < win);
+            v.push(now);
+            v.len()
+        };
+        match e {
+            Ev::Key => match streak(&mut self.keys, 2000) {
+                n if n >= 16 => (st, ms, prio) = (State::Dizzy, 2000, 3),
+                n if n >= 8 => (st, ms, prio) = (State::Silly, 1500, 2),
+                _ => {}
+            },
+            Ev::Error if streak(&mut self.errors, 10_000) >= 3 => (st, ms, prio) = (State::Flame, 2000, 4),
+            _ => {}
+        }
         let live = self.react.filter(|r| r.1 > now);
         if live.is_none_or(|r| prio >= r.2) {
             self.react = Some((st, now + ms, prio));
@@ -161,7 +222,7 @@ impl Mood {
             Some((s, until, _)) if until > now => s,
             _ => {
                 self.react = None;
-                self.ambient
+                self.preview.unwrap_or(self.ambient)
             }
         };
         if st != self.m.state() {
@@ -181,12 +242,12 @@ impl Mood {
         let fps = style.fps.max(1) as u64;
         let animate = self.busy() || (moving && !calm);
         let ft = if animate { now - now % (1000 / fps) } else { self.still_at(now) };
-        let key = (ft, self.m.state(), t.mascot, calm);
+        let key = (ft, self.m.state(), t.mascot, calm, t.mascot_finish, t.mascot_eyes);
         let mut caches = self.caches.borrow_mut();
         let i = match caches.iter().position(|c| c.size == size) {
             Some(i) => i,
             None => {
-                caches.push(Cache { size, key: (u64::MAX, State::Idle, 0, false), px: vec![0; (size * size) as usize], a: vec![0; (size * size) as usize] });
+                caches.push(Cache { size, key: (u64::MAX, State::Idle, 0, false, 0, 0), px: vec![0; (size * size) as usize], a: vec![0; (size * size) as usize] });
                 caches.len() - 1
             }
         };
@@ -226,13 +287,110 @@ fn palette(t: &Theme) -> Palette {
     p
 }
 
+/// The finishes (Look, key, name), as Settings > Appearance offers them.
+pub const LOOKS: [(Look, &str, &str); 7] = [
+    (Look::Flat, "flat", "Flat"),
+    (Look::Clay, "clay", "Clay"),
+    (Look::Chrome, "chrome", "Chrome"),
+    (Look::Outline, "outline", "Outline"),
+    (Look::Neon, "neon", "Neon"),
+    (Look::Pixel, "pixel", "Pixel"),
+    (Look::Led, "led", "LED"),
+];
+/// The eye styles (style, key, name); upstream's default, Grok, first.
+pub const EYES: [(EyeStyle, &str, &str); 8] = [
+    (EyeStyle::Grok, "grok", "Grok"),
+    (EyeStyle::Classic, "classic", "Classic"),
+    (EyeStyle::Big, "big", "Big"),
+    (EyeStyle::Round, "round", "Round"),
+    (EyeStyle::Pupil, "pupil", "Pupil"),
+    (EyeStyle::Block, "block", "Block"),
+    (EyeStyle::Visor, "visor", "Visor"),
+    (EyeStyle::Dot, "dot", "Dot"),
+];
+/// A finish slower than this per frame at BENCH_PX is not offered.
+pub const MAX_US: u32 = 12_000;
+pub const BENCH_PX: u32 = 84;
+const LOOK_CLAY: usize = 1;
+
+/// Render time per LOOKS entry at BENCH_PX on this phone (us), measured once
+/// per binary (in the background at start) and kept in <data>/mascot-bench.txt.
+static BENCH: std::sync::Mutex<Option<[u32; 7]>> = std::sync::Mutex::new(None);
+
+pub fn bench_us() -> Option<[u32; 7]> {
+    *BENCH.lock().unwrap()
+}
+/// Is LOOKS[i] fast enough to offer? (Unknown yet: yes.)
+pub fn look_fast(i: usize) -> bool {
+    bench_us().is_none_or(|b| b[i] <= MAX_US)
+}
+/// Measure the finishes unless this binary already did; runs in a thread.
+pub fn start_bench(data: std::path::PathBuf) {
+    let stamp = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| format!("{}-{:?}", m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs())))
+        .unwrap_or_default();
+    let f = data.join("mascot-bench.txt");
+    if let Ok(s) = std::fs::read_to_string(&f) {
+        let mut l = s.lines();
+        if l.next() == Some(stamp.as_str()) {
+            let v: Vec<u32> = l.filter_map(|x| x.split_whitespace().nth(1)?.parse().ok()).collect();
+            if let Ok(a) = <[u32; 7]>::try_from(v) {
+                *BENCH.lock().unwrap() = Some(a);
+                return;
+            }
+        }
+    }
+    std::thread::spawn(move || {
+        // low priority: the UI keeps the CPU
+        unsafe { libc::nice(10) };
+        let t = Theme::default_theme();
+        let mut buf = vec![0u16; (BENCH_PX * BENCH_PX) as usize];
+        let mut out = [0u32; 7];
+        let m = Mascot::new(State::Happy);
+        for (i, l) in LOOKS.iter().enumerate() {
+            let mut st = style_for(&t, BENCH_PX, false);
+            st.look = l.0;
+            let mut times: Vec<u32> = (0..5)
+                .map(|k| {
+                    let t0 = Instant::now();
+                    m.render_rgb565(1500 + k * 83, BENCH_PX, &st, mascot_core::Rgb::BLACK, &mut buf);
+                    t0.elapsed().as_micros() as u32
+                })
+                .collect();
+            times.sort();
+            out[i] = times[2];
+        }
+        let mut s = format!("{stamp}\n");
+        for (i, l) in LOOKS.iter().enumerate() {
+            s += &format!("{} {}\n", l.1, out[i]);
+        }
+        let _ = std::fs::write(&f, s);
+        *BENCH.lock().unwrap() = Some(out);
+    });
+}
+
+/// The finish in use at `size`: the chosen one, or auto (Clay when it is
+/// fast enough here, Flat when small or slow).
+pub fn look_for(t: &Theme, size: u32) -> Look {
+    match t.mascot_finish {
+        0 => {
+            if size >= 40 && look_fast(LOOK_CLAY) {
+                Look::Clay
+            } else {
+                Look::Flat
+            }
+        }
+        n => LOOKS[(n as usize - 1).min(6)].0,
+    }
+}
+
 fn style_for(t: &Theme, size: u32, calm: bool) -> Style {
     Style {
-        // Clay reads as a character when big; at status-bar size Flat is crisper and cheaper
-        look: if size >= 40 { Look::Clay } else { Look::Flat },
+        look: look_for(t, size),
         palette: palette(t),
-        eyes: EyeStyle::Grok,
-        grid: 32,
+        eyes: EYES[(t.mascot_eyes as usize).min(7)].0,
+        grid: if size < 32 { 16 } else { 32 },
         pixel_shade: PixelShade::Lit,
         pixel_outline: true,
         cat: false,
@@ -251,9 +409,9 @@ pub fn body(t: &Theme) -> Rgb {
 pub fn bench() {
     let t = Theme::default_theme();
     let mut buf = vec![0u16; 96 * 96];
-    for look in [Look::Flat, Look::Pixel, Look::Clay, Look::Chrome] {
+    for look in LOOKS.map(|l| l.0) {
         let mut line = format!("{look:?}:");
-        for size in [20u32, 40, 68, 72, 96] {
+        for size in [20u32, 40, 72, 84, 96] {
             let mut s = style_for(&t, size, false);
             s.look = look;
             let m = Mascot::new(State::Idle);
@@ -265,5 +423,20 @@ pub fn bench() {
             line += &format!("  {size}px {} us", t0.elapsed().as_micros() as u64 / n);
         }
         println!("{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every one of mascot-core's states is used somewhere: a reaction, an
+    /// app, the ambient choice (main.rs) or a streak.
+    #[test]
+    fn every_state_is_used() {
+        let src = [include_str!("mascot.rs"), include_str!("main.rs")].concat();
+        let missing: Vec<&str> = State::ALL.iter().map(|s| format!("{s:?}")).filter(|n| !src.contains(&format!("=> {n},")) && !src.contains(&format!("({n},")) && !src.contains(&format!("S::{n}")) && !src.contains(&format!("State::{n},"))).map(|n| Box::leak(n.into_boxed_str()) as &str).collect();
+        assert!(missing.is_empty(), "states with no use: {missing:?}");
+        assert_eq!(State::ALL.len(), 49);
     }
 }

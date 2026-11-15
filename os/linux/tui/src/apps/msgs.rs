@@ -43,6 +43,9 @@ impl Screen for Inbox {
     }
     fn enter(&mut self, cx: &mut Cx) {
         cx.modem.send(Req::SmsList);
+        if self.loading {
+            cx.mascot.react(crate::mascot::Ev::Loading);
+        }
     }
     fn event(&mut self, e: &Event, cx: &mut Cx) {
         if let Event::Sms(all) = e {
@@ -191,6 +194,7 @@ impl Screen for Chat {
             Event::SmsSent(ok, err) => {
                 self.sending = false;
                 if *ok {
+                    cx.mascot.react(crate::mascot::Ev::SmsSent);
                     cx.say("Sent");
                     cx.modem.send(Req::SmsList);
                 } else {

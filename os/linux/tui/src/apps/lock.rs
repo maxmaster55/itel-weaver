@@ -60,6 +60,7 @@ impl Screen for Lock {
                     }
                     self.pin.clear();
                     self.wrong += 1;
+                    cx.mascot.react(crate::mascot::Ev::WrongPin);
                 }
                 _ => {}
             }

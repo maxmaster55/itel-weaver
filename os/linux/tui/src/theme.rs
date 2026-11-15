@@ -64,11 +64,16 @@ pub struct Conf {
     /// an ACCENTS key, or "auto" for the base's own
     pub accent: String,
     pub mascot_follows: bool,
+    /// the mascot's finish: a crate::mascot::LOOKS key, or "auto" (Clay
+    /// when this phone draws it fast enough, else Flat)
+    pub finish: String,
+    /// a crate::mascot::EYES key
+    pub eyes: String,
 }
 
 impl Default for Conf {
     fn default() -> Self {
-        Conf { base: "midnight".into(), accent: "auto".into(), mascot_follows: false }
+        Conf { base: "midnight".into(), accent: "auto".into(), mascot_follows: false, finish: "auto".into(), eyes: "grok".into() }
     }
 }
 
@@ -83,6 +88,8 @@ impl Conf {
                 "theme" if BASES.iter().any(|b| b.key == v) => c.base = v.into(),
                 "accent" if v == "auto" || ACCENTS.iter().any(|a| a.0 == v) => c.accent = v.into(),
                 "mascot_follows_accent" => c.mascot_follows = v == "1" || v == "true",
+                "mascot_finish" if v == "auto" || crate::mascot::LOOKS.iter().any(|l| l.1 == v) => c.finish = v.into(),
+                "mascot_eyes" if crate::mascot::EYES.iter().any(|e| e.1 == v) => c.eyes = v.into(),
                 _ => {}
             }
         }
@@ -95,13 +102,24 @@ impl Conf {
         // (a FAT card then keeps a 0-byte file)
         use std::io::Write;
         let mut o = std::fs::File::create(&tmp)?;
-        write!(o, "# WeaverOS look (Settings > Appearance)\ntheme={}\naccent={}\nmascot_follows_accent={}\n", self.base, self.accent, self.mascot_follows as u8)?;
+        write!(
+            o,
+            "# WeaverOS look (Settings > Appearance)\ntheme={}\naccent={}\nmascot_follows_accent={}\nmascot_finish={}\nmascot_eyes={}\n",
+            self.base, self.accent, self.mascot_follows as u8, self.finish, self.eyes
+        )?;
         o.sync_all()?;
         drop(o);
         std::fs::rename(tmp, f)
     }
     pub fn base_idx(&self) -> usize {
         BASES.iter().position(|b| b.key == self.base).unwrap_or(0)
+    }
+    /// 0 = auto, 1.. = mascot::LOOKS index + 1
+    pub fn finish_slot(&self) -> u8 {
+        crate::mascot::LOOKS.iter().position(|l| l.1 == self.finish).map_or(0, |i| i as u8 + 1)
+    }
+    pub fn eyes_idx(&self) -> u8 {
+        crate::mascot::EYES.iter().position(|e| e.1 == self.eyes).unwrap_or(0) as u8
     }
     /// Index into ACCENTS, None for "auto".
     pub fn accent_idx(&self) -> Option<usize> {
@@ -136,6 +154,9 @@ pub struct Theme {
     pub frost: Rgb,
     /// app tile fills: peach, lilac, mint, butter, sky, toned for the ground
     pub tiles: [Rgb; 5],
+    /// the mascot's finish (0 = auto, else mascot::LOOKS index + 1) and eyes
+    pub mascot_finish: u8,
+    pub mascot_eyes: u8,
 }
 
 /// The tile hues (Soft's pastels).
@@ -177,7 +198,10 @@ impl Theme {
             Some(i) => ACCENTS[i].2,
             None => ACCENTS.iter().find(|a| a.0 == b.accent).map_or(0x5cc8ff, |a| a.2),
         };
-        Theme::build(b, raw, c.mascot_follows)
+        let mut t = Theme::build(b, raw, c.mascot_follows);
+        t.mascot_finish = c.finish_slot();
+        t.mascot_eyes = c.eyes_idx();
+        t
     }
     pub fn build(b: &Base, accent_raw: Rgb, mascot_follows: bool) -> Theme {
         let ground = col(b.ground);
@@ -219,6 +243,8 @@ impl Theme {
             frost: fix(0x5ccfe6),
             // dark: deep tints that do not glare; light: soft pastels
             tiles: TILE_HUES.map(|h| if b.light { rgb(col(h).mix(Color::rgb(255, 255, 255), 0.62)) } else { rgb(ground.mix(col(h), 0.27)) }),
+            mascot_finish: 0,
+            mascot_eyes: 0,
         }
     }
     /// The theme in use when there is no theme.conf.
@@ -238,7 +264,7 @@ mod tests {
     fn every_combination_reads() {
         for b in BASES.iter() {
             for a in std::iter::once(None).chain((0..ACCENTS.len()).map(Some)) {
-                let c = Conf { base: b.key.into(), accent: a.map_or("auto".into(), |i| ACCENTS[i].0.into()), mascot_follows: false };
+                let c = Conf { base: b.key.into(), accent: a.map_or("auto".into(), |i| ACCENTS[i].0.into()), mascot_follows: false, ..Conf::default() };
                 let t = Theme::from_conf(&c);
                 let pairs = [
                     ("ink/ground", t.ink, t.ground),
@@ -276,11 +302,11 @@ mod tests {
         let d = std::env::temp_dir().join(format!("wtui-theme-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         assert_eq!(Conf::load(&d), Conf::default());
-        let c = Conf { base: "dusk".into(), accent: "mint".into(), mascot_follows: true };
+        let c = Conf { base: "dusk".into(), accent: "mint".into(), mascot_follows: true, finish: "pixel".into(), eyes: "visor".into() };
         c.save(&d).unwrap();
         assert_eq!(Conf::load(&d), c);
         std::fs::write(d.join("theme.conf"), "theme=nope\naccent=rose\n").unwrap();
-        assert_eq!(Conf::load(&d), Conf { base: "midnight".into(), accent: "rose".into(), mascot_follows: false });
+        assert_eq!(Conf::load(&d), Conf { base: "midnight".into(), accent: "rose".into(), mascot_follows: false, ..Conf::default() });
         let _ = std::fs::remove_dir_all(&d);
     }
 }

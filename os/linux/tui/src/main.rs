@@ -160,6 +160,7 @@ impl Shell {
             Nav::Push(mut s) => {
                 cx.mascot.react(match s.kind() {
                     Kind::Lock => mascot::Ev::Lock,
+                    Kind::Call if cx.calls.iter().any(|c| (c.stat == 4 || c.stat == 5) && c.num.is_empty()) => mascot::Ev::IncomingPrivate,
                     Kind::Call if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) => mascot::Ev::Incoming,
                     _ => mascot::Ev::Open(s.title()),
                 });
@@ -453,6 +454,8 @@ fn main() {
     let mut stats = (0u64, 0u64, 0u64, 0u64);
     let mut mood_prev = MoodPrev::default();
     cx.mascot.react(mascot::Ev::Boot);
+    // how fast this phone draws each mascot finish (once per binary)
+    mascot::start_bench(cx.data.clone());
 
     loop {
         // wait for keys, or the next frame / tick
@@ -692,7 +695,7 @@ fn main() {
         moving |= sh.usb.active();
         if let Some(n) = cx.notifs.fresh.take() {
             cx.mascot.react(match n.kind {
-                notif::NKind::Sms => mascot::Ev::Sms { known: !n.title.starts_with(|c: char| c == '+' || c.is_ascii_digit()) && n.title != "New message" },
+                notif::NKind::Sms => mascot::Ev::Sms { known: !n.title.starts_with(|c: char| c == '+' || c.is_ascii_digit()) && n.title != "New message", funny: mascot::is_funny(&n.body) },
                 notif::NKind::Missed => mascot::Ev::Missed,
                 notif::NKind::Battery => mascot::Ev::BattLow,
                 notif::NKind::Info => mascot::Ev::Notice,
@@ -714,8 +717,12 @@ fn main() {
             if up && !mood_prev.up {
                 cx.mascot.react(mascot::Ev::CallUp);
             }
+            if up && !mood_prev.up {
+                mood_prev.up_at = Some(Instant::now());
+            }
             if cx.calls.is_empty() && mood_prev.up {
-                cx.mascot.react(mascot::Ev::CallEnd);
+                let long = mood_prev.up_at.take().is_some_and(|t| t.elapsed().as_secs() >= 60);
+                cx.mascot.react(mascot::Ev::CallEnd { long });
             }
             if cx.st.up {
                 let reg = cx.st.registered();
@@ -732,7 +739,7 @@ fn main() {
             }
             let charging = cx.batt.1;
             if charging && !mood_prev.charging {
-                cx.mascot.react(mascot::Ev::Charging);
+                cx.mascot.react(mascot::Ev::Charging { low: cx.batt.0.is_some_and(|p| p < 20) });
             }
             if charging && cx.batt.0 == Some(100) && !mood_prev.full {
                 cx.mascot.react(mascot::Ev::Full);
@@ -751,6 +758,8 @@ fn main() {
             let (hh, _, _) = local_hm();
             let idle = cx.last_key.elapsed().as_secs();
             let low = matches!(cx.batt, (Some(p), false) if p <= 10);
+            let critical = matches!(cx.batt, (Some(p), false) if p <= 5);
+            let searching = cx.st.up && cx.st.creg == Some(2);
             use mascot_core::State as S;
             cx.mascot.ambient = if ringing {
                 if cx.mascot.now() / 1500 % 2 == 0 { S::Bell } else { S::Excited }
@@ -762,6 +771,12 @@ fn main() {
                 S::Working
             } else if media::indicator() == Some(true) {
                 S::Narrating
+            } else if critical {
+                S::Alert
+            } else if low && !cx.locked {
+                S::Sad
+            } else if searching && !cx.locked {
+                S::Orbit
             } else if low || cx.locked || idle >= 30 {
                 if idle >= 120 && !(7..23).contains(&hh) { S::Moon } else { S::Sleepy }
             } else if !(7..23).contains(&hh) && idle >= 10 {
@@ -867,6 +882,7 @@ struct MoodPrev {
     charging: bool,
     full: bool,
     alarm: bool,
+    up_at: Option<Instant>,
 }
 
 thread_local! {

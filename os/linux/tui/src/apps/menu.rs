@@ -19,6 +19,10 @@ const Y0: i32 = 10;
 fn items() -> Vec<(&'static str, &'static [u8], Box<dyn Fn(&Cx) -> Box<dyn Screen>>)> {
     let mut v: Vec<(&'static str, &'static [u8], Box<dyn Fn(&Cx) -> Box<dyn Screen>>)> = Vec::new();
     for (i, it) in super::home::ITEMS.iter().enumerate() {
+        // the old "Apps" list is this grid now
+        if it.name == "Apps" {
+            continue;
+        }
         v.push((it.name, it.icon, Box::new(move |_| super::home::open(i))));
     }
     for a in super::allapps::APPS {

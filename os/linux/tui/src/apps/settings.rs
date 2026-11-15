@@ -282,7 +282,7 @@ pub fn main_page() -> Page {
     Page::new(
         "Settings",
         vec![
-            it("Appearance", "theme, accent colour", "", Kind::Open(|| Box::new(super::appearance::Appearance::new()))).value(|cx| BASES[cx.look.base_idx()].name.into()),
+            it("Appearance", "theme, accent, mascot", "", Kind::Open(|| Box::new(super::appearance::Appearance::new()))).value(|cx| BASES[cx.look.base_idx()].name.into()),
             it("Display", "brightness, sleep, motion", "", Kind::Open(|| Box::new(display()))),
             it("Sound & vibration", "silent, vibration, volume", "", Kind::Open(|| Box::new(sound()))),
             it("Date & time", "clock, time zone, format", "", Kind::Open(|| Box::new(date_time()))),

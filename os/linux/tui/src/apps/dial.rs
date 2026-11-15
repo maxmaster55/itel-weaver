@@ -65,6 +65,9 @@ impl Screen for Dial {
                     .append(true)
                     .open(cx.path("contacts.vcf"))
                     .and_then(|mut f| write!(f, "BEGIN:VCARD\nVERSION:3.0\nFN:{0}\nTEL:{0}\nEND:VCARD\n", self.num));
+                if ok.is_ok() {
+                    cx.mascot.react(crate::mascot::Ev::Saved);
+                }
                 cx.say(if ok.is_ok() { "Saved to contacts" } else { "Cannot save" });
             }
             _ => return Nav::Stay,
