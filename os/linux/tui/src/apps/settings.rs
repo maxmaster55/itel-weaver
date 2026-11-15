@@ -161,58 +161,58 @@ impl Screen for Page {
         let _ = self.armed;
         let rows = &self.items;
         let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && matches!(cx.cfg.source_of(i.key), weaver_settings::Source::File)).collect();
-        self.list.draw(g, &t, 0, 2, W - 4, BODY_H - 4, 28, |g, i, y, sel| {
+        let (m13, r11) = (&crate::gfx::assets::M13, &crate::gfx::assets::R11);
+        self.list.draw(g, &t, 4, 4, W - 12, BODY_H - 6, 34, |g, i, y, sel| {
             let r = &rows[i];
             let off = r.gate.and_then(|f| f(cx)).is_some();
             let ink = if off { t.faint } else { t.ink };
-            g.text(8, y + 4, r.label, ink);
+            let lw = g.tx(m13, 16, y + 15, r.label, ink);
             if changed[i] {
-                ui::dot(g, 8 + 6 * r.label.len() as i32 + 3, y + 6, t.accent_soft);
+                g.disc(16 + lw + 6, y + 10, 2, t.accent_soft);
             }
             let sub: String = match (&r.kind, off) {
                 (_, true) => r.gate.and_then(|f| f(cx)).unwrap_or("").into(),
                 _ => r.sub.into(),
             };
-            let right = W - 12;
+            let right = W - 20;
             // room for the subtitle: what the value on the right leaves
             let rw = match &r.kind {
-                Kind::Toggle(..) => 26,
+                Kind::Toggle(..) => 32,
                 Kind::Choice(..) | Kind::Info(_) => 0,
                 Kind::Level { .. } => 64,
-                Kind::Open(_) | Kind::Act(_) => 14 + r.value.map_or(0, |v| 6 * v(cx).chars().count() as i32),
+                Kind::Open(_) | Kind::Act(_) => 14 + r.value.map_or(0, |v| crate::gfx::tw(r11, &v(cx))),
             };
             if !sub.is_empty() {
-                g.text_fit(8, y + 15, &sub, ((right - rw - 14) / 6).max(4) as usize, t.dim);
+                g.tx_fit(r11, 16, y + 28, &sub, right - rw - 22, t.dim);
             }
             match &r.kind {
                 Kind::Toggle(get, _) => {
                     let on = get(&cx.prefs);
-                    let x = right - 22;
-                    g.rfill(x, y + 8, 22, 11, if on && !off { t.accent } else { t.faint });
-                    g.rfill(if on { x + 12 } else { x + 1 }, y + 9, 9, 9, if on { t.on_accent } else { t.dim });
+                    let x = right - 26;
+                    g.rr(x, y + 10, 26, 14, 7, if on && !off { t.accent } else { t.faint }, 255);
+                    g.disc(if on { x + 19 } else { x + 7 }, y + 17, 5, if on { t.on_accent } else { t.dim });
                 }
                 Kind::Choice(get, _, names) => {
                     let v = names[get(&cx.prefs).min(names.len() - 1)];
-                    let s = if sel { format!("\u{25c4} {v} \u{25ba}") } else { v.to_string() };
-                    g.text_right(right, y + 9, &s, if sel { t.accent } else { t.ink });
+                    let s = if sel { format!("\u{2039} {v} \u{203a}") } else { v.to_string() };
+                    g.tx_right(m13, right, y + 21, &s, if sel { t.accent } else { t.ink });
                 }
                 Kind::Level { get, min, max, fmt, .. } => {
                     let v = get(&cx.prefs);
                     let s = fmt(v);
-                    g.text_right(right, y + 4, &s, if sel { t.accent } else { t.ink });
-                    ui::gauge(g, &t, right - 60, y + 16, 60, 4, (v - min) as f64 / (max - min).max(1) as f64, if off { t.faint } else { t.accent });
+                    g.tx_right(m13, right, y + 15, &s, if sel { t.accent } else { t.ink });
+                    ui::gauge(g, &t, right - 60, y + 21, 60, 4, (v - min) as f64 / (max - min).max(1) as f64, if off { t.faint } else { t.accent });
                 }
                 Kind::Open(_) | Kind::Act(_) => {
                     if let Some(v) = r.value {
-                        g.text_right(right - 8, y + 9, &v(cx), t.dim);
+                        g.tx_right(r11, right - 10, y + 21, &v(cx), t.dim);
                     }
-                    g.glyph(right - 5, y + 9, 0x10, if sel { t.accent } else { t.faint }, &crate::gfx::Font::Small);
+                    g.icon(right - 9, y + 10, &crate::gfx::assets::ICON_CHEVRON, if sel { t.accent } else { t.faint });
                 }
                 Kind::Info(f) => {
-                    g.text_right(right, y + 9, &f(cx), t.ink);
+                    g.tx_right(m13, right, y + 21, &f(cx), t.ink);
                 }
             }
-            g.hline(8, y + 27, W - 20, t.faint);
         });
     }
 }

@@ -105,7 +105,7 @@ const FACES: &[(&str, &str, f32, &str)] = &[
     ("SB44", "SemiBold", 44.0, DIGITS),
     ("L56", "Light", 56.0, DIGITS),
 ];
-const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·•…°←→↑↓–—’“”";
+const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·•…°←→↑↓–—’“”‹›×✓";
 const DIGITS: &str = " 0123456789:.APM";
 
 /// Each face: glyph table (char, advance in 1/4 px, x and y offsets from

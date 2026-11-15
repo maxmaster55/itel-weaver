@@ -14,6 +14,7 @@ pub mod fview;
 pub mod home;
 pub mod kit;
 pub mod lock;
+pub mod menu;
 pub mod music;
 pub mod msgs;
 pub mod notifs;
