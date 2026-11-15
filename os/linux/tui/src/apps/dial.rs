@@ -1,5 +1,6 @@
 //! The dialler: digits in big type, the matching contact under them.
-//! Hold 0 for +; the right soft key deletes (hold to clear).
+//! Hold 0 for +; the right soft key deletes (hold to clear). Hold 1 calls
+//! voicemail, hold 2-9 the speed dial numbers (crate::incall, calls.conf).
 
 use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{Canvas, W};
@@ -41,6 +42,17 @@ impl Screen for Dial {
             Ev::Long(Key::Digit(0)) if self.num.ends_with('0') => {
                 self.num.pop();
                 self.num.push('+');
+            }
+            // hold 1: voicemail; hold 2-9: speed dial (Settings > Calls)
+            Ev::Long(Key::Digit(d)) if (1..=9).contains(&d) && self.num == ((b'0' + d) as char).to_string() => {
+                let n = if d == 1 { crate::incall::voicemail() } else { crate::incall::speed(d) };
+                return match n {
+                    Some(n) => Nav::Replace(Box::new(super::call::CallScreen::new(Some(n)))),
+                    None => {
+                        cx.say(if d == 1 { "Set the voicemail number in Settings > Calls" } else { "No speed dial on this key: Settings > Calls" });
+                        Nav::Stay
+                    }
+                };
             }
             Ev::Press(Key::Star) => self.num.push('*'),
             Ev::Press(Key::Hash) => self.num.push('#'),

@@ -16,8 +16,13 @@ pub struct Contact {
 /// The phone's contacts and then the SIM's (sim.vcf, read from the SIM by
 /// the Contacts screen), without repeating a number.
 pub fn load(cx: &Cx) -> Vec<Contact> {
-    let mut out = read_vcf(&cx.path("contacts.vcf"));
-    for c in read_vcf(&cx.path("sim.vcf")) {
+    load_from(&cx.data)
+}
+
+/// `load` for code without the context (devlink, apps): <data> given.
+pub fn load_from(data: &std::path::Path) -> Vec<Contact> {
+    let mut out = read_vcf(&data.join("contacts.vcf"));
+    for c in read_vcf(&data.join("sim.vcf")) {
         if !out.iter().any(|o| same(&o.num, &c.num)) {
             out.push(c);
         }
@@ -53,10 +58,30 @@ pub fn digits(s: &str) -> String {
     s.chars().filter(|c| c.is_ascii_digit() || *c == '+').collect()
 }
 
-/// Same number, ignoring +country vs 0 forms by comparing the last 9 digits.
+/// A number in its national form: digits only, "+20" / "0020" / "20"
+/// (Egypt, 12 digits) become the leading 0, other "+cc" / "00cc" keep the
+/// country code without the + (so "+44 20 ..." and "004420..." match).
+pub fn norm(s: &str) -> String {
+    let d: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    let d = if s.trim_start().starts_with('+') { d } else if let Some(r) = d.strip_prefix("00") { r.to_string() } else { d };
+    match d.strip_prefix("20") {
+        Some(r) if d.len() >= 11 && !r.starts_with('0') && (s.trim_start().starts_with('+') || s.trim_start().starts_with("00") || d.len() == 12) => format!("0{r}"),
+        _ => d,
+    }
+}
+
+/// Same number: equal national forms (see `norm`), or, for numbers of 9
+/// digits or more, the same last 9 digits (+country vs 0 forms elsewhere).
 pub fn same(a: &str, b: &str) -> bool {
+    let (na, nb) = (norm(a), norm(b));
+    if !na.is_empty() && na == nb {
+        return true;
+    }
     let (a, b) = (digits(a), digits(b));
     if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if na.len() < 9 || nb.len() < 9 {
         return false;
     }
     let ta: String = a.chars().rev().filter(|c| *c != '+').take(9).collect();
@@ -65,7 +90,32 @@ pub fn same(a: &str, b: &str) -> bool {
 }
 
 pub fn name_of(cx: &Cx, num: &str) -> Option<String> {
-    load(cx).into_iter().find(|c| same(&c.num, num)).map(|c| c.name).filter(|n| !n.is_empty())
+    name_in(&cx.data, num)
+}
+
+/// The contact's name for a number in any form (+20..., 0020..., 0...).
+pub fn name_in(data: &std::path::Path, num: &str) -> Option<String> {
+    if num.trim().is_empty() {
+        return None;
+    }
+    load_from(data).into_iter().find(|c| same(&c.num, num)).map(|c| c.name).filter(|n| !n.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{norm, same};
+    #[test]
+    fn numbers() {
+        assert_eq!(norm("+201029914996"), "01029914996");
+        assert_eq!(norm("00201029914996"), "01029914996");
+        assert_eq!(norm("201029914996"), "01029914996");
+        assert_eq!(norm("010 2991 4996"), "01029914996");
+        assert!(same("+201029914996", "01029914996"));
+        assert!(same("0020 102 991 4996", "+20 10 2991 4996"));
+        assert!(same("+442071234567", "00442071234567"));
+        assert!(!same("01029914996", "01029914997"));
+        assert!(same("123", "123") && !same("123", "0123"));
+    }
 }
 
 pub struct Contacts {

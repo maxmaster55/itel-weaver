@@ -1,12 +1,38 @@
 //! A call: dialling, ringing (incoming) and connected. Green answers, red
 //! hangs up. The call is logged when it ends.
+//!
+//! In a call: the left soft key mutes the microphone, the right one switches
+//! the loudspeaker, OK or red ends, Up/Down change the call volume (kept for
+//! the next calls), digits send tones, green opens the call menu (hold,
+//! swap, merge, end the held call). A second call coming in shows as a card:
+//! OK answers it and holds this one, the right key ends this one and answers,
+//! the left key turns it away. Ringing: the right key silences and offers
+//! the quick replies (reject with an SMS). The controls live in crate::incall.
 
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{assets::*, mix, Canvas, W};
+use crate::incall::{self, Op};
 use crate::input::{Ev, Key};
-use crate::modem::Req;
+use crate::modem::{Call, Event, Req};
 use crate::ui::{self, BODY_H};
 use std::time::Instant;
+
+/// One call the screen has seen, logged when it goes away.
+struct Track {
+    idx: u8,
+    num: String,
+    incoming: bool,
+    connected: Option<Instant>,
+    epoch: i64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    /// quick replies (reject with a message)
+    Reply,
+    /// hold / swap / merge / end held
+    More,
+}
 
 pub struct CallScreen {
     dial: Option<String>,
@@ -30,10 +56,20 @@ pub struct CallScreen {
     /// playback (twice) ends
     speech: Option<crate::speech::Speech>,
     spoken_by: Option<Instant>,
+    /// the other calls (waiting, held), logged when they end
+    others: Vec<Track>,
+    menu: Option<(Menu, usize)>,
+    /// the volume gauge shows for a moment after a change
+    vol_at: Option<Instant>,
+    ssam_id: u32,
 }
 
 /// pause between the two readings of a message
 const SAY_GAP_MS: u64 = 1200;
+
+fn now_epoch() -> i64 {
+    unsafe { libc::time(std::ptr::null_mut()) as i64 }
+}
 
 impl CallScreen {
     /// Some(number) dials it; None shows the call the modem has (incoming).
@@ -46,7 +82,7 @@ impl CallScreen {
             incoming: false,
             connected_at: None,
             started: Instant::now(),
-            epoch: unsafe { libc::time(std::ptr::null_mut()) } as i64,
+            epoch: now_epoch(),
             seen: false,
             ended: None,
             pulse: 0.0,
@@ -56,6 +92,10 @@ impl CallScreen {
             note: None,
             speech: None,
             spoken_by: None,
+            others: Vec::new(),
+            menu: None,
+            vol_at: None,
+            ssam_id: 0,
         }
     }
     /// Call the owner to tell them something: shows `text` and says it
@@ -81,20 +121,116 @@ impl CallScreen {
             return;
         }
         let secs = self.connected_at.map_or(0, |t| t.elapsed().as_secs());
-        let dir = if !self.incoming {
-            'o'
-        } else if self.connected_at.is_some() {
-            'i'
-        } else {
-            'm'
-        };
-        super::calllog::log(cx, dir, &self.num, self.epoch, secs);
-        if dir == 'm' {
-            let who = if self.num.is_empty() { "Private number".to_string() } else { cx.name_of(&self.num).unwrap_or_else(|| self.num.clone()) };
-            cx.notifs.post(crate::notif::NKind::Missed, "Missed call", who, self.num.clone());
+        log_one(cx, self.incoming, self.connected_at.is_some(), &self.num, self.epoch, secs);
+        for t in std::mem::take(&mut self.others) {
+            log_one(cx, t.incoming, t.connected.is_some(), &t.num, t.epoch, t.connected.map_or(0, |c| c.elapsed().as_secs()));
         }
+        incall::on_end();
         cx.modem.send(Req::Fast(false));
+        self.menu = None;
         self.ended = Some((Instant::now(), why.to_string()));
+    }
+    /// The call this screen is about: the active one, else dialling,
+    /// ringing, held; a waiting call only when it is the only one.
+    fn main_call<'a>(&self, calls: &'a [Call]) -> Option<&'a Call> {
+        for want in [0u8, 2, 3, 4, 1, 5] {
+            if let Some(c) = calls.iter().find(|c| c.stat == want) {
+                return Some(c);
+            }
+        }
+        None
+    }
+    /// A second call: waiting or held while another one is up.
+    fn second<'a>(&self, calls: &'a [Call]) -> Option<&'a Call> {
+        let m = self.main_call(calls)?;
+        calls.iter().find(|c| c.idx != m.idx)
+    }
+    fn ringing(cx: &Cx) -> bool {
+        cx.calls.len() == 1 && cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5)
+    }
+    fn waiting(cx: &Cx) -> bool {
+        cx.calls.len() > 1 && cx.calls.iter().any(|c| c.stat == 5 || c.stat == 4)
+    }
+    fn menu_items(&self, m: Menu, cx: &Cx) -> Vec<(String, Option<Op>)> {
+        match m {
+            Menu::Reply => incall::replies().into_iter().map(|r| (r, None)).collect(),
+            Menu::More => {
+                let held = cx.calls.iter().any(|c| c.stat == 1);
+                let active = cx.calls.iter().any(|c| c.stat == 0);
+                let mut v: Vec<(String, Option<Op>)> = Vec::new();
+                if active && held {
+                    v.push(("Swap calls".into(), Some(Op::Swap)));
+                    v.push(("Merge calls".into(), Some(Op::Merge)));
+                    v.push(("End the held call".into(), Some(Op::EndHeld)));
+                } else if held {
+                    v.push(("Resume".into(), Some(Op::Swap)));
+                } else if active {
+                    v.push(("Hold".into(), Some(Op::Swap)));
+                }
+                if cx.calls.iter().filter(|c| c.stat == 0).count() > 1 {
+                    for c in cx.calls.iter().filter(|c| c.stat == 0) {
+                        let who = cx.name_of(&c.num).unwrap_or_else(|| c.num.clone());
+                        v.push((format!("End {who}"), Some(Op::EndOne(c.idx))));
+                    }
+                }
+                v
+            }
+        }
+    }
+    fn menu_key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        let Some((m, sel)) = self.menu else { return Nav::Stay };
+        let items = self.menu_items(m, cx);
+        match e {
+            Ev::Press(Key::Up) | Ev::Repeat(Key::Up) => self.menu = Some((m, sel.saturating_sub(1))),
+            Ev::Press(Key::Down) | Ev::Repeat(Key::Down) => self.menu = Some((m, (sel + 1).min(items.len().saturating_sub(1)))),
+            Ev::Press(Key::Digit(d)) if d >= 1 && (d as usize) <= items.len() => {
+                self.menu = Some((m, d as usize - 1));
+                return self.menu_key(Ev::Press(Key::Ok), cx);
+            }
+            Ev::Press(Key::Ok) | Ev::Press(Key::Call) => {
+                self.menu = None;
+                let Some((label, op)) = items.get(sel).cloned() else { return Nav::Stay };
+                match m {
+                    Menu::Reply => {
+                        if self.num.is_empty() {
+                            cx.say("No number to reply to");
+                        } else {
+                            cx.modem.send(Req::SmsSend(self.num.clone(), label));
+                            cx.say("Message sent, call rejected");
+                        }
+                        cx.modem.send(Req::Hangup);
+                        self.finish(cx, "rejected with a message");
+                    }
+                    Menu::More => {
+                        if let Some(op) = op {
+                            incall::chld(op);
+                        }
+                    }
+                }
+            }
+            Ev::Press(Key::SoftR) | Ev::Press(Key::SoftL) => self.menu = None,
+            Ev::Press(Key::End) => {
+                self.menu = None;
+                return self.key(e, cx);
+            }
+            _ => {}
+        }
+        Nav::Stay
+    }
+}
+
+fn log_one(cx: &mut Cx, incoming: bool, connected: bool, num: &str, epoch: i64, secs: u64) {
+    let dir = if !incoming {
+        'o'
+    } else if connected {
+        'i'
+    } else {
+        'm'
+    };
+    super::calllog::log(cx, dir, num, epoch, secs);
+    if dir == 'm' {
+        let who = if num.is_empty() { "Private number".to_string() } else { cx.name_of(num).unwrap_or_else(|| num.to_string()) };
+        cx.notifs.post(crate::notif::NKind::Missed, "Missed call", who, num.to_string());
     }
 }
 
@@ -109,12 +245,21 @@ impl Screen for CallScreen {
         if self.ended.is_some() {
             return (String::new(), String::new(), "Close".into());
         }
-        let ringing = cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5);
-        if ringing {
-            ("Reject".into(), "Answer".into(), "Silence".into())
-        } else {
-            (String::new(), "End".into(), String::new())
+        if self.menu.is_some() {
+            return (String::new(), "Select".into(), "Back".into());
         }
+        if Self::ringing(cx) {
+            return ("Reject".into(), "Answer".into(), "Message".into());
+        }
+        if Self::waiting(cx) {
+            return ("Reject".into(), "Answer".into(), "End+answer".into());
+        }
+        let s = incall::state();
+        let up = cx.calls.iter().any(|c| c.stat == 0 || c.stat == 1);
+        if !up {
+            return (String::new(), "End".into(), String::new());
+        }
+        (if s.muted { "Unmute" } else { "Mute" }.into(), "End".into(), if s.speaker { "Handset" } else { "Speaker" }.into())
     }
     fn enter(&mut self, cx: &mut Cx) {
         if let (Some(n), false) = (&self.dial, self.sent) {
@@ -129,6 +274,13 @@ impl Screen for CallScreen {
             self.name = cx.name_of(&self.num);
         }
     }
+    fn event(&mut self, e: &Event, _cx: &mut Cx) {
+        if let Event::Done(id, true, txt) = e {
+            if *id == self.ssam_id {
+                incall::answer(txt);
+            }
+        }
+    }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if self.ended.is_some() {
             return match e {
@@ -136,8 +288,14 @@ impl Screen for CallScreen {
                 _ => Nav::Stay,
             };
         }
-        let ringing = cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5);
+        if self.menu.is_some() {
+            return self.menu_key(e, cx);
+        }
+        let ringing = Self::ringing(cx);
+        let waiting = Self::waiting(cx);
+        let up = cx.calls.iter().any(|c| c.stat == 0 || c.stat == 1);
         match e {
+            // ---- the only call is ringing
             Ev::Press(Key::Call) | Ev::Press(Key::Ok) if ringing => {
                 self.hush(cx);
                 cx.modem.send(Req::Answer)
@@ -147,20 +305,59 @@ impl Screen for CallScreen {
                 self.hush(cx);
                 cx.modem.send(Req::Answer)
             }
-            Ev::Press(Key::End) | Ev::Press(Key::SoftL) => {
+            Ev::Press(Key::SoftL) if ringing => {
                 cx.modem.send(Req::Hangup);
-                self.finish(cx, "ended");
-            }
-            Ev::Press(Key::Ok) if !ringing => {
-                cx.modem.send(Req::Hangup);
-                self.finish(cx, "ended");
+                self.finish(cx, "rejected");
             }
             Ev::Press(Key::SoftR) if ringing => {
+                // silence, and offer the quick replies
                 self.hushed = true;
                 self.hush(cx);
-                cx.vibrate(false)
+                cx.vibrate(false);
+                self.menu = Some((Menu::Reply, 0));
             }
-            Ev::Press(k @ (Key::Digit(_) | Key::Star | Key::Hash)) if !ringing => {
+            // ---- a second call is waiting
+            Ev::Press(Key::Call) | Ev::Press(Key::Ok) if waiting => incall::chld(Op::Swap),
+            Ev::Press(Key::SoftR) if waiting => incall::chld(Op::EndActive),
+            Ev::Press(Key::SoftL) if waiting => incall::chld(Op::EndHeld),
+            // ---- in the call
+            Ev::Press(Key::End) | Ev::Press(Key::Ok) => {
+                if cx.calls.len() > 1 {
+                    // end this one; the held call comes back
+                    incall::chld(Op::EndActive);
+                } else {
+                    cx.modem.send(Req::Hangup);
+                    self.finish(cx, "ended");
+                }
+            }
+            Ev::Press(Key::SoftL) if up => {
+                let m = !incall::state().muted;
+                incall::set_mute(m);
+                cx.say(if m { "Microphone off" } else { "Microphone on" });
+            }
+            Ev::Press(Key::SoftL) => {
+                cx.modem.send(Req::Hangup);
+                self.finish(cx, "ended");
+            }
+            Ev::Press(Key::SoftR) if up => {
+                let s = !incall::state().speaker;
+                incall::set_speaker(s);
+                cx.say(if s { "Loudspeaker" } else { "Earpiece" });
+            }
+            Ev::Press(Key::Up) | Ev::Repeat(Key::Up) => {
+                incall::volume_step(1);
+                self.vol_at = Some(Instant::now());
+            }
+            Ev::Press(Key::Down) | Ev::Repeat(Key::Down) => {
+                incall::volume_step(-1);
+                self.vol_at = Some(Instant::now());
+            }
+            Ev::Press(Key::Call) if up => {
+                if !self.menu_items(Menu::More, cx).is_empty() {
+                    self.menu = Some((Menu::More, 0));
+                }
+            }
+            Ev::Press(k @ (Key::Digit(_) | Key::Star | Key::Hash)) => {
                 // DTMF during a call (menus want * and # too)
                 let c = match k {
                     Key::Digit(d) => (b'0' + d) as char,
@@ -203,9 +400,62 @@ impl Screen for CallScreen {
                 return Nav::Stay;
             }
         }
-        let c = cx.calls.first().cloned();
+        let calls = cx.calls.clone();
+        // the other calls: new ones tracked, gone ones logged
+        let main_idx = self.main_call(&calls).map(|c| c.idx);
+        for c in calls.iter().filter(|c| Some(c.idx) != main_idx) {
+            match self.others.iter_mut().find(|t| t.idx == c.idx) {
+                Some(t) => {
+                    if c.stat == 0 && t.connected.is_none() {
+                        t.connected = Some(Instant::now());
+                    }
+                }
+                None if self.seen => {
+                    self.others.push(Track { idx: c.idx, num: c.num.clone(), incoming: c.incoming, connected: (c.stat <= 1).then(Instant::now), epoch: now_epoch() });
+                    if c.stat == 5 && !cx.prefs.silent {
+                        // a short knock while talking
+                        cx.snd.buzz(crate::app::VIB_HZ, 200);
+                    }
+                }
+                None => {}
+            }
+        }
+        // the main call changed (ours ended and a tracked one took over)
+        if let Some(m) = self.main_call(&calls) {
+            if self.seen && !self.num.is_empty() && !crate::apps::contacts::same(&m.num, &self.num) {
+                if let Some(p) = self.others.iter().position(|t| t.idx == m.idx) {
+                    let t = self.others.remove(p);
+                    // the old main call: still there (held) or gone (logged)
+                    match calls.iter().find(|c| c.idx != m.idx && crate::apps::contacts::same(&c.num, &self.num)) {
+                        Some(old) => {
+                            let oi = old.idx;
+                            self.others.retain(|x| x.idx != oi);
+                            self.others.push(Track { idx: old.idx, num: self.num.clone(), incoming: self.incoming, connected: self.connected_at, epoch: self.epoch });
+                        }
+                        None => {
+                            let secs = self.connected_at.map_or(0, |t| t.elapsed().as_secs());
+                            log_one(cx, self.incoming, self.connected_at.is_some(), &self.num.clone(), self.epoch, secs);
+                        }
+                    }
+                    self.num = t.num;
+                    self.name = cx.name_of(&self.num);
+                    self.incoming = t.incoming;
+                    self.connected_at = t.connected;
+                    self.epoch = t.epoch;
+                }
+            }
+        }
+        let gone: Vec<usize> = self.others.iter().enumerate().filter(|(_, t)| !calls.iter().any(|c| c.idx == t.idx)).map(|(i, _)| i).collect();
+        for i in gone.into_iter().rev() {
+            let t = self.others.remove(i);
+            log_one(cx, t.incoming, t.connected.is_some(), &t.num, t.epoch, t.connected.map_or(0, |c| c.elapsed().as_secs()));
+        }
+        let c = self.main_call(&calls).cloned();
         match c {
             Some(c) => {
+                if !self.seen && !c.num.is_empty() && !crate::apps::contacts::same(&c.num, &self.num) && self.others.is_empty() {
+                    self.num.clear();
+                }
                 self.seen = true;
                 if self.num.is_empty() && !c.num.is_empty() {
                     self.num = c.num.clone();
@@ -216,6 +466,7 @@ impl Screen for CallScreen {
                 }
                 if c.stat == 0 && self.connected_at.is_none() {
                     self.connected_at = Some(Instant::now());
+                    self.ssam_id = incall::on_connect();
                 }
                 // ring while it rings (the tone plays once; start it again after a pause)
                 if c.stat == 4 && !self.hushed && !cx.prefs.silent {
@@ -265,8 +516,8 @@ impl Screen for CallScreen {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        let c = cx.calls.first();
-        let ringing = self.ended.is_none() && c.is_some_and(|c| c.stat == 4 || c.stat == 5);
+        let c = self.main_call(&cx.calls);
+        let ringing = self.ended.is_none() && Self::ringing(cx);
         let (state, col) = match (&self.ended, c.map(|c| c.stat)) {
             (Some((_, why)), _) => (why.clone(), t.dim),
             (_, Some(0)) => (super::dur(self.connected_at.map_or(0, |t| t.elapsed().as_secs())), t.ok),
@@ -276,7 +527,8 @@ impl Screen for CallScreen {
             (_, Some(4)) | (_, Some(5)) => ("incoming call".into(), t.accent),
             _ => ("connecting\u{2026}".into(), t.dim),
         };
-        // the mascot, with soft rings going out while it is not connected
+        // a known caller as a big avatar, else the mascot; soft rings go out
+        // while it is not connected
         let (mx, my, ms) = (W / 2, 50, 72);
         let live = self.ended.is_none() && c.is_some_and(|c| c.stat != 0);
         if live && !ui::calm() {
@@ -287,7 +539,20 @@ impl Screen for CallScreen {
                 g.rr_ring(mx - r, my - r, 2 * r, 2 * r, r, 1.5, mix(t.accent, t.ground, a));
             }
         }
-        cx.mascot.draw(g, t, mx - ms / 2, my - ms / 2, ms as u32, true, ui::calm());
+        match &self.name {
+            Some(n) => {
+                // the contact's initial, big, on its tile colour
+                let h = n.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) as usize;
+                g.disc(mx, my, 30, t.tiles[h % 5]);
+                match n.chars().find(|c| c.is_alphabetic()) {
+                    Some(c) => {
+                        g.tx_center(&SB28, mx, my + 10, &c.to_uppercase().collect::<String>(), t.ink);
+                    }
+                    None => ui::avatar(g, t, mx - 30, my - 30, 60, n),
+                }
+            }
+            None => cx.mascot.draw(g, t, mx - ms / 2, my - ms / 2, ms as u32, true, ui::calm()),
+        }
 
         let who = self.name.clone().unwrap_or_else(|| if self.num.is_empty() { "Private number".into() } else { self.num.clone() });
         g.tx_fit(&SB20, (W - crate::gfx::tw(&SB20, &who).min(W - 20)) / 2, 118, &who, W - 20, t.ink);
@@ -318,20 +583,79 @@ impl Screen for CallScreen {
         if self.ended.is_some() {
             return;
         }
-        // the line, as one quiet chip
-        let line = format!("{} {}  \u{b7}  {}", cx.st.oper, cx.st.radio(), cx.st.dbm().map_or("?".into(), |d| format!("{d} dBm")));
-        let lw = (crate::gfx::tw(&M11, &line) + 20).min(W - 24);
-        g.rr((W - lw) / 2, y + 28, lw, 18, 9, t.panel, 255);
-        g.tx_fit(&M11, (W - lw) / 2 + 10, y + 41, &line, lw - 20, t.dim);
+        let up = cx.calls.iter().any(|c| c.stat == 0 || c.stat == 1);
+        if up {
+            // speaker, mute and volume as chips
+            let s = incall::state();
+            let chips: [(&str, bool); 3] = [(if s.speaker { "Speaker" } else { "Earpiece" }, s.speaker), (if s.muted { "Muted" } else { "Mic on" }, s.muted), ("", false)];
+            let vol = format!("Vol {}", s.vol);
+            let ws: Vec<i32> = chips.iter().map(|(l, _)| if l.is_empty() { crate::gfx::tw(&M11, &vol) + 18 } else { crate::gfx::tw(&M11, l) + 18 }).collect();
+            let total: i32 = ws.iter().sum::<i32>() + 12;
+            let mut x = (W - total) / 2;
+            for (i, (l, on)) in chips.iter().enumerate() {
+                let label = if l.is_empty() { vol.as_str() } else { l };
+                let bg = if *on { mix(if i == 1 { t.danger } else { t.accent }, t.ground, 70) } else { t.panel };
+                g.rr(x, y + 28, ws[i], 18, 9, bg, 255);
+                g.tx_center(&M11, x + ws[i] / 2, y + 41, label, if *on { t.ink } else { t.dim });
+                x += ws[i] + 6;
+            }
+            if self.vol_at.is_some_and(|t| t.elapsed().as_millis() < 1500) {
+                ui::gauge(g, t, 40, y + 52, W - 80, 4, s.vol as f64 / incall::VOL_MAX as f64, t.accent);
+            }
+        } else {
+            // the line, as one quiet chip
+            let line = format!("{} {}  \u{b7}  {}", cx.st.oper, cx.st.radio(), cx.st.dbm().map_or("?".into(), |d| format!("{d} dBm")));
+            let lw = (crate::gfx::tw(&M11, &line) + 20).min(W - 24);
+            g.rr((W - lw) / 2, y + 28, lw, 18, 9, t.panel, 255);
+            g.tx_fit(&M11, (W - lw) / 2 + 10, y + 41, &line, lw - 20, t.dim);
+        }
+
+        // a second call: waiting or held, as a card
+        if let Some(o) = self.second(&cx.calls) {
+            let name = cx.name_of(&o.num).unwrap_or_else(|| if o.num.is_empty() { "Private number".into() } else { o.num.clone() });
+            let what = match o.stat {
+                1 => "on hold",
+                4 | 5 => "waiting",
+                0 => "in the call",
+                _ => "calling",
+            };
+            let cy = y + 60;
+            g.rr(ui::GUTTER, cy, W - 2 * ui::GUTTER, 34, ui::R_CARD, t.card, 255);
+            ui::avatar(g, t, ui::GUTTER + 6, cy + 5, 24, &name);
+            g.tx_fit(&M13, ui::GUTTER + 38, cy + 16, &name, W - 2 * ui::GUTTER - 48, t.ink);
+            let hint = if o.stat >= 4 { "OK: answer, hold this one" } else { "green: swap, merge" };
+            g.tx_fit(&R11, ui::GUTTER + 38, cy + 29, &format!("{what} \u{b7} {hint}"), W - 2 * ui::GUTTER - 48, t.dim);
+        }
 
         let by = BODY_H - 46;
         if ringing {
             let shake = if ui::calm() { 0 } else { ((self.pulse * 20.0).sin() * 2.0) as i32 };
             ui::action(g, t, W / 2 - 58, by, 24, t.danger, &ICON_PHONE_OFF, ui::ink_on(t.danger), "Reject");
             ui::action(g, t, W / 2 + 58 + shake, by, 24, t.ok, &ICON_PHONE_IN, ui::ink_on(t.ok), "Answer");
-        } else {
-            g.tx_center(&R11, W / 2, by - 34, "0-9 send tones", t.dim);
+        } else if self.second(&cx.calls).is_none() {
+            let hint = if up { "\u{2191}\u{2193} volume \u{b7} green: hold \u{b7} 0-9 tones" } else { "0-9 send tones" };
+            if !self.vol_at.is_some_and(|t| t.elapsed().as_millis() < 1500) {
+                g.tx_center(&R11, W / 2, by - 34, hint, t.dim);
+            }
             ui::action(g, t, W / 2, by, 24, t.danger, &ICON_PHONE_OFF, ui::ink_on(t.danger), "End");
+        }
+
+        // the open menu over everything
+        if let Some((m, sel)) = self.menu {
+            let items = self.menu_items(m, cx);
+            let title = if m == Menu::Reply { "reject with a message" } else { "call" };
+            let h = 26 + items.len() as i32 * 24;
+            let py = BODY_H - h - 6;
+            g.fill(ui::GUTTER - 2, py - 2, W - 2 * ui::GUTTER + 4, h + 4, t.ground);
+            ui::panel(g, t, ui::GUTTER, py, W - 2 * ui::GUTTER, h, title);
+            for (i, (l, _)) in items.iter().enumerate() {
+                let ry = py + 20 + i as i32 * 24;
+                if i == sel {
+                    g.rr(ui::GUTTER + 4, ry, W - 2 * ui::GUTTER - 8, 22, ui::R_ROW, t.card, 255);
+                }
+                g.tx(&M11, ui::CX0, ry + 15, &format!("{}", i + 1), t.dim);
+                g.tx_fit(&R13, ui::CX0 + 14, ry + 15, l, W - 2 * ui::CX0 - 14, if i == sel { t.ink } else { t.dim });
+            }
         }
     }
 }

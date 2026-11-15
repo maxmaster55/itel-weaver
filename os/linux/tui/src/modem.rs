@@ -597,6 +597,8 @@ impl Worker {
 #[derive(Default)]
 struct Fake {
     call: Option<(Call, Instant)>,
+    /// a second call: dialling 0001 gives an active call with one waiting
+    second: Option<Call>,
     sent: Vec<Sms>,
 }
 impl Fake {
@@ -617,7 +619,30 @@ impl Fake {
             while let Ok(r) = rx.recv_timeout(Duration::from_millis(200)) {
                 let mut s = sh.lock().unwrap();
                 match r {
+                    Req::Raw(id, c, _) if c.starts_with("AT+CHLD=") => {
+                        // 2: swap (the waiting one answers), 1: end the active, 0: end held/waiting
+                        let a = &c[8..];
+                        let mut all: Vec<Call> = self.call.iter().map(|c| c.0.clone()).chain(self.second.clone()).collect();
+                        match a {
+                            "2" => all.iter_mut().for_each(|k| k.stat = if k.stat == 0 { 1 } else { 0 }),
+                            "1" => {
+                                all.retain(|k| k.stat != 0);
+                                all.iter_mut().for_each(|k| k.stat = 0);
+                            }
+                            "0" => all.retain(|k| k.stat == 0),
+                            "3" => all.iter_mut().for_each(|k| k.stat = 0),
+                            _ => {}
+                        }
+                        self.call = all.first().cloned().map(|k| (k, Instant::now()));
+                        self.second = all.get(1).cloned();
+                        s.events.push(Event::Done(id, true, String::new()));
+                    }
+                    Req::Raw(id, c, _) if c == "AT+SSAM?" => s.events.push(Event::Done(id, true, "+SSAM: 0".into())),
                     Req::Raw(id, c, _) => s.events.push(Event::Done(id, true, format!("(fake) {c}"))),
+                    Req::Dial(n) if n == "0001" => {
+                        self.call = Some((Call { idx: 1, incoming: false, stat: 0, num: "+201001234567".into() }, Instant::now()));
+                        self.second = Some(Call { idx: 2, incoming: true, stat: 5, num: "0225551234".into() });
+                    }
                     Req::SimBook => s.events.push(Event::SimBook(Ok(vec![("Sim Person".into(), "+201000000001".into()), ("Another".into(), "0100000002".into())]))),
                     // dialling 0000 fakes an incoming call (screenshots of the ringing screen)
                     Req::Dial(n) if n == "0000" => self.call = Some((Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now())),
@@ -627,7 +652,10 @@ impl Fake {
                             c.stat = 0;
                         }
                     }
-                    Req::Hangup => self.call = None,
+                    Req::Hangup => {
+                        self.call = None;
+                        self.second = None;
+                    }
                     Req::SmsList => {
                         let mut l = inbox.clone();
                         l.extend(self.sent.iter().cloned());
@@ -645,7 +673,7 @@ impl Fake {
                     c.stat = 0;
                 }
             }
-            sh.lock().unwrap().calls = self.call.iter().map(|c| c.0.clone()).collect();
+            sh.lock().unwrap().calls = self.call.iter().map(|c| c.0.clone()).chain(self.second.clone()).collect();
         }
     }
 }

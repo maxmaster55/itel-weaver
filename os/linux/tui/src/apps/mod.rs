@@ -5,6 +5,7 @@ pub mod appearance;
 pub mod appperms;
 pub mod allapps;
 pub mod call;
+pub mod callset;
 pub mod calllog;
 pub mod clock;
 pub mod contacts;

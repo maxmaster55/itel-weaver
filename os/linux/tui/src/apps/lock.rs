@@ -47,6 +47,10 @@ impl Screen for Lock {
         let Ev::Press(k) = e else { return Nav::Stay };
         self.woke = Instant::now();
         self.light(cx, true);
+        // emergency calls without unlocking: left soft key or green
+        if matches!(k, Key::SoftL | Key::Call) {
+            return Nav::Push(Box::new(super::callset::Emergency::new()));
+        }
         if !cx.prefs.lock_pin.is_empty() {
             // phone lock: the PIN, then OK
             match k {
@@ -95,6 +99,10 @@ impl Screen for Lock {
         let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
         // the mascot rests above the clock (sleepy while locked)
         cx.mascot.draw(g, t, (W - 72) / 2, 8, 72, true, crate::ui::calm());
+        // emergency calls work while locked: the left soft key
+        let ew = tw(&M11, "Emergency") + 18;
+        g.rr(crate::ui::GUTTER, 6, ew, 18, 9, mix(t.danger, t.ground, 55), 255);
+        g.tx(&M11, crate::ui::GUTTER + 9, 19, "Emergency", t.ink);
         g.tx_center(&L56, W / 2, 140, &format!("{h:02}:{m:02}"), t.ink);
         g.tx_center(&R13, W / 2, 160, &crate::clock_str("%A, %d %B"), t.dim);
         // the network and the battery as one quiet chip

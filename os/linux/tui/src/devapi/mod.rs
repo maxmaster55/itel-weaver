@@ -21,6 +21,7 @@
 //! `ERR` -1, `DENIED` -2, `ASKING` -3 (the owner is being asked: try again
 //! later), `LIMIT` -4 (rate limit), `BUSY` -5, `NONE` -6 (no such hardware).
 
+pub mod callctl;
 pub mod dsp;
 pub mod headset;
 pub mod mic;
@@ -1301,6 +1302,7 @@ pub fn link(l: &mut Linker<HostState>) -> Result<(), String> {
     });
     headset::link(l)?;
     text::link(l)?;
+    callctl::link(l)?;
     // -------- Wi-Fi, Bluetooth (wifi.rs)
     wifi::link(l)
 }

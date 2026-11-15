@@ -449,6 +449,12 @@ fn calls() -> Page {
             it("Caller ID", "show my number", "caller_id", Kind::Choice(|p| p.caller_id as usize, |p, i| p.caller_id = i as u8, &["network", "show", "hide"])).then(fx_clir),
             it("Any key answers", "", "any_key", Kind::Toggle(|p| p.any_key, |p, v| p.any_key = v)),
             it("Auto redial", "when the line is busy", "redial", Kind::Toggle(|p| p.redial, |p, v| p.redial = v)),
+            it("Voicemail", "hold 1 in the dialler", "", Kind::Open(|| Box::new(super::callset::EditValue::number("Voicemail number", "voicemail", "your operator's voicemail number"))))
+                .value(|_| crate::incall::voicemail().unwrap_or_else(|| "not set".into())),
+            it("Speed dial", "hold 2-9 in the dialler", "", Kind::Open(|| Box::new(super::callset::SpeedDial::new()))),
+            it("Quick replies", "reject a call with an SMS", "", Kind::Open(|| Box::new(super::callset::Replies::new()))),
+            it("Call forwarding", "from the network", "", Kind::Open(|| Box::new(super::callset::Forwarding::new()))).gate(radio_off),
+            it("Call barring", "needs the barring password", "", Kind::Open(|| Box::new(super::callset::Barring::new()))).gate(radio_off),
             it("Call log", "", "", Kind::Open(|| Box::new(super::calllog::CallLog::new()))),
         ],
     )

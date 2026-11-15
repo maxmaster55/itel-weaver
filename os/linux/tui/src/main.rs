@@ -29,6 +29,7 @@ mod wasm;
 mod devapi;
 mod input;
 mod modem;
+mod incall;
 mod net;
 mod t9;
 mod theme;
@@ -470,6 +471,7 @@ fn main() {
         mascot: mascot::Mood::new(),
     };
     cx.apply_tz();
+    incall::init(&cx.modem, &cx.data);
     // the RTC keeps local time across power-offs: the clock is right from the first frame
     if !host {
         rtc::load();
