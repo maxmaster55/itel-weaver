@@ -128,16 +128,16 @@ impl Screen for Calendar {
         let k = key_of(self.sel);
         let evs: Vec<&(String, String)> = self.events.iter().filter(|(d, _)| *d == k).collect();
         let wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][weekday(y, m, self.sel.2) as usize];
-        g.text(10, 250, &format!("{wd} {}", k), t.accent);
+        g.text(ui::CX0, 250, &format!("{wd} {}", k), t.accent);
         match evs.first() {
             Some(e) => {
-                g.text_fit(10, 262, &e.1, 38, t.ink);
+                g.text_fit(ui::CX0, 262, &e.1, 38, t.ink);
                 if evs.len() > 1 {
-                    g.text(10, 273, &format!("+{} more", evs.len() - 1), t.dim);
+                    g.text(ui::CX0, 273, &format!("+{} more", evs.len() - 1), t.dim);
                 }
             }
             None => {
-                g.text(10, 262, "no events (OK to add)", t.dim);
+                g.text(ui::CX0, 262, "no events (OK to add)", t.dim);
             }
         }
         let _ = BODY_H;
@@ -236,25 +236,25 @@ impl Screen for Day {
         let d = self.date;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &key_of(d));
         if let Some(f) = &self.edit {
-            g.text(10, 22, "New event:", t.dim);
+            g.text(ui::CX0, 22, "New event:", t.dim);
             let lines = kit::wrap(&f.s, 36);
             for (i, l) in lines.iter().rev().take(2).rev().enumerate() {
-                g.text(10, 52 + i as i32 * 12, l, t.ink);
+                g.text(ui::CX0, 52 + i as i32 * 12, l, t.ink);
             }
             f.draw(g, t, 10, 90, 36, super::blink());
-            g.text(10, 120, &format!("{}/60", f.s.chars().count()), t.dim);
+            g.text(ui::CX0, 120, &format!("{}/60", f.s.chars().count()), t.dim);
             return;
         }
         if self.items.is_empty() {
-            g.text(12, 22, "no events", t.dim);
+            g.text(ui::CX0, 22, "no events", t.dim);
             return;
         }
         let items = &self.items;
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 12, |g, i, y, _| {
-            g.text_fit(10, y + 3, &items[i], 36, t.ink);
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 20 - 4, ROW + 12, |g, i, y, _| {
+            g.text_fit(14, y + 3, &items[i], 36, t.ink);
             let l = items[i].chars().count();
             if l > 36 {
-                g.text_fit(10, y + 14, &items[i].chars().skip(36).collect::<String>(), 36, t.dim);
+                g.text_fit(14, y + 14, &items[i].chars().skip(36).collect::<String>(), 36, t.dim);
             }
         });
     }

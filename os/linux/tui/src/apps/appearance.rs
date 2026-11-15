@@ -17,7 +17,7 @@ use mascot_core::State;
 use weaver_motion::Spring;
 
 const ROWS: usize = 7;
-const ROW_Y: i32 = 80;
+const ROW_Y: i32 = 76;
 const ROW_H: i32 = 28;
 /// rows with ◄ ► choices
 const CHOICE: [bool; ROWS] = [true, true, false, true, true, true, false];
@@ -140,7 +140,7 @@ impl Screen for Appearance {
         let b = &BASES[cx.look.base_idx()];
 
         // ---- the preview: the mascot as chosen, the theme's numbers
-        g.rr(6, 4, W - 12, 70, ui::R_CARD, t.panel, 255);
+        g.rr(ui::GUTTER, 2, W - 2 * ui::GUTTER, 70, ui::R_CARD, t.panel, 255);
         cx.mascot.draw(g, t, 10, 7, 64, true, ui::calm());
         let x = 82;
         g.tx(&SB16, x, 24, b.name, t.ink);
@@ -171,21 +171,21 @@ impl Screen for Appearance {
             self.hy.snap(ty as f64);
         }
         let hy = self.hy.value().round() as i32;
-        g.rr(6, hy + 1, W - 12, ROW_H - 2, ui::R_ROW, t.card, 255);
-        g.rr_ring(4, hy - 1, W - 8, ROW_H + 2, ui::R_ROW + 2, 1.5, t.accent);
+        g.rr(ui::GUTTER, hy + 1, W - 2 * ui::GUTTER, ROW_H - 2, ui::R_ROW, t.card, 255);
+        g.rr_ring(ui::GUTTER - 1, hy, W - 2 * ui::GUTTER + 2, ROW_H, ui::R_ROW + 1, 1.5, t.accent);
 
         let row = |g: &mut Canvas, i: usize, label: &str, value: &str| {
             let y = ROW_Y + i as i32 * ROW_H;
-            g.tx(&M13, 16, y + 18, label, t.ink);
+            g.tx(&M13, ui::CX0, y + 18, label, t.ink);
             let on = self.sel == i && CHOICE[i];
             let v = if on { format!("\u{2039} {value} \u{203a}") } else { value.to_string() };
-            g.tx_right(&M11, W - 16, y + 18, &v, if on { t.accent } else { t.dim });
+            g.tx_right(&M11, ui::CX1, y + 18, &v, if on { t.accent } else { t.dim });
         };
         row(g, 0, "Theme", b.name);
 
         // accent swatches: auto, then the palette
         let y = ROW_Y + ROW_H;
-        g.tx(&M13, 16, y + 18, "Accent", t.ink);
+        g.tx(&M13, ui::CX0, y + 18, "Accent", t.ink);
         let slot = Appearance::slot(&cx.look);
         let n = ACCENTS.len() + 1;
         let step = (W - 92) / n as i32;
@@ -204,9 +204,9 @@ impl Screen for Appearance {
 
         // mascot colour: a pill toggle
         let y = ROW_Y + 2 * ROW_H;
-        g.tx(&M13, 16, y + 18, "Mascot in accent", t.ink);
+        g.tx(&M13, ui::CX0, y + 18, "Mascot in accent", t.ink);
         let on = cx.look.mascot_follows;
-        let xx = W - 44;
+        let xx = ui::CX1 - 28;
         g.rr(xx, y + 7, 28, 15, 7, if on { t.accent } else { t.faint }, 255);
         g.disc(if on { xx + 20 } else { xx + 7 }, y + 14, 5, if on { t.on_accent } else { t.dim });
 

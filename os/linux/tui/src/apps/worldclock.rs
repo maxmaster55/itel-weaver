@@ -75,7 +75,7 @@ impl Screen for WorldClock {
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "cities");
         let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
         let local = cx.prefs.tz_min;
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 44, ROW + 16, |g, i, y, sel| {
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 44 - 4, ROW + 16, |g, i, y, sel| {
             let (name, off) = if i == 0 { ("Here", local) } else { CITIES[i - 1] };
             let secs = now + off as i64 * 60;
             let day = secs.div_euclid(86400);
@@ -83,8 +83,8 @@ impl Screen for WorldClock {
             let (h, m) = (tod / 3600, tod / 60 % 60);
             let ddiff = day - (now + local as i64 * 60).div_euclid(86400);
             let night = !(6..20).contains(&h);
-            g.text_fit(10, y + 3, name, 20, t.ink);
-            g.text(10, y + 14, &off_str(off), t.dim);
+            g.text_fit(14, y + 3, name, 20, t.ink);
+            g.text(14, y + 14, &off_str(off), t.dim);
             let tm = if cx.prefs.clock24 { format!("{h:02}:{m:02}") } else { format!("{:2}:{m:02}{}", (h + 11) % 12 + 1, if h < 12 { "a" } else { "p" }) };
             g.text_big(W - 16 - 8 * tm.len() as i32, y + 4, &tm, if sel { t.accent } else if night { t.dim } else { t.ink });
             if ddiff != 0 {

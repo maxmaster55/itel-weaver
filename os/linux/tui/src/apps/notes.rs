@@ -90,13 +90,13 @@ impl Screen for Notes {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("{} notes", self.files.len()));
         if self.files.is_empty() {
-            g.text(12, 22, "no notes yet: press New", t.dim);
+            g.text(ui::CX0, 22, "no notes yet: press New", t.dim);
             return;
         }
         let files = &self.files;
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 34, ROW + 8, |g, i, y, _| {
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 34 - 4, ROW + 8, |g, i, y, _| {
             let title = if files[i].1.is_empty() { "(empty)" } else { files[i].1.as_str() };
-            g.text_fit(10, y + 5, title, 35, t.ink);
+            g.text_fit(14, y + 5, title, 35, t.ink);
         });
         g.text_center(W / 2, BODY_H - 18, "0 deletes (twice)", t.dim);
     }
@@ -198,7 +198,7 @@ impl Screen for Edit {
         let from = lines.len().saturating_sub(rows);
         for (i, l) in lines[from..].iter().enumerate() {
             let l = l.replace('\u{2588}', if super::blink() { "\u{2588}" } else { " " });
-            g.text(10, 24 + i as i32 * 12, &l, t.ink);
+            g.text(ui::CX0, 24 + i as i32 * 12, &l, t.ink);
         }
         if let Some((set, idx)) = self.f.tap.pending() {
             let mut x = 10;
@@ -213,9 +213,9 @@ impl Screen for Edit {
                 x += 7;
             }
         } else {
-            g.text(10, BODY_H - 18, "OK = new line, # mode", t.dim);
+            g.text(ui::CX0, BODY_H - 18, "OK = new line, # mode", t.dim);
         }
-        g.text_right(W - 10, BODY_H - 18, &format!("{}", self.f.s.chars().count()), t.dim);
+        g.text_right(ui::CX1, BODY_H - 18, &format!("{}", self.f.s.chars().count()), t.dim);
         if self.asking {
             g.fill(20, 120, W - 40, 50, t.sel);
             g.rbox(20, 120, W - 40, 50, t.warn);

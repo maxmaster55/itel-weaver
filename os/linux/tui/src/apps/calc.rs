@@ -176,14 +176,14 @@ impl Screen for Calc {
         // history, oldest first, the last few that fit
         let n = self.hist.len().min(6);
         for (i, h) in self.hist[self.hist.len() - n..].iter().enumerate() {
-            g.text_right(W - 12, 14 + i as i32 * 11, h, if i + 1 == n { t.dim } else { t.faint });
+            g.text_right(ui::CX1, 14 + i as i32 * 11, h, if i + 1 == n { t.dim } else { t.faint });
         }
         // expression line and the number
         let expr = match (self.acc, self.op) {
             (Some(a), Some(o)) => format!("{} {o}", fmt(a)),
             _ => String::new(),
         };
-        g.text_right(W - 12, 92, &expr, t.accent);
+        g.text_right(ui::CX1, 92, &expr, t.accent);
         let shown = if self.err {
             "error".to_string()
         } else if self.entry.is_empty() {
@@ -196,12 +196,12 @@ impl Screen for Calc {
         g.text_big(W - 12 - w, 112, &s, if self.err { t.danger } else { t.ink });
         // key help
         ui::panel(g, t, 2, 162, W - 4, 90, "keys");
-        g.text(12, 174, "0-9   digits", t.dim);
-        g.text(12, 186, "*     + - x /  (tap again)", t.dim);
-        g.text(12, 198, "#     decimal point", t.dim);
-        g.text(12, 210, "hold # change sign", t.dim);
-        g.text(12, 222, "OK    equals", t.dim);
-        g.text(12, 234, "Del   hold: leave", t.dim);
+        g.text(ui::CX0, 174, "0-9   digits", t.dim);
+        g.text(ui::CX0, 186, "*     + - x /  (tap again)", t.dim);
+        g.text(ui::CX0, 198, "#     decimal point", t.dim);
+        g.text(ui::CX0, 210, "hold # change sign", t.dim);
+        g.text(ui::CX0, 222, "OK    equals", t.dim);
+        g.text(ui::CX0, 234, "Del   hold: leave", t.dim);
         let _ = BODY_H;
     }
 }

@@ -80,21 +80,21 @@ impl Screen for Data {
         let s = &cx.st;
         ui::panel(g, t, 2, 6, W - 4, 102, "radio");
         let mut y = 16;
-        ui::state(g, t, 10, y, Some(s.up), if s.up { "modem running" } else { "modem not running" });
+        ui::state(g, t, ui::CX0, y, Some(s.up), if s.up { "modem running" } else { "modem not running" });
         y += 14;
-        ui::kv(g, t, 10, y, "operator", if s.oper.is_empty() { "-" } else { &s.oper }, t.ink);
+        ui::kv(g, t, ui::CX0, y, "operator", if s.oper.is_empty() { "-" } else { &s.oper }, t.ink);
         y += 12;
-        ui::kv(g, t, 10, y, "radio", if s.radio().is_empty() { "-" } else { s.radio() }, t.ink);
+        ui::kv(g, t, ui::CX0, y, "radio", if s.radio().is_empty() { "-" } else { s.radio() }, t.ink);
         y += 12;
-        ui::kv(g, t, 10, y, "voice", reg_name(s.creg), if s.registered() { t.ok } else { t.warn });
+        ui::kv(g, t, ui::CX0, y, "voice", reg_name(s.creg), if s.registered() { t.ok } else { t.warn });
         y += 12;
-        ui::kv(g, t, 10, y, "sim", match s.sim {
+        ui::kv(g, t, ui::CX0, y, "sim", match s.sim {
             Some(true) => "ready",
             Some(false) => "locked / missing",
             None => "-",
         }, t.ink);
         y += 12;
-        ui::kv(g, t, 10, y, "signal", &s.dbm().map_or("-".into(), |d| format!("{d} dBm  csq {}", s.csq.unwrap_or(0))), t.ink);
+        ui::kv(g, t, ui::CX0, y, "signal", &s.dbm().map_or("-".into(), |d| format!("{d} dBm  csq {}", s.csq.unwrap_or(0))), t.ink);
         y += 10;
         ui::gauge(g, t, 70, y, 150, 4, s.csq.map_or(0.0, |c| c.min(31) as f64 / 31.0), t.accent);
 
@@ -114,13 +114,13 @@ impl Screen for Data {
 
         ui::panel(g, t, 2, 180, W - 4, 70, "mobile data");
         let on = s.cgatt == Some(true);
-        ui::state(g, t, 10, 192, Some(on), if on { "attached" } else { "off" });
+        ui::state(g, t, ui::CX0, 192, Some(on), if on { "attached" } else { "off" });
         if self.busy_since.is_some() {
-            g.text_right(W - 10, 192, "working...", t.warn);
+            g.text_right(ui::CX1, 192, "working...", t.warn);
         }
-        ui::kv(g, t, 10, 206, "gprs", reg_name(s.cgreg), t.ink);
-        ui::kv(g, t, 10, 218, "apn", if s.apn.is_empty() { "-" } else { &s.apn }, t.ink);
-        ui::kv(g, t, 10, 230, "address", if self.ip.is_empty() { "-" } else { &self.ip }, t.ink);
+        ui::kv(g, t, ui::CX0, 206, "gprs", reg_name(s.cgreg), t.ink);
+        ui::kv(g, t, ui::CX0, 218, "apn", if s.apn.is_empty() { "-" } else { &s.apn }, t.ink);
+        ui::kv(g, t, ui::CX0, 230, "address", if self.ip.is_empty() { "-" } else { &self.ip }, t.ink);
         if BODY_H > 262 {
             g.text(8, 256, "LTE: not yet (GSM/EDGE only)", t.dim);
         }

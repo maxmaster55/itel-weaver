@@ -162,11 +162,11 @@ impl Screen for Page {
         let rows = &self.items;
         let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && matches!(cx.cfg.source_of(i.key), weaver_settings::Source::File)).collect();
         let (m13, r11) = (&crate::gfx::assets::M13, &crate::gfx::assets::R11);
-        self.list.draw(g, &t, 4, 4, W - 12, BODY_H - 6, 34, |g, i, y, sel| {
+        self.list.draw(g, &t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 34, |g, i, y, sel| {
             let r = &rows[i];
             let off = r.gate.and_then(|f| f(cx)).is_some();
             let ink = if off { t.faint } else { t.ink };
-            let lw = g.tx(m13, 16, y + 15, r.label, ink);
+            let lw = g.tx(m13, ui::CX0, y + 15, r.label, ink);
             if changed[i] {
                 g.disc(16 + lw + 6, y + 10, 2, t.accent_soft);
             }
@@ -174,7 +174,7 @@ impl Screen for Page {
                 (_, true) => r.gate.and_then(|f| f(cx)).unwrap_or("").into(),
                 _ => r.sub.into(),
             };
-            let right = W - 20;
+            let right = ui::CX1;
             // room for the subtitle: what the value on the right leaves
             let rw = match &r.kind {
                 Kind::Toggle(..) => 32,
@@ -183,7 +183,7 @@ impl Screen for Page {
                 Kind::Open(_) | Kind::Act(_) => 14 + r.value.map_or(0, |v| crate::gfx::tw(r11, &v(cx))),
             };
             if !sub.is_empty() {
-                g.tx_fit(r11, 16, y + 28, &sub, right - rw - 22, t.dim);
+                g.tx_fit(r11, ui::CX0, y + 28, &sub, right - rw - 22, t.dim);
             }
             match &r.kind {
                 Kind::Toggle(get, _) => {

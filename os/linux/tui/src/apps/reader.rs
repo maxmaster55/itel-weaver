@@ -170,13 +170,13 @@ impl Screen for Reader {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "books");
         if self.books.is_empty() {
-            g.text(12, 22, "no books: put .txt or .epub", t.dim);
-            g.text(12, 34, "files in /sdcard/Books", t.dim);
+            g.text(ui::CX0, 22, "no books: put .txt or .epub", t.dim);
+            g.text(ui::CX0, 34, "files in /sdcard/Books", t.dim);
             return;
         }
         let (books, root) = (&self.books, &self.root);
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 12, |g, i, y, sel| {
-            g.icon(8, y + 6, &ICON_BOOK, if sel { t.accent } else { t.dim });
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 20 - 4, ROW + 12, |g, i, y, sel| {
+            g.icon(12, y + 6, &ICON_BOOK, if sel { t.accent } else { t.dim });
             let n = books[i].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             g.text_fit(30, y + 3, &n, 28, t.ink);
             let d = books[i].parent().and_then(|d| d.strip_prefix(root).ok()).map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -259,7 +259,7 @@ impl Screen for Book {
         match (&self.view, &self.err) {
             (Some(v), _) => v.draw(g, &cx.t),
             (_, Some(e)) => {
-                g.text(10, 20, e, cx.t.danger);
+                g.text(ui::CX0, 20, e, cx.t.danger);
             }
             _ => {}
         }

@@ -776,32 +776,32 @@ impl Screen for Files {
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &shown);
         if !self.marked.is_empty() {
             let s = format!("{} marked", self.marked.len());
-            g.text_right(W - 10, 2, &s, t.accent);
+            g.text_right(ui::CX1, 2, &s, t.accent);
         }
         if let Some(e) = &self.err {
-            g.text_fit(12, 22, e, 35, t.danger);
+            g.text_fit(ui::CX0, 22, e, 35, t.danger);
         } else if self.ents.is_empty() {
-            g.text(12, 22, if self.filter.is_empty() { "empty folder" } else { "no names match" }, t.dim);
+            g.text(ui::CX0, 22, if self.filter.is_empty() { "empty folder" } else { "no names match" }, t.dim);
         } else {
             let (ents, marked) = (&self.ents, &self.marked);
             let by_date = sh().sort == 2;
             let (del, confirm) = (matches!(self.ov, Ov::Delete(_)), false);
             let _ = (del, confirm);
-            self.list.draw(g, t, 4, 12, W - 10, BODY_H - 32, ROW + 2, |g, i, y, sel| {
+            self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 32 - 4, ROW + 2, |g, i, y, sel| {
                 let e = &ents[i];
                 let m = marked.contains(&e.name);
-                g.icon(7, y + 1, if e.dir { &ICON_FOLDER } else { &ICON_FILE }, if m { t.accent } else if e.dir { t.accent } else { t.dim });
+                g.icon(13, y + 1, if e.dir { &ICON_FOLDER } else { &ICON_FILE }, if m { t.accent } else if e.dir { t.accent } else { t.dim });
                 let x = if m {
-                    g.text(26, y + 3, "+", t.accent);
-                    33
+                    g.text(33, y + 3, "+", t.accent);
+                    39
                 } else {
-                    26
+                    32
                 };
                 g.text_fit(x, y + 3, &e.name, if m { 23 } else { 24 } - if e.dir { 0 } else { 4 }, if sel { t.ink } else { t.ink });
                 if by_date {
-                    g.text_right(W - 12, y + 3, &short_date(e.mtime), t.dim);
+                    g.text_right(W - ui::CX0, y + 3, &short_date(e.mtime), t.dim);
                 } else if !e.dir {
-                    g.text_right(W - 12, y + 3, &human(e.size), t.dim);
+                    g.text_right(W - ui::CX0, y + 3, &human(e.size), t.dim);
                 }
             });
         }
@@ -819,7 +819,7 @@ impl Screen for Files {
                 foot.push_str(&format!("  {} {}", if s.cut { "cut" } else { "copied" }, s.clip.len()));
             }
         }
-        g.text_fit(10, BODY_H - 14, &foot, 37, t.dim);
+        g.text_fit(ui::CX0, BODY_H - 14, &foot, 37, t.dim);
 
         // overlays
         match &mut self.ov {
@@ -830,7 +830,7 @@ impl Screen for Files {
                 ui::panel(g, t, 10, 20, W - 20, h + 6, "options");
                 let labels: Vec<String> = items.iter().map(|a| Files::label_for(a, &self.ents, &self.marked, &self.filter, self.list.sel)).collect();
                 list.draw(g, t, 12, 26, W - 26, h - 4, ROW + 2, |g, i, y, _sel| {
-                    g.text_fit(18, y + 3, &labels[i], 34, t.ink);
+                    g.text_fit(22, y + 3, &labels[i], 34, t.ink);
                 });
             }
             Ov::Name { act, field, .. } => {

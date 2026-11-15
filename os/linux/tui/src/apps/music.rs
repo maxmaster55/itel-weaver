@@ -247,7 +247,7 @@ impl Screen for Music {
         };
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &head);
         self.list.n = self.rows();
-        let (bx, by, bw, bh) = (4, 12, W - 10, BODY_H - 20);
+        let (bx, by, bw, bh) = (ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 24);
         match self.mode {
             Mode::Menu => {
                 let items = self.menu_items();
@@ -261,8 +261,8 @@ impl Screen for Music {
                         "Folders" => &ICON_FOLDER,
                         _ => &ICON_MUSIC,
                     };
-                    g.icon(8, y + 6, ic, if sel { t.accent } else { t.ink });
-                    g.text(30, y + 3, it, t.ink);
+                    g.icon(12, y + 6, ic, if sel { t.accent } else { t.ink });
+                    g.text(32, y + 3, it, t.ink);
                     let sub = match it {
                         "Now playing" => st.title.clone(),
                         "All songs" => format!("{n} songs"),
@@ -270,17 +270,17 @@ impl Screen for Music {
                         "Folders" => "by folder".into(),
                         _ => "random order".into(),
                     };
-                    g.text_fit(30, y + 14, &sub, 30, t.dim);
+                    g.text_fit(32, y + 14, &sub, 30, t.dim);
                 });
                 let msg = if done { if n == 0 { "no music: put mp3/wav/ogg in /sdcard/Music".to_string() } else { format!("{n} songs found") } } else { format!("scanning the card... {n}") };
-                g.text(10, BODY_H - 18, &msg, t.dim);
+                g.tx_fit(&crate::gfx::assets::R11, ui::CX0, BODY_H - 12, &msg, ui::CX1 - ui::CX0, t.dim);
             }
             Mode::Groups(_) => {
                 let groups = &self.groups;
                 self.list.draw(g, t, bx, by, bw, bh, ROW + 12, |g, i, y, sel| {
-                    g.icon(8, y + 6, if sel { &ICON_FOLDER } else { &ICON_NOTE }, if sel { t.accent } else { t.dim });
-                    g.text_fit(30, y + 3, &groups[i].0, 28, t.ink);
-                    g.text(30, y + 14, &format!("{} songs", groups[i].1.len()), t.dim);
+                    g.icon(12, y + 6, if sel { &ICON_FOLDER } else { &ICON_NOTE }, if sel { t.accent } else { t.dim });
+                    g.text_fit(32, y + 3, &groups[i].0, 28, t.ink);
+                    g.text(32, y + 14, &format!("{} songs", groups[i].1.len()), t.dim);
                 });
             }
             Mode::Tracks => {
@@ -290,10 +290,10 @@ impl Screen for Music {
                 self.list.draw(g, t, bx, by, bw, bh, ROW + 12, |g, i, y, _| {
                     let s = &l.songs[tracks[i]];
                     let on = cur.active && cur.title == s.title;
-                    g.icon(8, y + 6, if on { &ICON_PLAY } else { &ICON_NOTE }, if on { t.accent } else { t.dim });
-                    g.text_fit(30, y + 3, &s.title, 28, t.ink);
+                    g.icon(12, y + 6, if on { &ICON_PLAY } else { &ICON_NOTE }, if on { t.accent } else { t.dim });
+                    g.text_fit(32, y + 3, &s.title, 28, t.ink);
                     let sub = if s.artist.is_empty() { s.folder.clone() } else { s.artist.clone() };
-                    g.text_fit(30, y + 14, &sub, 28, t.dim);
+                    g.text_fit(32, y + 14, &sub, 28, t.dim);
                 });
             }
         }

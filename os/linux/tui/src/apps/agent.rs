@@ -480,66 +480,67 @@ impl Screen for Agent {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        // the request being typed: three wrapped lines, the last ones shown
-        let cols = 37;
-        ui::panel(g, t, 2, 6, W - 4, 48, "ask the agent");
-        tag_right(g, t, 6, &format!("{}/{MAX}", self.field.s.chars().count()), t.faint);
+        use crate::gfx::assets::{M11, M13, R11, R13};
+        use crate::gfx::tw;
+        // the mascot asks; its bubble says where things are
+        cx.mascot.draw(g, t, 4, 2, 52, true, ui::calm());
+        let (say, sub): (String, String) = match &self.conf {
+            Err(e) => ("Not set up yet".into(), if e.is_empty() { "agent.conf missing".into() } else { e.clone() }),
+            Ok(_) if self.busy => ("On it\u{2026}".into(), "the agent is building".into()),
+            Ok(_) => ("What should I build?".into(), "e.g. a stopwatch with laps".into()),
+        };
+        let bw = W - 70;
+        ui::bubble(g, t, 62, 8, bw, 38, 26);
+        g.tx_fit(&M13, 72, 24, &say, bw - 18, t.ink);
+        g.tx_fit(&R11, 72, 38, &sub, bw - 18, t.dim);
+
+        // the request being typed: a card, three wrapped lines, the last shown
+        let (fy, fh) = (56, 58);
+        g.rr(ui::GUTTER, fy, W - 2 * ui::GUTTER, fh, ui::R_CARD, t.panel, 255);
+        let cnt = format!("{}/{MAX}", self.field.s.chars().count());
+        g.tx_right(&R11, ui::CX1, fy + fh - 8, &cnt, t.dim);
         if self.field.s.is_empty() {
-            g.text(10, 16, "type the app you want", t.dim);
-            g.text(10, 28, "e.g. a stopwatch with laps", t.dim);
+            g.tx(&R13, ui::CX0 + 6, fy + 20, "Type the app you want", t.dim);
             if super::blink() {
-                g.fill(10, 40, 5, 10, t.accent);
+                g.fill(ui::CX0, fy + 9, 2, 14, t.accent);
             }
         } else {
-            let lines = super::msgs::wrap(&self.field.s, cols);
+            let lines = ui::wrap_px(&R13, &self.field.s, ui::CX1 - ui::CX0);
             let skip = lines.len().saturating_sub(3);
-            let mut end = (10, 16);
+            let mut end = (ui::CX0, fy + 9);
             for (i, l) in lines.iter().skip(skip).enumerate() {
-                let y = 16 + 12 * i as i32;
-                let w = g.text(10, y, l, t.ink);
-                end = (10 + w, y);
+                let y = fy + 20 + 15 * i as i32;
+                let w = g.tx(&R13, ui::CX0, y, l, t.ink);
+                end = (ui::CX0 + w + 1, y - 11);
             }
             if super::blink() {
-                g.fill(end.0, end.1, 5, 10, t.accent);
+                g.fill(end.0, end.1, 2, 14, t.accent);
             }
             if let Some((set, idx)) = self.field.tap.pending() {
-                let (x, y) = (10, 56);
-                g.fill(x - 2, y, 6 * set.len() as i32 + 4, 12, t.bar);
+                // the multi-tap letters as a row of chips under the card
+                let mut x = ui::CX0;
+                let y = fy + fh - 20;
                 for (i, c) in set.iter().enumerate() {
-                    let cx_ = x + 6 * i as i32;
-                    if i == idx {
-                        g.fill(cx_, y, 6, 12, t.accent);
-                        g.text(cx_, y + 1, &c.to_string(), t.on_accent);
-                    } else {
-                        g.text(cx_, y + 1, &c.to_string(), t.dim);
-                    }
+                    let s = c.to_string();
+                    let w = tw(&M11, &s).max(6) + 8;
+                    g.rr(x, y, w, 15, 7, if i == idx { t.accent } else { t.card }, 255);
+                    g.tx_center(&M11, x + w / 2, y + 11, &s, if i == idx { t.on_accent } else { t.dim });
+                    x += w + 2;
                 }
             }
         }
 
         // requests and the apps they delivered
-        let top = 74;
-        ui::panel(g, t, 2, top, W - 4, BODY_H - top - 2, &format!("requests {}", self.reqs.len()));
-        if self.busy {
-            let s = (crate::clock_str("%S").parse::<u32>().unwrap_or(0) % 4) as usize;
-            tag_right(g, t, top, ["\u{2219}  ", "\u{2219}\u{2219} ", "\u{2219}\u{2219}\u{2219}", " \u{2219}\u{2219}"][s], t.accent);
-        }
-        if let Err(e) = &self.conf {
-            g.text(10, top + 10, "not set up yet:", t.warn);
-            g.text_fit(10, top + 22, if e.is_empty() { "agent.conf missing" } else { e }, 36, t.dim);
-            g.text(10, top + 34, "put agent.conf in /sdcard/.weaveros", t.dim);
-            g.text(10, top + 46, "(docs/57-phone-agent.md)", t.dim);
-            if self.reqs.is_empty() {
-                return;
-            }
-        } else if self.reqs.is_empty() {
-            g.text(10, top + 10, "no requests yet", t.dim);
-            g.text(10, top + 24, "apps the agent builds land here", t.dim);
+        let top = fy + fh + 20;
+        g.tx(&M11, ui::CX0, top - 4, &format!("Requests \u{b7} {}", self.reqs.len()), t.dim);
+        if self.reqs.is_empty() {
+            let msg = if self.conf.is_err() { "put agent.conf in /sdcard/.weaveros (docs/57)" } else { "apps the agent builds land here" };
+            g.tx_fit(&R11, ui::CX0, top + 14, msg, ui::CX1 - ui::CX0, t.dim);
             return;
         }
-        let y0 = if self.conf.is_err() { top + 60 } else { top + 6 };
+        let y0 = top + 2;
         let reqs = &self.reqs;
-        self.list.draw(g, t, 4, y0, W - 10, BODY_H - y0 - 6, 28, |g, i, y, sel| {
+        self.list.draw(g, t, ui::GUTTER, y0, W - 2 * ui::GUTTER, BODY_H - y0 - 2, 36, |g, i, y, sel| {
             let r = &reqs[i];
             let c = match r.st {
                 St::Done => t.ok,
@@ -547,20 +548,16 @@ impl Screen for Agent {
                 St::Sending | St::Sent => t.dim,
                 St::Working => t.accent,
             };
-            ui::dot(g, 8, y + 5, c);
+            g.disc(20, y + 18, 4, c);
+            let word = r.st.word();
+            let ww = tw(&M11, word) + 12;
             let head = if r.st == St::Done && !r.app.is_empty() { format!("{} \u{2192} {}", r.app, r.text) } else { r.text.clone() };
-            g.text_fit(18, y + 3, &head.replace('\n', " "), 28, if sel { t.ink } else { mix_dim(t, r.st) });
-            g.text_right(W - 12, y + 3, r.st.word(), c);
-            g.text_fit(18, y + 15, &r.msg.replace('\n', " "), 34, t.dim);
+            g.tx_fit(&M13, 30, y + 15, &head.replace('\n', " "), W - 52 - ww, if sel { t.ink } else { mix_dim(t, r.st) });
+            g.rr(ui::CX1 - ww, y + 4, ww, 14, 7, crate::gfx::mix(c, t.ground, 50), 255);
+            g.tx_center(&M11, ui::CX1 - ww / 2, y + 15, word, c);
+            g.tx_fit(&R11, 30, y + 29, &r.msg.replace('\n', " "), W - 48, t.dim);
         });
     }
-}
-
-/// A label cut into a panel's top edge on the right (like the title).
-fn tag_right(g: &mut Canvas, t: &crate::theme::Theme, y: i32, s: &str, c: crate::gfx::Rgb) {
-    let w = 6 * s.chars().count() as i32;
-    g.fill(W - 14 - w, y, w + 6, 1, t.ground);
-    g.text_right(W - 11, y - 4, s, c);
 }
 
 fn mix_dim(t: &crate::theme::Theme, st: St) -> crate::gfx::Rgb {
@@ -590,25 +587,30 @@ impl Screen for View {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         let r = &self.r;
-        ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("{} {}", r.st.word(), r.id));
-        let mut y = 16;
-        for l in super::msgs::wrap(&r.text, 37).iter().take(8) {
-            g.text(10, y, l, t.ink);
-            y += 11;
+        use crate::gfx::assets::{M11, R11, R13};
+        // what was asked, as my bubble (right), then the agent's answer
+        // as the mascot's bubble (left)
+        let ask = ui::wrap_px(&R13, &r.text, W - 60);
+        let n = ask.len().min(6) as i32;
+        let bw = ask.iter().take(6).map(|l| crate::gfx::tw(&R13, l)).max().unwrap_or(0) + 20;
+        g.rr(W - 8 - bw, 8, bw, n * 15 + 10, 12, t.accent, 255);
+        for (i, l) in ask.iter().take(6).enumerate() {
+            g.tx(&R13, W - bw + 2, 23 + 15 * i as i32, l, t.on_accent);
         }
-        ui::divider(g, t, 2, W - 4, y + 4, "agent");
-        y += 12;
+        let mut y = 8 + n * 15 + 16;
+        g.tx(&M11, 12, y + 4, &format!("{} \u{b7} {}", r.st.word(), r.id), t.dim);
+        y += 10;
+        cx.mascot.draw(g, t, 6, y, 36, false, ui::calm());
         let msg = if r.msg.is_empty() { "(nothing yet)" } else { &r.msg };
-        for l in super::msgs::wrap(msg, 37).iter().take(9) {
-            g.text(10, y, l, t.dim);
-            y += 11;
-        }
+        let mut lines = ui::wrap_px(&R13, msg, W - 76);
         if !r.link.is_empty() {
-            y += 4;
-            for l in super::msgs::wrap(&r.link, 37).iter().take(3) {
-                g.text(10, y, l, t.dim);
-                y += 11;
-            }
+            lines.extend(ui::wrap_px(&R11, &r.link, W - 76));
+        }
+        let lines: Vec<String> = lines.into_iter().take(((BODY_H - y - 16) / 15) as usize).collect();
+        let h = lines.len() as i32 * 15 + 10;
+        ui::bubble(g, t, 52, y, W - 60, h, y + 18);
+        for (i, l) in lines.iter().enumerate() {
+            g.tx(&R13, 62, y + 15 + 15 * i as i32, l, t.ink);
         }
     }
 }

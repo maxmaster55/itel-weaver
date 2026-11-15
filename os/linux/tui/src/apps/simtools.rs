@@ -97,10 +97,10 @@ impl Screen for SimTools {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "sim");
         let c = if self.status.contains("READY") { t.ok } else { t.warn };
-        ui::state(g, t, 10, 18, Some(self.status.contains("READY")), &self.status);
+        ui::state(g, t, ui::CX0, 18, Some(self.status.contains("READY")), &self.status);
         let _ = c;
-        self.list.draw(g, t, 4, 34, W - 10, BODY_H - 44, ROW + 12, |g, i, y, sel| {
-            g.icon(8, y + 6, if i == 5 { &ICON_SEND } else if i == 6 { &ICON_APPS } else { &ICON_LOCK }, if sel { t.accent } else { t.dim });
+        self.list.draw(g, t, ui::GUTTER, 34, W - 2 * ui::GUTTER, BODY_H - 44, ROW + 12, |g, i, y, sel| {
+            g.icon(12, y + 6, if i == 5 { &ICON_SEND } else if i == 6 { &ICON_APPS } else { &ICON_LOCK }, if sel { t.accent } else { t.dim });
             g.text(30, y + 3, MENU[i].0, t.ink);
             g.text_fit(30, y + 14, MENU[i].1, 30, t.dim);
         });
@@ -297,16 +297,16 @@ impl Screen for Ussd {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "ussd");
-        g.text_big(12, 24, &self.code.chars().rev().take(26).collect::<Vec<_>>().into_iter().rev().collect::<String>(), t.ink);
+        g.text_big(ui::CX0, 24, &self.code.chars().rev().take(26).collect::<Vec<_>>().into_iter().rev().collect::<String>(), t.ink);
         if self.id != 0 {
             g.text_center(W / 2, 70, "waiting for the network...", t.accent);
         } else if let Some(r) = &self.reply {
             for (i, l) in kit::wrap(r, 36).iter().take(14).enumerate() {
-                g.text(10, 56 + i as i32 * 12, l, t.ink);
+                g.text(ui::CX0, 56 + i as i32 * 12, l, t.ink);
             }
         } else {
-            g.text(10, 56, "type a code like *#06# or *123#", t.dim);
-            g.text(10, 68, "then OK. * and # are on the keys.", t.dim);
+            g.text(ui::CX0, 56, "type a code like *#06# or *123#", t.dim);
+            g.text(ui::CX0, 68, "then OK. * and # are on the keys.", t.dim);
         }
     }
 }
@@ -353,7 +353,7 @@ impl Screen for Note {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "not wired");
         for (i, l) in self.lines.iter().enumerate() {
-            g.text(10, 22 + i as i32 * 12, l, t.dim);
+            g.text(ui::CX0, 22 + i as i32 * 12, l, t.dim);
         }
     }
 }

@@ -106,19 +106,19 @@ impl Screen for Inbox {
             return;
         }
         let th = &self.th;
-        self.list.draw(g, t, 4, 6, W - 12, BODY_H - 8, 40, |g, i, y, sel| {
+        self.list.draw(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 40, |g, i, y, sel| {
             let m = &th[i];
             let who = m.name.as_deref().unwrap_or(&m.num);
-            ui::avatar(g, t, 10, y + 6, 28, who);
+            ui::avatar(g, t, 14, y + 6, 28, who);
             let when = short_date(&m.date);
             let ww = crate::gfx::tw(&R11, &when);
-            g.tx_fit(&M13, 46, y + 18, who, W - 60 - ww - 8, t.ink);
-            g.tx_right(&R11, W - 18, y + 17, &when, t.dim);
+            g.tx_fit(&M13, 50, y + 18, who, W - 60 - ww - 8, t.ink);
+            g.tx_right(&R11, ui::CX1, y + 17, &when, t.dim);
             let last: String = m.last.replace('\n', " ");
             let nw = if m.n > 1 { crate::gfx::tw(&M11, &m.n.to_string()) + 12 } else { 0 };
-            g.tx_fit(&R11, 46, y + 32, &last, W - 64 - nw, if sel { t.ink } else { t.dim });
+            g.tx_fit(&R11, 50, y + 32, &last, W - 64 - nw, if sel { t.ink } else { t.dim });
             if m.n > 1 {
-                let x = W - 18 - nw;
+                let x = ui::CX1 - nw;
                 g.rr(x, y + 22, nw, 14, 7, t.panel, 255);
                 g.tx_center(&M11, x + nw / 2, y + 33, &m.n.to_string(), t.accent);
             }
@@ -251,7 +251,7 @@ impl Screen for Chat {
                 break;
             }
             let bw = lines.iter().map(|l| crate::gfx::tw(&R13, l)).max().unwrap_or(1) + 20;
-            let x = if *mine { W - 8 - bw } else { 8 };
+            let x = if *mine { W - ui::GUTTER - bw } else { ui::GUTTER };
             let (bg, fg) = if *mine { (t.accent, t.on_accent) } else { (t.card, t.ink) };
             g.rr(x, y, bw, h, 12, bg, 255);
             // the tail at the bottom corner
@@ -276,9 +276,9 @@ impl Screen for Chat {
         }
         // the reply box: a pill card with the count
         let by = BODY_H - 38;
-        g.rr(6, by, W - 12, 32, 16, t.panel, 255);
+        g.rr(ui::GUTTER, by, W - 2 * ui::GUTTER, 32, 16, t.panel, 255);
         let cnt = format!("{}/160", self.field.s.chars().count());
-        g.tx_right(&R11, W - 18, by + 20, &cnt, t.dim);
+        g.tx_right(&R11, ui::CX1, by + 20, &cnt, t.dim);
         if self.field.s.is_empty() {
             g.tx(&R13, 26, by + 21, "Message", t.dim);
         }
@@ -349,7 +349,7 @@ impl Screen for NewTo {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        g.rr(6, 6, W - 12, 34, 17, t.panel, 255);
+        g.rr(ui::GUTTER, 6, W - 2 * ui::GUTTER, 34, 17, t.panel, 255);
         g.tx(&R11, 18, 27, "To", t.dim);
         let w = g.tx(&SB16, 42, 29, &self.num, t.ink);
         if super::blink() {
@@ -361,10 +361,10 @@ impl Screen for NewTo {
             return;
         }
         let names: Vec<(String, String)> = shown.iter().map(|c| (c.name.clone(), c.num.clone())).collect();
-        self.list.draw(g, t, 4, 48, W - 12, BODY_H - 50, 34, |g, i, y, _| {
-            ui::avatar(g, t, 10, y + 5, 24, &names[i].0);
-            g.tx_fit(&M13, 42, y + 15, &names[i].0, W - 60, t.ink);
-            g.tx_fit(&R11, 42, y + 28, &names[i].1, W - 60, t.dim);
+        self.list.draw(g, t, ui::GUTTER, 48, W - 2 * ui::GUTTER, BODY_H - 50, 34, |g, i, y, _| {
+            ui::avatar(g, t, 14, y + 5, 24, &names[i].0);
+            g.tx_fit(&M13, 46, y + 15, &names[i].0, W - 60, t.ink);
+            g.tx_fit(&R11, 46, y + 28, &names[i].1, W - 60, t.dim);
         });
     }
 }

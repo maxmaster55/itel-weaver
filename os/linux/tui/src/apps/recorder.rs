@@ -286,15 +286,15 @@ impl Screen for Recorder {
         }
         ui::divider(g, t, 6, W - 12, 122, "recordings");
         if self.files.is_empty() {
-            g.text(12, 134, "none yet", t.dim);
+            g.text(ui::CX0, 134, "none yet", t.dim);
             return;
         }
         let files = &self.files;
-        self.list.draw(g, t, 4, 128, W - 10, BODY_H - 140, ROW, |g, i, y, _| {
+        self.list.draw(g, t, ui::GUTTER, 128, W - 2 * ui::GUTTER, BODY_H - 140, ROW, |g, i, y, _| {
             let n = files[i].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let sz = std::fs::metadata(&files[i]).map_or(0, |m| m.len().saturating_sub(44) / 32000);
-            g.text_fit(8, y + 2, &n, 24, t.ink);
-            g.text_right(W - 10, y + 2, &dur(sz), t.dim);
+            g.text_fit(ui::CX0, y + 2, &n, 24, t.ink);
+            g.text_right(ui::CX1, y + 2, &dur(sz), t.dim);
         });
     }
 }

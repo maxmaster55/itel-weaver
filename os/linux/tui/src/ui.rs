@@ -13,8 +13,18 @@ pub const KEYBAR_H: i32 = 22;
 pub const R_CARD: i32 = 12;
 pub const R_ROW: i32 = 10;
 pub const MARGIN: i32 = 8;
-pub const BODY_Y: i32 = STATUS_H;
-pub const BODY_H: i32 = crate::gfx::H - STATUS_H - KEYBAR_H;
+/// The layout grid: every card and list focus sits GUTTER from the screen's
+/// sides; content sits PAD inside its card (so text starts at GUTTER + PAD).
+pub const GUTTER: i32 = 6;
+pub const PAD: i32 = 8;
+/// the left and right x of content in a full-width card or list row
+pub const CX0: i32 = GUTTER + PAD;
+pub const CX1: i32 = crate::gfx::W - GUTTER - PAD;
+/// A gap between the status bar and the screen's content, so a card's
+/// focus ring at the top has as much room as at the sides (GUTTER).
+pub const BODY_TOP: i32 = 4;
+pub const BODY_Y: i32 = STATUS_H + BODY_TOP;
+pub const BODY_H: i32 = crate::gfx::H - BODY_Y - KEYBAR_H;
 pub const ROW: i32 = 14; // list row height
 
 static CALM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -38,11 +48,14 @@ pub fn spring_screen() -> SpringConfig {
 
 /// A Soft card with a small title chip on its top edge.
 pub fn panel(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, title: &str) {
+    // a full-width panel snaps to the gutters, so all screens line up
+    let (x, w) = if x < GUTTER && x + w > crate::gfx::W - GUTTER { (GUTTER, crate::gfx::W - 2 * GUTTER) } else { (x, w) };
     g.rr(x, y, w, h, R_CARD, t.panel, 255);
     if !title.is_empty() {
         let tw = crate::gfx::tw(&crate::gfx::assets::M11, title);
-        g.rr(x + 8, y - 6, tw + 12, 13, 6, t.card, 255);
-        g.tx(&crate::gfx::assets::M11, x + 14, y + 4, title, t.accent);
+        // the chip rides the top edge, clear of the status bar above
+        g.rr(x + PAD, y - 5, tw + 12, 13, 6, t.card, 255);
+        g.tx(&crate::gfx::assets::M11, x + PAD + 6, y + 5, title, t.accent);
     }
 }
 /// A plain Soft card (focus: lifted with an accent ring).
@@ -272,11 +285,11 @@ impl List {
         }
         let sc = self.scroll.value().round() as i32;
         let hy = y + self.hl.value().round() as i32 - sc;
-        let old = g.clip_local(x, y, w + 3, h);
+        let old = g.clip_local(x - 2, y, w + 4, h);
         if self.n > 0 {
-            // the focused row: a raised card with an accent ring
-            g.rr(x + 3, hy + 1, w - 6, rh - 2, R_ROW, t.card, 255);
-            g.rr_ring(x + 1, hy - 1, w - 2, rh + 2, R_ROW + 2, 1.5, t.accent);
+            // the focused row: a raised card over exactly (x, w), ringed
+            g.rr(x, hy + 1, w, rh - 2, R_ROW, t.card, 255);
+            g.rr_ring(x - 1, hy, w + 2, rh, R_ROW + 1, 1.5, t.accent);
         }
         for i in 0..self.n {
             let ry = y + i as i32 * rh - sc;
@@ -291,7 +304,7 @@ impl List {
             let total = self.n as i32 * rh;
             let bh = (h * h / total).max(6);
             let by = y + (sc * (h - bh)) / (total - h).max(1);
-            g.rr(x + w, by, 3, bh, 1, t.line, 255);
+            g.rr(x + w + 2, by, 2, bh, 1, t.line, 255);
         }
     }
 }

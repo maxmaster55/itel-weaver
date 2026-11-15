@@ -342,7 +342,9 @@ pub fn start_bench(data: std::path::PathBuf) {
         }
     }
     std::thread::spawn(move || {
-        // low priority: the UI keeps the CPU
+        // after the start-up rush, at low priority (the UI keeps the CPU);
+        // the best of 7 frames, so being preempted does not count
+        std::thread::sleep(std::time::Duration::from_secs(20));
         unsafe { libc::nice(10) };
         let t = Theme::default_theme();
         let mut buf = vec![0u16; (BENCH_PX * BENCH_PX) as usize];
@@ -351,15 +353,14 @@ pub fn start_bench(data: std::path::PathBuf) {
         for (i, l) in LOOKS.iter().enumerate() {
             let mut st = style_for(&t, BENCH_PX, false);
             st.look = l.0;
-            let mut times: Vec<u32> = (0..5)
+            let times: Vec<u32> = (0..7)
                 .map(|k| {
                     let t0 = Instant::now();
                     m.render_rgb565(1500 + k * 83, BENCH_PX, &st, mascot_core::Rgb::BLACK, &mut buf);
                     t0.elapsed().as_micros() as u32
                 })
                 .collect();
-            times.sort();
-            out[i] = times[2];
+            out[i] = times.into_iter().min().unwrap_or(0);
         }
         let mut s = format!("{stamp}\n");
         for (i, l) in LOOKS.iter().enumerate() {

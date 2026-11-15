@@ -69,8 +69,8 @@ impl Screen for AllApps {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("{} apps", APPS.len()));
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 12, |g, i, y, sel| {
-            g.icon(8, y + 6, APPS[i].icon, if sel { t.accent } else { t.ink });
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 20 - 4, ROW + 12, |g, i, y, sel| {
+            g.icon(12, y + 6, APPS[i].icon, if sel { t.accent } else { t.ink });
             g.text(30, y + 3, APPS[i].name, t.ink);
             g.text_fit(30, y + 14, APPS[i].hint, 30, t.dim);
         });

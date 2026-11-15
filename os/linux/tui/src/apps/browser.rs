@@ -302,10 +302,10 @@ impl Screen for Browser {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "web");
         if let Some(f) = &self.typing {
-            g.text(10, 22, "Address:", t.dim);
+            g.text(ui::CX0, 22, "Address:", t.dim);
             let lines = super::kit::wrap(&f.s, 36);
             for (i, l) in lines.iter().enumerate().take(4) {
-                g.text(10, 50 + i as i32 * 12, l, t.ink);
+                g.text(ui::CX0, 50 + i as i32 * 12, l, t.ink);
             }
             let last = lines.last().map_or(0, |l| l.chars().count()) as i32;
             let ly = 50 + (lines.len().min(4) as i32 - 1) * 12;
@@ -319,17 +319,17 @@ impl Screen for Browser {
                     x += 8;
                 }
             }
-            g.text(10, 140, "1 = . - / _ :   # = mode", t.dim);
+            g.text(ui::CX0, 140, "1 = . - / _ :   # = mode", t.dim);
             return;
         }
         let net = cx.host || cx.st.cgatt == Some(true);
         if !net {
-            g.text(10, 20, "mobile data is off or not attached", t.warn);
+            g.text(ui::CX0, 20, "mobile data is off or not attached", t.warn);
         }
         let marks = &self.marks;
-        self.list.draw(g, t, 4, 32, W - 10, BODY_H - 70, ROW + 4, |g, i, y, sel| {
-            g.icon(8, y + 2, &ICON_GLOBE, if sel { t.accent } else { t.dim });
-            g.text_fit(28, y + 4, marks[i].trim_start_matches("http://").trim_start_matches("https://"), 29, t.ink);
+        self.list.draw(g, t, ui::GUTTER, 32, W - 2 * ui::GUTTER, BODY_H - 70, ROW + 4, |g, i, y, sel| {
+            g.icon(12, y + 2, &ICON_GLOBE, if sel { t.accent } else { t.dim });
+            g.text_fit(32, y + 4, marks[i].trim_start_matches("http://").trim_start_matches("https://"), 29, t.ink);
         });
         g.text_center(W / 2, BODY_H - 34, "text only: no images or scripts", t.dim);
         g.text_center(W / 2, BODY_H - 22, "https is not certificate-checked", t.dim);
@@ -465,8 +465,8 @@ impl Screen for Page {
             ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("{} links", self.links.len()));
             let links = &self.links;
             let base = &self.url;
-            l.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 4, |g, i, y, _| {
-                g.text(8, y + 4, &format!("{}", i + 1), t.accent);
+            l.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 20 - 4, ROW + 4, |g, i, y, _| {
+                g.text(ui::CX0, y + 4, &format!("{}", i + 1), t.accent);
                 let u = resolve(base, &links[i]);
                 g.text_fit(30, y + 4, u.trim_start_matches("http://").trim_start_matches("https://"), 33, t.ink);
             });
@@ -477,13 +477,13 @@ impl Screen for Page {
             return;
         }
         let u = self.url.trim_start_matches("http://").trim_start_matches("https://");
-        g.text_fit(10, 14, u, 36, t.dim);
+        g.text_fit(ui::CX0, 14, u, 36, t.dim);
         match &self.err {
             Some(e) => {
                 for (i, l) in super::kit::wrap(e, 36).iter().enumerate() {
-                    g.text(10, 40 + i as i32 * 12, l, t.danger);
+                    g.text(ui::CX0, 40 + i as i32 * 12, l, t.danger);
                 }
-                g.text(10, 100, "star: try again", t.dim);
+                g.text(ui::CX0, 100, "star: try again", t.dim);
             }
             None => {
                 let dots = (self.started.elapsed().as_millis() / 300 % 4) as usize;

@@ -64,17 +64,17 @@ impl Screen for Power {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, 3 * 30 + 12, "power");
         let armed = self.armed;
-        self.list.draw(g, t, 4, 12, W - 10, 3 * 30, 30, |g, i, y, sel| {
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, 3 * 30 - 4, 30, |g, i, y, sel| {
             let ic: &[u8] = if i == 0 { &ICON_LOCK } else { &ICON_POWER };
             let danger = i > 0 && armed == Some(i);
-            g.icon(10, y + 8, ic, if danger { t.danger } else if sel { t.accent } else { t.dim });
+            g.icon(14, y + 8, ic, if danger { t.danger } else if sel { t.accent } else { t.dim });
             g.text(30, y + 5, ROWS[i].0, if danger { t.danger } else { t.ink });
             g.text(30, y + 17, if danger { "press OK again" } else { ROWS[i].1 }, t.dim);
         });
         ui::panel(g, t, 2, 116, W - 4, 44, "battery");
         let (p, ch) = cx.batt;
         ui::gauge(g, t, 10, 130, 160, 8, p.unwrap_or(0) as f64 / 100.0, if ch { t.ok } else { t.accent });
-        g.text_right(W - 10, 130, &p.map_or("?".into(), |p| format!("{p}%")), t.ink);
-        g.text(10, 144, if ch { "charging" } else { "on battery" }, t.dim);
+        g.text_right(ui::CX1, 130, &p.map_or("?".into(), |p| format!("{p}%")), t.ink);
+        g.text(ui::CX0, 144, if ch { "charging" } else { "on battery" }, t.dim);
     }
 }

@@ -173,16 +173,16 @@ impl Screen for Contacts {
         use crate::gfx::assets::{M11, M13, R11};
         let all = &self.all;
         let simn = &self.sim;
-        self.list.draw(g, t, 4, 6, W - 12, BODY_H - 8, 34, |g, i, y, _sel| {
+        self.list.draw(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 34, |g, i, y, _sel| {
             let c = &all[i];
             let name = if c.name.is_empty() { &c.num } else { &c.name };
-            ui::avatar(g, t, 10, y + 5, 24, name);
+            ui::avatar(g, t, 14, y + 5, 24, name);
             let sim = simn.iter().any(|n| n == &c.num);
             let sw = if sim { crate::gfx::tw(&M11, "SIM") + 10 } else { 0 };
-            g.tx_fit(&M13, 42, y + 15, name, W - 64 - sw, t.ink);
-            g.tx_fit(&R11, 42, y + 28, &c.num, W - 64, t.dim);
+            g.tx_fit(&M13, 46, y + 15, name, W - 64 - sw, t.ink);
+            g.tx_fit(&R11, 46, y + 28, &c.num, W - 64, t.dim);
             if sim {
-                let x = W - 18 - sw;
+                let x = ui::CX1 - sw;
                 g.rr(x, y + 4, sw, 14, 7, t.panel, 255);
                 g.tx_center(&M11, x + sw / 2, y + 15, "SIM", t.accent);
             }

@@ -213,8 +213,25 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let (r11, m11, sb13) = (&gfx::assets::R11, &gfx::assets::M11, &gfx::assets::SB13);
     g.fill(0, 0, W, STATUS_H, t.bar);
     let base = 12;
-    // right first (signal, radio, battery, clock), so the title knows its room
+    // right first (signal, radio, battery, clock), so the title knows its
+    // room; when the title needs it, the radio word and then the battery
+    // percentage give way
     let tm = cx.hm();
+    let n = cx.notifs.unread();
+    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + 12;
+    let pct = cx.batt.0.filter(|_| cx.prefs.batt_pct).map(|p| format!("{p}%"));
+    let radio = if cx.st.up { cx.st.radio() } else { "no modem" };
+    let base_w = gfx::tw(m11, &tm) + 6 + 24 + 18;
+    let pct_w = pct.as_ref().map_or(0, |s| gfx::tw(r11, s) + 3);
+    let radio_w = gfx::tw(r11, radio) + 5;
+    let room = |w: i32| W - w >= need;
+    let (show_radio, show_pct) = if room(base_w + pct_w + radio_w) {
+        (true, true)
+    } else if room(base_w + pct_w) {
+        (false, true)
+    } else {
+        (false, false)
+    };
     let mut x = W - 6 - gfx::tw(m11, &tm);
     g.tx(m11, x, base, &tm, t.bar_ink);
     x -= 24;
@@ -222,25 +239,23 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     bt.ink = t.bar_ink;
     bt.dim = t.bar_dim;
     ui::battery(g, &bt, x, 4, cx.batt.0, cx.batt.1);
-    if let Some(p) = cx.batt.0.filter(|_| cx.prefs.batt_pct) {
-        let s = format!("{p}%");
+    if let Some(s) = pct.filter(|_| show_pct) {
         x -= gfx::tw(r11, &s) + 3;
         g.tx(r11, x, base, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_dim });
     }
     if cx.st.up {
-        let r = cx.st.radio();
-        x -= gfx::tw(r11, r) + 5;
-        g.tx(r11, x, base, r, t.bar_dim);
+        if show_radio {
+            x -= radio_w;
+            g.tx(r11, x, base, radio, t.bar_dim);
+        }
         x -= 18;
         ui::sigbars(g, x, 3, cx.st.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
-    } else {
-        let s = "no modem";
-        x -= gfx::tw(r11, s) + 6;
-        g.tx(r11, x, base, s, t.bar_dim);
+    } else if show_radio {
+        x -= radio_w + 1;
+        g.tx(r11, x, base, radio, t.bar_dim);
     }
     let right = x - 6;
     // left: the small mascot, then the screen's name, music, unread count
-    let n = cx.notifs.unread();
     let music = if media::indicator().is_some() { 10 } else { 0 };
     let x0 = if face { 21 } else { 6 };
     // the count goes when the title needs the room (the dot stays)
@@ -847,8 +862,9 @@ fn main() {
             // the mascot says it: a small face and a speech bubble
             let m11 = &gfx::assets::R11;
             let y = H - KEYBAR_H + 4 - (sh.toast_y.value() * 36.0) as i32;
-            let w = (gfx::tw(m11, t) + 22).min(W - 44);
-            let x = 34 + (W - 34 - w) / 2;
+            // the face and the bubble together, centred between the gutters
+            let w = (gfx::tw(m11, t) + 22).min(W - 2 * ui::GUTTER - 36);
+            let x = (W - 36 - w) / 2 + 36;
             g.shadow(x, y, w, 24, 12, 0x000000, 110);
             ui::bubble(&mut g, &cx.t, x, y, w, 24, y + 12);
             g.tx_fit(m11, x + 11, y + 16, t, w - 20, cx.t.ink);

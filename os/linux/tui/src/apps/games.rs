@@ -58,9 +58,9 @@ impl Screen for Games {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, 120, "games");
         let rows = [("Trail", "collect sparks, grow", "trail"), ("Fuse", "slide and fuse numbers", "fuse")];
-        self.list.draw(g, t, 4, 12, W - 10, 100, ROW + 14, |g, i, y, sel| {
-            g.text_big(12, y + 2, rows[i].0, if sel { t.accent } else { t.ink });
-            g.text(12, y + 20, rows[i].1, t.dim);
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, 100 - 4, ROW + 14, |g, i, y, sel| {
+            g.text_big(ui::CX0, y + 2, rows[i].0, if sel { t.accent } else { t.ink });
+            g.text(ui::CX0, y + 20, rows[i].1, t.dim);
             g.text_right(W - 14, y + 6, &format!("best {}", best_get(cx, rows[i].2)), t.dim);
         });
     }
@@ -197,8 +197,8 @@ impl Screen for Trail {
             self.acc -= period;
             self.step(cx);
         }
-        g.text(10, 4, &format!("score {}", self.score), t.accent);
-        g.text_right(W - 10, 4, &format!("best {}", self.best.max(self.score)), t.dim);
+        g.text(ui::CX0, 4, &format!("score {}", self.score), t.accent);
+        g.text_right(ui::CX1, 4, &format!("best {}", self.best.max(self.score)), t.dim);
         let (ox, oy) = ((W - GW * CELL) / 2, 16);
         g.rbox(ox - 2, oy - 2, GW * CELL + 4, GH * CELL + 4, t.line);
         g.fill(ox, oy, GW * CELL, GH * CELL, t.panel);
@@ -336,8 +336,8 @@ impl Screen for Fuse {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        g.text(10, 4, &format!("score {}", self.score), t.accent);
-        g.text_right(W - 10, 4, &format!("best {}", self.best.max(self.score)), t.dim);
+        g.text(ui::CX0, 4, &format!("score {}", self.score), t.accent);
+        g.text_right(ui::CX1, 4, &format!("best {}", self.best.max(self.score)), t.dim);
         let (ox, oy, s, gap) = (12, 20, 50, 4);
         g.rfill(ox - 4, oy - 4, 4 * (s + gap) + gap, 4 * (s + gap) + gap, t.panel);
         for r in 0..4 {

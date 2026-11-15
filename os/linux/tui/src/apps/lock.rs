@@ -4,6 +4,7 @@
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{mix, Canvas, W};
 use crate::input::{Ev, Key};
+use crate::ui;
 use std::time::Instant;
 
 pub struct Lock {
@@ -112,9 +113,9 @@ impl Screen for Lock {
         for (i, n) in unread.iter().enumerate() {
             let y = cy0 + i as i32 * 26;
             let c = n.kind.color(t);
-            g.rr(12, y, W - 24, 23, 10, t.panel, 255);
-            g.rr(17, y + 3, 17, 17, 6, mix(c, t.panel, 70), 255);
-            g.icon(18, y + 4, n.kind.icon(), c);
+            g.rr(ui::GUTTER, y, W - 2 * ui::GUTTER, 23, 10, t.panel, 255);
+            g.rr(ui::GUTTER + 4, y + 3, 17, 17, 6, mix(c, t.panel, 70), 255);
+            g.icon(ui::GUTTER + 5, y + 4, n.kind.icon(), c);
             let what = match n.kind {
                 crate::notif::NKind::Sms => format!("Message \u{b7} {}", n.title),
                 crate::notif::NKind::Missed => format!("Missed call \u{b7} {}", n.body),
@@ -122,14 +123,14 @@ impl Screen for Lock {
             };
             let when = super::calllog::when_str(n.when);
             let ww = tw(&R11, &when);
-            g.tx_fit(&M13, 40, y + 16, &what, W - 24 - 40 - ww - 8, t.ink);
-            g.tx_right(&R11, W - 20, y + 15, &when, t.dim);
+            g.tx_fit(&M13, ui::GUTTER + 28, y + 16, &what, ui::CX1 - ui::GUTTER - 28 - ww - 8, t.ink);
+            g.tx_right(&R11, ui::CX1, y + 15, &when, t.dim);
         }
         let more = cx.notifs.unread().saturating_sub(3);
         if more > 0 {
             g.tx_center(&R11, W / 2, cy0 + 3 * 26 + 8, &format!("+{more} more"), t.dim);
         }
-        let hy = H - crate::ui::STATUS_H - 22;
+        let hy = H - crate::ui::BODY_Y - 22;
         if !cx.prefs.lock_pin.is_empty() {
             let n = self.pin.len() as i32;
             for i in 0..n.max(4) {

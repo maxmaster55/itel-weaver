@@ -198,7 +198,7 @@ impl Screen for Hid {
             ui::panel(g, t, 4, 44, W - 8, 60, "typed");
             self.f.draw(g, t, 12, 74, 36, super::blink());
             for (i, l) in ["keys type like a text message", "OK Enter  green Tab  red Esc", "# or left key: abc ABC 123", "hold right key: back"].iter().enumerate() {
-                g.text(10, 120 + 16 * i as i32, l, t.dim);
+                g.text(ui::CX0, 120 + 16 * i as i32, l, t.dim);
             }
         }
     }

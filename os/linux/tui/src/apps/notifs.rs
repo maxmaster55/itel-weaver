@@ -7,7 +7,7 @@ use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
 use crate::notif::NKind;
-use crate::ui::{self, List, BODY_H, ROW};
+use crate::ui::{self, List, BODY_H};
 
 pub struct Alerts {
     list: List,
@@ -77,26 +77,26 @@ impl Screen for Alerts {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        let n = cx.notifs.unread();
-        let head = if n > 0 { format!("{n} new") } else { "notifications".to_string() };
-        ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &head);
+        use crate::gfx::assets::{M13, R11};
         let items = &cx.notifs.list;
         if items.is_empty() {
-            g.icon(W / 2 - 7, 40, &crate::gfx::assets::ICON_BELL, t.faint);
-            g.text_center(W / 2, 62, "nothing new", t.dim);
+            ui::empty(g, t, cx, "All caught up", "nothing new");
             return;
         }
         self.list.n = items.len();
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 12, |g, i, y, _sel| {
+        self.list.draw(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 40, |g, i, y, _sel| {
             let it = &items[i];
             let c = it.kind.color(t);
-            g.icon(8, y + 6, it.kind.icon(), c);
+            g.rr(14, y + 7, 26, 26, 9, crate::gfx::mix(c, t.ground, 60), 255);
+            g.icon(19, y + 12, it.kind.icon(), c);
+            let when = super::calllog::when_str(it.when);
+            let ww = crate::gfx::tw(&R11, &when);
+            g.tx_fit(&M13, 48, y + 18, &it.title, W - 64 - ww - 12, t.ink);
+            g.tx_right(&R11, ui::CX1, y + 17, &when, t.dim);
             if !it.read {
-                ui::dot(g, W - 50, y + 5, t.accent);
+                g.disc(ui::CX1 - 6 - ww, y + 13, 3, t.accent);
             }
-            g.text_fit(28, y + 3, &it.title, 22, if it.read { t.ink } else { c });
-            g.text_right(W - 12, y + 3, &super::calllog::when_str(it.when), t.dim);
-            g.text_fit(28, y + 14, &it.body, 34, t.dim);
+            g.tx_fit(&R11, 48, y + 32, &it.body, W - 62 - 4, t.dim);
         });
     }
 }

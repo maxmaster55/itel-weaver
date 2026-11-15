@@ -101,21 +101,21 @@ impl Screen for CallLog {
             return;
         }
         let (recs, names) = (&self.recs, &self.names);
-        self.list.draw(g, t, 4, 6, W - 12, BODY_H - 8, 38, |g, i, y, _sel| {
+        self.list.draw(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 38, |g, i, y, _sel| {
             let r = &recs[i];
             let (ic, c, what): (&[u8], _, _) = match r.dir {
                 'i' => (&ICON_PHONE_IN, t.ok, "Incoming"),
                 'm' => (&ICON_PHONE_OFF, t.danger, "Missed"),
                 _ => (&ICON_PHONE, t.accent, "Outgoing"),
             };
-            g.rr(10, y + 6, 26, 26, 9, crate::gfx::mix(c, t.ground, 60), 255);
-            g.icon(15, y + 11, ic, c);
+            g.rr(14, y + 6, 26, 26, 9, crate::gfx::mix(c, t.ground, 60), 255);
+            g.icon(19, y + 11, ic, c);
             let name = names[i].clone().unwrap_or_else(|| r.num.clone());
             let when = when_str(r.when);
-            g.tx_fit(&M13, 44, y + 17, &name, W - 60 - crate::gfx::tw(&R11, &when) - 8, if r.dir == 'm' { t.danger } else { t.ink });
-            g.tx_right(&R11, W - 18, y + 17, &when, t.dim);
+            g.tx_fit(&M13, 48, y + 17, &name, W - 64 - crate::gfx::tw(&R11, &when) - 8, if r.dir == 'm' { t.danger } else { t.ink });
+            g.tx_right(&R11, ui::CX1, y + 17, &when, t.dim);
             let sub = if r.dir == 'm' { what.to_string() } else { format!("{what} \u{b7} {}", dur(r.secs)) };
-            g.tx(&R11, 44, y + 31, &sub, t.dim);
+            g.tx(&R11, 48, y + 31, &sub, t.dim);
         });
     }
 }

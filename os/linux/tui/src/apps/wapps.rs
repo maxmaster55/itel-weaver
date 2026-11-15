@@ -167,19 +167,19 @@ impl Screen for Wapps {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("apps {}", self.apps.len()));
         if self.apps.is_empty() {
-            g.text(12, 22, if self.scanning { "loading apps..." } else { "no apps found" }, t.dim);
-            g.text(12, 36, "put .wasm apps in /sdcard/apps", t.dim);
+            g.text(ui::CX0, 22, if self.scanning { "loading apps..." } else { "no apps found" }, t.dim);
+            g.text(ui::CX0, 36, "put .wasm apps in /sdcard/apps", t.dim);
             for (i, p) in self.problems.iter().take(8).enumerate() {
-                g.text_fit(12, 56 + 12 * i as i32, p, 36, t.danger);
+                g.text_fit(ui::CX0, 56 + 12 * i as i32, p, 36, t.danger);
             }
             return;
         }
         let apps = &self.apps;
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 6, |g, i, y, sel| {
+        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 20 - 4, ROW + 6, |g, i, y, sel| {
             let a = &apps[i];
-            g.icon(8, y + 3, &ICON_GRID, if sel { t.accent } else { t.dim });
-            g.text_fit(28, y + 5, &a.name, 24, t.ink);
-            g.text_right(W - 12, y + 5, if a.card { "card" } else { "" }, t.dim);
+            g.icon(12, y + 3, &ICON_GRID, if sel { t.accent } else { t.dim });
+            g.text_fit(32, y + 5, &a.name, 24, t.ink);
+            g.text_right(W - ui::CX0, y + 5, if a.card { "card" } else { "" }, t.dim);
         });
     }
 }
@@ -268,9 +268,9 @@ impl Screen for Run {
         }
         if let Some(e) = &self.error {
             ui::panel(g, t, 2, 6, W - 4, 100, "app stopped");
-            g.text_fit(10, 22, &self.app.name, 36, t.ink);
+            g.text_fit(ui::CX0, 22, &self.app.name, 36, t.ink);
             for (i, l) in e.as_bytes().chunks(36).take(5).enumerate() {
-                g.text(10, 40 + 12 * i as i32, &String::from_utf8_lossy(l), t.danger);
+                g.text(ui::CX0, 40 + 12 * i as i32, &String::from_utf8_lossy(l), t.danger);
             }
             return;
         }

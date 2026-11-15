@@ -107,9 +107,9 @@ impl Screen for Dial {
         // the keypad, as soft keys
         let y0 = BODY_H - 4 * 30 - 6;
         let keys = [("1", ""), ("2", "abc"), ("3", "def"), ("4", "ghi"), ("5", "jkl"), ("6", "mno"), ("7", "pqrs"), ("8", "tuv"), ("9", "wxyz"), ("*", ""), ("0", "+"), ("#", "")];
-        let kw = (W - 16 - 2 * 8) / 3;
+        let kw = (W - 2 * ui::GUTTER - 2 * 6) / 3;
         for (i, (k, l)) in keys.iter().enumerate() {
-            let x = 8 + (i % 3) as i32 * (kw + 8);
+            let x = ui::GUTTER + (i % 3) as i32 * (kw + 6);
             let y = y0 + (i / 3) as i32 * 30;
             g.rr(x, y, kw, 26, 13, t.panel, 255);
             if l.is_empty() {
