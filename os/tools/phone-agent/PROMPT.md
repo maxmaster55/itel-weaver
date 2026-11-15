@@ -32,7 +32,8 @@ the phone shows it.
 2. Make the app: `scripts/wapp-new.sh <name> "<Display Name>"` (name: lower
    case, digits, `-`/`_`; short, e.g. `stopwatch`). Edit
    `os/linux/wapps/src/<name>/src/lib.rs`. Read the template and the ABI
-   below first. Keep it `#![no_std]`, no allocator, no new dependencies.
+   below first. Keep it `#![no_std]`, no allocator, no new dependencies
+   (the template already depends on weaver-sdk and weaver-phone).
 3. Build: `scripts/wapp-build.sh <name>` (needs
    `rustup target add wasm32-unknown-unknown` once; no network otherwise:
    the SDK is vendored in `os/vendor/weaver-sdk`). Fix every error. Apps are
@@ -51,7 +52,9 @@ branch. Never print or commit tokens.
 
 ## The app ABI (what the phone's wasm host gives an app)
 
-Source of truth: `os/linux/tui/src/wasm.rs` (host), `os/vendor/weaver-sdk/src/lib.rs` (SDK).
+Source of truth: `os/linux/tui/src/wasm.rs` and `os/linux/tui/src/devapi/`
+(host), `os/vendor/weaver-sdk/src/lib.rs` (SDK), `os/linux/wapps/weaver-phone/src/lib.rs`
+(the phone's hardware and services; see the next section).
 
 - **Exports** (the SDK's `app!` macro writes them): `memory`,
   `loom_manifest_ptr/len` (JSON: `id`, `name`, ...), `loom_render(t_ms)`
@@ -79,14 +82,168 @@ Source of truth: `os/linux/tui/src/wasm.rs` (host), `os/vendor/weaver-sdk/src/li
   RAM_USED_MB | CPU_FREQ_MHZ | IS_CHARGING ...)`, `service_str(svc::OPERATOR |
   KERNEL | BATTERY_STATUS ...)`, the wall clock (`clock::hour/minute/second/day/month/year/weekday/unix`), `notify::post(title, body, _)`
   (shows a toast).
-- **Stubs** (link, answer 0/empty): HTTP, Wi-Fi, Bluetooth, audio, voice,
-  alarms, background tasks, `host_log`. Do not build on them; say "not on
-  this phone" in the app instead of faking data.
+- **Stubs** (link, answer 0/empty): weaver-sdk's own `audio::*`, `alarm::*`,
+  `http::*`, Wi-Fi, Bluetooth, voice, background tasks, `host_log`. Use
+  `weaver_phone` (below) for sound, alarms and HTTP instead. Wi-Fi,
+  Bluetooth and sensors do not exist on this phone: say "not on this phone"
+  in the app instead of faking data.
 - **Limits**: each call (render, key, init) gets 10 M wasm instructions;
   an endless loop stops the app with an error. RAM on the phone is ~40 MB
   for everything: keep static buffers small (KBs, not MBs). No floats are
   needed for most things, but `f32` works (`libm` is not linked: no `sin`
   unless you write it).
+
+## The phone's hardware and services (`weaver_phone`)
+
+Apps can use the phone itself: torch, lights, vibration, music and tones
+with live sound analysis, the microphone, calls, SMS, contacts, the call
+log, network and mobile data, FM radio, the alarm and timer, notifications
+and HTTP. `use weaver_phone::{...}` (already a dependency of the template).
+Full docs: `os/linux/wapps/weaver-phone/src/lib.rs`. Working examples:
+`os/linux/wapps/src/torchbeat` (torch flashes to a song's beat) and
+`os/linux/wapps/src/devcheck` (calls almost every function once).
+
+**Permissions.** List every one the app uses in the manifest:
+`"perms":["torch","audio"]`. An undeclared one returns `DENIED`.
+
+| perm | unlocks | owner asked? |
+|---|---|---|
+| `torch` | `torch::set(on)`, `torch::level(0..1000)` (LED is on/off only) | no |
+| `lights` | `lights::screen(0..1000)`, `lights::keypad(0..1000)`, `restore_*` | no |
+| `vibrate` | `vibrate::ms(ms)`, `vibrate::pattern(&[on, off, on, ...])`, `stop()` | no |
+| `audio` | `audio::*` play/tone/pcm/analyze(OUTPUT) | no |
+| `mic` | `mic::*`, `audio::analyze(audio::MIC)` | **yes** |
+| `calls` | `call::dial/answer/hang_up/state/number`, `calllog::*` | **yes** |
+| `sms` | `sms::send/send_state/refresh/count/number/body/date/mine` | **yes** |
+| `contacts` | `contacts::count/name/number/add` | **yes** |
+| `net` | `http::get/post/poll/status/len/body/body_at/text/error`, `net::set_data` | **yes** |
+| `fm` | `fm::play(mhz_x10)/stop/state/signal/frequency` | no |
+| `alarm` | `alarm::set(h, m)/off()/timer(secs)` (the phone's own Clock alarm/timer) | no |
+| `notify` | `weaver_phone::notify(title, body)` (notification list) | no |
+| `awake` | `keep_awake(true)` (screen stays on while the app is open) | no |
+
+No permission: `net::signal/dbm/registered/data_on/sim_ready/roaming/operator/radio/registration`,
+`battery::percent/charging/drain_ma`, `time::hour/minute/second/day/month/year/weekday/unix`,
+`has(cap::TORCH ...)`, `permission(name)`.
+
+**Return codes** (every call; values >= 0 mean success): `ERR` -1, `DENIED` -2
+(undeclared or the owner said no), `ASKING` -3 (the phone is showing an
+Allow/Deny question over the app right now: show "allow ...?" and call again
+on a later frame, never in a loop), `LIMIT` -4, `BUSY` -5, `NONE` -6 (no
+such hardware). The first use of a sensitive perm returns `ASKING`; the
+owner's answer is remembered (Settings > Apps can revoke it). To ask at
+start, call `weaver_phone::request("mic")` in `init`.
+
+**Sound analysis** — the way to react to music or the room cheaply:
+`audio::analyze(audio::OUTPUT)` (what the speaker plays: a file, your tones,
+system sounds) or `audio::analyze(audio::MIC)` (after `mic::start()`)
+returns `Result<Spectrum, i32>`, computed natively on the phone (one 512-point
+FFT, ~0.3 ms). Call it once per `render`. `Spectrum`: `level`, `peak`,
+`bass` (40-250 Hz), `mid` (250-2000), `treble` (2 k+), all 0..1000 on a dB
+scale (-60 dBFS = 0); `bands: [i32; 16]` (log-spaced 50 Hz..11 kHz, low
+first, 0..1000); `beat: bool` (a kick since the last call); `beats` (count);
+`bpm` (0 until known). Analysis starts with the first call, so the first
+frame or two read zeros. Never do an FFT in wasm.
+
+**Sound out.** `audio::song_count()` / `audio::song(i, &mut buf)` list the
+audio files on the card (mp3/wav/ogg); `audio::play(path)` plays one (a card
+path like `/sdcard/My Music/x.mp3` or a file in the app's folder);
+`toggle_pause`, `stop`, `set_volume(0..100)`, `seek_by(secs)`, `playing`,
+`active`, `position_ms`, `duration_ms`, `title/artist/error(&mut buf)`.
+`audio::tone(hz, ms, vol)` queues a sine; `audio::pcm(&samples_i16, rate)`
+queues your own mono samples (returns how many it took; queue max 5 s; keep
+100-300 ms queued); `stop_voice()`. Tones/PCM and a playing file share the
+one speaker: do not use both at once.
+
+**Microphone.** `mic::start()` (16 kHz; `BUSY` during a call), `level()`
+0..100, `record("rec/a.wav")` into the app's folder (`record("")` stops),
+`recording()`, `recorded_ms()`, `stop()`.
+
+**Calls and SMS.** `call::dial(num)` opens the phone's own call screen (the
+owner sees and can end it); max 3 dials per 10 min. `call::state()`: IDLE 0,
+DIALLING 1, RINGING_OUT 2, ACTIVE 3, INCOMING 4, HELD 5. `sms::send(num,
+text)` (max 640 chars, 5 per hour, 10 s apart), then poll `sms::send_state()`
+(SENDING 1, SENT 2, FAILED -1). `sms::refresh()` asks for the inbox; it
+arrives a second later in `sms::count()`/`number(i)`/`body(i)`/`date(i)`/`mine(i)`
+(newest first). Never dial or text on your own initiative: only when the
+owner presses a key that clearly says so.
+
+**HTTP** over mobile data: `http::get(url)` / `http::post(url, json)`
+(0 = started, -2 another request running), then each frame `http::poll()`:
+PENDING 0, READY 1, FAILED -1; then `status()`, `len()`, `text(&mut buf)` or
+`body_at(offset, &mut buf)`. Request body max 64 KB, response kept up to
+256 KB, one request at a time, https certificates checked. GPRS is slow:
+show "loading..." for several seconds.
+
+**Lifetime.** While the app is open it gets `render` ~30 times a second
+(the screen sleeps after the owner's timeout unless `keep_awake(true)`).
+When it closes or crashes the phone turns off the torch, vibration, the
+app's sound and the music it started, the mic and FM, and restores the
+screen and keypad lights. Nothing of the app runs while it is closed; only
+an alarm or timer it set (they belong to the Clock) still rings. There are
+no motion/light/proximity sensors, no notification LED, no Wi-Fi or
+Bluetooth on this phone.
+
+### Examples
+
+Flash the torch on the beat of the music playing:
+
+```rust
+use weaver_phone::{audio, torch};
+// manifest: "perms":["torch","audio"]
+static mut UNTIL: i32 = 0;
+fn render(t: i32) {
+    if let Ok(s) = audio::analyze(audio::OUTPUT) {
+        if s.beat { unsafe { UNTIL = t + 90 } }
+    }
+    torch::set(t < unsafe { UNTIL });
+}
+fn on_key(k: i32) -> bool {
+    if k == key::OK {
+        let mut b = [0u8; 200];
+        let p = audio::song(0, &mut b);   // first song on the card
+        audio::play(p);
+        return true;
+    }
+    false
+}
+```
+
+Clap detector with the microphone (asks the owner once):
+
+```rust
+use weaver_phone::{audio, mic, vibrate, ASKING};
+// manifest: "perms":["mic","vibrate"]
+fn render(_t: i32) {
+    if !mic::running() && mic::start() == ASKING {
+        draw_text(1, 12, "Allow the microphone?", ink::AMBER);
+        return;
+    }
+    if let Ok(s) = audio::analyze(audio::MIC) {
+        if s.peak > 900 { vibrate::ms(80); }
+        draw_bar(1, 12, 38, s.level as f32 / 1000.0, ink::COLD);
+    }
+}
+```
+
+Fetch a value from the internet:
+
+```rust
+use weaver_phone::http;
+// manifest: "perms":["net"]
+fn on_key(k: i32) -> bool {
+    if k == key::OK { http::get("https://api.example.com/v1/rate"); return true; }
+    false
+}
+fn render(_t: i32) {
+    let mut b = [0u8; 512];
+    match http::poll() {
+        http::PENDING => draw_text(1, 12, "loading...", ink::DIM),
+        http::READY => { let txt = http::text(&mut b); draw_text(1, 12, txt, ink::INK); }
+        _ => draw_text(1, 12, "OK to fetch", ink::DIM),
+    }
+}
+```
 
 ## Style
 

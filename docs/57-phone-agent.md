@@ -194,8 +194,55 @@ Host: `os/linux/tui/src/wasm.rs` (wasmi). SDK: `os/vendor/weaver-sdk`
 | Text entry | `text_begin`, `text_key`, `text_insert`, `text_edit`, `text_get`, `text_i32` (multi-tap) |
 | Services | `svc_i32` (battery %, current, signal, USB, uptime, RAM, swap, CPU MHz, charging), `svc_str` (operator, modem, USB mode, kernel, governor, battery status), `clock_i32`, `platform_i32`/`_str` |
 | Toast | `notify_post(title, body, urgency)` |
-| Stubs | every other `loom` import links and returns 0 (HTTP, Wi-Fi, Bluetooth, audio, voice, alarms, background, `log`) |
+| Phone | `dev_*` and `http_*` (`os/linux/tui/src/devapi/`, SDK crate `weaver-phone`): see "The phone's hardware and services" below |
+| Stubs | every other `loom` import links and returns 0 (Wi-Fi, Bluetooth, weaver-sdk's own audio/alarm/background/voice, `log`) |
 | Limits | 10 M wasm instructions per call (render, key, init); a trap or a loop stops the app with its error on screen |
+
+## The phone's hardware and services
+
+Added 2026-11-15 so an app the agent writes can use the phone itself ("flash
+the torch with a song's beat" and the like). Host: `os/linux/tui/src/devapi/`
+(`mod.rs` imports, permission gate, queue run by the app screen; `dsp.rs`
+analysis; `mic.rs` capture; `perms.rs` the store). App side: the in-tree
+crate `os/linux/wapps/weaver-phone` (a dependency of the template). The full
+reference for app authors, with examples, is in
+`os/tools/phone-agent/PROMPT.md` ("The phone's hardware and services").
+
+| Area | Imports (module `loom`) | Backend in wtui |
+| --- | --- | --- |
+| Lights | `dev_torch`, `dev_keylight`, `dev_backlight` | `/sys/class/leds/white:flash` (on/off), `white:kbd_backlight` (0-15), `/sys/class/backlight/ums9117-bl` (min 4 %) |
+| Vibration | `dev_vibrate`, `dev_vibrate_pattern` | speaker buzz at 175 Hz (`cx.snd.buzz`) + `leds/vibrator`, re-armed in 250 ms pieces |
+| Sound | `dev_audio_play/ctl/i32/str/song/tone/pcm` | the music engine (`media.rs`) for files; tones/PCM as a stream on the sound thread (`audio.rs`) |
+| Analysis | `dev_audio_analyze(src, out, cap)` | taps in `media.rs` and `audio.rs` (only while an app analyses) and the mic thread fill 4096-sample rings; one 512-point FFT per poll: level, peak, bass/mid/treble, 16 log bands, beat (bass energy > 1.45 x its 1 s average and > -39 dBFS, 250 ms apart), bpm; the speaker ring is read 1920 samples (87 ms) behind the writer, the device's buffer |
+| Microphone | `dev_mic_start/stop/record/i32` | `/dev/snd/pcmC0D0c`, 16 kHz, 20 ms periods, WAV into the app's folder |
+| Calls | `dev_call_dial/answer/hangup/i32/str`, `dev_calllog_*` | `dial` pushes the system call screen; `modem::Req::Answer/Hangup`; `<data>/calls.txt` |
+| SMS | `dev_sms_send/refresh/i32/str` | `modem::Req::SmsSend/SmsList`, answers from the app screen's modem events |
+| Network | `dev_net_i32/str`, `dev_data_set` | the modem snapshot each frame; `phoned data on/off` |
+| Contacts | `dev_contacts_count`, `dev_contact_str`, `dev_contact_add` | `<data>/contacts.vcf` + `sim.vcf`; add appends a vCard |
+| FM | `dev_fm_play/stop/i32` | `apps::radio::Wcn` (wcnctl) |
+| Alarm | `dev_alarm_set`, `dev_timer_start` | `cx.clock` (the Clock app's alarm/timer, `alarm.txt`) |
+| Notify | `dev_notify` | `cx.notifs` |
+| HTTP | `http_start/poll/status/read/error` (weaver-sdk names), `dev_http_read_at`, `dev_http_len` | `net::request` on a worker thread; body <= 64 KB, response <= 256 KB |
+| Platform | `dev_has(cap)`, `platform_i32` 5 and 20-35 | real presence checks (no notification LED, no sensors) |
+| Permissions | `dev_perm`, `dev_perm_request`, `dev_keep_awake` | manifest `"perms"`; owner prompt over the app; `<data>/wapps/perms.txt`; Settings > Apps |
+
+Permissions: `torch`, `lights`, `vibrate`, `audio`, `fm`, `alarm`,
+`notify`, `awake` are granted by the manifest alone; `calls`, `sms`, `mic`,
+`net`, `contacts` also need the owner's yes, asked over the app the first
+time (the call returns `ASKING` -3 meanwhile). Rate limits: 3 dials per
+10 min (20 s apart), 5 SMS per hour (10 s apart), data on/off 4 per 10 min,
+20 contact adds per hour, 10 notifications per 10 min. When the app screen
+goes away (closed, crashed, replaced) `Dev::shutdown` turns the torch,
+vibration, app sound, music it started, mic and FM off and restores both
+lights. Nothing runs while an app is closed except an alarm/timer it set.
+
+Measured on the phone (2026-11-15): one analysis 0.27 ms (`fft 275 us` in
+Torch beat, smoothed); wtui used about 12 % CPU in all while playing an mp3
+at 30 fps with Torch beat open (decode + analysis + drawing); the torch
+followed the beat (15 of 60 samples lit at 100 ms). Device check
+(`os/linux/wapps/src/devcheck`) went through torch, lights, vibration,
+tone, network, battery, contacts (52), call log, SMS inbox, HTTP 200 over
+EDGE, the permission prompts and an undeclared perm (-2).
 
 ## Files
 
@@ -211,6 +258,8 @@ Host: `os/linux/tui/src/wasm.rs` (wasmi). SDK: `os/vendor/weaver-sdk`
 | `os/tools/phone-agent/agent.conf.example` | the phone's config template |
 | `os/linux/wapps/src/template/` | app template |
 | `os/vendor/weaver-sdk/` | the SDK, vendored |
+| `os/linux/wapps/weaver-phone/` | phone hardware/services for apps (host: `os/linux/tui/src/devapi/`) |
+| `os/linux/wapps/src/torchbeat/`, `devcheck/` | examples: torch on the beat; a walk through the API |
 | `scripts/wapp-new.sh`, `wapp-build.sh`, `wapp-push.sh` | make, build, push an app |
 | `scripts/phone-agent-deliver.sh` | the cloud agent's status/delivery step |
 
