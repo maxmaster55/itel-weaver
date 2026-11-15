@@ -32,7 +32,8 @@ running() { [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null; }
 case "$1" in
 start)
     [ -n "$RELAY" ] || { echo "no RELAY in $D/link.conf"; exit 1; }
-    running && { echo "remote link already running"; exit 0; }
+    { running || { [ -f "$PIDF.loop" ] && kill -0 "$(cat "$PIDF.loop")" 2>/dev/null; }; } &&
+        { echo "remote link already running"; exit 0; }
     rm -f "$OFF"
     [ -f "$D/id_dropbear" ] || "$D/dropbearkey" -t ed25519 -f "$D/id_dropbear" >/dev/null 2>&1
     export HOME=/root
@@ -40,7 +41,15 @@ start)
     [ -f "$D/known_hosts" ] && cp "$D/known_hosts" /root/.ssh/known_hosts
     (
         delay=10
+        host=${RELAY#*@}
         while [ ! -f "$OFF" ]; do
+            # At boot mobile data comes up ~60 s after this starts: until then
+            # the route goes to the USB link (PC), where a connect hangs ~2 min.
+            # Wait (up to 5 min) for a route to the relay that is not usb0.
+            n=0
+            while [ $n -lt 60 ] && [ ! -f "$OFF" ] && ip route get "$host" 2>/dev/null | grep -q "dev usb0"; do
+                sleep 5; n=$((n + 1))
+            done
             # -N no command, -y accept and pin the host key on first use,
             # -K keepalive 30 s, -I idle timeout 120 s so a dead path is noticed.
             "$D/dbclient" -N -y -K 30 -I 120 -i "$D/id_dropbear" -p "$PORT" \
@@ -56,12 +65,15 @@ start)
             sleep $delay
         done
     ) </dev/null >/dev/null 2>&1 &
+    echo $! >"$PIDF.loop"
     echo "remote link started"
     ;;
 stop)
     touch "$OFF"
+    # the retry loop first (else a later start, which clears $OFF, revives it)
+    [ -f "$PIDF.loop" ] && kill "$(cat "$PIDF.loop")" 2>/dev/null
     running && kill "$(cat "$PIDF")"
-    rm -f "$PIDF"
+    rm -f "$PIDF" "$PIDF.loop"
     echo "remote link stopped"
     ;;
 status)
