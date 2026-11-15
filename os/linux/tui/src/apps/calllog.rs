@@ -5,7 +5,7 @@ use super::{arrow, dur};
 use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{assets::*, Canvas, W};
 use crate::input::{Ev, Key};
-use crate::ui::{self, List, BODY_H, ROW};
+use crate::ui::{self, List, BODY_H};
 
 #[derive(Clone)]
 pub struct Rec {
@@ -96,25 +96,26 @@ impl Screen for CallLog {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "recent calls");
         if self.recs.is_empty() {
-            g.text(12, 22, "no calls yet", t.dim);
+            ui::empty(g, t, cx, "No calls yet", "type a number on home to call");
             return;
         }
         let (recs, names) = (&self.recs, &self.names);
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 12, |g, i, y, _sel| {
+        self.list.draw(g, t, 4, 6, W - 12, BODY_H - 8, 38, |g, i, y, _sel| {
             let r = &recs[i];
             let (ic, c, what): (&[u8], _, _) = match r.dir {
-                'i' => (&ICON_PHONE_IN, t.ok, "in"),
-                'm' => (&ICON_PHONE_OFF, t.danger, "missed"),
-                _ => (&ICON_PHONE, t.accent, "out"),
+                'i' => (&ICON_PHONE_IN, t.ok, "Incoming"),
+                'm' => (&ICON_PHONE_OFF, t.danger, "Missed"),
+                _ => (&ICON_PHONE, t.accent, "Outgoing"),
             };
-            g.icon(8, y + 6, ic, c);
+            g.rr(10, y + 6, 26, 26, 9, crate::gfx::mix(c, t.ground, 60), 255);
+            g.icon(15, y + 11, ic, c);
             let name = names[i].clone().unwrap_or_else(|| r.num.clone());
-            g.text_fit(28, y + 3, &name, 22, if r.dir == 'm' { t.danger } else { t.ink });
-            g.text_right(W - 12, y + 3, &when_str(r.when), t.dim);
-            let sub = if r.dir == 'm' { what.to_string() } else { format!("{what} {}", dur(r.secs)) };
-            g.text(28, y + 14, &sub, t.dim);
+            let when = when_str(r.when);
+            g.tx_fit(&M13, 44, y + 17, &name, W - 60 - crate::gfx::tw(&R11, &when) - 8, if r.dir == 'm' { t.danger } else { t.ink });
+            g.tx_right(&R11, W - 18, y + 17, &when, t.dim);
+            let sub = if r.dir == 'm' { what.to_string() } else { format!("{what} \u{b7} {}", dur(r.secs)) };
+            g.tx(&R11, 44, y + 31, &sub, t.dim);
         });
     }
 }

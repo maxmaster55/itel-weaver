@@ -127,6 +127,76 @@ pub fn kv(g: &mut Canvas, t: &Theme, x: i32, y: i32, k: &str, v: &str, vc: Rgb) 
     g.text_fit(x + 60, y, v, 24, vc);
 }
 
+/// Word-wrap `s` to lines at most `maxw` px wide in face `f`.
+pub fn wrap_px(f: &crate::gfx::Face, s: &str, maxw: i32) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in s.split('\n') {
+        let mut line = String::new();
+        for w in para.split_whitespace() {
+            let cand = if line.is_empty() { w.to_string() } else { format!("{line} {w}") };
+            if crate::gfx::tw(f, &cand) > maxw && !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+                line = w.to_string();
+            } else {
+                line = cand;
+            }
+            // a single word longer than the line: cut it
+            while crate::gfx::tw(f, &line) > maxw && line.chars().count() > 1 {
+                let mut cut = line.chars().count() - 1;
+                while cut > 1 && crate::gfx::tw(f, &line.chars().take(cut).collect::<String>()) > maxw {
+                    cut -= 1;
+                }
+                out.push(line.chars().take(cut).collect());
+                line = line.chars().skip(cut).collect();
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+/// A round action button (Answer, Reject, End): a disc with a 20 px icon
+/// and a label under it.
+pub fn action(g: &mut Canvas, t: &Theme, cx: i32, cy: i32, r: i32, bg: Rgb, icon: &[u8], fg: Rgb, label: &str) {
+    g.disc(cx, cy + 2, r, mix(0x000000, t.ground, 90));
+    g.disc(cx, cy, r, bg);
+    g.icon(cx - 10, cy - 10, crate::gfx::assets::icon20(icon), fg);
+    if !label.is_empty() {
+        g.tx_center(&crate::gfx::assets::M11, cx, cy + r + 14, label, t.dim);
+    }
+}
+/// A round avatar: the initial on a pastel tile colour picked from the name.
+pub fn avatar(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, name: &str) {
+    let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) as usize;
+    let r = size / 2;
+    g.disc(x + r, y + r, r, t.tiles[h % 5]);
+    // a number has no initial: a person glyph instead
+    let ini: String = match name.chars().find(|c| c.is_alphanumeric() || *c == '+') {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().collect(),
+        _ => {
+            let ic: &[u8] = if size >= 20 { crate::gfx::assets::icon20(&crate::gfx::assets::ICON_USER) } else { &crate::gfx::assets::ICON_USER };
+            let s = if size >= 20 { 20 } else { 16 };
+            g.icon(x + r - s / 2, y + r - s / 2, ic, t.ink);
+            return;
+        }
+    };
+    let f = if size >= 28 { &crate::gfx::assets::SB13 } else { &crate::gfx::assets::M11 };
+    g.tx_center(f, x + r, y + r + if size >= 28 { 5 } else { 4 }, &ini, t.ink);
+}
+/// An empty state: the mascot with what is (not) here, and a hint.
+pub fn empty(g: &mut Canvas, t: &Theme, cx: &crate::app::Cx, msg: &str, hint: &str) {
+    let w = crate::gfx::W;
+    cx.mascot.draw(g, t, (w - 64) / 2, 40, 64, true, calm());
+    g.tx_center(&crate::gfx::assets::SB13, w / 2, 130, msg, t.ink);
+    if !hint.is_empty() {
+        g.tx_center(&crate::gfx::assets::R11, w / 2, 148, hint, t.dim);
+    }
+}
+/// Black or white, whichever reads on `bg`.
+pub fn ink_on(bg: Rgb) -> Rgb {
+    let l = 0.2126 * ((bg >> 16) & 255) as f32 + 0.7152 * ((bg >> 8) & 255) as f32 + 0.0722 * (bg & 255) as f32;
+    if l > 150.0 { 0x101418 } else { 0xffffff }
+}
+
 /// Battery icon 16x8 with the level.
 pub fn battery(g: &mut Canvas, t: &Theme, x: i32, y: i32, pct: Option<u8>, charging: bool) {
     let c = match pct {

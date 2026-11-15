@@ -611,6 +611,8 @@ impl Fake {
                 match r {
                     Req::Raw(id, c, _) => s.events.push(Event::Done(id, true, format!("(fake) {c}"))),
                     Req::SimBook => s.events.push(Event::SimBook(Ok(vec![("Sim Person".into(), "+201000000001".into()), ("Another".into(), "0100000002".into())]))),
+                    // dialling 0000 fakes an incoming call (screenshots of the ringing screen)
+                    Req::Dial(n) if n == "0000" => self.call = Some((Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now())),
                     Req::Dial(n) => self.call = Some((Call { idx: 1, incoming: false, stat: 2, num: n }, Instant::now())),
                     Req::Answer => {
                         if let Some((c, _)) = &mut self.call {

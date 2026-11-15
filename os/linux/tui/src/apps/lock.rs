@@ -86,54 +86,70 @@ impl Screen for Lock {
         Nav::Stay
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
+        use crate::gfx::assets::{L56, M11, M13, R11, R13};
+        use crate::gfx::{tw, H};
         let t = &cx.t;
-        let (h, m, s) = crate::local_hm();
+        let (h, m, _) = crate::local_hm();
         let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
         // the mascot rests above the clock (sleepy while locked)
-        cx.mascot.draw(g, t, (W - 72) / 2, 0, 72, true, crate::ui::calm());
-        let cell = 9;
-        let txt = format!("{h:02}:{m:02}");
-        let tw = 4 * (3 * cell + 3) + cell + 2;
-        g.block_digits((W - tw) / 2, 70, &txt, cell, t.accent, mix(t.accent, t.ground, 140), t.panel, s % 2 == 0);
-        g.text_center(W / 2, 128, &crate::clock_str("%A %d %B"), t.ink);
+        cx.mascot.draw(g, t, (W - 72) / 2, 8, 72, true, crate::ui::calm());
+        g.tx_center(&L56, W / 2, 140, &format!("{h:02}:{m:02}"), t.ink);
+        g.tx_center(&R13, W / 2, 160, &crate::clock_str("%A, %d %B"), t.dim);
+        // the network and the battery as one quiet chip
         let net = if cx.st.registered() { cx.st.oper.clone() } else { "no network".into() };
-        g.text_center(W / 2, 144, &net, t.dim);
-        // unread alerts: up to three small cards (who, not what: the text
-        // of a message stays private until unlocked)
+        let bat = if cx.st.cgatt == Some(true) { format!("  \u{b7}  {}", cx.st.radio()) } else { String::new() };
+        let line = format!("{net}{bat}");
+        let cw = (tw(&M11, &line) + 22).min(W - 40);
+        let cxp = (W - cw) / 2;
+        g.rr(cxp, 168, cw, 18, 9, t.panel, 255);
+        g.disc(cxp + 10, 177, 3, if cx.st.registered() { t.ok } else { t.danger });
+        g.tx_fit(&M11, cxp + 17, 181, &line, cw - 22, t.dim);
+        // unread alerts: up to three soft cards (who, not what: the text of
+        // a message stays private until unlocked)
         let unread: Vec<&crate::notif::Notif> = cx.notifs.list.iter().filter(|n| !n.read).take(3).collect();
+        let cy0 = 194;
         for (i, n) in unread.iter().enumerate() {
-            let y = 158 + i as i32 * 19;
+            let y = cy0 + i as i32 * 26;
             let c = n.kind.color(t);
-            g.rfill(16, y, W - 32, 17, t.panel);
-            g.fill(16, y + 3, 2, 11, c);
-            g.icon(22, y + 1, n.kind.icon(), c);
+            g.rr(12, y, W - 24, 23, 10, t.panel, 255);
+            g.rr(17, y + 3, 17, 17, 6, mix(c, t.panel, 70), 255);
+            g.icon(18, y + 4, n.kind.icon(), c);
             let what = match n.kind {
-                crate::notif::NKind::Sms => format!("Message: {}", n.title),
-                crate::notif::NKind::Missed => format!("Missed call: {}", n.body),
+                crate::notif::NKind::Sms => format!("Message \u{b7} {}", n.title),
+                crate::notif::NKind::Missed => format!("Missed call \u{b7} {}", n.body),
                 _ => n.title.clone(),
             };
-            g.text_fit(40, y + 4, &what, ((W - 32 - 60) / 6) as usize, t.ink);
-            g.text_right(W - 20, y + 4, &super::calllog::when_str(n.when), t.dim);
+            let when = super::calllog::when_str(n.when);
+            let ww = tw(&R11, &when);
+            g.tx_fit(&M13, 40, y + 16, &what, W - 24 - 40 - ww - 8, t.ink);
+            g.tx_right(&R11, W - 20, y + 15, &when, t.dim);
         }
         let more = cx.notifs.unread().saturating_sub(3);
         if more > 0 {
-            g.text_center(W / 2, 158 + 3 * 19, &format!("+{more} more"), t.dim);
+            g.tx_center(&R11, W / 2, cy0 + 3 * 26 + 8, &format!("+{more} more"), t.dim);
         }
+        let hy = H - crate::ui::STATUS_H - 22;
         if !cx.prefs.lock_pin.is_empty() {
             let n = self.pin.len() as i32;
             for i in 0..n.max(4) {
-                let x = W / 2 - n.max(4) * 8 + i * 16 + 3;
+                let x = W / 2 - n.max(4) * 9 + i * 18 + 9;
                 if i < n {
-                    g.rfill(x, 220, 10, 10, t.accent);
+                    g.disc(x, hy - 20, 5, t.accent);
                 } else {
-                    g.rbox(x, 220, 10, 10, t.faint);
+                    g.rr_ring(x - 5, hy - 25, 11, 11, 5, 1.0, t.faint);
                 }
             }
             let hint = if self.wrong > 0 { "wrong PIN, try again" } else { "PIN, then OK" };
-            g.text_center(W / 2, 260, hint, if self.wrong > 0 { t.danger } else { t.dim });
+            g.tx_center(&R11, W / 2, hy + 8, hint, if self.wrong > 0 { t.danger } else { t.dim });
             return;
         }
-        let hint = if self.star.is_some_and(|t| t.elapsed().as_secs() < 3) { "now press OK" } else { "press * then OK to unlock" };
-        g.text_center(W / 2, 260, hint, if self.star.is_some() { t.accent } else { t.dim });
+        // the unlock hint as a pill with key caps
+        let armed = self.star.is_some_and(|t| t.elapsed().as_secs() < 3);
+        let (msg, k) = if armed { ("now press", "OK") } else { ("press", "* then OK") };
+        let w = tw(&M11, msg) + tw(&M11, k) + 32;
+        let x = (W - w) / 2;
+        g.rr(x, hy - 6, w, 22, 11, if armed { t.card } else { t.panel }, 255);
+        g.tx(&M11, x + 10, hy + 9, msg, t.dim);
+        crate::ui::keycap(g, t, x + 16 + tw(&M11, msg), hy + 1, k);
     }
 }

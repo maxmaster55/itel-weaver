@@ -266,70 +266,72 @@ impl Screen for CallScreen {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         let c = cx.calls.first();
+        let ringing = self.ended.is_none() && c.is_some_and(|c| c.stat == 4 || c.stat == 5);
         let (state, col) = match (&self.ended, c.map(|c| c.stat)) {
             (Some((_, why)), _) => (why.clone(), t.dim),
             (_, Some(0)) => (super::dur(self.connected_at.map_or(0, |t| t.elapsed().as_secs())), t.ok),
             (_, Some(1)) => ("on hold".into(), t.warn),
-            (_, Some(2)) => ("calling...".into(), t.accent),
-            (_, Some(3)) => ("ringing...".into(), t.accent),
+            (_, Some(2)) => ("calling\u{2026}".into(), t.accent),
+            (_, Some(3)) => ("ringing\u{2026}".into(), t.accent),
             (_, Some(4)) | (_, Some(5)) => ("incoming call".into(), t.accent),
-            _ => ("connecting...".into(), t.dim),
+            _ => ("connecting\u{2026}".into(), t.dim),
         };
-        ui::panel(g, t, 2, 6, W - 4, 150, if self.incoming { "incoming" } else { "outgoing" });
-        // pulsing rings around the phone icon while it is not connected
-        let cxp = W / 2;
-        let cy = 48;
+        // the mascot, with soft rings going out while it is not connected
+        let (mx, my, ms) = (W / 2, 50, 72);
         let live = self.ended.is_none() && c.is_some_and(|c| c.stat != 0);
-        if live {
+        if live && !ui::calm() {
             for k in 0..3 {
                 let p = ((self.pulse / 1.6) + k as f64 / 3.0) % 1.0;
-                let r = 10 + (p * 26.0) as i32;
-                let a = ((1.0 - p) * 200.0) as u32;
-                let cc = mix(t.accent, t.ground, a);
-                g.rbox(cxp - r, cy - r, 2 * r, 2 * r, cc);
+                let r = 34 + (p * 30.0) as i32;
+                let a = ((1.0 - p) * 170.0) as u32;
+                g.rr_ring(mx - r, my - r, 2 * r, 2 * r, r, 1.5, mix(t.accent, t.ground, a));
             }
         }
-        g.rfill(cxp - 12, cy - 12, 24, 24, if self.ended.is_some() { t.faint } else { col });
-        g.icon(cxp - 7, cy - 7, if self.incoming { &ICON_PHONE_IN } else { &ICON_PHONE }, t.on_accent);
-        let who = self.name.clone().unwrap_or_else(|| if self.num.is_empty() { "unknown".into() } else { self.num.clone() });
-        let w = 8 * who.chars().count().min(27) as i32;
-        g.text_big((W - w) / 2, 86, &who.chars().take(27).collect::<String>(), t.ink);
+        cx.mascot.draw(g, t, mx - ms / 2, my - ms / 2, ms as u32, true, ui::calm());
+
+        let who = self.name.clone().unwrap_or_else(|| if self.num.is_empty() { "Private number".into() } else { self.num.clone() });
+        g.tx_fit(&SB20, (W - crate::gfx::tw(&SB20, &who).min(W - 20)) / 2, 118, &who, W - 20, t.ink);
+        let mut y = 136;
         if self.name.is_some() {
-            g.text_center(W / 2, 106, &self.num, t.dim);
+            g.tx_center(&R13, W / 2, y, &self.num, t.dim);
+            y += 8;
         }
-        g.text_center(W / 2, 128, &state, col);
+        // the state as a pill
+        let sw = crate::gfx::tw(&M11, &state) + 20;
+        g.rr((W - sw) / 2, y + 2, sw, 18, 9, if self.ended.is_some() { t.panel } else { mix(col, t.ground, 60) }, 255);
+        g.tx_center(&M11, W / 2, y + 15, &state, col);
 
         if let Some(n) = &self.note {
-            ui::panel(g, t, 2, 168, W - 4, BODY_H - 176, "message");
-            let words: Vec<&str> = n.split_whitespace().collect();
-            let mut line = String::new();
-            let mut y = 180;
-            for w in words {
-                if line.chars().count() + w.chars().count() + 1 > 36 && !line.is_empty() {
-                    g.text(10, y, &line, t.ink);
-                    y += 12;
-                    line.clear();
-                    if y > BODY_H - 20 {
-                        break;
-                    }
-                }
-                if !line.is_empty() {
-                    line.push(' ');
-                }
-                line.push_str(w);
+            // what the call says, in the mascot's bubble
+            let lines = ui::wrap_px(&R13, n, W - 40);
+            let h = (lines.len().min(6) as i32) * 16 + 14;
+            let by = y + 30;
+            g.rr(12, by, W - 24, h, ui::R_CARD, t.card, 255);
+            for i in 0..6 {
+                g.fill(W / 2 - 6 + i, by - 6 + i, 12 - 2 * i, 1, t.card);
             }
-            if y <= BODY_H - 20 {
-                g.text(10, y, &line, t.ink);
+            for (i, l) in lines.iter().take(6).enumerate() {
+                g.tx(&R13, 22, by + 18 + i as i32 * 16, l, t.ink);
             }
             return;
         }
-        // details
-        ui::panel(g, t, 2, 168, W - 4, 58, "line");
-        ui::kv(g, t, 10, 178, "network", &format!("{} {}", cx.st.oper, cx.st.radio()), t.ink);
-        ui::kv(g, t, 10, 192, "signal", &cx.st.dbm().map_or("?".into(), |d| format!("{d} dBm")), t.ink);
-        ui::kv(g, t, 10, 206, "keys", "0-9 send tones", t.dim);
-        if self.ended.is_none() && c.is_some_and(|c| c.stat == 4 || c.stat == 5) {
-            g.text_center(W / 2, BODY_H - 20, "green answers  red rejects", t.dim);
+        if self.ended.is_some() {
+            return;
+        }
+        // the line, as one quiet chip
+        let line = format!("{} {}  \u{b7}  {}", cx.st.oper, cx.st.radio(), cx.st.dbm().map_or("?".into(), |d| format!("{d} dBm")));
+        let lw = (crate::gfx::tw(&M11, &line) + 20).min(W - 24);
+        g.rr((W - lw) / 2, y + 28, lw, 18, 9, t.panel, 255);
+        g.tx_fit(&M11, (W - lw) / 2 + 10, y + 41, &line, lw - 20, t.dim);
+
+        let by = BODY_H - 46;
+        if ringing {
+            let shake = if ui::calm() { 0 } else { ((self.pulse * 20.0).sin() * 2.0) as i32 };
+            ui::action(g, t, W / 2 - 58, by, 24, t.danger, &ICON_PHONE_OFF, ui::ink_on(t.danger), "Reject");
+            ui::action(g, t, W / 2 + 58 + shake, by, 24, t.ok, &ICON_PHONE_IN, ui::ink_on(t.ok), "Answer");
+        } else {
+            g.tx_center(&R11, W / 2, by - 34, "0-9 send tones", t.dim);
+            ui::action(g, t, W / 2, by, 24, t.danger, &ICON_PHONE_OFF, ui::ink_on(t.danger), "End");
         }
     }
 }

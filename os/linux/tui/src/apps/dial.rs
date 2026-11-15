@@ -73,40 +73,51 @@ impl Screen for Dial {
         Nav::Stay
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
+        use crate::gfx::assets::{M11, M13, R11, R13, SB16, SB28};
+        use crate::gfx::tw;
         let t = &cx.t;
-        ui::panel(g, t, 2, 6, W - 4, 70, "dial");
-        // the number in the big font, right-aligned, scrolled to the end
-        let cols = ((W - 24) / 8) as usize;
-        let n = self.num.chars().count();
-        let vis: String = self.num.chars().skip(n.saturating_sub(cols)).collect();
-        let w = 8 * vis.chars().count() as i32;
-        g.text_big(W - 14 - w, 26, &vis, t.ink);
-        if crate::apps::blink() {
-            g.fill(W - 13, 26, 2, 16, t.accent);
+        // the number in big type, centred, cut at the front when long
+        let f = if tw(&SB28, &self.num) <= W - 24 { &SB28 } else { &SB16 };
+        let mut vis = self.num.clone();
+        while tw(f, &vis) > W - 24 && !vis.is_empty() {
+            vis.remove(0);
         }
-        if n == 0 {
-            g.text(12, 30, "type a number", t.dim);
-        }
-        if let Some(c) = self.matches.first() {
-            g.text_fit(12, 54, &c.name, 34, t.accent);
-        }
-        if self.matches.len() > 1 {
-            ui::panel(g, t, 2, 86, W - 4, 14 * self.matches.len() as i32 + 12, "matches");
-            for (i, c) in self.matches.iter().enumerate() {
-                let y = 94 + 14 * i as i32;
-                g.text_fit(10, y, &c.name, 18, t.ink);
-                g.text_right(W - 10, y, &c.num, t.dim);
+        if self.num.is_empty() {
+            g.tx_center(&R13, W / 2, 40, "Type a number", t.faint);
+        } else {
+            let w = g.tx_center(f, W / 2, 44, &vis, t.ink);
+            if crate::apps::blink() {
+                g.fill(W / 2 + w / 2 + 2, 22, 2, 26, t.accent);
             }
         }
-        // keypad legend
-        let y0 = BODY_H - 92;
-        let keys = [("1", ""), ("2", "abc"), ("3", "def"), ("4", "ghi"), ("5", "jkl"), ("6", "mno"), ("7", "pqrs"), ("8", "tuv"), ("9", "wxyz"), ("*", ""), ("0", "+"), ("#", "")];
-        for (i, (k, l)) in keys.iter().enumerate() {
-            let x = 10 + (i % 3) as i32 * 76;
-            let y = y0 + (i / 3) as i32 * 22;
-            g.rbox(x, y, 68, 19, t.line);
-            g.text_big(x + 8, y + 2, k, t.ink);
-            g.text(x + 22, y + 6, l, t.dim);
+        // the matching contacts, as chips
+        let mut y = 58;
+        for (i, c) in self.matches.iter().take(3).enumerate() {
+            let s = format!("{}  {}", c.name, c.num);
+            let cw = (tw(&M11, &s) + 34).min(W - 24);
+            let x = (W - cw) / 2;
+            g.rr(x, y, cw, 20, 10, if i == 0 { t.card } else { t.panel }, 255);
+            ui::avatar(g, t, x + 3, y + 3, 14, &c.name);
+            g.tx_fit(&M11, x + 24, y + 14, &s, cw - 32, if i == 0 { t.ink } else { t.dim });
+            y += 24;
         }
+        // the keypad, as soft keys
+        let y0 = BODY_H - 4 * 30 - 6;
+        let keys = [("1", ""), ("2", "abc"), ("3", "def"), ("4", "ghi"), ("5", "jkl"), ("6", "mno"), ("7", "pqrs"), ("8", "tuv"), ("9", "wxyz"), ("*", ""), ("0", "+"), ("#", "")];
+        let kw = (W - 16 - 2 * 8) / 3;
+        for (i, (k, l)) in keys.iter().enumerate() {
+            let x = 8 + (i % 3) as i32 * (kw + 8);
+            let y = y0 + (i / 3) as i32 * 30;
+            g.rr(x, y, kw, 26, 13, t.panel, 255);
+            if l.is_empty() {
+                g.tx_center(&SB16, x + kw / 2, y + 19, k, t.ink);
+            } else {
+                let w = tw(&SB16, k) + 6 + tw(&R11, l);
+                let lx = x + (kw - w) / 2;
+                g.tx(&SB16, lx, y + 19, k, t.ink);
+                g.tx(&R11, lx + tw(&SB16, k) + 6, y + 18, l, t.dim);
+            }
+        }
+        let _ = &M13;
     }
 }

@@ -9,5 +9,9 @@ sources are identified by this hash instead:
   find src Cargo.toml -type f | sort | xargs sha256sum | sha256sum
   c961784adb76505124033d4a8f08cf598b777accf201bee02d842b979fbb8276
 
+Upstream: maxmaster55/material-mascot b75aa30 (master), where mascot-core
+is now committed; its src is identical to this copy (only README/examples
+differ).
+
 Copied unchanged except that examples/ was left out. Do not edit here; update
 from the owner's repository and refresh the hash.

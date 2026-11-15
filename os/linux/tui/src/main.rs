@@ -211,27 +211,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let (r11, m11, sb13) = (&gfx::assets::R11, &gfx::assets::M11, &gfx::assets::SB13);
     g.fill(0, 0, W, STATUS_H, t.bar);
     let base = 12;
-    // left: the small mascot, then the screen's name
-    let mut x = 6;
-    if face {
-        let old = g.clip_local(0, 0, W, STATUS_H);
-        cx.mascot.draw(g, t, 0, -2, 20, false, ui::calm());
-        g.restore_clip(old);
-        x = 21;
-    }
-    x += g.tx_fit(sb13, x, base + 1, title, 92, t.bar_ink) + 6;
-    // music keeps playing under other screens: a note (dim when paused)
-    if let Some(playing) = media::indicator() {
-        g.glyph(x, 3, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
-        x += 10;
-    }
-    // unread notifications: a dot with the count
-    let n = cx.notifs.unread();
-    if n > 0 {
-        g.disc(x + 3, 8, 3, t.danger);
-        g.tx(m11, x + 9, base, &n.min(99).to_string(), t.bar_ink);
-    }
-    // right: signal, radio, battery, clock
+    // right first (signal, radio, battery, clock), so the title knows its room
     let tm = cx.hm();
     let mut x = W - 6 - gfx::tw(m11, &tm);
     g.tx(m11, x, base, &tm, t.bar_ink);
@@ -253,7 +233,37 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
         ui::sigbars(g, x, 3, cx.st.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
     } else {
         let s = "no modem";
-        g.tx(r11, x - gfx::tw(r11, s) - 6, base, s, t.bar_dim);
+        x -= gfx::tw(r11, s) + 6;
+        g.tx(r11, x, base, s, t.bar_dim);
+    }
+    let right = x - 6;
+    // left: the small mascot, then the screen's name, music, unread count
+    let n = cx.notifs.unread();
+    let music = if media::indicator().is_some() { 10 } else { 0 };
+    let x0 = if face { 21 } else { 6 };
+    // the count goes when the title needs the room (the dot stays)
+    let count_w = 10 + gfx::tw(m11, &n.min(99).to_string());
+    let show_count = n > 0 && gfx::tw(sb13, title) + count_w + music + 6 <= right - x0;
+    let extra = music + if n == 0 { 0 } else if show_count { count_w } else { 8 };
+    let mut x = 6;
+    if face {
+        let old = g.clip_local(0, 0, W, STATUS_H);
+        cx.mascot.draw(g, t, 0, -2, 20, false, ui::calm());
+        g.restore_clip(old);
+        x = 21;
+    }
+    x += g.tx_fit(sb13, x, base + 1, title, (right - x - extra - 6).clamp(20, 120), t.bar_ink) + 6;
+    // music keeps playing under other screens: a note (dim when paused)
+    if let Some(playing) = media::indicator() {
+        g.glyph(x, 3, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
+        x += 10;
+    }
+    // unread notifications: a dot with the count
+    if n > 0 {
+        g.disc(x + 3, 8, 3, t.danger);
+        if show_count {
+            g.tx(m11, x + 9, base, &n.min(99).to_string(), t.bar_ink);
+        }
     }
 }
 

@@ -7,7 +7,7 @@ use crate::gfx::{assets::*, Canvas, W};
 use crate::input::{Ev, Key};
 use crate::modem::{Event, Req, Sms};
 use crate::t9::Mode;
-use crate::ui::{self, List, BODY_H, ROW};
+use crate::ui::{self, List, BODY_H};
 
 struct Thread {
     num: String,
@@ -97,21 +97,27 @@ impl Screen for Inbox {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("inbox {}", self.th.len()));
         if self.th.is_empty() {
-            g.text(12, 22, if self.loading { "reading the SIM..." } else { "no messages" }, t.dim);
+            let msg = if self.loading { "Reading the SIM\u{2026}" } else { "No messages yet" };
+            ui::empty(g, t, cx, msg, if self.loading { "" } else { "left soft key: new message" });
             return;
         }
         let th = &self.th;
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 14, |g, i, y, sel| {
+        self.list.draw(g, t, 4, 6, W - 12, BODY_H - 8, 40, |g, i, y, sel| {
             let m = &th[i];
-            g.icon(8, y + 7, &ICON_MESSAGE, if sel { t.accent } else { t.dim });
-            g.text_fit(28, y + 3, m.name.as_deref().unwrap_or(&m.num), 22, t.ink);
-            g.text_right(W - 12, y + 3, &short_date(&m.date), t.dim);
+            let who = m.name.as_deref().unwrap_or(&m.num);
+            ui::avatar(g, t, 10, y + 6, 28, who);
+            let when = short_date(&m.date);
+            let ww = crate::gfx::tw(&R11, &when);
+            g.tx_fit(&M13, 46, y + 18, who, W - 60 - ww - 8, t.ink);
+            g.tx_right(&R11, W - 18, y + 17, &when, t.dim);
             let last: String = m.last.replace('\n', " ");
-            g.text_fit(28, y + 15, &last, 28, t.dim);
+            let nw = if m.n > 1 { crate::gfx::tw(&M11, &m.n.to_string()) + 12 } else { 0 };
+            g.tx_fit(&R11, 46, y + 32, &last, W - 64 - nw, if sel { t.ink } else { t.dim });
             if m.n > 1 {
-                g.text_right(W - 12, y + 15, &m.n.to_string(), t.accent_soft);
+                let x = W - 18 - nw;
+                g.rr(x, y + 22, nw, 14, 7, t.panel, 255);
+                g.tx_center(&M11, x + nw / 2, y + 33, &m.n.to_string(), t.accent);
             }
         });
     }
@@ -226,38 +232,53 @@ impl Screen for Chat {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        let cols = 26usize;
-        // lay the bubbles out bottom-up
+        // lay the bubbles out bottom-up, as Soft speech bubbles: theirs on
+        // the left in the card colour, mine on the right in the accent
+        let maxw = W * 3 / 4 - 16;
         let area_h = BODY_H - 44;
-        let mut items: Vec<(bool, Vec<String>, String)> = self.msgs.iter().map(|m| (m.mine, wrap(&m.text, cols), short_date(&m.date))).collect();
+        let mut items: Vec<(bool, Vec<String>, String)> = self.msgs.iter().map(|m| (m.mine, ui::wrap_px(&R13, &m.text, maxw), short_date(&m.date))).collect();
         items.reverse();
         let mut y = area_h + self.scroll * 10;
         let old = g.clip_local(0, 0, W, area_h + 2);
         for (mine, lines, date) in &items {
-            let h = lines.len() as i32 * 10 + 8;
-            y -= h + 6;
+            let h = lines.len() as i32 * 16 + 10;
+            y -= h + if date.is_empty() { 6 } else { 18 };
             if y + h < 0 {
                 break;
             }
-            let bw = lines.iter().map(|l| l.chars().count()).max().unwrap_or(1).max(date.len()) as i32 * 6 + 10;
-            let x = if *mine { W - 6 - bw } else { 6 };
-            g.rfill(x, y, bw, h, if *mine { t.sel } else { t.panel });
-            g.rbox(x, y, bw, h, if *mine { t.accent_soft } else { t.line });
+            let bw = lines.iter().map(|l| crate::gfx::tw(&R13, l)).max().unwrap_or(1) + 20;
+            let x = if *mine { W - 8 - bw } else { 8 };
+            let (bg, fg) = if *mine { (t.accent, t.on_accent) } else { (t.card, t.ink) };
+            g.rr(x, y, bw, h, 12, bg, 255);
+            // the tail at the bottom corner
+            for i in 0..5 {
+                let tx = if *mine { x + bw - 6 + i } else { x + 1 - i };
+                g.fill(tx, y + h - 5 + i, 5 - i, 1, bg);
+            }
             for (i, l) in lines.iter().enumerate() {
-                g.text(x + 5, y + 4 + 10 * i as i32, l, t.ink);
+                g.tx(&R13, x + 10, y + 17 + 16 * i as i32, l, fg);
             }
             if !date.is_empty() {
-                g.text_right(x + bw - 4, y - 9, date, t.faint);
+                if *mine {
+                    g.tx_right(&R11, x + bw - 4, y + h + 12, date, t.dim);
+                } else {
+                    g.tx(&R11, x + 4, y + h + 12, date, t.dim);
+                }
             }
         }
         g.restore_clip(old);
         if self.msgs.is_empty() {
-            g.text_center(W / 2, area_h / 2, "no messages yet", t.dim);
+            g.tx_center(&R13, W / 2, area_h / 2, "Say hello", t.dim);
         }
-        // the reply box
-        let by = BODY_H - 36;
-        ui::panel(g, t, 2, by, W - 4, 32, &format!("reply {}/160", self.field.s.chars().count()));
-        self.field.draw(g, t, 10, by + 12, 36, super::blink());
+        // the reply box: a pill card with the count
+        let by = BODY_H - 38;
+        g.rr(6, by, W - 12, 32, 16, t.panel, 255);
+        let cnt = format!("{}/160", self.field.s.chars().count());
+        g.tx_right(&R11, W - 18, by + 20, &cnt, t.dim);
+        if self.field.s.is_empty() {
+            g.tx(&R13, 26, by + 21, "Message", t.dim);
+        }
+        self.field.draw(g, t, 18, by + 12, 30, super::blink());
     }
 }
 
@@ -324,21 +345,22 @@ impl Screen for NewTo {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        ui::panel(g, t, 2, 6, W - 4, 32, "to");
-        g.text_big(10, 15, &self.num, t.ink);
+        g.rr(6, 6, W - 12, 34, 17, t.panel, 255);
+        g.tx(&R11, 18, 27, "To", t.dim);
+        let w = g.tx(&SB16, 42, 29, &self.num, t.ink);
         if super::blink() {
-            g.fill(10 + 8 * self.num.len() as i32, 15, 2, 16, t.accent);
+            g.fill(43 + w, 15, 2, 17, t.accent);
         }
         let shown = self.shown();
-        ui::panel(g, t, 2, 48, W - 4, BODY_H - 50, "contacts");
         if shown.is_empty() {
-            g.text(12, 62, "type the number", t.dim);
+            g.tx_center(&R13, W / 2, 90, "Type the number", t.dim);
             return;
         }
         let names: Vec<(String, String)> = shown.iter().map(|c| (c.name.clone(), c.num.clone())).collect();
-        self.list.draw(g, t, 4, 54, W - 10, BODY_H - 60, ROW + 2, |g, i, y, _| {
-            g.text_fit(10, y + 3, &names[i].0, 18, t.ink);
-            g.text_right(W - 12, y + 3, &names[i].1, t.dim);
+        self.list.draw(g, t, 4, 48, W - 12, BODY_H - 50, 34, |g, i, y, _| {
+            ui::avatar(g, t, 10, y + 5, 24, &names[i].0);
+            g.tx_fit(&M13, 42, y + 15, &names[i].0, W - 60, t.ink);
+            g.tx_fit(&R11, 42, y + 28, &names[i].1, W - 60, t.dim);
         });
     }
 }
