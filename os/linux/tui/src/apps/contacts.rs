@@ -145,7 +145,8 @@ impl Screen for Contacts {
             (Ev::Press(Key::SoftL), Some(c)) => Nav::Push(Box::new(super::msgs::Chat::new(c.num))),
             (Ev::Press(Key::Digit(d)), _) => {
                 // jump to the first name starting with a letter of that key
-                let set = crate::t9::TEXT[d as usize];
+                // (Latin letters, or the Arabic keypad's: 8 finds ف ق ك ل م)
+                let set = format!("{}{}", crate::t9::TEXT[d as usize], crate::t9::ARABIC[d as usize]);
                 if let Some(i) = self.all.iter().position(|c| c.name.chars().next().is_some_and(|f| set.contains(f.to_ascii_lowercase()))) {
                     self.list.set(i);
                 }

@@ -15,6 +15,54 @@ struct Thread {
     last: String,
     date: String,
     n: usize,
+    draft: Option<String>,
+}
+
+// ---------------------------------------------------------------- drafts
+
+/// Unsent text per conversation, kept in <data>/sms_drafts as
+/// "number<TAB>text" lines (backslash, newline and tab escaped).
+pub fn drafts(cx: &Cx) -> Vec<(String, String)> {
+    let s = std::fs::read_to_string(cx.path("sms_drafts")).unwrap_or_default();
+    s.lines()
+        .filter_map(|l| {
+            let (n, t) = l.split_once('\t')?;
+            let mut out = String::new();
+            let mut it = t.chars();
+            while let Some(c) = it.next() {
+                if c == '\\' {
+                    match it.next() {
+                        Some('n') => out.push('\n'),
+                        Some('t') => out.push('\t'),
+                        Some(o) => out.push(o),
+                        None => {}
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            Some((n.to_string(), out))
+        })
+        .collect()
+}
+
+pub fn draft_of(cx: &Cx, num: &str) -> Option<String> {
+    drafts(cx).into_iter().find(|(n, _)| contacts::same(n, num)).map(|d| d.1)
+}
+
+/// Keep (or, with empty text, drop) the draft for `num`.
+pub fn set_draft(cx: &Cx, num: &str, text: &str) {
+    let mut all: Vec<(String, String)> = drafts(cx).into_iter().filter(|(n, _)| !contacts::same(n, num)).collect();
+    if !text.trim().is_empty() {
+        all.push((num.to_string(), text.to_string()));
+    }
+    let body: String = all.iter().map(|(n, t)| format!("{n}\t{}\n", t.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t"))).collect();
+    let p = cx.path("sms_drafts");
+    if body.is_empty() {
+        let _ = std::fs::remove_file(p);
+    } else {
+        let _ = std::fs::write(p, body);
+    }
 }
 
 pub struct Inbox {
@@ -67,7 +115,15 @@ impl Screen for Inbox {
                         last: m.text.clone(),
                         date: m.date.clone(),
                         n: 1,
+                        draft: None,
                     }),
+                }
+            }
+            // drafts: on their thread, or a thread of their own
+            for (num, text) in drafts(cx) {
+                match th.iter_mut().find(|t| contacts::same(&t.num, &num)) {
+                    Some(t) => t.draft = Some(text),
+                    None => th.push(Thread { name: book.iter().find(|c| contacts::same(&c.num, &num)).map(|c| c.name.clone()), num, last: String::new(), date: String::new(), n: 0, draft: Some(text) }),
                 }
             }
             th.sort_by(|a, b| b.date.cmp(&a.date));
@@ -114,9 +170,15 @@ impl Screen for Inbox {
             let ww = crate::gfx::tw(&R11, &when);
             g.tx_fit(&M13, 50, y + 18, who, W - 60 - ww - 8, t.ink);
             g.tx_right(&R11, ui::CX1, y + 17, &when, t.dim);
-            let last: String = m.last.replace('\n', " ");
             let nw = if m.n > 1 { crate::gfx::tw(&M11, &m.n.to_string()) + 12 } else { 0 };
-            g.tx_fit(&R11, 50, y + 32, &last, W - 64 - nw, if sel { t.ink } else { t.dim });
+            if let Some(d) = &m.draft {
+                // the unsent text, marked
+                let dw = g.tx(&M11, 50, y + 32, "Draft:", t.warn) + 4;
+                g.tx_fit(&R11, 50 + dw, y + 32, &d.replace('\n', " "), W - 64 - nw - dw, if sel { t.ink } else { t.dim });
+            } else {
+                let last: String = m.last.replace('\n', " ");
+                g.tx_fit(&R11, 50, y + 32, &last, W - 64 - nw, if sel { t.ink } else { t.dim });
+            }
             if m.n > 1 {
                 let x = ui::CX1 - nw;
                 g.rr(x, y + 22, nw, 14, 7, t.panel, 255);
@@ -135,11 +197,15 @@ pub struct Chat {
     field: Field,
     scroll: i32,
     sending: bool,
+    drafted: bool,
 }
+
+/// The longest text the compose box takes (3 GSM parts, 7 Arabic ones).
+const MAX_SMS: usize = 459;
 
 impl Chat {
     pub fn new(num: String) -> Self {
-        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, 160), scroll: 0, sending: false }
+        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, MAX_SMS), scroll: 0, sending: false, drafted: false }
     }
 }
 
@@ -183,6 +249,12 @@ impl Screen for Chat {
     }
     fn enter(&mut self, cx: &mut Cx) {
         self.name = cx.name_of(&self.num);
+        if !self.drafted {
+            self.drafted = true;
+            if let Some(d) = draft_of(cx, &self.num) {
+                self.field.s = d;
+            }
+        }
         cx.modem.send(Req::SmsList);
     }
     fn event(&mut self, e: &Event, cx: &mut Cx) {
@@ -211,6 +283,7 @@ impl Screen for Chat {
             Ev::Press(Key::SoftL) | Ev::Press(Key::Call) if !self.sending && !self.field.s.trim().is_empty() => {
                 self.sending = true;
                 let text = std::mem::take(&mut self.field.s);
+                set_draft(cx, &self.num, "");
                 self.msgs.push(Sms { idx: 0, mine: true, num: self.num.clone(), date: String::new(), text: text.clone() });
                 cx.modem.send(Req::SmsSend(self.num.clone(), text));
                 cx.say("Sending...");
@@ -231,7 +304,11 @@ impl Screen for Chat {
             }
             return Nav::Stay;
         }
+        let had = self.field.s.clone();
         self.field.key(e);
+        if self.field.s != had {
+            set_draft(cx, &self.num, &self.field.s);
+        }
         Nav::Stay
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
@@ -240,11 +317,11 @@ impl Screen for Chat {
         // the left in the card colour, mine on the right in the accent
         let maxw = W * 3 / 4 - 16;
         let area_h = BODY_H - 44;
-        let mut items: Vec<(bool, Vec<String>, String)> = self.msgs.iter().map(|m| (m.mine, ui::wrap_px(&R13, &m.text, maxw), short_date(&m.date))).collect();
+        let mut items: Vec<(bool, Vec<String>, String, bool)> = self.msgs.iter().map(|m| (m.mine, ui::wrap_px(&R13, &m.text, maxw), short_date(&m.date), crate::gfx::rtl(&m.text))).collect();
         items.reverse();
         let mut y = area_h + self.scroll * 10;
         let old = g.clip_local(0, 0, W, area_h + 2);
-        for (mine, lines, date) in &items {
+        for (mine, lines, date, rtl) in &items {
             let h = lines.len() as i32 * 16 + 10;
             y -= h + if date.is_empty() { 6 } else { 18 };
             if y + h < 0 {
@@ -260,7 +337,8 @@ impl Screen for Chat {
                 g.fill(tx, y + h - 5 + i, 5 - i, 1, bg);
             }
             for (i, l) in lines.iter().enumerate() {
-                g.tx(&R13, x + 10, y + 17 + 16 * i as i32, l, fg);
+                // an Arabic message: every line right-aligned
+                g.tx_para(&R13, x + 10, bw - 20, y + 17 + 16 * i as i32, l, *rtl, fg);
             }
             if !date.is_empty() {
                 if *mine {
@@ -277,12 +355,15 @@ impl Screen for Chat {
         // the reply box: a pill card with the count
         let by = BODY_H - 38;
         g.rr(ui::GUTTER, by, W - 2 * ui::GUTTER, 32, 16, t.panel, 255);
-        let cnt = format!("{}/160", self.field.s.chars().count());
-        g.tx_right(&R11, ui::CX1, by + 20, &cnt, t.dim);
+        // GSM text: 160 (153 per part); Arabic (UCS-2): 70 (67 per part)
+        let (n, lim, parts, _) = crate::smspdu::count(&self.field.s);
+        let cnt = if parts > 1 { format!("{n}/{lim} \u{00B7}{parts}") } else { format!("{n}/{lim}") };
+        let cw = g.tx_right(&R11, ui::CX1, by + 20, &cnt, t.dim);
         if self.field.s.is_empty() {
             g.tx(&R13, 26, by + 21, "Message", t.dim);
         }
-        self.field.draw(g, t, 18, by + 12, 30, super::blink());
+        let cols = ((ui::CX1 - cw - 8 - 18) / 6).max(4) as usize;
+        self.field.draw(g, t, 18, by + 12, cols, super::blink());
     }
 }
 

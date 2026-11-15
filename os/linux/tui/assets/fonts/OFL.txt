@@ -2,6 +2,13 @@ Lexend Deca (Regular, Medium, SemiBold, Light)
 Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend),
 with Reserved Font Name "RevReading Lexend".
 
+Noto Sans Arabic (NotoSansArabic-Regular.ttf, NotoSansArabic-SemiBold.ttf:
+static wght 400 and 600 instances of the variable font, subset to U+0600-06FF
+and U+FE70-FEFC with fontTools)
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic)
+
+Both fonts are licensed under the same licence below.
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 https://openfontlicense.org

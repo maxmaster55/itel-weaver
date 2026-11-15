@@ -49,23 +49,70 @@ pub struct Face {
     pub descent: i32,
     pub glyphs: &'static [Glyph],
     pub alpha: &'static [u8],
+    /// where characters this face lacks come from (the Arabic faces)
+    pub ext: Option<&'static Face>,
 }
 impl Face {
-    pub fn get(&self, ch: char) -> Option<&Glyph> {
+    /// The glyph and the face whose atlas holds it.
+    pub fn get(&self, ch: char) -> Option<(&Glyph, &Face)> {
         let c = ch as u32;
         // the ASCII faces are in order from the space
         if let Some(g) = c.checked_sub(32).and_then(|i| self.glyphs.get(i as usize)) {
             if g.c == c {
-                return Some(g);
+                return Some((g, self));
             }
         }
-        self.glyphs.iter().find(|g| g.c == c)
+        if let Some(g) = self.glyphs.iter().find(|g| g.c == c) {
+            return Some((g, self));
+        }
+        self.ext.and_then(|e| e.get(ch))
+    }
+    fn adv(&self, ch: char) -> i32 {
+        self.get(ch).map_or(24, |g| g.0.adv as i32)
     }
 }
-/// Width of `s` in face `f`, px.
+/// Width of `s` in face `f`, px (shaped: Arabic is measured as drawn).
 pub fn tw(f: &Face, s: &str) -> i32 {
-    let q: i32 = s.chars().map(|ch| f.get(ch).map_or(24, |g| g.adv as i32)).sum();
+    let q: i32 = if crate::arabic::has_rtl(s) {
+        crate::arabic::shape_logical(s).into_iter().map(|ch| f.adv(ch)).sum()
+    } else {
+        s.chars().map(|ch| f.adv(ch)).sum()
+    };
     (q + 2) / 4
+}
+/// true if `s` reads right to left (its first strong letter is Arabic):
+/// screens right-align such text in its box.
+pub fn rtl(s: &str) -> bool {
+    crate::arabic::has_rtl(s) && crate::arabic::rtl_para(s)
+}
+/// `s` cut at its logical end with "…" to fit `maxw` px in `f`.
+pub fn fit(f: &Face, s: &str, maxw: i32) -> String {
+    let ell = f.adv('\u{2026}');
+    let max4 = maxw * 4;
+    let mut cut = String::new();
+    if crate::arabic::has_rtl(s) {
+        // Arabic forms change at the cut: measure the shaped prefixes
+        for ch in s.chars() {
+            cut.push(ch);
+            if tw(f, &cut) * 4 + ell > max4 {
+                cut.pop();
+                break;
+            }
+        }
+    } else {
+        let mut acc = 0;
+        for ch in s.chars() {
+            acc += f.adv(ch);
+            if acc + ell > max4 {
+                break;
+            }
+            cut.push(ch);
+        }
+    }
+    let t = cut.trim_end().len();
+    cut.truncate(t);
+    cut.push('\u{2026}');
+    cut
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -317,9 +364,19 @@ impl Canvas {
         self.tx(&assets::R11, x, y + 8, s, c)
     }
     /// Old fixed-width console text (the terminal's grid).
+    /// Arabic in it is shaped, reordered and drawn from the 11 px Arabic
+    /// face at its own width (the grid shifts after it on that line).
     pub fn text_mono(&mut self, x: i32, y: i32, s: &str, c: Rgb) -> i32 {
         let mut cx = x;
-        for ch in s.chars() {
+        let v = crate::arabic::visual(s);
+        for ch in v.chars() {
+            if crate::arabic::is_rtl_char(ch) {
+                if let Some((g, f)) = assets::AR11.get(ch) {
+                    self.glyph_a(f, g, cx * 4, y + 8, c);
+                    cx += ((g.adv as i32 + 3) / 4).max(1);
+                    continue;
+                }
+            }
             self.glyph(cx, y, cp437(ch), c, &Font::Small);
             cx += 6;
         }
@@ -343,24 +400,29 @@ impl Canvas {
     }
 
     // ---- the type scale (Lexend Deca atlases baked by build.rs)
+    fn glyph_a(&mut self, f: &Face, g: &Glyph, pen: i32, base: i32, c: Rgb) {
+        let gx = (pen + 2) / 4 + g.x as i32;
+        let gy = base + g.y as i32;
+        let (w, h) = (g.w as i32, g.h as i32);
+        for yy in 0..h {
+            let row = g.off as usize + (yy * w) as usize;
+            for xx in 0..w {
+                let a = f.alpha[row + xx as usize];
+                if a != 0 {
+                    self.blend(gx + xx, gy + yy, c, a as u32);
+                }
+            }
+        }
+    }
     /// Draw `s` in face `f` with its baseline at `base`. Returns the width.
+    /// Arabic is shaped and the line put in visual order (src/arabic.rs).
     pub fn tx(&mut self, f: &Face, x: i32, base: i32, s: &str, c: Rgb) -> i32 {
+        let v = crate::arabic::visual(s);
         let mut pen = x * 4;
-        for ch in s.chars() {
+        for ch in v.chars() {
             match f.get(ch) {
-                Some(g) => {
-                    let gx = (pen + 2) / 4 + g.x as i32;
-                    let gy = base + g.y as i32;
-                    let (w, h) = (g.w as i32, g.h as i32);
-                    for yy in 0..h {
-                        let row = g.off as usize + (yy * w) as usize;
-                        for xx in 0..w {
-                            let a = f.alpha[row + xx as usize];
-                            if a != 0 {
-                                self.blend(gx + xx, gy + yy, c, a as u32);
-                            }
-                        }
-                    }
+                Some((g, gf)) => {
+                    self.glyph_a(gf, g, pen, base, c);
                     pen += g.adv as i32;
                 }
                 None => {
@@ -371,22 +433,57 @@ impl Canvas {
         }
         (pen + 2) / 4 - x
     }
-    /// `tx`, cut with "…" to `maxw` px.
+    /// `tx`, cut with "…" to `maxw` px (cut at the logical end, so a
+    /// right-to-left line loses its left end).
     pub fn tx_fit(&mut self, f: &Face, x: i32, base: i32, s: &str, maxw: i32, c: Rgb) -> i32 {
         if tw(f, s) <= maxw {
             return self.tx(f, x, base, s, c);
         }
-        let ell = tw(f, "\u{2026}");
-        let mut cut = String::new();
-        for ch in s.chars() {
-            cut.push(ch);
-            if tw(f, &cut) + ell > maxw {
-                cut.pop();
-                break;
+        let cut = fit(f, s, maxw);
+        self.tx(f, x, base, &cut, c)
+    }
+    /// `tx_fit` in the box (x, maxw), right-aligned when the text reads
+    /// right to left. Returns the width drawn.
+    pub fn tx_fit_dir(&mut self, f: &Face, x: i32, base: i32, s: &str, maxw: i32, c: Rgb) -> i32 {
+        if rtl(s) {
+            let cut = if tw(f, s) <= maxw { s.to_string() } else { fit(f, s, maxw) };
+            let w = tw(f, &cut);
+            return self.tx(f, x + maxw - w, base, &cut, c);
+        }
+        self.tx_fit(f, x, base, s, maxw, c)
+    }
+    /// One wrapped line of a paragraph whose direction is `rtl` (from
+    /// `rtl(whole paragraph)`), aligned to that side of the box (x, w).
+    pub fn tx_para(&mut self, f: &Face, x: i32, w: i32, base: i32, s: &str, rtl: bool, c: Rgb) -> i32 {
+        if !rtl {
+            return self.tx(f, x, base, s, c);
+        }
+        let v: String = crate::arabic::visual_dir(s, true).into_iter().collect();
+        let sw = tw(f, &v);
+        // the visual string is already shaped and ordered: draw it as is
+        let mut pen = (x + w - sw) * 4;
+        for ch in v.chars() {
+            match f.get(ch) {
+                Some((g, gf)) => {
+                    self.glyph_a(gf, g, pen, base, c);
+                    pen += g.adv as i32;
+                }
+                None => {
+                    self.glyph((pen + 2) / 4, base - 8, cp437(ch), c, &Font::Small);
+                    pen += 24;
+                }
             }
         }
-        cut.push('\u{2026}');
-        self.tx(f, x, base, &cut, c)
+        sw
+    }
+    /// A line in the box (x, w): left-aligned, or right-aligned when it
+    /// reads right to left (paragraphs, bubbles).
+    pub fn tx_dir(&mut self, f: &Face, x: i32, w: i32, base: i32, s: &str, c: Rgb) -> i32 {
+        if rtl(s) {
+            let sw = tw(f, s);
+            return self.tx(f, x + w - sw, base, s, c);
+        }
+        self.tx(f, x, base, s, c)
     }
     pub fn tx_right(&mut self, f: &Face, right: i32, base: i32, s: &str, c: Rgb) -> i32 {
         let w = tw(f, s);

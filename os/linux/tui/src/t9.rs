@@ -14,6 +14,21 @@ use std::time::{Duration, Instant};
 
 pub const TEXT: [&str; 10] = [" 0+", ".,?!-'@1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"];
 pub const SHELL: [&str; 10] = [" 0+", ".-/_:=~,1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"];
+/// The Arabic phone keypad (the Nokia layout sold in Egypt): 2 ب ت ث ة,
+/// 3 ا أ إ آ ء ؤ ئ ى, 4 س ش ص ض, 5 د ذ ر ز, 6 ج ح خ, 7 ن ه و ي,
+/// 8 ف ق ك ل م, 9 ط ظ ع غ; 1 punctuation, 0 space.
+pub const ARABIC: [&str; 10] = [
+    " 0",
+    ".\u{060C}\u{061F}!:-'@1",
+    "\u{0628}\u{062A}\u{062B}\u{0629}2",
+    "\u{0627}\u{0623}\u{0625}\u{0622}\u{0621}\u{0624}\u{0626}\u{0649}3",
+    "\u{0633}\u{0634}\u{0635}\u{0636}4",
+    "\u{062F}\u{0630}\u{0631}\u{0632}5",
+    "\u{062C}\u{062D}\u{062E}6",
+    "\u{0646}\u{0647}\u{0648}\u{064A}7",
+    "\u{0641}\u{0642}\u{0643}\u{0644}\u{0645}8",
+    "\u{0637}\u{0638}\u{0639}\u{063A}9",
+];
 pub const SYMBOLS: &str = "|>&;$\"'()<!?#%*+@\\[]{}^`";
 const TAP: Duration = Duration::from_millis(1000);
 
@@ -22,6 +37,15 @@ pub enum Mode {
     Lower,
     Upper,
     Digit,
+    /// the Arabic keypad
+    Arabic,
+}
+
+/// The last letter mode chosen in a text field: a new field starts in
+/// Arabic when the owner typed Arabic last.
+static ARABIC_LAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn arabic_last() -> bool {
+    ARABIC_LAST.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Debug, PartialEq)]
@@ -41,6 +65,8 @@ pub struct MultiTap {
 
 impl MultiTap {
     pub fn new(mode: Mode, shell: bool) -> Self {
+        // text fields open in Arabic after Arabic was typed last
+        let mode = if !shell && matches!(mode, Mode::Lower | Mode::Upper) && arabic_last() { Mode::Arabic } else { mode };
         MultiTap { mode, last: None, idx: 0, at: Instant::now(), shell }
     }
     pub fn label(&self) -> &'static str {
@@ -48,10 +74,18 @@ impl MultiTap {
             Mode::Lower => "abc",
             Mode::Upper => "ABC",
             Mode::Digit => "123",
+            Mode::Arabic => "\u{0639}\u{0631}\u{0628}\u{064A}",
         }
+    }
+    /// Set the mode (an app asking for Arabic or Latin input).
+    #[allow(dead_code)]
+    pub fn set_mode(&mut self, m: Mode) {
+        self.mode = m;
+        self.last = None;
     }
     fn set(&self, k: Key) -> Option<&'static str> {
         match k {
+            Key::Digit(d) if self.mode == Mode::Arabic => Some(ARABIC[d as usize]),
             Key::Digit(d) => Some(if self.shell { SHELL[d as usize] } else { TEXT[d as usize] }),
             Key::Star => Some(SYMBOLS),
             _ => None,
@@ -85,11 +119,17 @@ impl MultiTap {
                 Some(Some(Edit::Replace((b'0' + d) as char)))
             }
             Ev::Press(Key::Hash) => {
+                // # cycles abc, ABC, Arabic (not in the shell), 123
                 self.mode = match self.mode {
                     Mode::Lower => Mode::Upper,
-                    Mode::Upper => Mode::Digit,
+                    Mode::Upper if self.shell => Mode::Digit,
+                    Mode::Upper => Mode::Arabic,
+                    Mode::Arabic => Mode::Digit,
                     Mode::Digit => Mode::Lower,
                 };
+                if !self.shell && self.mode != Mode::Digit {
+                    ARABIC_LAST.store(self.mode == Mode::Arabic, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.last = None;
                 Some(None)
             }
@@ -245,5 +285,25 @@ mod tests {
         assert_eq!(t.key(Ev::Press(Key::Digit(2))), Some(Some(Edit::Replace('b'))));
         assert_eq!(t.key(Ev::Long(Key::Digit(2))), Some(Some(Edit::Replace('2'))));
         assert_eq!(t.key(Ev::Press(Key::Digit(0))), Some(Some(Edit::Insert(' '))));
+    }
+    #[test]
+    fn arabic_keypad() {
+        let mut t = MultiTap::new(Mode::Lower, false);
+        t.key(Ev::Press(Key::Hash));
+        t.key(Ev::Press(Key::Hash));
+        assert_eq!(t.mode, Mode::Arabic);
+        // 8 8 8 8 = lam
+        assert_eq!(t.key(Ev::Press(Key::Digit(8))), Some(Some(Edit::Insert('\u{0641}'))));
+        t.key(Ev::Press(Key::Digit(8)));
+        t.key(Ev::Press(Key::Digit(8)));
+        assert_eq!(t.key(Ev::Press(Key::Digit(8))), Some(Some(Edit::Replace('\u{0644}'))));
+        t.key(Ev::Press(Key::Hash));
+        assert_eq!(t.mode, Mode::Digit);
+        t.key(Ev::Press(Key::Hash));
+        // the shell never offers Arabic
+        let mut s = MultiTap::new(Mode::Lower, true);
+        s.key(Ev::Press(Key::Hash));
+        s.key(Ev::Press(Key::Hash));
+        assert_eq!(s.mode, Mode::Digit);
     }
 }

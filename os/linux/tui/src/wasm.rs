@@ -51,14 +51,25 @@ pub struct TextIn {
     last: Option<(char, usize, std::time::Instant)>,
     secret: bool,
     upper: bool,
+    /// the Arabic keypad (t9::ARABIC); # cycles abc, ABC, Arabic
+    pub arabic: bool,
 }
 
 const TAPS: [&str; 10] = [" 0", ".,?!-'@1", "abc2", "def3", "ghi4", "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"];
 
 impl TextIn {
+    /// 0 abc, 1 ABC, 2 Arabic
+    pub fn mode(&self) -> i32 {
+        if self.arabic {
+            2
+        } else {
+            self.upper as i32
+        }
+    }
     fn key_digit(&mut self, d: char) -> bool {
         let Some(n) = d.to_digit(10) else { return false };
-        let set: Vec<char> = TAPS[n as usize].chars().collect();
+        let taps = if self.arabic { crate::t9::ARABIC[n as usize] } else { TAPS[n as usize] };
+        let set: Vec<char> = taps.chars().collect();
         let now = std::time::Instant::now();
         let fix = |c: char, up: bool| if up { c.to_ascii_uppercase() } else { c };
         if let Some((k, i, t)) = self.last {
@@ -192,8 +203,9 @@ fn put_cell(st: &mut HostState, x: i32, y: i32, ch: char, ink: i32) {
 fn big(size: i32) -> bool {
     size >= 2
 }
-fn text_w(s: &str, size: i32) -> i32 {
-    s.chars().count() as i32 * if big(size) { 16 } else { 12 }
+/// The width `px_text` draws `s` at (shaped Arabic too), in the 480 space.
+pub fn text_w(s: &str, size: i32) -> i32 {
+    2 * crate::gfx::tw(if big(size) { &crate::gfx::assets::SB16 } else { &crate::gfx::assets::R11 }, s)
 }
 fn text_h(size: i32) -> i32 {
     if big(size) { 32 } else { 22 }
@@ -228,6 +240,8 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<HostState>, String>
     });
     def!("text", |mut c: Caller<HostState>, x: i32, y: i32, p: i32, n: i32, i: i32| {
         if let Some(s) = read_str(&mut c, p, n) {
+            // Arabic: shaped and in visual order, one letter per cell
+            let s = crate::arabic::visual(&s).into_owned();
             for (k, ch) in s.chars().enumerate() {
                 put_cell(c.data_mut(), x + k as i32, y, ch, i);
             }
@@ -334,7 +348,13 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<HostState>, String>
                 1
             }
             3 => {
-                t.upper = !t.upper;
+                // abc -> ABC -> Arabic -> abc
+                (t.upper, t.arabic) = match t.mode() {
+                    0 => (true, false),
+                    1 => (false, true),
+                    _ => (false, false),
+                };
+                t.last = None;
                 1
             }
             4 => {
@@ -357,6 +377,7 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<HostState>, String>
         let n = c.data().text.s.chars().count() as i32;
         match which {
             1 | 2 => n,
+            3 => c.data().text.mode(),
             _ => -1,
         }
     });

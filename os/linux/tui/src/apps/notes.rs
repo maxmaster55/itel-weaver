@@ -96,7 +96,7 @@ impl Screen for Notes {
         let files = &self.files;
         self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 34 - 4, ROW + 8, |g, i, y, _| {
             let title = if files[i].1.is_empty() { "(empty)" } else { files[i].1.as_str() };
-            g.text_fit(14, y + 5, title, 35, t.ink);
+            g.tx_fit_dir(&crate::gfx::assets::R11, 14, y + 13, title, 6 * 35, t.ink);
         });
         g.text_center(W / 2, BODY_H - 18, "0 deletes (twice)", t.dim);
     }
@@ -193,25 +193,16 @@ impl Screen for Edit {
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, if self.path.is_some() { "edit" } else { "new note" });
         let mut shown = self.f.s.clone();
         shown.push('\u{2588}'); // the cursor
-        let lines = kit::wrap(&shown, 37);
+        let lines = ui::wrap_px(&crate::gfx::assets::R11, &shown, ui::CX1 - ui::CX0);
         let rows = ((BODY_H - 44) / 12) as usize;
         let from = lines.len().saturating_sub(rows);
         for (i, l) in lines[from..].iter().enumerate() {
             let l = l.replace('\u{2588}', if super::blink() { "\u{2588}" } else { " " });
-            g.text(ui::CX0, 24 + i as i32 * 12, &l, t.ink);
+            // Arabic lines sit on the right
+            g.tx_dir(&crate::gfx::assets::R11, ui::CX0, ui::CX1 - ui::CX0, 32 + i as i32 * 12, &l, t.ink);
         }
         if let Some((set, idx)) = self.f.tap.pending() {
-            let mut x = 10;
-            let y = BODY_H - 18;
-            for (i, c) in set.iter().enumerate() {
-                if i == idx {
-                    g.fill(x, y - 1, 6, 11, t.accent);
-                    g.text(x, y, &c.to_string(), t.on_accent);
-                } else {
-                    g.text(x, y, &c.to_string(), t.dim);
-                }
-                x += 7;
-            }
+            super::pending_row(g, t, 10, BODY_H - 19, &set, idx);
         } else {
             g.text(ui::CX0, BODY_H - 18, "OK = new line, # mode", t.dim);
         }

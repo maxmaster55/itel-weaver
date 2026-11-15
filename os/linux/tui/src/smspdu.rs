@@ -50,6 +50,19 @@ fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect()
 }
 
+/// The compose counter: (units used, units that fit in the parts so far,
+/// parts, unicode). GSM 7-bit: 160 in one part, 153 per part after;
+/// UCS-2 (Arabic): 70, then 67 per part.
+pub fn count(text: &str) -> (usize, usize, usize, bool) {
+    let sept: Option<usize> = text.chars().map(|c| gsm_code(c).map(|v| v.len())).sum();
+    let (n, one, per, uni) = match sept {
+        Some(n) => (n, 160, 153, false),
+        None => (text.encode_utf16().count(), 70, 67, true),
+    };
+    let parts = if n <= one { 1 } else { n.div_ceil(per) };
+    (n, if parts == 1 { one } else { parts * per }, parts, uni)
+}
+
 /// SMS-SUBMIT PDUs for AT+CMGS in PDU mode: (TPDU length, hex with an
 /// empty SMSC field so the SIM's centre is used).
 pub fn encode(num: &str, text: &str, mref: u8) -> Vec<(usize, String)> {

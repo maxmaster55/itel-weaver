@@ -25,6 +25,7 @@ pub mod dsp;
 pub mod headset;
 pub mod mic;
 pub mod perms;
+pub mod text;
 
 use crate::app::{Cx, Nav};
 use crate::modem::{Call, Req, Sms, Status};
@@ -1296,5 +1297,6 @@ pub fn link(l: &mut Linker<HostState>) -> Result<(), String> {
         write_str(&mut c, out, cap, &e)
     });
     headset::link(l)?;
+    text::link(l)?;
     Ok(())
 }

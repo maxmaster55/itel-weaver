@@ -92,19 +92,37 @@ fn main() {
     std::fs::write(format!("{out}/assets.rs"), s).unwrap();
 }
 
-/// The type scale: (const name, file, px per em, characters).
-const FACES: &[(&str, &str, f32, &str)] = &[
-    ("R11", "Regular", 11.0, TEXT),
-    ("R13", "Regular", 13.0, TEXT),
-    ("M11", "Medium", 11.0, TEXT),
-    ("M13", "Medium", 13.0, TEXT),
-    ("SB13", "SemiBold", 13.0, TEXT),
-    ("SB16", "SemiBold", 16.0, TEXT),
-    ("SB20", "SemiBold", 20.0, TEXT),
-    ("SB28", "SemiBold", 28.0, TEXT),
-    ("SB44", "SemiBold", 44.0, DIGITS),
-    ("L56", "Light", 56.0, DIGITS),
+/// The type scale: (const name, file, px per em, characters, the Arabic
+/// face its missing characters come from).
+const FACES: &[(&str, &str, f32, &str, &str)] = &[
+    ("R11", "LexendDeca-Regular", 11.0, TEXT, "AR11"),
+    ("R13", "LexendDeca-Regular", 13.0, TEXT, "AR13"),
+    ("M11", "LexendDeca-Medium", 11.0, TEXT, "AR11"),
+    ("M13", "LexendDeca-Medium", 13.0, TEXT, "AR13"),
+    ("SB13", "LexendDeca-SemiBold", 13.0, TEXT, "ASB13"),
+    ("SB16", "LexendDeca-SemiBold", 16.0, TEXT, "ASB16"),
+    ("SB20", "LexendDeca-SemiBold", 20.0, TEXT, "ASB20"),
+    ("SB28", "LexendDeca-SemiBold", 28.0, TEXT, "ASB28"),
+    ("SB44", "LexendDeca-SemiBold", 44.0, DIGITS, ""),
+    ("L56", "LexendDeca-Light", 56.0, DIGITS, ""),
+    // Noto Sans Arabic (src/arabic.rs shapes text to these presentation
+    // forms); a touch larger than Lexend so the letters read at 11 px
+    ("AR11", "NotoSansArabic-Regular", 11.0 * AR_K, ARABIC, ""),
+    ("AR13", "NotoSansArabic-Regular", 13.0 * AR_K, ARABIC, ""),
+    ("ASB13", "NotoSansArabic-SemiBold", 13.0 * AR_K, ARABIC, ""),
+    ("ASB16", "NotoSansArabic-SemiBold", 16.0 * AR_K, ARABIC, ""),
+    ("ASB20", "NotoSansArabic-SemiBold", 20.0 * AR_K, ARABIC, ""),
+    ("ASB28", "NotoSansArabic-SemiBold", 28.0 * AR_K, ARABIC, ""),
 ];
+const AR_K: f32 = 1.15;
+/// The Arabic presentation forms B (letters, lam-alef), punctuation and
+/// Arabic-Indic digits.
+fn arabic_chars() -> String {
+    let mut s = String::from(" \u{060C}\u{061B}\u{061F}\u{0640}\u{066A}\u{066B}\u{066C}");
+    s.extend((0x0660..=0x0669).chain(0x06F0..=0x06F9).chain(0xFE80..=0xFEFC).filter_map(char::from_u32));
+    s
+}
+const ARABIC: &str = "";
 const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·•…°←→↑↓–—’“”‹›×✓";
 const DIGITS: &str = " 0123456789:.APM";
 
@@ -112,8 +130,10 @@ const DIGITS: &str = " 0123456789:.APM";
 /// the pen on the baseline, size, offset) and one coverage array.
 fn faces(s: &mut String) {
     use ab_glyph::{point, Font, FontRef, ScaleFont};
-    for (name, file, em, chars) in FACES {
-        let path = format!("assets/fonts/LexendDeca-{file}.ttf");
+    let ar = arabic_chars();
+    for (name, file, em, chars, ext) in FACES {
+        let chars: &str = if chars.is_empty() { &ar } else { chars };
+        let path = format!("assets/fonts/{file}.ttf");
         println!("cargo:rerun-if-changed={path}");
         let data = std::fs::read(&path).expect("font");
         let f = FontRef::try_from_slice(&data).unwrap();
@@ -147,6 +167,7 @@ fn faces(s: &mut String) {
         }
         writeln!(s, "pub static {name}_A: [u8; {}] = {:?};", alpha.len(), alpha).unwrap();
         writeln!(s, "pub static {name}_G: [super::Glyph; {}] = [{}];", glyphs.len(), glyphs.join(", ")).unwrap();
-        writeln!(s, "pub static {name}: super::Face = super::Face {{ ascent: {}, descent: {}, glyphs: &{name}_G, alpha: &{name}_A }};", sf.ascent().round() as i32, (-sf.descent()).round() as i32).unwrap();
+        let ext = if ext.is_empty() { "None".to_string() } else { format!("Some(&{ext})") };
+        writeln!(s, "pub static {name}: super::Face = super::Face {{ ascent: {}, descent: {}, glyphs: &{name}_G, alpha: &{name}_A, ext: {ext} }};", sf.ascent().round() as i32, (-sf.descent()).round() as i32).unwrap();
     }
 }

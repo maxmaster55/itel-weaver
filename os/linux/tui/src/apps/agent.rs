@@ -131,6 +131,8 @@ struct Req {
     link: String,
     /// a voice request: what the agent understood (English), once it says
     heard: String,
+    /// the same in Arabic (understood_ar)
+    heard_ar: String,
 }
 
 fn clean(s: &str) -> String {
@@ -145,7 +147,7 @@ fn load(data: &Path) -> Vec<Req> {
     s.lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
-            (f.len() >= 6).then(|| Req { id: f[0].into(), st: St::of(f[1]), app: f[2].into(), link: f[3].into(), text: unclean(f[4]), msg: unclean(f[5]), heard: f.get(6).map(|h| unclean(h)).unwrap_or_default() })
+            (f.len() >= 6).then(|| Req { id: f[0].into(), st: St::of(f[1]), app: f[2].into(), link: f[3].into(), text: unclean(f[4]), msg: unclean(f[5]), heard: f.get(6).map(|h| unclean(h)).unwrap_or_default(), heard_ar: f.get(7).map(|h| unclean(h)).unwrap_or_default() })
         })
         .collect()
 }
@@ -153,7 +155,7 @@ fn load(data: &Path) -> Vec<Req> {
 fn save(data: &Path, reqs: &[Req]) {
     let d = data.join("agent");
     let _ = std::fs::create_dir_all(&d);
-    let s: String = reqs.iter().map(|r| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.id, r.st.word(), r.app, r.link, clean(&r.text), clean(&r.msg), clean(&r.heard))).collect();
+    let s: String = reqs.iter().map(|r| format!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", r.id, r.st.word(), r.app, r.link, clean(&r.text), clean(&r.msg), clean(&r.heard), clean(&r.heard_ar))).collect();
     let tmp = d.join("requests.tsv.part");
     if std::fs::write(&tmp, s).is_ok() {
         let _ = std::fs::rename(tmp, d.join("requests.tsv"));
@@ -204,7 +206,8 @@ enum Msg {
     /// None keeps the state (a failed check)
     Status(String, Option<St>, String),
     /// a voice request: the agent's English reading of it
-    Heard(String, String),
+    /// id, understood_en, understood_ar
+    Heard(String, String, String),
     Got(String, Result<String, String>),
     Idle,
 }
@@ -266,8 +269,10 @@ fn poll(c: &Conf, id: &str, apps: &Path, tx: &Sender<Msg>) {
     let st = St::of(&json_str(&s, "state").unwrap_or_default());
     let msg = json_str(&s, "message").unwrap_or_default();
     let app = json_str(&s, "app").unwrap_or_default();
-    if let Some(h) = json_str(&s, "understood_en").filter(|h| !h.trim().is_empty()) {
-        let _ = tx.send(Msg::Heard(id.into(), h));
+    let en = json_str(&s, "understood_en").unwrap_or_default();
+    let ar = json_str(&s, "understood_ar").unwrap_or_default();
+    if !en.trim().is_empty() || !ar.trim().is_empty() {
+        let _ = tx.send(Msg::Heard(id.into(), en, ar));
     }
     let _ = tx.send(Msg::Status(id.into(), Some(if st == St::Done { St::Working } else { st }), msg));
     if st != St::Done {
@@ -437,7 +442,7 @@ impl Agent {
             Some((_, secs)) => format!("voice \u{b7} {secs:.0} s \u{b7} {text}"),
             None => text.clone(),
         };
-        self.reqs.insert(0, Req { id: id.clone(), st: St::Sending, text: shown, msg: String::new(), app: String::new(), link: String::new(), heard: String::new() });
+        self.reqs.insert(0, Req { id: id.clone(), st: St::Sending, text: shown, msg: String::new(), app: String::new(), link: String::new(), heard: String::new(), heard_ar: String::new() });
         self.field.s.clear();
         self.list.n = self.reqs.len();
         self.list.set(0);
@@ -487,9 +492,14 @@ impl Agent {
                         }
                     }
                 }
-                Msg::Heard(id, h) => {
+                Msg::Heard(id, en, ar) => {
                     if let Some(q) = self.reqs.iter_mut().find(|q| q.id == id) {
-                        q.heard = h;
+                        if !en.trim().is_empty() {
+                            q.heard = en;
+                        }
+                        if !ar.trim().is_empty() {
+                            q.heard_ar = ar;
+                        }
                     }
                 }
                 Msg::Status(id, st, msg) => {
@@ -886,10 +896,15 @@ impl Screen for View {
         y += 10;
         cx.mascot.draw(g, t, 6, y, 36, false, ui::calm());
         let msg = if r.msg.is_empty() { "(nothing yet)" } else { &r.msg };
-        // a voice request: what the agent understood first (in English; the
-        // Arabic reading and the transcript are on the issue: wtui has no
-        // Arabic glyphs or shaping yet, TODO)
+        // a voice request: what the agent understood first, in English and
+        // in Arabic (the transcript is on the issue)
         let mut lines = if r.heard.is_empty() { Vec::new() } else { ui::wrap_px(&R13, &format!("I understood: {}", r.heard), W - 76) };
+        if !r.heard_ar.is_empty() {
+            if lines.is_empty() {
+                lines.push("I understood:".into());
+            }
+            lines.extend(ui::wrap_px(&R13, &r.heard_ar, W - 76));
+        }
         lines.extend(ui::wrap_px(&R13, msg, W - 76));
         if !r.link.is_empty() {
             lines.extend(ui::wrap_px(&R11, &r.link, W - 76));
@@ -898,7 +913,8 @@ impl Screen for View {
         let h = lines.len() as i32 * 15 + 10;
         ui::bubble(g, t, 52, y, W - 60, h, y + 18);
         for (i, l) in lines.iter().enumerate() {
-            g.tx(&R13, 62, y + 15 + 15 * i as i32, l, t.ink);
+            // Arabic lines (the Arabic reading, an Arabic reply) on the right
+            g.tx_dir(&R13, 62, W - 76, y + 15 + 15 * i as i32, l, t.ink);
         }
     }
 }

@@ -79,27 +79,59 @@ impl Field {
     /// Draw the field at (x,y), `cols` characters wide, with a cursor and the
     /// letters of the key being tapped above it.
     pub fn draw(&self, g: &mut Canvas, t: &Theme, x: i32, y: i32, cols: usize, blink: bool) {
-        let n = self.s.chars().count();
-        let skip = n.saturating_sub(cols - 1);
-        let vis: String = self.s.chars().skip(skip).collect();
-        let w = g.text(x, y, &vis, t.ink);
-        if blink {
-            g.fill(x + w, y, 5, 10, t.accent);
-        }
-        if let Some((set, idx)) = self.tap.pending() {
-            let mut cx = x;
-            g.fill(x - 2, y - 13, 6 * set.len() as i32 + 4, 12, t.bar);
-            for (i, c) in set.iter().enumerate() {
-                let s = c.to_string();
-                if i == idx {
-                    g.fill(cx, y - 13, 6, 12, t.accent);
-                    g.text(cx, y - 12, &s, t.on_accent);
-                } else {
-                    g.text(cx, y - 12, &s, t.dim);
-                }
-                cx += 6;
+        let vis = tail_fit(&self.s, 6 * cols as i32 - 6);
+        if crate::gfx::rtl(&self.s) {
+            // Arabic: right-aligned in the field, the cursor on its left
+            let right = x + 6 * cols as i32;
+            let w = crate::gfx::tw(&crate::gfx::assets::R11, &vis);
+            g.text(right - w, y, &vis, t.ink);
+            if blink {
+                g.fill(right - w - 3, y, 2, 10, t.accent);
+            }
+        } else {
+            let w = g.text(x, y, &vis, t.ink);
+            if blink {
+                g.fill(x + w, y, 5, 10, t.accent);
             }
         }
+        if let Some((set, idx)) = self.tap.pending() {
+            pending_row(g, t, x, y - 13, &set, idx);
+        }
+    }
+}
+
+/// The end of `s` that fits `maxw` px in the UI face (what a one-line
+/// field shows while typing).
+pub fn tail_fit(s: &str, maxw: i32) -> String {
+    let f = &crate::gfx::assets::R11;
+    if crate::gfx::tw(f, s) <= maxw {
+        return s.to_string();
+    }
+    let v: Vec<char> = s.chars().collect();
+    let mut lo = 0;
+    while lo < v.len() && crate::gfx::tw(f, &v[lo..].iter().collect::<String>()) > maxw {
+        lo += 1 + (v.len() - lo) / 16;
+    }
+    v[lo.min(v.len())..].iter().collect()
+}
+
+/// The letters of the key being tapped, the next one lit, in a bar whose
+/// top is at `top` (cells as wide as the widest letter, so Arabic fits).
+pub fn pending_row(g: &mut Canvas, t: &Theme, x: i32, top: i32, set: &[char], idx: usize) {
+    let f = &crate::gfx::assets::R11;
+    let cell = set.iter().map(|c| crate::gfx::tw(f, &c.to_string())).max().unwrap_or(6).max(6) + 2;
+    g.fill(x - 2, top, cell * set.len() as i32 + 4, 12, t.bar);
+    let mut cx = x;
+    for (i, c) in set.iter().enumerate() {
+        let s = c.to_string();
+        let w = crate::gfx::tw(f, &s);
+        if i == idx {
+            g.fill(cx, top, cell, 12, t.accent);
+            g.text(cx + (cell - w) / 2, top + 1, &s, t.on_accent);
+        } else {
+            g.text(cx + (cell - w) / 2, top + 1, &s, t.dim);
+        }
+        cx += cell;
     }
 }
 

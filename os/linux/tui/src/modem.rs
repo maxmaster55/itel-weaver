@@ -610,6 +610,8 @@ impl Fake {
             Sms { idx: 2, mine: true, num: "+201001234567".into(), date: "26/11/14,14:01".into(), text: "Yes, around 8".into() },
             Sms { idx: 3, mine: false, num: "+201001234567".into(), date: "26/11/14,14:02".into(), text: "Great, see you then".into() },
             Sms { idx: 4, mine: false, num: "+20225551234".into(), date: "26/11/14,09:12".into(), text: "Your parcel arrives Sunday".into() },
+            Sms { idx: 5, mine: false, num: "+201112223334".into(), date: "26/11/14,15:20".into(), text: "السلام عليكم، هتيجي النهارده الساعة 8؟".into() },
+            Sms { idx: 6, mine: true, num: "+201112223334".into(), date: "26/11/14,15:22".into(), text: "أيوه إن شاء الله، هكلمك على WhatsApp".into() },
         ];
         loop {
             while let Ok(r) = rx.recv_timeout(Duration::from_millis(200)) {
