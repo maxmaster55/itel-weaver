@@ -235,6 +235,14 @@ static int load_fd(int fd)
 	return 0;
 }
 
+/* Listen on the USB cable link only (usb0): this port has no password, and the
+ * phone may also be online over mobile data or a remote tunnel. */
+static void usb_only(int s)
+{
+	if (s >= 0)
+		setsockopt(s, SOL_SOCKET, SO_BINDTODEVICE, "usb0", 5);
+}
+
 static int listen_once(unsigned port)
 {
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
@@ -244,6 +252,7 @@ static int listen_once(unsigned port)
 	if (s < 0)
 		return err("socket: %s", strerror(errno));
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	usb_only(s);
 	if (bind(s, (struct sockaddr *)&a, sizeof(a)) || listen(s, 1)) {
 		close(s);
 		return err("bind %u: %s", port, strerror(errno));
@@ -585,6 +594,7 @@ int main(int argc, char **argv)
 		a.sin_port = htons((uint16_t)atoi(argv[2]));
 	s = socket(AF_INET, SOCK_STREAM, 0);
 	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	usb_only(s);
 	if (s < 0 || bind(s, (struct sockaddr *)&a, sizeof(a)) || listen(s, 1)) {
 		perror("gsmdspd");
 		return 1;

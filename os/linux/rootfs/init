@@ -73,10 +73,18 @@ fi
 # phone is online once the PC runs scripts/usb-share-internet.sh.
 if [ -d /sys/class/net/usb0 ]; then
     net up >/dev/kmsg 2>&1
-    telnetd -l /bin/sh
+    # Telnet (no password) listens on the USB link's address only, never on
+    # mobile data or the remote tunnel.
+    usbip=$(ip -4 addr show usb0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)
+    telnetd -l /bin/sh -b "${usbip:-192.168.7.2}"
     # GSM DSP / memory remote control for bring-up: `nc 192.168.7.2 4729`
     # from the PC (src: rootfs/src/gsmdspd.c). It opens nothing until asked.
     gsmdspd &
+fi
+# Remote link without the cable (os/linux/modem/remote-link.sh on the card):
+# starts only when the owner configured a relay in remote/link.conf.
+if [ -f /sdcard/.weaveros/remote/link.conf ]; then
+    sh /sdcard/.weaveros/remote/remote-link.sh start >/dev/kmsg 2>&1
 fi
 # The modem service (os/linux/modem/phoned): stock's modem stack under
 # mocord, calls, SMS, data and battery charging. It lives on the card with
