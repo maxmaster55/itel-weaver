@@ -12,7 +12,7 @@ use std::time::Instant;
 
 const KEEP: usize = 40;
 const SHOW_S: f64 = 3.6;
-const BH: i32 = 38;
+const BH: i32 = 42;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NKind {
@@ -174,10 +174,12 @@ impl Banner {
         }
         self.shown.is_some()
     }
-    pub fn draw(&self, g: &mut Canvas, t: &Theme) {
+    pub fn draw(&self, g: &mut Canvas, t: &Theme, face: &crate::mascot::Mood) {
         let Some((at, n)) = &self.shown else { return };
         let s = at.elapsed().as_secs_f64();
-        let drop = if s < 0.4 {
+        let drop = if crate::ui::calm() {
+            if s > SHOW_S - 0.35 { 0.0 } else { 1.0 }
+        } else if s < 0.4 {
             let k = s / 0.4;
             1.0 - (1.0 - k).powi(3) + (k * std::f64::consts::PI).sin() * 0.1
         } else if s > SHOW_S - 0.35 {
@@ -185,26 +187,23 @@ impl Banner {
         } else {
             1.0
         };
-        if crate::ui::calm() && drop < 1.0 && s < 1.0 {
-            // calm mode: no motion, just there
-        }
-        let y = STATUS_H - BH + ((BH + 4) as f64 * drop) as i32;
+        let y = STATUS_H - BH + ((BH + 6) as f64 * drop) as i32;
         let (x, w) = (6, W - 12);
         let c = n.kind.color(t);
-        g.rfill(x + 3, y + 3, w, BH, 0x000000);
-        g.rfill(x, y, w, BH, t.panel);
-        g.rbox(x, y, w, BH, mix(c, t.panel, 120));
-        g.fill(x + 1, y + 3, 3, BH - 6, c);
-        // icon in a soft disc
-        g.rfill(x + 9, y + 7, 24, 24, mix(c, t.panel, 60));
-        g.icon(x + 14, y + 12, n.kind.icon(), c);
-        let tx = x + 40;
-        g.text_fit(tx, y + 6, &n.title, ((w - 40 - 40) / 6) as usize, t.ink);
-        g.text_right(x + w - 6, y + 6, "now", t.dim);
-        g.text_fit(tx, y + 20, &n.body, ((w - 46) / 6) as usize, t.dim);
+        // a raised Soft card; the mascot reacts where the icon was
+        g.shadow(x, y, w, BH, 14, 0x000000, 120);
+        g.rr(x, y, w, BH, 14, t.card, 255);
+        g.rr(x + 6, y + 5, 30, 30, 15, mix(c, t.card, 50), 255);
+        face.draw(g, t, x + 3, y + 2, 36, false, crate::ui::calm());
+        g.icon(x + 26, y + 22, n.kind.icon(), c);
+        let tx = x + 44;
+        let (sb, r11) = (&crate::gfx::assets::SB13, &crate::gfx::assets::R11);
+        g.tx_fit(sb, tx, y + 16, &n.title, w - 44 - 34, t.ink);
+        g.tx_right(r11, x + w - 10, y + 15, "now", t.dim);
+        g.tx_fit(r11, tx, y + 31, &n.body, w - 54, t.dim);
         // time left: a thin bar that runs down along the bottom
         let left = (1.0 - (s / SHOW_S)).clamp(0.0, 1.0);
-        g.fill(x + 6, y + BH - 3, ((w - 12) as f64 * left) as i32, 1, mix(c, t.panel, 160));
+        g.rr(x + 14, y + BH - 4, ((w - 28) as f64 * left) as i32, 2, 1, mix(c, t.card, 160), 255);
     }
 }
 

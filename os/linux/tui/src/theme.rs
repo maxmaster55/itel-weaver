@@ -134,7 +134,12 @@ pub struct Theme {
     pub danger: Rgb,
     #[allow(dead_code)]
     pub frost: Rgb,
+    /// app tile fills: peach, lilac, mint, butter, sky, toned for the ground
+    pub tiles: [Rgb; 5],
 }
+
+/// The tile hues (Soft's pastels).
+pub const TILE_HUES: [Rgb; 5] = [0xffb38a, 0xb9a6ff, 0x5fe0b0, 0xffd86b, 0x5cc8ff];
 
 fn rgb(c: Color) -> Rgb {
     let [r, g, b, _] = c.to_rgba8();
@@ -212,6 +217,8 @@ impl Theme {
             warn: fix(warn),
             danger: fix(danger),
             frost: fix(0x5ccfe6),
+            // dark: deep tints that do not glare; light: soft pastels
+            tiles: TILE_HUES.map(|h| if b.light { rgb(col(h).mix(Color::rgb(255, 255, 255), 0.62)) } else { rgb(ground.mix(col(h), 0.27)) }),
         }
     }
     /// The theme in use when there is no theme.conf.
@@ -250,6 +257,11 @@ mod tests {
                     ("accent/bar", t.accent, t.bar),
                     ("danger/ground", t.danger, t.ground),
                     ("ok/ground", t.ok, t.ground),
+                    ("ink/tile0", t.ink, t.tiles[0]),
+                    ("ink/tile1", t.ink, t.tiles[1]),
+                    ("ink/tile2", t.ink, t.tiles[2]),
+                    ("ink/tile3", t.ink, t.tiles[3]),
+                    ("ink/tile4", t.ink, t.tiles[4]),
                 ];
                 for (n, x, y) in pairs {
                     let r = contrast(x, y);

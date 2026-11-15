@@ -7,8 +7,12 @@ use crate::input::Key;
 use crate::theme::Theme;
 use weaver_motion::{Spring, SpringConfig};
 
-pub const STATUS_H: i32 = 14;
-pub const KEYBAR_H: i32 = 14;
+pub const STATUS_H: i32 = 16;
+pub const KEYBAR_H: i32 = 22;
+/// Soft's shape scale: card and pill radii, the outer margin, the gap.
+pub const R_CARD: i32 = 12;
+pub const R_ROW: i32 = 10;
+pub const MARGIN: i32 = 8;
 pub const BODY_Y: i32 = STATUS_H;
 pub const BODY_H: i32 = crate::gfx::H - STATUS_H - KEYBAR_H;
 pub const ROW: i32 = 14; // list row height
@@ -32,49 +36,81 @@ pub fn spring_screen() -> SpringConfig {
     SpringConfig::from_duration_bounce(0.32, 0.04).unwrap()
 }
 
-/// ╭─ title ───╮ box
+/// A Soft card with a small title chip on its top edge.
 pub fn panel(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, title: &str) {
-    g.rbox(x, y, w, h, t.line);
+    g.rr(x, y, w, h, R_CARD, t.panel, 255);
     if !title.is_empty() {
-        let tw = 6 * title.chars().count() as i32;
-        g.fill(x + 7, y, tw + 6, 1, t.ground);
-        g.text(x + 10, y - 4, title, t.accent);
+        let tw = crate::gfx::tw(&crate::gfx::assets::M11, title);
+        g.rr(x + 8, y - 6, tw + 12, 13, 6, t.card, 255);
+        g.tx(&crate::gfx::assets::M11, x + 14, y + 4, title, t.accent);
     }
 }
-/// ├─ label ──┤ inside a panel
+/// A plain Soft card (focus: lifted with an accent ring).
+pub fn card(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, focus: bool) {
+    if focus {
+        g.shadow(x, y, w, h, R_CARD, 0x000000, 90);
+        g.rr(x, y, w, h, R_CARD, t.card, 255);
+        g.rr_ring(x - 2, y - 2, w + 4, h + 4, R_CARD + 2, 2.0, t.accent);
+    } else {
+        g.rr(x, y, w, h, R_CARD, t.panel, 255);
+    }
+}
+/// A pill (buttons, chips): filled with `bg`, label centred in `fg`.
+pub fn pill(g: &mut Canvas, x: i32, y: i32, w: i32, h: i32, bg: Rgb, label: &str, fg: Rgb) {
+    g.rr(x, y, w, h, h / 2, bg, 255);
+    let f = &crate::gfx::assets::M11;
+    g.tx_center(f, x + w / 2, y + h / 2 + 4, label, fg);
+}
+/// An app tile: a pastel squircle with a 20 px icon (focus: accent ring).
+pub fn tile(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, hue: usize, icon: &[u8], focus: bool) {
+    if focus {
+        g.rr_ring(x - 3, y - 3, size + 6, size + 6, size / 3 + 3, 2.0, t.accent);
+    }
+    g.rr(x, y, size, size, size / 3, t.tiles[hue % 5], 255);
+    let ic = crate::gfx::assets::icon20(icon);
+    g.icon(x + (size - 20) / 2, y + (size - 20) / 2, ic, t.ink);
+}
+/// A speech bubble whose tail points left at (x, tail_y): the mascot's voice.
+pub fn bubble(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, tail_y: i32) {
+    g.rr(x, y, w, h, R_CARD, t.card, 255);
+    for i in 0..6 {
+        g.fill(x - 6 + i, tail_y - i / 2, 1, 1 + i, t.card);
+    }
+}
+/// A divider inside a card, with an optional small label.
 pub fn divider(g: &mut Canvas, t: &Theme, x: i32, w: i32, y: i32, label: &str) {
-    g.hline(x, y, w, t.line);
+    g.hline(x + 8, y, w - 16, t.faint);
     if !label.is_empty() {
-        let tw = 6 * label.chars().count() as i32;
-        g.fill(x + 7, y, tw + 6, 1, t.ground);
-        g.text(x + 10, y - 4, label, t.dim);
+        let tw = crate::gfx::tw(&crate::gfx::assets::M11, label);
+        g.fill(x + 12, y, tw + 8, 1, t.ground);
+        g.tx(&crate::gfx::assets::M11, x + 16, y + 4, label, t.dim);
     }
 }
-/// A key cap: the label reversed on the accent. Returns its width.
+/// A key cap: the label on an accent pill. Returns its width.
 pub fn keycap(g: &mut Canvas, t: &Theme, x: i32, y: i32, label: &str) -> i32 {
-    let w = 6 * label.chars().count() as i32 + 6;
-    g.rfill(x, y - 1, w, 12, t.accent);
-    g.text(x + 3, y, label, t.on_accent);
+    let w = crate::gfx::tw(&crate::gfx::assets::M11, label) + 10;
+    g.rr(x, y - 2, w, 14, 7, t.accent, 255);
+    g.tx(&crate::gfx::assets::M11, x + 5, y + 8, label, t.on_accent);
     w
 }
-/// Segmented gauge (btop style): cells of 3 px with 1 px gaps; frac 0..1.
+/// A rounded progress bar; frac 0..1.
 pub fn gauge(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, frac: f64, c: Rgb) {
-    let cells = (w + 1) / 4;
-    let lit = (frac.clamp(0.0, 1.0) * cells as f64).round() as i32;
-    for i in 0..cells {
-        g.fill(x + i * 4, y, 3, h, if i < lit { c } else { t.faint });
+    let h = h.max(4);
+    g.rr(x, y, w, h, h / 2, t.faint, 255);
+    let fw = (frac.clamp(0.0, 1.0) * w as f64).round() as i32;
+    if fw > 0 {
+        g.rr(x, y, fw.max(h), h, h / 2, c, 255);
     }
 }
-/// Signal: four bars, n lit.
+/// Signal: four rounded bars, n lit.
 pub fn sigbars(g: &mut Canvas, x: i32, y: i32, n: u8, on: Rgb, off: Rgb) {
     for i in 0..4 {
         let h = 3 + i * 2;
-        g.fill(x + i * 3, y + 9 - h, 2, h, if (i as u8) < n { on } else { off });
+        g.rr(x + i * 4, y + 9 - h, 3, h, 1, if (i as u8) < n { on } else { off }, 255);
     }
 }
 pub fn dot(g: &mut Canvas, x: i32, y: i32, c: Rgb) {
-    g.fill(x + 1, y, 3, 5, c);
-    g.fill(x, y + 1, 5, 3, c);
+    g.disc(x + 2, y + 2, 3, c);
 }
 /// ● text, with the dot green / red / grey
 pub fn state(g: &mut Canvas, t: &Theme, x: i32, y: i32, ok: Option<bool>, s: &str) {
@@ -98,11 +134,11 @@ pub fn battery(g: &mut Canvas, t: &Theme, x: i32, y: i32, pct: Option<u8>, charg
         _ if charging => t.ok,
         _ => t.ink,
     };
-    g.rbox(x, y, 15, 9, t.dim);
-    g.fill(x + 15, y + 3, 1, 3, t.dim);
+    g.rr_ring(x, y, 16, 9, 3, 1.0, t.dim);
+    g.rr(x + 16, y + 3, 2, 3, 1, t.dim, 255);
     if let Some(p) = pct {
-        let w = (p as i32 * 11 + 50) / 100;
-        g.fill(x + 2, y + 2, w.max(1), 5, c);
+        let w = (p as i32 * 12 + 50) / 100;
+        g.rr(x + 2, y + 2, w.max(2), 5, 2, c, 255);
     }
 }
 
@@ -167,8 +203,9 @@ impl List {
         let hy = y + self.hl.value().round() as i32 - sc;
         let old = g.clip_local(x, y, w + 3, h);
         if self.n > 0 {
-            g.fill(x, hy, w, rh, t.sel);
-            g.fill(x, hy, 2, rh, t.accent);
+            // the focused row: a raised card with an accent ring
+            g.rr(x + 3, hy + 1, w - 6, rh - 2, R_ROW, t.card, 255);
+            g.rr_ring(x + 1, hy - 1, w - 2, rh + 2, R_ROW + 2, 1.5, t.accent);
         }
         for i in 0..self.n {
             let ry = y + i as i32 * rh - sc;
@@ -183,7 +220,7 @@ impl List {
             let total = self.n as i32 * rh;
             let bh = (h * h / total).max(6);
             let by = y + (sc * (h - bh)) / (total - h).max(1);
-            g.fill(x + w, by, 2, bh, t.line);
+            g.rr(x + w, by, 3, bh, 1, t.line, 255);
         }
     }
 }

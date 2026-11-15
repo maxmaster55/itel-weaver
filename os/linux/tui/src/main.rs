@@ -208,75 +208,72 @@ impl Shell {
 
 fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let t = &cx.t;
+    let (r11, m11, sb13) = (&gfx::assets::R11, &gfx::assets::M11, &gfx::assets::SB13);
     g.fill(0, 0, W, STATUS_H, t.bar);
-    // powerline title segment
-    let tw = 6 * title.chars().count() as i32 + 8;
-    g.fill(0, 0, tw, STATUS_H, t.accent);
-    g.text(4, 2, title, t.on_accent);
-    for i in 0..7 {
-        g.vline(tw + i, i, STATUS_H - 2 * i, t.accent);
-    }
-    // music keeps playing under other screens: a note (dim when paused)
-    let mut ix = tw + 10;
-    // the small mascot, on screens without the big one
+    let base = 12;
+    // left: the small mascot, then the screen's name
+    let mut x = 6;
     if face {
         let old = g.clip_local(0, 0, W, STATUS_H);
-        cx.mascot.draw(g, t, ix - 3, -3, 20, false, ui::calm());
+        cx.mascot.draw(g, t, 0, -2, 20, false, ui::calm());
         g.restore_clip(old);
-        ix += 18;
+        x = 21;
     }
+    x += g.tx_fit(sb13, x, base + 1, title, 92, t.bar_ink) + 6;
+    // music keeps playing under other screens: a note (dim when paused)
     if let Some(playing) = media::indicator() {
-        g.glyph(ix, 2, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
-        ix += 10;
+        g.glyph(x, 3, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
+        x += 10;
     }
-    // unread notifications: a bell-coloured dot with the count
+    // unread notifications: a dot with the count
     let n = cx.notifs.unread();
     if n > 0 {
-        ui::dot(g, ix, 5, t.danger);
-        g.text(ix + 7, 2, &n.min(99).to_string(), t.bar_ink);
+        g.disc(x + 3, 8, 3, t.danger);
+        g.tx(m11, x + 9, base, &n.min(99).to_string(), t.bar_ink);
     }
     // right: signal, radio, battery, clock
     let tm = cx.hm();
-    let mut x = W - 4 - 6 * tm.len() as i32;
-    g.text(x, 2, &tm, t.bar_ink);
-    x -= 22;
-    // the battery in the bar's own colours (a coloured band needs light marks)
+    let mut x = W - 6 - gfx::tw(m11, &tm);
+    g.tx(m11, x, base, &tm, t.bar_ink);
+    x -= 24;
     let mut bt = *t;
     bt.ink = t.bar_ink;
     bt.dim = t.bar_dim;
-    ui::battery(g, &bt, x, 3, cx.batt.0, cx.batt.1);
+    ui::battery(g, &bt, x, 4, cx.batt.0, cx.batt.1);
     if let Some(p) = cx.batt.0.filter(|_| cx.prefs.batt_pct) {
         let s = format!("{p}%");
-        x -= 6 * s.len() as i32 + 3;
-        g.text(x, 2, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_dim });
+        x -= gfx::tw(r11, &s) + 3;
+        g.tx(r11, x, base, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_dim });
     }
     if cx.st.up {
         let r = cx.st.radio();
-        x -= 6 * r.len() as i32 + 6;
-        g.text(x, 2, r, t.bar_dim);
-        x -= 15;
-        ui::sigbars(g, x, 2, cx.st.bars(), t.bar_ink, crate::gfx::mix(t.bar_ink, t.bar, 70));
+        x -= gfx::tw(r11, r) + 5;
+        g.tx(r11, x, base, r, t.bar_dim);
+        x -= 18;
+        ui::sigbars(g, x, 3, cx.st.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
     } else {
-        g.text(x - 60, 2, "no modem", t.bar_ink);
+        let s = "no modem";
+        g.tx(r11, x - gfx::tw(r11, s) - 6, base, s, t.bar_dim);
     }
 }
 
+/// The soft-key bar: quiet labels left and right, the OK action as a pill.
 fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
     let t = &cx.t;
+    let m11 = &gfx::assets::M11;
     let y = H - KEYBAR_H;
     g.fill(0, y, W, KEYBAR_H, t.bar);
+    let base = y + 15;
     if !k.0.is_empty() {
-        g.glyph(1, y + 2, 0x11, if t.bar == t.ground { t.accent } else { t.bar_ink }, &gfx::Font::Small);
-        g.text(8, y + 2, &k.0, t.bar_ink);
+        g.tx_fit(m11, 8, base, &k.0, 70, t.bar_dim);
     }
     if !k.1.is_empty() {
-        let w = 6 * k.1.chars().count() as i32 + 10;
-        g.rfill(W / 2 - w / 2, y + 1, w, KEYBAR_H - 2, t.accent);
-        g.text(W / 2 - w / 2 + 5, y + 2, &k.1, t.on_accent);
+        let w = (gfx::tw(m11, &k.1) + 24).max(56);
+        ui::pill(g, W / 2 - w / 2, y + 3, w, KEYBAR_H - 6, t.accent, &k.1, t.on_accent);
     }
     if !k.2.is_empty() {
-        g.text_right(W - 8, y + 2, &k.2, t.bar_ink);
-        g.glyph(W - 7, y + 2, 0x10, if t.bar == t.ground { t.accent } else { t.bar_ink }, &gfx::Font::Small);
+        let w = gfx::tw(m11, &k.2).min(70);
+        g.tx_fit(m11, W - 8 - w, base, &k.2, 70, t.bar_dim);
     }
 }
 
@@ -815,15 +812,17 @@ fn main() {
             sh.keybar_cache = k;
         }
         sh.usb.draw(&mut g, &cx.t);
-        sh.banner.draw(&mut g, &cx.t);
+        sh.banner.draw(&mut g, &cx.t, &cx.mascot);
         if let Some((t, _)) = &sh.toast {
-            let y = H - KEYBAR_H - (sh.toast_y.value() * 22.0) as i32;
-            let w = (6 * t.chars().count() as i32 + 14).min(W - 8);
-            let x = (W - w) / 2;
-            g.rfill(x + 2, y + 2, w, 18, 0x000000);
-            g.rfill(x, y, w, 18, cx.t.sel);
-            g.rbox(x, y, w, 18, cx.t.accent_soft);
-            g.text_fit(x + 7, y + 4, t, ((w - 14) / 6) as usize, cx.t.ink);
+            // the mascot says it: a small face and a speech bubble
+            let m11 = &gfx::assets::R11;
+            let y = H - KEYBAR_H + 4 - (sh.toast_y.value() * 36.0) as i32;
+            let w = (gfx::tw(m11, t) + 22).min(W - 44);
+            let x = 34 + (W - 34 - w) / 2;
+            g.shadow(x, y, w, 24, 12, 0x000000, 110);
+            ui::bubble(&mut g, &cx.t, x, y, w, 24, y + 12);
+            g.tx_fit(m11, x + 11, y + 16, t, w - 20, cx.t.ink);
+            cx.mascot.draw(&mut g, &cx.t, x - 36, y - 6, 32, false, ui::calm());
         }
         let drawn = t_draw.elapsed();
         let was_animating = animating;

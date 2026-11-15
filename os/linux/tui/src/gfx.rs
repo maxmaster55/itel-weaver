@@ -151,6 +151,74 @@ impl Canvas {
             self.px[i] = c565(mix(c, (r << 16) | (g << 8) | b, a));
         }
     }
+    /// Anti-aliased filled rounded rectangle (radius r), alpha 0..=255.
+    pub fn rr(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: Rgb, a: u32) {
+        let r = r.min(w / 2).min(h / 2).max(0);
+        if a >= 255 {
+            // straight middle and sides solid, corners shaded
+            self.fill(x + r, y, w - 2 * r, h, c);
+            self.fill(x, y + r, r, h - 2 * r, c);
+            self.fill(x + w - r, y + r, r, h - 2 * r, c);
+        } else {
+            self.fill_a(x + r, y, w - 2 * r, h, c, a);
+            self.fill_a(x, y + r, r, h - 2 * r, c, a);
+            self.fill_a(x + w - r, y + r, r, h - 2 * r, c, a);
+        }
+        let rf = r as f32;
+        for yy in 0..r {
+            for xx in 0..r {
+                let (dx, dy) = (rf - xx as f32 - 0.5, rf - yy as f32 - 0.5);
+                let cov = (rf - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let al = (cov * a.min(255) as f32) as u32;
+                self.blend(x + xx, y + yy, c, al);
+                self.blend(x + w - 1 - xx, y + yy, c, al);
+                self.blend(x + xx, y + h - 1 - yy, c, al);
+                self.blend(x + w - 1 - xx, y + h - 1 - yy, c, al);
+            }
+        }
+    }
+    /// Anti-aliased rounded outline, `th` px thick, inside the box.
+    pub fn rr_ring(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, th: f32, c: Rgb) {
+        let r = r.min(w / 2).min(h / 2).max(0);
+        let t = th.ceil() as i32;
+        let solid = (th >= 1.0) as u32 * 255;
+        if solid > 0 {
+            for k in 0..t.min(th as i32) {
+                self.fill(x + r, y + k, w - 2 * r, 1, c);
+                self.fill(x + r, y + h - 1 - k, w - 2 * r, 1, c);
+                self.fill(x + k, y + r, 1, h - 2 * r, c);
+                self.fill(x + w - 1 - k, y + r, 1, h - 2 * r, c);
+            }
+        }
+        let rf = r as f32;
+        for yy in 0..r {
+            for xx in 0..r {
+                let (dx, dy) = (rf - xx as f32 - 0.5, rf - yy as f32 - 0.5);
+                let d = (dx * dx + dy * dy).sqrt();
+                let cov = (rf - d + 0.5).clamp(0.0, 1.0) - (rf - th - d + 0.5).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let al = (cov * 255.0) as u32;
+                self.blend(x + xx, y + yy, c, al);
+                self.blend(x + w - 1 - xx, y + yy, c, al);
+                self.blend(x + xx, y + h - 1 - yy, c, al);
+                self.blend(x + w - 1 - xx, y + h - 1 - yy, c, al);
+            }
+        }
+    }
+    /// A soft shadow under a rounded box: a few widening, fading rings.
+    pub fn shadow(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: Rgb, a: u32) {
+        for k in (1..=3).rev() {
+            self.rr(x - k, y - k + 2, w + 2 * k, h + 2 * k, r + k, c, a / (k as u32 + 1));
+        }
+    }
+    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, c: Rgb) {
+        self.rr(cx - r, cy - r, 2 * r, 2 * r, r, c, 255);
+    }
     /// A square of RGB565 pixels with 8-bit alpha (the mascot's cache).
     pub fn blit_alpha(&mut self, x: i32, y: i32, size: i32, px: &[u16], a: &[u8]) {
         for yy in 0..size {
@@ -330,7 +398,7 @@ impl Canvas {
     }
 
     pub fn icon(&mut self, x: i32, y: i32, mask: &[u8], c: Rgb) {
-        let s = assets::ICON_SIZE as i32;
+        let s = if mask.len() == 400 { 20 } else { assets::ICON_SIZE as i32 };
         for yy in 0..s {
             for xx in 0..s {
                 let a = mask[(yy * s + xx) as usize] as u32;

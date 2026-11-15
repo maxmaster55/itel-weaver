@@ -82,6 +82,12 @@ fn main() {
     for (c, n) in ICONS {
         writeln!(s, "pub static ICON20_{c}: [u8; {}] = {:?};", 20 * 20, raster_at(n, 20)).unwrap();
     }
+    // the 20 px version of a 14 px icon
+    writeln!(s, "pub fn icon20(m: &[u8]) -> &'static [u8] {{").unwrap();
+    for (c, _) in ICONS {
+        writeln!(s, "    if std::ptr::eq(m.as_ptr(), ICON_{c}.as_ptr()) {{ return &ICON20_{c}; }}").unwrap();
+    }
+    writeln!(s, "    &ICON20_APPS\n}}").unwrap();
     faces(&mut s);
     std::fs::write(format!("{out}/assets.rs"), s).unwrap();
 }
