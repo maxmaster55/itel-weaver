@@ -10,6 +10,8 @@
  *   leds vibrator             vibration motor, drive 1..7, auto-off
  *   poweroff, reboot          PMIC power-down bit, PMIC watchdog
  *   watchdog (sysfs)          freeze watchdog, off at boot (docs/47 section 8)
+ *   input "itel headset"      jack (SW_HEADPHONE_INSERT) and button (KEY_MEDIA),
+ *                             polled from the PMIC EIC; sysfs "headset"
  *
  * Every sequence is the one the bare-metal WeaverOS build uses on this
  * phone: os/phone/pmic.c (RTC, ADC, efuse, charger; docs/30), torch.c
@@ -31,6 +33,7 @@
  */
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
+#include <linux/input.h>
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -101,6 +104,23 @@ static const int rtc_epochs[] = { 7305, 10957, 0 };
 
 #define BATT_CACHE_MS		2000
 
+/*
+ * Headset jack. Stock's product GPIO table (kernel 0x8194c510, copied to RAM
+ * 0x81ce5b58 by id) has id 0x11 (_GPIO_HeadsetDetectIntHandler_GPIO
+ * 0x80eb5018) = type 3, number 12, valid level 1, and id 0x12 (the button
+ * handler 0x80eb5128) = type 3, number 3, level 1. Type 3 is the PMIC EIC
+ * (0x80f3f5f2 -> 0x80f511c0): base 0x40608280 from RAM 0x81c36af0, the
+ * Linux sc27xx-eic layout. A read sets the data mask bit (+0x04) and reads
+ * the data bit (+0x00); the init 0x80f5136e enables the EIC module and its
+ * clock (0x40608c08, 0x40608c10 bit 3). Stock takes interrupts; this polls.
+ */
+#define EIC_DATA		0x40608280u
+#define EIC_DMSK		0x40608284u
+#define EIC_HS_DET		BIT(12)
+#define EIC_HS_BTN		BIT(3)
+#define ANA_EN_EIC		0x0008u
+#define HS_POLL_MS		150
+
 struct upmic {
 	struct device *dev;
 	struct ums9117_adi adi;
@@ -117,6 +137,16 @@ struct upmic {
 
 	struct led_classdev torch, kbd, vibra;
 	struct delayed_work vibra_off;
+
+	struct input_dev *hs;		/* headset jack and button */
+	struct delayed_work hs_poll;
+	int hs_raw;			/* last EIC data, -1 = never read */
+	bool hs_cand;			/* jack level seen last poll */
+	unsigned int hs_same;		/* polls in a row with hs_cand */
+	bool hs_in, hs_btn, hs_nomic;
+	unsigned long hs_in_at, hs_btn_at;
+	unsigned int hs_presses;	/* button presses since boot */
+	unsigned long hs_reads, hs_errs;
 
 	struct delayed_work wdg_feed;	/* freeze watchdog */
 	unsigned int wdg_s;		/* its timeout in seconds, 0 = off */
@@ -597,6 +627,110 @@ static int upmic_add_led(struct upmic *p, struct led_classdev *led, const char *
 	return devm_led_classdev_register(p->dev, led);
 }
 
+/* ---- headset jack and button ---- */
+
+static void hs_button(struct upmic *p, bool down)
+{
+	if (down == p->hs_btn)
+		return;
+	p->hs_btn = down;
+	if (down) {
+		p->hs_btn_at = jiffies;
+		p->hs_presses++;
+	}
+	input_report_key(p->hs, KEY_MEDIA, down);
+	input_sync(p->hs);
+}
+
+static void upmic_hs_poll(struct work_struct *work)
+{
+	struct upmic *p = container_of(to_delayed_work(work), struct upmic, hs_poll);
+	int v = rd(p, EIC_DATA);
+	bool in, btn;
+
+	if (v < 0) {
+		p->hs_errs++;
+		goto again;
+	}
+	p->hs_reads++;
+	p->hs_raw = v;
+	in = v & EIC_HS_DET;		/* valid level 1 */
+	if (in != p->hs_cand) {
+		p->hs_cand = in;
+		p->hs_same = 0;
+	}
+	/* the jack must read the same twice in a row (300 ms) */
+	if (++p->hs_same >= 2 && in != p->hs_in) {
+		if (!in)
+			hs_button(p, false);
+		p->hs_in = in;
+		p->hs_in_at = jiffies;
+		p->hs_nomic = false;
+		input_report_switch(p->hs, SW_HEADPHONE_INSERT, in);
+		input_sync(p->hs);
+		sysfs_notify(&p->dev->kobj, NULL, "headset");
+		kobject_uevent(&p->dev->kobj, KOBJ_CHANGE);
+		dev_info(p->dev, "headset %s\n", in ? "in" : "out");
+	}
+	/*
+	 * The button counts only with the plug in and settled (1 s). Held for
+	 * 5 s it is taken as a plug without a microphone (a 3-pole headset ties
+	 * that contact) and ignored until the next plug-in.
+	 */
+	btn = p->hs_in && !p->hs_nomic && (v & EIC_HS_BTN) &&
+	      time_after(jiffies, p->hs_in_at + HZ);
+	if (btn && p->hs_btn && time_after(jiffies, p->hs_btn_at + 5 * HZ)) {
+		p->hs_nomic = true;
+		p->hs_presses--;
+		btn = false;
+	}
+	hs_button(p, btn);
+again:
+	schedule_delayed_work(&p->hs_poll, msecs_to_jiffies(HS_POLL_MS));
+}
+
+/*
+ * "plugged button presses raw": e.g. "1 0 3 0x1000". plugged and button are
+ * 0/1, presses counts button presses since boot (a reader compares it with
+ * the last value), raw is the EIC data register (-1 before the first read).
+ * poll() on this file wakes on plug and unplug.
+ */
+static ssize_t headset_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct upmic *p = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d %d %u %#x%s\n", p->hs_in, p->hs_btn, p->hs_presses,
+			  p->hs_raw, p->hs_nomic ? " nomic" : "");
+}
+static DEVICE_ATTR_RO(headset);
+
+static int upmic_hs_init(struct upmic *p)
+{
+	int ret;
+
+	p->hs_raw = -1;
+	p->hs = devm_input_allocate_device(p->dev);
+	if (!p->hs)
+		return -ENOMEM;
+	p->hs->name = "itel headset";
+	p->hs->phys = "ums9117-pmic/eic";
+	p->hs->id.bustype = BUS_HOST;
+	input_set_capability(p->hs, EV_SW, SW_HEADPHONE_INSERT);
+	input_set_capability(p->hs, EV_KEY, KEY_MEDIA);
+	ret = input_register_device(p->hs);
+	if (ret)
+		return ret;
+	/* 0x80f5136e: EIC module and clock on; the two data mask bits */
+	set_bits(p, ANA_MODULE_EN, ANA_EN_EIC);
+	set_bits(p, ANA_RTC_EN, ANA_EN_EIC);
+	set_bits(p, EIC_DMSK, EIC_HS_DET | EIC_HS_BTN);
+	ret = devm_delayed_work_autocancel(p->dev, &p->hs_poll, upmic_hs_poll);
+	if (ret)
+		return ret;
+	schedule_delayed_work(&p->hs_poll, msecs_to_jiffies(HS_POLL_MS));
+	return 0;
+}
+
 /* ---- power off and restart ---- */
 
 static void outputs_off(struct upmic *p)
@@ -732,6 +866,7 @@ static DEVICE_ATTR_WO(watchdog_starve);
 static struct attribute *upmic_attrs[] = {
 	&dev_attr_watchdog.attr,
 	&dev_attr_watchdog_starve.attr,
+	&dev_attr_headset.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(upmic);
@@ -836,6 +971,11 @@ static int upmic_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	/* headset: a failure leaves the rest of the PMIC working */
+	ret = upmic_hs_init(p);
+	if (ret)
+		dev_warn(dev, "headset: %d\n", ret);
+
 	/* power off and restart */
 	ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
 					    SYS_OFF_PRIO_DEFAULT, upmic_power_off, p);
@@ -869,5 +1009,5 @@ static struct platform_driver upmic_driver = {
 };
 module_platform_driver(upmic_driver);
 
-MODULE_DESCRIPTION("itel IT9220 (UMS9117) SC2720 PMIC: RTC, battery, LEDs, power");
+MODULE_DESCRIPTION("itel IT9220 (UMS9117) SC2720 PMIC: RTC, battery, LEDs, power, headset");
 MODULE_LICENSE("GPL");

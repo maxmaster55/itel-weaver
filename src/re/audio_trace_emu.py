@@ -11,7 +11,8 @@ everything else outside the audio code returns 0 and is listed.
   nix develop .#kernel -c python3 src/re/audio_trace_emu.py dump/hello-*/kernel.bin [scenario]
 
 Scenarios: play (default; speaker playback at 44100 Hz), ear, hp, rec,
-fm and fmhp (the FM open flags 0xC0000080 to the speaker or headphone).
+fm and fmhp (the FM open flags 0xC0000080 to the speaker or headphone),
+fmrec (FM recording, flags 0x30000080: the FM input into the AD FIFOs).
 docs/42-linux-audio.md is written from this output.
 """
 import struct
@@ -348,8 +349,10 @@ def main():
                 e.codec_task()
             e.call(0x81809BCC, flags, label="dai close 0x81809bcc")
             e.codec_task()
-    if scenario == "rec":
-        flags = 0x30001000
+    if scenario in ("rec", "fmrec"):
+        # fmrec: ARMVB_FMAd_Play (UserImg 0x88682f10) records the FM input
+        # with AUDDEV_Open(0x30000080, rate) instead of the mic's 0x30001000
+        flags = 0x30000080 if scenario == "fmrec" else 0x30001000
         e.log("#### record: dai init, dai open, codec init, codec open")
         e.wr32(0x81E50214, rate)
         e.call(0x81809AB4, 0, label="dai init 0x81809ab4")

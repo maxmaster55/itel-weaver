@@ -33,12 +33,14 @@ config ITEL_UMS9117_WCN
 
 config ITEL_UMS9117_PMIC
 	tristate "itel IT9220 PMIC: RTC, battery, LEDs, power off"
-	depends on ITEL_UMS9117 && RTC_CLASS && POWER_SUPPLY && LEDS_CLASS
+	depends on ITEL_UMS9117 && RTC_CLASS && POWER_SUPPLY && LEDS_CLASS && INPUT
 	default y
 	help
 	  The SC2720 PMIC over the ADI bus, as the bare-metal WeaverOS build
 	  drives it: RTC (local time), battery voltage and charger, flashlight,
-	  keypad light and vibration motor as LEDs, power off and restart.
+	  keypad light and vibration motor as LEDs, power off and restart,
+	  headset jack and its button (an input device with SW_HEADPHONE_INSERT
+	  and KEY_MEDIA, polled from the PMIC EIC).
 
 config ITEL_UMS9117_MUSB
 	tristate "itel IT9220 USB device port (MUSB glue)"

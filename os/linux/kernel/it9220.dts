@@ -103,7 +103,8 @@
 
 	/*
 	 * SC2720 PMIC behind the ADI bus: RTC, battery, flashlight, keypad
-	 * light, vibrator, power off and restart (ums9117-pmic.c).
+	 * light, vibrator, power off and restart, headset jack (PMIC EIC 12)
+	 * and its button (EIC 3), polled (ums9117-pmic.c).
 	 */
 	pmic@40600000 {
 		compatible = "itel,ums9117-pmic";

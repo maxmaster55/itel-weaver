@@ -24,7 +24,17 @@
  * audio device with flags 0xC0000080 instead of the PCM's 0xC0001000; the
  * DAI table sends bit 2 of that to the VBC set-up 0x81809914. Writing a
  * sample rate (or 1) to the sysfs file "fm" sets that path up with the
- * speaker on, "0" turns it off. While it is on the PCM cannot be opened.
+ * speaker on, "0" turns it off. While it is on the playback PCM cannot be
+ * opened; the capture PCM can, and then records the radio itself: stock's
+ * ARMVB_FMAd_Play (UserImg 0x88682f10) opens the AD side with 0x30000080
+ * and no codec input, so the AD FIFOs carry the FM input (docs/58).
+ *
+ * Output route (sysfs "route": speaker or headphone) for the PCM and FM:
+ * the headphone part is the stock route 4 sequence (audio_trace_emu.py hp):
+ * "__sprd_codec_ap_hp 1" (0x817830ac), then the depop start 0x8178286a with
+ * its DC calibration and output capacitor charge, polled as stock polls
+ * them. Who decides the route is user space (it reads the headset jack from
+ * the PMIC driver).
  *
  * Microphone (pcmC0D0c, S16_LE mono, 8000..48000 Hz in 4000 Hz steps), the
  * stock record sequence (flags 0x30001000, docs/42 "Microphone"): the ADC
@@ -99,6 +109,15 @@ MODULE_PARM_DESC(mic_gain, "Microphone PGA gain code 0..7");
 static unsigned int mic_side;
 module_param(mic_side, uint, 0644);
 MODULE_PARM_DESC(mic_side, "AD channel for the capture PCM: 0 = AD0/left, 1 = AD1/right");
+
+/*
+ * Headphone gain fields (ANA_CDC4 7:4 left, 3:0 right). Stock takes them
+ * from the calibration data; 15 is what it writes when it mutes them, so 15
+ * is taken as quiet. 8 is a cautious middle for ears (not proven).
+ */
+static unsigned int hp_gain = 8;
+module_param(hp_gain, uint, 0644);
+MODULE_PARM_DESC(hp_gain, "Headphone gain code 0..15 (ANA_CDC4 7:0; 15 = stock mute value)");
 
 /* Refuse capture while someone else has the microphone or the VBC. */
 static bool call_check = true;
@@ -176,6 +195,11 @@ MODULE_PARM_DESC(call_check, "Refuse capture while another owner (a call) uses t
 #define ANA_CDC3		ANA(0x28)	/* 0x40: DAC to speaker switch */
 #define ANA_CDC4		ANA(0x2c)	/* gains: speaker, earpiece, HP L, HP R */
 #define ANA_3C			ANA(0x3c)
+#define ANA_DCL_4C		ANA(0x4c)	/* headphone DC calibration set-up */
+#define ANA_DCL_54		ANA(0x54)
+#define ANA_DCL_58		ANA(0x58)
+#define ANA_DCL_5C		ANA(0x5c)	/* bit 0: fast charge pulse */
+#define ANA_STS2		ANA(0x64)	/* depop control and status */
 #define ANA_7C			ANA(0x7c)
 #define CFGA_30			0x40608830u
 #define CFGA_38			0x40608838u
@@ -260,7 +284,11 @@ struct uaud {
 	bool fm;			/* powered for the FM radio, not the PCM */
 	bool powered;			/* VBC and the codec's common part are set up */
 	bool da;			/* DAC and speaker on (PCM or FM) */
-	bool ad;			/* ADC and microphone on */
+	bool ad;			/* AD side on: microphone, or the FM input (ad_fm) */
+	bool ad_fm;			/* capture records the FM input, no codec input */
+	bool hp;			/* route: headphone (else speaker) */
+	bool out_hp;			/* the output that is on now is the headphone */
+	unsigned int hp_cal_ms;		/* last DC calibration time, 0 = timed out */
 	bool running;			/* playback DMA */
 	bool crunning;			/* capture DMA */
 	u32 buf_phys;
@@ -562,7 +590,10 @@ static int uaud_codec_common_on(struct uaud *a, unsigned int dac_code, bool snap
 	return a->adi_err;
 }
 
-/* DAC and the loudspeaker (playback and FM), after the common part. */
+static int uaud_spk_on(struct uaud *a);
+static int uaud_hp_on(struct uaud *a);
+
+/* DAC and the routed output (playback and FM), after the common part. */
 static int uaud_codec_da_on(struct uaud *a, unsigned int rate_code)
 {
 	void __iomem *d = a->aud;
@@ -586,13 +617,20 @@ static int uaud_codec_da_on(struct uaud *a, unsigned int rate_code)
 	 * state 3 (0x812c33a4): gain; microphone bias off (0x8178250c) unless
 	 * the microphone is recording (stock keeps an open input's mic on)
 	 */
-	uaud_speaker_gain(a);
-	if (!a->ad) {
+	if (!a->ad || a->ad_fm) {
 		aupd(a, ANA_PMU1, 0x7, 0x2);
 		aupd(a, ANA_PMU0, 0, 0x0004);
 		aupd(a, ANA_PMU0, 0x0400, 0);
 	}
+	if (a->adi_err)
+		return a->adi_err;
+	return a->hp ? uaud_hp_on(a) : uaud_spk_on(a);
+}
 
+static int uaud_spk_on(struct uaud *a)
+{
+	a->out_hp = false;
+	uaud_speaker_gain(a);
 	/*
 	 * Speaker: "__sprd_codec_ap_lout 1" (0x8178317e), then the amplifier
 	 * hook 0x80eb5782, which on this phone is the PMIC's own PA
@@ -622,17 +660,173 @@ static int uaud_codec_da_on(struct uaud *a, unsigned int rate_code)
 	return a->adi_err;
 }
 
-/* Speaker and DAC off, as stock closes the output (states 12, 13, 9). */
-static void uaud_codec_da_off(struct uaud *a)
+static void uaud_hp_gain(struct uaud *a)
 {
-	void __iomem *d = a->aud;
+	u32 g = hp_gain & 0xf;
 
-	a->adi_err = 0;
+	aupd(a, ANA_CDC4, 0x00ff, g << 4 | g);
+}
+
+/* poll ANA_STS2 until all of @bits are set; false on timeout or ADI error */
+static bool uaud_sts2_wait(struct uaud *a, u32 bits, unsigned int tries,
+			   unsigned int ms, bool twice)
+{
+	u32 v;
+
+	while (tries--) {
+		if (ums9117_adi_read_checked(&a->adi, ANA_STS2, &v))
+			return false;
+		if ((v & bits) == bits) {
+			if (!twice)
+				return true;
+			usleep_range(5000, 6000);
+			if (!ums9117_adi_read_checked(&a->adi, ANA_STS2, &v) &&
+			    (v & bits) == bits)
+				return true;
+		}
+		msleep(ms);
+	}
+	return false;
+}
+
+/*
+ * Headphone: the stock route 4 sequence (audio_trace_emu.py hp, state 11
+ * then state 3). "__sprd_codec_ap_hp 1" (0x817830ac), then the depop start
+ * 0x8178286a: outputs off, the fast charge (0x817827dc, 65 ms), the DC
+ * calibration (wait for ANA_STS2 bits 12 and 10, 20 x 15 ms as stock) and
+ * the output capacitor charge (0x817829f8: bits 5 and 4, 30 x 20 ms), then
+ * the output registers back as they were.
+ */
+static int uaud_hp_on(struct uaud *a)
+{
+	ktime_t t0;
+	u32 cdc2 = 0, cdc3 = 0;
+
+	a->out_hp = true;
+	aupd(a, ANA_CDC4, 0, 0xf000);			/* speaker muted */
+	uaud_hp_gain(a);
+	if (a->adi_err)
+		return a->adi_err;
+	msleep(80);					/* 0x817830ee */
+	aupd(a, ANA_CDC2, 0, 0x0010);
+	aupd(a, ANA_CDC2, 0, 0x0008);
+	aupd(a, ANA_CDC2, 0, 0x0004);
+	aupd(a, ANA_CDC2, 0, 0x0400);
+	aupd(a, ANA_CDC2, 0, 0x0100);
+	usleep_range(1000, 1500);
+	aupd(a, ANA_CDC2, 0x0400, 0);
+	aupd(a, ANA_CDC2, 0x0100, 0);
+	aupd(a, ANA_CDC2, 0, 0x0200);
+	aupd(a, ANA_CDC2, 0, 0x0080);
+	aupd(a, ANA_CDC2, 0, 0x1000);
+	aupd(a, ANA_CDC2, 0, 0x0800);			/* 0x81814822 */
+	aupd(a, ANA_CDC3, 0, 0x0200);			/* 0x817824b6 */
+	aupd(a, ANA_CDC3, 0, 0x0100);
+	if (a->adi_err)
+		return a->adi_err;
+
+	/* "__sprd_codec_ap_hp_depop_en 1" (0x817832c4): the ap_en pulses */
+	apulse(a, ANA_CLK0, 0x400);
+	apulse(a, ANA_3C, 0x20);
+	apulse(a, ANA_3C, 0x01);
+
+	/* depop start 0x8178286a: keep the outputs, switch them off */
+	if (ums9117_adi_read_checked(&a->adi, ANA_CDC2, &cdc2) ||
+	    ums9117_adi_read_checked(&a->adi, ANA_CDC3, &cdc3))
+		return -EIO;
+	t0 = ktime_get();
+	aupd(a, ANA_CDC2, 0xffff, 0);
+	aupd(a, ANA_CDC3, 0x1000, 0);
+	aupd(a, ANA_CDC3, 0x0200, 0);
+	aupd(a, ANA_CDC3, 0x0100, 0);
+	aupd(a, ANA_CDC3, 0x0080, 0);
+	aupd(a, ANA_STS2, 0xffff, 0);
+	/* fast charge 0x817827dc */
+	aupd(a, ANA_CDC2, 0x2000, 0);
+	aupd(a, ANA_CDC2, 0x0001, 0);
+	aupd(a, ANA_STS2, 0, 0x2000);
+	aupd(a, ANA_DCL_5C, 0, 0x0001);
+	usleep_range(1000, 1500);
+	aupd(a, ANA_DCL_5C, 0x0001, 0);
+	msleep(65);
+	msleep(5);
+	/* DC calibration */
+	aupd(a, ANA_CDC2, 0, 0x0004);			/* 0x8178242c(1) */
+	aupd(a, ANA_STS2, 0, 0x2000);
+	aupd(a, ANA_STS2, 0, 0x4000);
+	aupd(a, ANA_DCL_4C, 0xffff, 0xffff);
+	aupd(a, ANA_DCL_54, 0xffff, 0x4cd8);
+	aupd(a, ANA_DCL_58, 0xffff, 0x2e6c);
+	aupd(a, ANA_DCL_5C, 0xffff, 0xa820);
+	if (a->adi_err)
+		return a->adi_err;
+	usleep_range(2000, 2500);
+	aupd(a, ANA_STS2, 0x8000, 0);
+	aupd(a, ANA_STS2, 0, 0x8000);
+	aupd(a, ANA_STS2, 0xffff, 0xe000);
+	if (a->adi_err)
+		return a->adi_err;
+	a->hp_cal_ms = 0;
+	if (uaud_sts2_wait(a, BIT(12) | BIT(10), 20, 15, true))
+		a->hp_cal_ms = max_t(unsigned int, 1, ktime_ms_delta(ktime_get(), t0));
+	else
+		dev_warn(a->dev, "headphone DC calibration timed out
+");
+	aupd(a, ANA_CDC2, 0xffff, 0);			/* 0x817829e4 */
+	/* output capacitor charge 0x817829f8 */
+	if (uaud_sts2_wait(a, BIT(10), 20, 5, false)) {
+		aupd(a, ANA_STS2, 0, 0x0100);
+		aupd(a, ANA_STS2, 0, 0x0080);
+		aupd(a, ANA_STS2, 0, 0x0040);
+		usleep_range(2000, 2500);
+		aupd(a, ANA_STS2, 0, 0x0200);
+		if (!uaud_sts2_wait(a, BIT(5) | BIT(4), 30, 20, false))
+			dev_warn(a->dev, "headphone capacitor charge timed out
+");
+	}
+	/* 0x81782b4e: the outputs back */
+	aupd(a, ANA_CDC2, 0xffff, cdc2);
+	aupd(a, ANA_CDC3, 0xffff, cdc3);
+	dev_info(a->dev, "headphone on (DC calibration %u ms, depop %lld ms)
+",
+		 a->hp_cal_ms, ktime_ms_delta(ktime_get(), t0));
+	return a->adi_err;
+}
+
+/* close of route 4 (trace "hp close"): "__sprd_codec_ap_hp 0" */
+static void uaud_hp_off(struct uaud *a)
+{
+	aupd(a, ANA_CDC3, 0x0200, 0);
+	aupd(a, ANA_CDC3, 0x0100, 0);
+	aupd(a, ANA_CDC4, 0, 0x00ff);
+	aupd(a, ANA_CDC2, 0x0200, 0);
+	aupd(a, ANA_CDC2, 0x0080, 0);
+	aupd(a, ANA_CDC2, 0x0010, 0);
+	aupd(a, ANA_CDC2, 0x0008, 0);
+	aupd(a, ANA_CDC2, 0x0004, 0);
+	aupd(a, ANA_CDC2, 0x1000, 0);
+	aupd(a, ANA_CDC2, 0x0800, 0);
+}
+
+static void uaud_spk_off(struct uaud *a)
+{
 	aupd(a, ANA_CDC3, 0x0040, 0);
 	usleep_range(10000, 12000);
 	aupd(a, ANA_CDC4, 0, 0xf000);
 	aupd(a, ANA_CDC2, 0x2000, 0);
 	aupd(a, ANA_CDC2, 0x0001, 0);
+}
+
+/* Output and DAC off, as stock closes the output (states 12, 13, 9). */
+static void uaud_codec_da_off(struct uaud *a)
+{
+	void __iomem *d = a->aud;
+
+	a->adi_err = 0;
+	if (a->out_hp)
+		uaud_hp_off(a);
+	else
+		uaud_spk_off(a);
 
 	/* DAC mute with its ramp; stock waits for interrupt 20, 600 ms at most */
 	mm_update(d + AUD_DAC_CTL, 0, AUD_DAC_RAMP);
@@ -641,7 +835,7 @@ static void uaud_codec_da_off(struct uaud *a)
 	mm_update(d + AUD_TOP, 0x1, 0);
 	mm_update(d + AUD_TOP, 0x4, 0);
 	/* ap_en set these too: kept while the ADC runs (not traced in stock) */
-	if (!a->ad) {
+	if (!a->ad || a->ad_fm) {
 		aupd(a, ANA_CLK0, 0x200, 0);
 		aupd(a, ANA_CLK0, 0x100, 0);
 	}
@@ -996,8 +1190,31 @@ static void uaud_ad_off(struct uaud *a)
 	uaud_dma_close(a, DMA_CH_AD);
 	spin_unlock_irqrestore(&a->lock, flags);
 	mm_update(a->vbc + VBC_FIFO_CTL, VBC_FIFO_AD_ON | VBC_FIFO_AD_DMA, 0);
-	uaud_codec_ad_off(a);
+	if (!a->ad_fm)
+		uaud_codec_ad_off(a);
 	a->ad = false;
+	a->ad_fm = false;
+}
+
+/*
+ * Record the FM radio (stock ARMVB_FMAd_Play, flags 0x30000080): the AD
+ * FIFOs and their DMA while the FM path is on, no codec input. The FIFOs
+ * run at the FM path's rate whatever the PCM asked for.
+ */
+static int uaud_ad_fm_on(struct uaud *a, unsigned int rate)
+{
+	unsigned long flags;
+
+	if (a->ad)
+		return 0;
+	spin_lock_irqsave(&a->lock, flags);
+	uaud_dma_open(a, DMA_CH_AD);
+	spin_unlock_irqrestore(&a->lock, flags);
+	a->ad = true;
+	a->ad_fm = true;
+	a->ad_rate = rate;
+	dev_info(a->dev, "recording the FM input (VBC %u Hz)\n", a->rate);
+	return 0;
 }
 
 /* Everything off (FM changes, errors). */
@@ -1120,7 +1337,8 @@ static int uaud_pcm_open(struct snd_pcm_substream *ss)
 			return -ENOMEM;
 	}
 	mutex_lock(&a->pwr);
-	ret = a->fm ? -EBUSY : 0;	/* the FM radio has the VBC */
+	/* the FM radio has the DA side; capture then records the radio */
+	ret = a->fm && !cap ? -EBUSY : 0;
 	if (!ret && cap) {
 		a->cs = ss;
 		a->scratch = scratch;
@@ -1199,7 +1417,7 @@ static int uaud_pcm_prepare(struct snd_pcm_substream *ss)
 		a->cside = mic_side & 1;
 		spin_unlock_irqrestore(&a->lock, flags);
 		mutex_lock(&a->pwr);
-		ret = a->fm ? -EBUSY : uaud_ad_on(a, rt->rate);
+		ret = a->fm ? uaud_ad_fm_on(a, rt->rate) : uaud_ad_on(a, rt->rate);
 		mutex_unlock(&a->pwr);
 		return ret;
 	}
@@ -1513,13 +1731,15 @@ static ssize_t mic_show(struct device *dev, struct device_attribute *attr, char 
 	unsigned int pos[2], period, bytes, side, s, peak, mean;
 	unsigned long flags, periods;
 	bool running;
-	ssize_t n;
+	ssize_t n, n0 = 0;
 
 	mutex_lock(&a->pwr);
 	if (!a->cs || !a->ad) {
 		n = sysfs_emit(buf, "off (AD%u, PGA %u)\n", mic_side & 1, mic_gain & 7);
 		goto out;
 	}
+	if (a->ad_fm)
+		n0 = sysfs_emit(buf, "source FM input (VBC %u Hz)\n", a->rate);
 	spin_lock_irqsave(&a->lock, flags);
 	pos[0] = a->cpos[0];
 	pos[1] = a->cpos[1];
@@ -1529,8 +1749,8 @@ static ssize_t mic_show(struct device *dev, struct device_attribute *attr, char 
 	running = a->crunning;
 	periods = a->cirqs;
 	spin_unlock_irqrestore(&a->lock, flags);
-	n = sysfs_emit(buf, "on %u Hz, PCM gets AD%u, PGA %u, running %d, periods %lu, cfg_errs %lu\n",
-		       a->ad_rate, side, mic_gain & 7, running, periods, a->cfg_errs);
+	n = n0 + sysfs_emit_at(buf, n0, "on %u Hz, PCM gets AD%u, PGA %u, running %d, periods %lu, cfg_errs %lu\n",
+			       a->ad_rate, side, mic_gain & 7, running, periods, a->cfg_errs);
 	for (s = 0; s < 2 && bytes && period <= bytes; s++) {
 		const u8 *base = s == side ? (running ? a->cs->runtime->dma_area : NULL)
 					   : a->scratch;
@@ -1574,7 +1794,87 @@ static ssize_t mic_gain_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(mic_gain);
 
+/*
+ * Output route: "speaker" or "headphone" (also 0 / 1). Applies to the PCM
+ * and to the FM path, at once when one is playing. Reading prints the route
+ * and, while something plays, the output that is on.
+ */
+static ssize_t route_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	ssize_t n;
+
+	mutex_lock(&a->pwr);
+	n = sysfs_emit(buf, "%s", a->hp ? "headphone" : "speaker");
+	if (a->da)
+		n += sysfs_emit_at(buf, n, " (on: %s)", a->out_hp ? "headphone" : "speaker");
+	if (a->hp_cal_ms || a->out_hp)
+		n += sysfs_emit_at(buf, n, " dc_cal %u ms", a->hp_cal_ms);
+	n += sysfs_emit_at(buf, n, "\n");
+	mutex_unlock(&a->pwr);
+	return n;
+}
+
+static ssize_t route_store(struct device *dev, struct device_attribute *attr,
+			   const char *buf, size_t count)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	bool hp;
+	int ret = 0;
+
+	if (sysfs_streq(buf, "headphone") || sysfs_streq(buf, "1"))
+		hp = true;
+	else if (sysfs_streq(buf, "speaker") || sysfs_streq(buf, "0"))
+		hp = false;
+	else
+		return -EINVAL;
+	mutex_lock(&a->pwr);
+	a->hp = hp;
+	if (a->da && a->out_hp != hp) {
+		a->adi_err = 0;
+		if (a->out_hp)
+			uaud_hp_off(a);
+		else
+			uaud_spk_off(a);
+		if (!a->adi_err)
+			ret = hp ? uaud_hp_on(a) : uaud_spk_on(a);
+		if (a->adi_err)
+			ret = -EIO;
+	}
+	mutex_unlock(&a->pwr);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(route);
+
+static ssize_t hp_gain_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u\n", hp_gain & 0xf);
+}
+
+static ssize_t hp_gain_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	unsigned int v;
+	int ret = 0;
+
+	if (kstrtouint(buf, 0, &v) || v > 15)
+		return -EINVAL;
+	mutex_lock(&a->pwr);
+	hp_gain = v;
+	if (a->da && a->out_hp) {
+		a->adi_err = 0;
+		uaud_hp_gain(a);
+		ret = a->adi_err ? -EIO : 0;
+	}
+	mutex_unlock(&a->pwr);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(hp_gain);
+
 static struct attribute *uaud_attrs[] = {
+	&dev_attr_route.attr,
+	&dev_attr_hp_gain.attr,
 	&dev_attr_regs.attr,
 	&dev_attr_spk_gain.attr,
 	&dev_attr_fm.attr,
