@@ -79,11 +79,12 @@ pub fn bubble(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, tail_y:
 }
 /// A divider inside a card, with an optional small label.
 pub fn divider(g: &mut Canvas, t: &Theme, x: i32, w: i32, y: i32, label: &str) {
-    g.hline(x + 8, y, w - 16, t.faint);
-    if !label.is_empty() {
-        let tw = crate::gfx::tw(&crate::gfx::assets::M11, label);
-        g.fill(x + 12, y, tw + 8, 1, t.ground);
-        g.tx(&crate::gfx::assets::M11, x + 16, y + 4, label, t.dim);
+    if label.is_empty() {
+        g.hline(x + 8, y, w - 16, t.faint);
+    } else {
+        // the label, then the rule after it
+        let tw = g.tx(&crate::gfx::assets::M11, x + 10, y + 4, label, t.dim);
+        g.hline(x + 16 + tw, y, w - 24 - tw, t.faint);
     }
 }
 /// A key cap: the label on an accent pill. Returns its width.

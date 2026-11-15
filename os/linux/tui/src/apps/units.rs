@@ -148,6 +148,6 @@ impl Screen for Units {
         let s: String = s.chars().take(26).collect();
         g.text_big(((W - 8 * s.len() as i32) / 2).max(6), 180, &s, t.ink);
         g.text_center(W / 2, 202, k.units[self.to].0, t.dim);
-        g.text_center(W / 2, 236, "up/dn row  </> change  0-9 # * value", t.faint);
+        g.text_center(W / 2, 236, "up/dn row  </> change  0-9 # * value", t.dim);
     }
 }

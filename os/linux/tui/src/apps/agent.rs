@@ -486,7 +486,7 @@ impl Screen for Agent {
         tag_right(g, t, 6, &format!("{}/{MAX}", self.field.s.chars().count()), t.faint);
         if self.field.s.is_empty() {
             g.text(10, 16, "type the app you want", t.dim);
-            g.text(10, 28, "e.g. a stopwatch with laps", t.faint);
+            g.text(10, 28, "e.g. a stopwatch with laps", t.dim);
             if super::blink() {
                 g.fill(10, 40, 5, 10, t.accent);
             }
@@ -528,13 +528,13 @@ impl Screen for Agent {
             g.text(10, top + 10, "not set up yet:", t.warn);
             g.text_fit(10, top + 22, if e.is_empty() { "agent.conf missing" } else { e }, 36, t.dim);
             g.text(10, top + 34, "put agent.conf in /sdcard/.weaveros", t.dim);
-            g.text(10, top + 46, "(docs/57-phone-agent.md)", t.faint);
+            g.text(10, top + 46, "(docs/57-phone-agent.md)", t.dim);
             if self.reqs.is_empty() {
                 return;
             }
         } else if self.reqs.is_empty() {
             g.text(10, top + 10, "no requests yet", t.dim);
-            g.text(10, top + 24, "apps the agent builds land here", t.faint);
+            g.text(10, top + 24, "apps the agent builds land here", t.dim);
             return;
         }
         let y0 = if self.conf.is_err() { top + 60 } else { top + 6 };
@@ -551,7 +551,7 @@ impl Screen for Agent {
             let head = if r.st == St::Done && !r.app.is_empty() { format!("{} \u{2192} {}", r.app, r.text) } else { r.text.clone() };
             g.text_fit(18, y + 3, &head.replace('\n', " "), 28, if sel { t.ink } else { mix_dim(t, r.st) });
             g.text_right(W - 12, y + 3, r.st.word(), c);
-            g.text_fit(18, y + 15, &r.msg.replace('\n', " "), 34, t.faint);
+            g.text_fit(18, y + 15, &r.msg.replace('\n', " "), 34, t.dim);
         });
     }
 }
@@ -606,7 +606,7 @@ impl Screen for View {
         if !r.link.is_empty() {
             y += 4;
             for l in super::msgs::wrap(&r.link, 37).iter().take(3) {
-                g.text(10, y, l, t.faint);
+                g.text(10, y, l, t.dim);
                 y += 11;
             }
         }

@@ -410,32 +410,28 @@ impl Canvas {
     /// Block digits "12:34": 3x5 cells of `cell` px with 1 px gaps, a
     /// colour ramp from top to bottom, and a faint "unlit segment" layer
     /// like an LED panel. Returns the width.
-    pub fn block_digits(&mut self, x: i32, y: i32, s: &str, cell: i32, top: Rgb, bot: Rgb, unlit: Rgb, colon_on: bool) -> i32 {
-        const D: [[u8; 5]; 10] = [
-            [7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1],
-            [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7],
-        ];
+    /// Big digits in the Soft type, laid out on the old LED-block grid (each
+    /// digit gets a 3*cell+3 slot, a colon cell+2, the height is 5*cell) so
+    /// screens keep their layout; the slots also keep the figures from
+    /// jittering. `bot` and `unlit` are kept for the callers (the colon
+    /// blinks to `unlit`). Returns the width.
+    pub fn block_digits(&mut self, x: i32, y: i32, s: &str, cell: i32, top: Rgb, _bot: Rgb, unlit: Rgb, colon_on: bool) -> i32 {
+        let h = 5 * cell;
+        // the biggest face whose figures fit the slot and the height
+        let slot_w = 3 * cell + 3;
+        let (f, cap) = [(&assets::L56, 40), (&assets::SB44, 32), (&assets::SB28, 20)]
+            .into_iter()
+            .find(|(f, cap)| *cap <= h && tw(f, "8") <= slot_w + 1)
+            .unwrap_or((&assets::SB28, 20));
+        let base = y + (h + cap) / 2;
         let mut cx = x;
         for ch in s.chars() {
-            if ch == ':' {
-                let c = if colon_on { top } else { unlit };
-                self.fill(cx, y + cell + 1, cell - 1, cell - 1, c);
-                self.fill(cx, y + 3 * (cell) + 1, cell - 1, cell - 1, c);
-                cx += cell + 2;
-                continue;
-            }
-            let Some(d) = ch.to_digit(10) else {
-                cx += 3 * cell + 3;
-                continue;
-            };
-            for r in 0..5 {
-                let col = mix(bot, top, (r * 255 / 4) as u32);
-                for k in 0..3 {
-                    let on = D[d as usize][r as usize] & (4 >> k) != 0;
-                    self.fill(cx + k * cell, y + r * cell, cell - 1, cell - 1, if on { col } else { unlit });
-                }
-            }
-            cx += 3 * cell + 3;
+            let slot = if ch == ':' || ch == '.' { cell + 2 } else { 3 * cell + 3 };
+            let c = if ch == ':' && !colon_on { unlit } else { top };
+            let st = ch.to_string();
+            let w = tw(f, &st);
+            self.tx(f, cx + (slot - w) / 2, base, &st, c);
+            cx += slot;
         }
         cx - x
     }

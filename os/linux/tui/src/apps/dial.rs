@@ -86,7 +86,7 @@ impl Screen for Dial {
             vis.remove(0);
         }
         if self.num.is_empty() {
-            g.tx_center(&R13, W / 2, 40, "Type a number", t.faint);
+            g.tx_center(&R13, W / 2, 40, "Type a number", t.dim);
         } else {
             let w = g.tx_center(f, W / 2, 44, &vis, t.ink);
             if crate::apps::blink() {

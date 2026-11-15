@@ -242,7 +242,7 @@ impl Screen for Day {
                 g.text(10, 52 + i as i32 * 12, l, t.ink);
             }
             f.draw(g, t, 10, 90, 36, super::blink());
-            g.text(10, 120, &format!("{}/60", f.s.chars().count()), t.faint);
+            g.text(10, 120, &format!("{}/60", f.s.chars().count()), t.dim);
             return;
         }
         if self.items.is_empty() {

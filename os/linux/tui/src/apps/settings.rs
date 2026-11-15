@@ -813,7 +813,7 @@ impl Screen for AtPrompt {
         ui::panel(g, t, 4, 30, W - 8, 30, "command");
         self.f.draw(g, t, 12, 42, 36, super::blink());
         g.text(12, 76, "* symbols (+ = ? \" ,)  # case", t.dim);
-        g.text(12, 90, "e.g. AT+CSQ  AT+CREG?  AT+COPS?", t.faint);
+        g.text(12, 90, "e.g. AT+CSQ  AT+CREG?  AT+COPS?", t.dim);
     }
 }
 
@@ -862,7 +862,7 @@ impl Screen for Apn {
         ui::panel(g, t, 4, 30, W - 8, 30, "access point name");
         self.f.draw(g, t, 12, 42, 36, super::blink());
         g.text(12, 76, "1 for . - /    # case", t.dim);
-        g.text(12, 90, &format!("network says: {}", if cx.st.apn.is_empty() { "-" } else { &cx.st.apn }), t.faint);
+        g.text(12, 90, &format!("network says: {}", if cx.st.apn.is_empty() { "-" } else { &cx.st.apn }), t.dim);
     }
 }
 

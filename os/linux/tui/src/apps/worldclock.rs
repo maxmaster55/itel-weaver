@@ -91,6 +91,6 @@ impl Screen for WorldClock {
                 g.text_right(W - 16, y + 20, if ddiff > 0 { "tomorrow" } else { "yesterday" }, t.warn);
             }
         });
-        g.text_center(W / 2, BODY_H - 18, "fixed offsets, no daylight saving", t.faint);
+        g.text_center(W / 2, BODY_H - 18, "fixed offsets, no daylight saving", t.dim);
     }
 }

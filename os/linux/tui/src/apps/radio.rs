@@ -381,8 +381,8 @@ impl Screen for Radio {
         }
         ui::divider(g, t, 6, W - 12, 198, "");
         g.text_center(W / 2, 206, "headset cable is the antenna", t.dim);
-        g.text_center(W / 2, 218, "</> tune  up/dn seek  1-9 preset", t.faint);
-        g.text_center(W / 2, 230, "hold 1-9 save here  Save: next slot", t.faint);
+        g.text_center(W / 2, 218, "</> tune  up/dn seek  1-9 preset", t.dim);
+        g.text_center(W / 2, 230, "hold 1-9 save here  Save: next slot", t.dim);
         if let Some(m) = &self.msg {
             g.fill(8, 244, W - 16, 28, t.sel);
             g.rbox(8, 244, W - 16, 28, t.warn);

@@ -70,6 +70,6 @@ impl Screen for Torch {
         g.rbox(cx0 - 22, cy - 22, 44, 44, t.line);
         g.icon(cx0 - 7, cy - 7, &ICON_TORCH, if self.on { t.ground } else { t.dim });
         g.text_center(W / 2, 200, if self.on { "on" } else { "off" }, if self.on { t.warn } else { t.dim });
-        g.text_center(W / 2, 220, "OK switches the flash LED", t.faint);
+        g.text_center(W / 2, 220, "OK switches the flash LED", t.dim);
     }
 }

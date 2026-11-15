@@ -179,7 +179,7 @@ impl Screen for Wapps {
             let a = &apps[i];
             g.icon(8, y + 3, &ICON_GRID, if sel { t.accent } else { t.dim });
             g.text_fit(28, y + 5, &a.name, 24, t.ink);
-            g.text_right(W - 12, y + 5, if a.card { "card" } else { "" }, t.faint);
+            g.text_right(W - 12, y + 5, if a.card { "card" } else { "" }, t.dim);
         });
     }
 }

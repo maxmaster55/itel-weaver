@@ -587,7 +587,7 @@ impl Screen for Term {
                 x += w + 2;
             }
         } else if self.mode == Mode::T9 {
-            g.text(x, cand_y, "0 space  * symbols  # mode", t.faint);
+            g.text(x, cand_y, "0 space  * symbols  # mode", t.dim);
         } else if let Some((set, idx)) = self.tap.pending() {
             for (i, ch) in set.iter().enumerate() {
                 let s = ch.to_string();
@@ -618,7 +618,7 @@ impl Screen for Term {
         }
         x += 6 * vis.chars().count() as i32;
         let restv: String = rest.chars().take(((W - x) / 6).max(0) as usize).collect();
-        g.text_mono(x, input_y + 1, &restv, t.faint);
+        g.text_mono(x, input_y + 1, &restv, t.dim);
         if blink() && self.seq.is_empty() {
             g.fill(x, input_y + 1, 5, 10, t.accent);
         }
@@ -638,10 +638,10 @@ impl Screen for Term {
                     g.rfill(5, y - 1, W - 10, 12, t.sel);
                 }
                 let tag = if i < 9 { format!("{}", i + 1) } else { " ".into() };
-                g.text(8, y, &tag, t.faint);
+                g.text(8, y, &tag, t.dim);
                 g.text_fit(20, y, &v[i], COLS - 5, if i == *sel { t.accent } else { t.ink });
             }
-            g.text(8, cand_y - 14, "OK edit  green run", t.faint);
+            g.text(8, cand_y - 14, "OK edit  green run", t.dim);
         }
     }
 }

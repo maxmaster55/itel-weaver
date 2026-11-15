@@ -319,7 +319,7 @@ impl Screen for Browser {
                     x += 8;
                 }
             }
-            g.text(10, 140, "1 = . - / _ :   # = mode", t.faint);
+            g.text(10, 140, "1 = . - / _ :   # = mode", t.dim);
             return;
         }
         let net = cx.host || cx.st.cgatt == Some(true);
@@ -331,8 +331,8 @@ impl Screen for Browser {
             g.icon(8, y + 2, &ICON_GLOBE, if sel { t.accent } else { t.dim });
             g.text_fit(28, y + 4, marks[i].trim_start_matches("http://").trim_start_matches("https://"), 29, t.ink);
         });
-        g.text_center(W / 2, BODY_H - 34, "text only: no images or scripts", t.faint);
-        g.text_center(W / 2, BODY_H - 22, "https is not certificate-checked", t.faint);
+        g.text_center(W / 2, BODY_H - 34, "text only: no images or scripts", t.dim);
+        g.text_center(W / 2, BODY_H - 22, "https is not certificate-checked", t.dim);
     }
 }
 

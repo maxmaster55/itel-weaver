@@ -394,7 +394,7 @@ impl Screen for NowPlaying {
         if let Some(e) = &s.error {
             g.text_center(W / 2, 238, &e.chars().take(38).collect::<String>(), t.danger);
         }
-        g.text_center(W / 2, BODY_H - 22, "up/dn volume  </> track", t.faint);
-        g.text_center(W / 2, BODY_H - 12, "hold </> to seek", t.faint);
+        g.text_center(W / 2, BODY_H - 22, "up/dn volume  </> track", t.dim);
+        g.text_center(W / 2, BODY_H - 12, "hold </> to seek", t.dim);
     }
 }

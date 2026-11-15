@@ -3,9 +3,9 @@
 
 use super::arrow;
 use crate::app::{Cx, Nav, Screen};
-use crate::gfx::{assets::*, Canvas, W};
+use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
-use crate::ui::{self, List, BODY_H, ROW};
+use crate::ui::{self, List, BODY_H};
 
 #[derive(Clone)]
 pub struct Contact {
@@ -160,23 +160,31 @@ impl Screen for Contacts {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("contacts {}", self.all.len()));
         if self.all.is_empty() {
-            g.text(12, 22, if self.reading { "reading the SIM..." } else { "no contacts" }, t.dim);
-            g.text(12, 36, "put a vCard file at", t.dim);
-            g.text_fit(12, 48, &cx.path("contacts.vcf").to_string_lossy(), 35, t.ink);
+            if self.reading {
+                ui::empty(g, t, cx, "Reading the SIM\u{2026}", "");
+            } else {
+                ui::empty(g, t, cx, "No contacts", "put a vCard file at");
+                let p = cx.path("contacts.vcf").to_string_lossy().to_string();
+                g.tx_fit(&crate::gfx::assets::R11, 12, 166, &p, W - 24, t.ink);
+            }
             return;
         }
+        use crate::gfx::assets::{M11, M13, R11};
         let all = &self.all;
         let simn = &self.sim;
-        self.list.draw(g, t, 4, 12, W - 10, BODY_H - 20, ROW + 4, |g, i, y, sel| {
+        self.list.draw(g, t, 4, 6, W - 12, BODY_H - 8, 34, |g, i, y, _sel| {
             let c = &all[i];
-            g.icon(8, y + 2, &ICON_USER, if sel { t.accent } else { t.dim });
-            g.text_fit(26, y + 4, if c.name.is_empty() { &c.num } else { &c.name }, 18, if sel { t.ink } else { t.ink });
-            let tail: String = c.num.chars().rev().take(9).collect::<String>().chars().rev().collect();
-            g.text_right(W - 12, y + 4, &tail, t.dim);
-            if simn.iter().any(|n| n == &c.num) {
-                g.text(W - 12 - 6 * 9 - 24, y + 4, "SIM", t.accent);
+            let name = if c.name.is_empty() { &c.num } else { &c.name };
+            ui::avatar(g, t, 10, y + 5, 24, name);
+            let sim = simn.iter().any(|n| n == &c.num);
+            let sw = if sim { crate::gfx::tw(&M11, "SIM") + 10 } else { 0 };
+            g.tx_fit(&M13, 42, y + 15, name, W - 64 - sw, t.ink);
+            g.tx_fit(&R11, 42, y + 28, &c.num, W - 64, t.dim);
+            if sim {
+                let x = W - 18 - sw;
+                g.rr(x, y + 4, sw, 14, 7, t.panel, 255);
+                g.tx_center(&M11, x + sw / 2, y + 15, "SIM", t.accent);
             }
         });
     }

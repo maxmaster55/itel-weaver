@@ -122,7 +122,7 @@ impl Screen for Data {
         ui::kv(g, t, 10, 218, "apn", if s.apn.is_empty() { "-" } else { &s.apn }, t.ink);
         ui::kv(g, t, 10, 230, "address", if self.ip.is_empty() { "-" } else { &self.ip }, t.ink);
         if BODY_H > 262 {
-            g.text(8, 256, "LTE: not yet (GSM/EDGE only)", t.faint);
+            g.text(8, 256, "LTE: not yet (GSM/EDGE only)", t.dim);
         }
     }
 }

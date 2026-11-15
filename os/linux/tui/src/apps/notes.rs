@@ -98,7 +98,7 @@ impl Screen for Notes {
             let title = if files[i].1.is_empty() { "(empty)" } else { files[i].1.as_str() };
             g.text_fit(10, y + 5, title, 35, t.ink);
         });
-        g.text_center(W / 2, BODY_H - 18, "0 deletes (twice)", t.faint);
+        g.text_center(W / 2, BODY_H - 18, "0 deletes (twice)", t.dim);
     }
 }
 
@@ -213,9 +213,9 @@ impl Screen for Edit {
                 x += 7;
             }
         } else {
-            g.text(10, BODY_H - 18, "OK = new line, # mode", t.faint);
+            g.text(10, BODY_H - 18, "OK = new line, # mode", t.dim);
         }
-        g.text_right(W - 10, BODY_H - 18, &format!("{}", self.f.s.chars().count()), t.faint);
+        g.text_right(W - 10, BODY_H - 18, &format!("{}", self.f.s.chars().count()), t.dim);
         if self.asking {
             g.fill(20, 120, W - 40, 50, t.sel);
             g.rbox(20, 120, W - 40, 50, t.warn);

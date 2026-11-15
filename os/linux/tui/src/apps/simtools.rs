@@ -228,7 +228,7 @@ impl Screen for Pin {
         g.rbox(30, 60, W - 60, 28, t.accent_soft);
         let stars: String = self.cur.chars().map(|_| '*').collect();
         g.text_big(((W - 8 * stars.len() as i32) / 2).max(34), 66, &stars, t.ink);
-        g.text_center(W / 2, 110, &format!("step {} of {}", self.step + 1, self.prompts().len()), t.faint);
+        g.text_center(W / 2, 110, &format!("step {} of {}", self.step + 1, self.prompts().len()), t.dim);
         if self.op == Op::Puk {
             g.text_center(W / 2, 140, "10 wrong PUKs lock the SIM", t.warn);
             g.text_center(W / 2, 152, "for good: be careful", t.warn);
