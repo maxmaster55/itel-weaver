@@ -609,13 +609,18 @@ static int hci_answers(const struct pk *k, int op)
 	return 0;
 }
 
+/* wcnd (Wi-Fi daemon) takes the packets a command did not wait for */
+static void (*wcn_unmatched)(const struct pk *k);
+
 static void want_cb(const struct pk *k, void *arg)
 {
 	struct want *w = arg;
 	int match = k->type == w->type && k->sub == w->sub &&
 		    (!w->opcode || hci_answers(k, w->opcode));
 
-	if (verbose || !match)
+	if (!match && wcn_unmatched)
+		wcn_unmatched(k);
+	else if (verbose || !match)
 		show(k, NULL);
 	if (match && !w->hit) {
 		w->len = k->len < sizeof(w->out) ? k->len : sizeof(w->out);
@@ -962,6 +967,54 @@ static void cmd_probe(const char *fw, const char *cal)
 	printf("== done\n");
 }
 
+#ifndef WCN_LIB
+/*
+ * While wcnd (the Wi-Fi daemon) owns the chip it reads every packet: fm and
+ * bt commands are run by it. Returns -1 when no wcnd answers.
+ */
+#include <sys/socket.h>
+#include <sys/un.h>
+static int via_wcnd(int argc, char **argv)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	char line[512];
+	size_t n = 0;
+	ssize_t r;
+	int s, i, rc = 0;
+
+	strcpy(a.sun_path, "/run/wcnd.sock");
+	s = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (s < 0 || connect(s, (struct sockaddr *)&a, sizeof(a)) < 0) {
+		if (s >= 0)
+			close(s);
+		return -1;
+	}
+	n = snprintf(line, sizeof(line), "wcnctl");
+	for (i = 0; i < argc && n < sizeof(line) - 2; i++)
+		n += snprintf(line + n, sizeof(line) - n, " %s", argv[i]);
+	line[n++] = '\n';
+	if (write(s, line, n) != (ssize_t)n)
+		rc = 1;
+	{
+		/* the last line is "wcnctl-rc N": the exit code of the command */
+		static char out[16384];
+		size_t got = 0;
+		char *t;
+
+		while (got < sizeof(out) - 1 && (r = read(s, out + got, sizeof(out) - 1 - got)) > 0)
+			got += r;
+		out[got] = 0;
+		t = strstr(out, "wcnctl-rc ");
+		if (t) {
+			rc = atoi(t + 10);
+			*t = 0;
+		}
+		fputs(out, stdout);
+	}
+	close(s);
+	return rc;
+}
+
 int main(int argc, char **argv)
 {
 	const char *dev = "/dev/wcn", *cal = NULL, *save = NULL, *fw = fw_path;
@@ -984,6 +1037,12 @@ int main(int argc, char **argv)
 	}
 	argc -= optind;
 	argv += optind;
+	if (!strcmp(argv[0], "fm") || !strcmp(argv[0], "bt")) {
+		int r = via_wcnd(argc, argv);
+
+		if (r >= 0)
+			return r;
+	}
 	if (!cal && access("/sdcard/.weaveros/wcn/wcn-cal.bin", R_OK) == 0)
 		cal = "/sdcard/.weaveros/wcn/wcn-cal.bin";
 	fw_path = fw;
@@ -1073,3 +1132,4 @@ int main(int argc, char **argv)
 	}
 	return 0;
 }
+#endif /* WCN_LIB */

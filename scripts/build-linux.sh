@@ -89,6 +89,10 @@ cp "$rd/gsmdspd" "$out/card/.weaveros/bin/gsmdspd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnctl" os/linux/rootfs/src/wcnctl.c
 "${CROSS}strip" "$rd/wcnctl"
 cp "$rd/wcnctl" "$out/card/.weaveros/bin/wcnctl"
+# wcnd: Wi-Fi daemon (TAP wlan0, WPA2-PSK, udhcpc) on the same chip (docs/63)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnd" os/linux/rootfs/src/wcnd.c
+"${CROSS}strip" "$rd/wcnd"
+cp "$rd/wcnd" "$out/card/.weaveros/bin/wcnd"
 # wota: read/verify (and, in a write-enabled kernel, rewrite) UserImg through /dev/userimg (docs/62)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wota" os/linux/rootfs/src/wota.c
 "${CROSS}strip" "$rd/wota"
@@ -112,6 +116,7 @@ list="$out/initramfs.list"
     echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"
     echo "slink /bin/gsmdspd /sdcard/.weaveros/bin/gsmdspd 0777 0 0"
     echo "slink /bin/wcnctl /sdcard/.weaveros/bin/wcnctl 0777 0 0"
+    echo "slink /bin/wcnd /sdcard/.weaveros/bin/wcnd 0777 0 0"
     echo "slink /bin/wota /sdcard/.weaveros/bin/wota 0777 0 0"
     # wasm apps for wtui's Apps screen (os/linux/wapps)
     echo "dir /usr/share 0755 0 0"
