@@ -11,6 +11,8 @@
 #   STATE failed   phone-agent-deliver.sh ID failed "Could not ... because ..."
 #
 # MESSAGE is shown on the phone (keep it under ~200 characters, plain text).
+# Voice requests: phone-agent/ID/heard.json (transcript, understood_ar,
+# understood_en, ...; PROMPT.md "Voice requests") is merged into every status.
 # With DEVLINK_URL and DEVLINK_TOKEN set (and the phone reachable), a done app
 # is also pushed straight to the phone and opened.
 set -euo pipefail
@@ -51,9 +53,17 @@ p, state, msg, app, f = sys.argv[1:6]
 d = {"state": state, "message": msg[:400], "time": int(time.time())}
 if app: d["app"] = app
 if f: d["file"] = f
-open(p, "w").write(json.dumps(d) + "\n")
+try:
+    h = json.load(open(p.rsplit("/", 1)[0] + "/heard.json", encoding="utf-8"))
+    for k in ("transcript", "understood_ar", "understood_en", "stt_model"):
+        if isinstance(h.get(k), str) and h[k].strip():
+            d[k] = h[k].strip()[:1500]
+except (OSError, ValueError):
+    pass
+open(p, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False) + "\n")
 EOF
 git add "$out/status.json"
+[ -f "$out/heard.json" ] && git add "$out/heard.json"
 git commit -q -m "phone-agent $id: $state${app:+ $app}" -m "$msg"
 for t in 2 4 8 16; do
     git push -q -u origin "$branch" && break

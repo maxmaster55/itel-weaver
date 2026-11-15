@@ -52,6 +52,8 @@ pub enum Ev {
     AgentSent,
     AgentReady,
     AgentFailed,
+    /// the Agent screen is recording a voice request
+    Listening,
     Alarm,
     WrongPin,
     Loading,
@@ -95,6 +97,7 @@ impl Ev {
             Ev::AgentSent => (Thinking, 2500, 6),
             Ev::AgentReady => (Responding, 3000, 6),
             Ev::AgentFailed => (Sad, 3000, 6),
+            Ev::Listening => (Listening, 1500, 6),
             Ev::Alarm => (Bell, 2000, 8),
             Ev::WrongPin => (Angry, 1500, 5),
             Ev::Loading => (Swirl, 1500, 2),

@@ -18,6 +18,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add wasm32-unknown-unknown
+      # voice requests: Whisper for os/tools/phone-agent/transcribe.py
+      - run: pip install -q faster-whisper
       - uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -29,4 +31,4 @@ jobs:
 
             Read os/tools/phone-agent/PROMPT.md and follow it. Comment the result on the issue.
           claude_args: >-
-            --allowedTools "Read,Write,Edit,Glob,Grep,Bash(scripts/wapp-new.sh:*),Bash(scripts/wapp-build.sh:*),Bash(scripts/phone-agent-deliver.sh:*),Bash(cargo:*),Bash(gh api:*)"
+            --allowedTools "Read,Write,Edit,Glob,Grep,Bash(scripts/wapp-new.sh:*),Bash(scripts/wapp-build.sh:*),Bash(scripts/phone-agent-deliver.sh:*),Bash(cargo:*),Bash(gh api:*),Bash(git fetch:*),Bash(git show:*),Bash(python3 os/tools/phone-agent/transcribe.py:*),Bash(pip install:*)"

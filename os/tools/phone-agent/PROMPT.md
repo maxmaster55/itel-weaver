@@ -50,6 +50,81 @@ the phone shows it.
 Do not open a pull request, do not touch other files, do not merge the reply
 branch. Never print or commit tokens.
 
+## Voice requests
+
+If the request has a `voice-branch:` line, the owner spoke the request on the
+phone instead of typing it. Do this **before** step 2 of the Steps above
+(after step 1, with the message `Listening to your voice request`). Audio
+cannot go to you directly: transcribe it here, in this session's own
+sandbox, with Whisper. Use no outside speech-to-text service or API key.
+
+```
+WeaverOS phone request
+request-id: 20261115-101500-ab12
+reply-branch: claude/phone-agent-20261115-101500-ab12
+voice-branch: claude/phone-voice-20261115-101500-ab12
+voice-file: voice.wav
+...
+Voice request, 18 s, IMA ADPCM WAV 16 kHz mono. The language is likely Egyptian Arabic ...
+<optional typed note>
+```
+
+1. **Get the audio** (one file on an orphan branch; about 8 KB per second):
+   ```sh
+   git fetch --depth 1 origin <voice-branch> && git show FETCH_HEAD:voice.wav > /tmp/voice.wav
+   ```
+   If git cannot fetch it:
+   `gh api "repos/{owner}/{repo}/contents/voice.wav?ref=<voice-branch>" -H "Accept: application/vnd.github.raw" > /tmp/voice.wav`.
+   Do not merge or check out the voice branch.
+2. **Install Whisper** if it is not there yet (the environment's setup
+   script may have done it; about 1 minute from PyPI, no apt packages: the
+   wheels bring their own ffmpeg libraries):
+   ```sh
+   python3 -c "import faster_whisper" 2>/dev/null || pip install -q faster-whisper
+   ```
+3. **Transcribe** (give the Bash call a 10-minute timeout, or run it in the
+   background and wait for it):
+   ```sh
+   python3 os/tools/phone-agent/transcribe.py /tmp/voice.wav --lang ar \
+       --models large-v3-turbo,medium,small --budget 420 --out /tmp/transcript.json
+   ```
+   It runs faster-whisper on the CPU (int8, all cores), with the language set
+   to Arabic and a short Egyptian-dialect hint. It tries the models in order
+   and drops one that cannot be downloaded or takes more than `--budget`
+   seconds (download plus run). It prints JSON with `text`, `segments`,
+   `model` and timings. On 4 cores of a laptop CPU (i7-10750H), an 18 s
+   clip took 47 s with large-v3-turbo once downloaded (37 s loading the
+   model, 10 s transcribing); the download is 1.6 GB. Models come from
+   huggingface.co. If the owner clearly spoke
+   English (the Arabic text is English words written in Arabic letters),
+   run it again with `--lang en`.
+4. **If it cannot transcribe** (the JSON has `error`; usually the model
+   download is blocked because the environment does not allow
+   `huggingface.co` and `*.hf.co`, or pip cannot reach PyPI), stop:
+   `scripts/phone-agent-deliver.sh <request-id> failed "Can't transcribe the voice request here: <short reason>. Type it instead."`
+   Put the `attempts` lines in the issue comment. Do not guess the request.
+5. **Understand it.** Read the transcript as a request for a phone app,
+   spoken in Egyptian Arabic and often mixed with English words (app, timer,
+   button, alarm, counter, game; these may be written in Arabic letters).
+   Whisper mishears dialect words, numbers and names: use the context to fix
+   them, and keep the owner's intent. Then write
+   `phone-agent/<request-id>/heard.json` (UTF-8):
+   ```json
+   {"transcript": "<Whisper's raw text>",
+    "understood_ar": "<what the owner asked, cleaned up, in Arabic>",
+    "understood_en": "<the same in plain English, one or two short sentences, under 200 characters>",
+    "stt_model": "<model> (<secs> s)"}
+   ```
+   `scripts/phone-agent-deliver.sh` merges these fields into every
+   `status.json`. The phone shows `understood_en` as "I understood: ...".
+   It cannot draw Arabic yet.
+6. Send `scripts/phone-agent-deliver.sh <request-id> working "Building <short name>"`
+   so the phone shows what you understood early. On an issue, comment the
+   transcript, `understood_ar` and `understood_en` before you build.
+7. Build what `understood_en` says, following the Steps. If the audio is
+   empty, silent or too unclear to act on, finish with `failed` and say what
+   you heard, e.g. `Heard only "..."; please say it again`.
+
 ## The app ABI (what the phone's wasm host gives an app)
 
 Source of truth: `os/linux/tui/src/wasm.rs` and `os/linux/tui/src/devapi/`
