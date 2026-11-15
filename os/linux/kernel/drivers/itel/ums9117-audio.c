@@ -25,6 +25,18 @@
  * DAI table sends bit 2 of that to the VBC set-up 0x81809914. Writing a
  * sample rate (or 1) to the sysfs file "fm" sets that path up with the
  * speaker on, "0" turns it off. While it is on the PCM cannot be opened.
+ *
+ * Microphone (pcmC0D0c, S16_LE mono, 8000..48000 Hz in 4000 Hz steps), the
+ * stock record sequence (flags 0x30001000, docs/42 "Microphone"): the ADC
+ * and the main microphone bias in the SC2720, ADC rate and enables in the
+ * codec digital part, the VBC's two AD FIFOs 0x40021014 / 0x40021010 read by
+ * AP DMA channels 2 and 3 (requests 32 and 31). Both run, as in stock; the
+ * side in mic_side goes to the PCM, the other to a scratch buffer, and the
+ * sysfs file "mic" shows the level of both. Capture and playback share the
+ * VBC and the codec's common part (full duplex); the FM path excludes
+ * capture. Capture is refused while another owner (stock's audio stack in
+ * mocord, in a call) has the microphone or the VBC, and every ADI register
+ * the capture path changes is put back when it stops.
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -70,6 +82,29 @@ static unsigned int fm_rate = 48000;
 module_param(fm_rate, uint, 0644);
 MODULE_PARM_DESC(fm_rate, "DAC sample rate of the FM radio path");
 
+/*
+ * ADC PGA gain code 0..7 (ANA_CDC1 11:9 left, 8:6 right; stock 0x81782280).
+ * Stock takes it from the calibration data (codec ioctl, level & 7); the
+ * phone's value and which end is loud are not known. sysfs "mic_gain".
+ */
+static unsigned int mic_gain = 4;
+module_param(mic_gain, uint, 0644);
+MODULE_PARM_DESC(mic_gain, "Microphone PGA gain code 0..7");
+
+/*
+ * Which AD channel the capture PCM gets: 0 = AD0 (FIFO 0x40021014, request
+ * 32, the stock "left"), 1 = AD1. Stock records both; which one carries the
+ * main microphone is not proven (sysfs "mic" shows both levels).
+ */
+static unsigned int mic_side;
+module_param(mic_side, uint, 0644);
+MODULE_PARM_DESC(mic_side, "AD channel for the capture PCM: 0 = AD0/left, 1 = AD1/right");
+
+/* Refuse capture while someone else has the microphone or the VBC. */
+static bool call_check = true;
+module_param(call_check, bool, 0644);
+MODULE_PARM_DESC(call_check, "Refuse capture while another owner (a call) uses the mic or VBC");
+
 /* APB (0x402e0000): +0x1000 sets bits, +0x2000 clears them */
 #define APB_EB			0x0000
 #define APB_RST			0x0008
@@ -101,6 +136,10 @@ MODULE_PARM_DESC(fm_rate, "DAC sample rate of the FM radio path");
 #define VBC_FM			0xf8	/* FM input: 16 on, 14:13 both sides, 12:0 = 30 */
 #define VBC_DA1_FIFO		0x1000
 #define VBC_DA0_FIFO		0x1004
+#define VBC_AD1_FIFO		0x1010
+#define VBC_AD0_FIFO		0x1014
+#define VBC_FIFO_AD_ON		0x0030u	/* AD0, AD1 FIFO on (0x81813074) */
+#define VBC_FIFO_AD_DMA		0x3000u	/* AD0, AD1 DMA requests (0x818131b6) */
 #define VBC_LVL_FULL		160u
 #define VBC_LVL_EMPTY		80u
 
@@ -110,6 +149,8 @@ MODULE_PARM_DESC(fm_rate, "DAC sample rate of the FM radio path");
 #define AUD_DAC_CTL		0x0c	/* 3:0 rate, 9:4 = 11, 14 mute, 15 ramp */
 #define AUD_10			0x10
 #define AUD_14			0x14
+#define AUD_ADC_CTL		0x18	/* 3:0 ADC rate = rate / 4000 (0x8184f0f6) */
+#define AUD_TOP_ADC		0x000au	/* AUD_TOP bits 1, 3: ADC left, right on */
 #define AUD_SDM_L		0x38
 #define AUD_SDM_H		0x3c
 #define AUD_DAC_MUTE		0x4000u
@@ -127,8 +168,10 @@ MODULE_PARM_DESC(fm_rate, "DAC sample rate of the FM radio path");
 #define ANA_PMU3		ANA(0x0c)
 #define ANA_PMU4		ANA(0x10)
 #define ANA_PMU5		ANA(0x14)
-#define ANA_CLK0		ANA(0x18)
-#define ANA_CDC1		ANA(0x20)
+#define ANA_CLK0		ANA(0x18)	/* 0x800: ADC clock */
+#define ANA_CDC0		ANA(0x1c)	/* ADC: 0xf0a0 on, 0x40/0x10 resets */
+#define ANA_CDC0_ADC		0xf0a0u
+#define ANA_CDC1		ANA(0x20)	/* 11:9, 8:6: ADC PGA gain */
 #define ANA_CDC2		ANA(0x24)	/* 0x2001: speaker "lout" driver */
 #define ANA_CDC3		ANA(0x28)	/* 0x40: DAC to speaker switch */
 #define ANA_CDC4		ANA(0x2c)	/* gains: speaker, earpiece, HP L, HP R */
@@ -165,11 +208,44 @@ MODULE_PARM_DESC(fm_rate, "DAC sample rate of the FM radio path");
 #define CHN_INT_CLR		0x1f000000u
 /* 16-bit source and destination, block request, destination fixed */
 #define CHN_FRG_VBC		0x51300000u
+/* capture (0x818136dc trace): source (the AD FIFO) fixed, destination +2 */
+#define CHN_FRG_VBC_AD		0x51100000u
+#define CHN_STEP_AD		0x00020000u
 #define DMA_BLOCK		320u		/* bytes per VBC request (stock) */
 #define DMA_REQ_DA0		30
 #define DMA_REQ_DA1		29
+#define DMA_REQ_AD0		32
+#define DMA_REQ_AD1		31
+#define DMA_CH_AD		2		/* AD0 on channel 2, AD1 on 3 */
 
 #define UAUD_BUF_MAX		(64 * 1024)
+
+/*
+ * ADI registers the codec paths write, saved before capture powers the
+ * codec: the codec's own registers whole, the shared PMIC ones only in
+ * their audio bits (interface clocks, module enable last).
+ */
+static const struct {
+	u32 reg, mask;
+} uaud_snap_regs[] = {
+	{ ANA(0x00), 0xffff }, { ANA(0x04), 0xffff }, { ANA(0x08), 0xffff },
+	{ ANA(0x0c), 0xffff }, { ANA(0x10), 0xffff }, { ANA(0x14), 0xffff },
+	{ ANA(0x18), 0xffff }, { ANA(0x1c), 0xffff }, { ANA(0x20), 0xffff },
+	{ ANA(0x24), 0xffff }, { ANA(0x28), 0xffff }, { ANA(0x2c), 0xffff },
+	{ ANA(0x3c), 0xffff }, { ANA(0x7c), 0xffff },
+	{ 0x40608830u, 0xffff }, { 0x40608838u, 0xffff },
+	{ 0x40608c0cu, 0x0003 },
+	{ 0x40608c08u, 0x0010 },
+};
+
+/* fields the microphone part changes, put back when it stops */
+static const struct {
+	u32 reg, mask;
+} uaud_ad_fields[] = {
+	{ ANA(0x00), 0x0404 }, { ANA(0x04), 0x0007 }, { ANA(0x08), 0x01e0 },
+	{ ANA(0x18), 0x0800 }, { ANA(0x1c), 0xf0f0 }, { ANA(0x20), 0x0fc0 },
+	{ ANA(0x28), 0x0008 }, { 0x40608830u, 0x0028 },
+};
 
 struct uaud {
 	struct device *dev;
@@ -178,24 +254,55 @@ struct uaud {
 	int adi_err;			/* first ADI error of a sequence */
 	spinlock_t lock;		/* DMA state, against the interrupt */
 	struct snd_card *card;
-	struct snd_pcm_substream *ss;
-	struct mutex pwr;		/* powered, fm, rate: PCM open/prepare/close and sysfs */
+	struct snd_pcm_substream *ss;	/* playback */
+	struct snd_pcm_substream *cs;	/* capture */
+	struct mutex pwr;		/* powered, fm, da, ad, rates: PCM ops and sysfs */
 	bool fm;			/* powered for the FM radio, not the PCM */
-	bool powered;			/* codec and VBC are set up */
-	bool running;
+	bool powered;			/* VBC and the codec's common part are set up */
+	bool da;			/* DAC and speaker on (PCM or FM) */
+	bool ad;			/* ADC and microphone on */
+	bool running;			/* playback DMA */
+	bool crunning;			/* capture DMA */
 	u32 buf_phys;
 	unsigned int buf_bytes, period_bytes;
 	unsigned int pos[2];		/* start of each channel's period */
 	unsigned int rate;
-	unsigned long irqs, cfg_errs, spurious;
+	/* capture: the PCM buffer gets AD channel cside, the scratch the other */
+	u32 cbuf_phys;
+	unsigned int cbuf_bytes, cperiod_bytes, cside;
+	unsigned int cpos[2];
+	void *scratch;
+	dma_addr_t scratch_phys;
+	unsigned int ad_rate;
+	unsigned long irqs, cfg_errs, spurious, cirqs;
+	/* ADI values from before capture powered the codec, and the AD fields */
+	u32 snap[ARRAY_SIZE(uaud_snap_regs)];
+	bool snap_valid;
+	u32 ad_saved[ARRAY_SIZE(uaud_ad_fields)];
+	bool ad_saved_ok;
 };
 
-/* DMA channel 0 feeds DA0 (0x40021004), channel 1 feeds DA1, as in stock */
+/*
+ * DMA channel 0 feeds DA0 (0x40021004), channel 1 feeds DA1; channel 2
+ * reads AD0 (0x40021014), channel 3 AD1 (0x40021010), as in stock.
+ */
 static const struct {
 	unsigned int req, fifo;
-} uaud_chn[2] = {
+} uaud_chn[4] = {
 	{ DMA_REQ_DA0, VBC_DA0_FIFO },
 	{ DMA_REQ_DA1, VBC_DA1_FIFO },
+	{ DMA_REQ_AD0, VBC_AD0_FIFO },
+	{ DMA_REQ_AD1, VBC_AD1_FIFO },
+};
+
+/* capture rates: the ADC runs at 4000 Hz * code (0x8184f0f6) */
+static const unsigned int uaud_ad_rates[] = {
+	8000, 12000, 16000, 24000, 32000, 48000,
+};
+
+static const struct snd_pcm_hw_constraint_list uaud_ad_rate_list = {
+	.count = ARRAY_SIZE(uaud_ad_rates),
+	.list = uaud_ad_rates,
 };
 
 /* stock table 0x8184f14c: the codec's DAC rate codes */
@@ -324,7 +431,7 @@ static void uaud_vbc_close(struct uaud *a)
 	mm_update(v + VBC_C8, 0x30, 0);
 	mm_update(v + VBC_A0, 0x5, 0);
 	mm_update(v + VBC_A4, 0, 0x5);
-	mm_update(v + VBC_FIFO_CTL, 0x3303, 0);
+	mm_update(v + VBC_FIFO_CTL, 0x3333, 0);
 	uaud_vbc_fill(a, 320);
 	mm_update(v + VBC_AD_PATH, 0xf, 0);
 	writel_relaxed(APB_RST_VBC, a->apb + APB_SET + APB_RST);
@@ -340,14 +447,61 @@ static void uaud_speaker_gain(struct uaud *a)
 	aupd(a, ANA_CDC4, 0xf000, (spk_gain & 0xf) << 12);
 }
 
-static int uaud_codec_on(struct uaud *a, unsigned int rate_code)
+/*
+ * Take the values of every ADI register the codec paths write, after the
+ * audio module is on (its registers answer then) and before the reset.
+ */
+static void uaud_snapshot(struct uaud *a)
+{
+	unsigned int i;
+
+	a->snap_valid = false;
+	for (i = 0; i < ARRAY_SIZE(uaud_snap_regs); i++)
+		if (ums9117_adi_read_checked(&a->adi, uaud_snap_regs[i].reg, &a->snap[i]))
+			return;
+	a->snap_valid = true;
+}
+
+/* Write back what uaud_snapshot() saw, where it differs; module enable last. */
+static void uaud_restore(struct uaud *a)
+{
+	unsigned int i;
+	u32 v, m;
+
+	if (!a->snap_valid)
+		return;
+	a->snap_valid = false;
+	for (i = 0; i < ARRAY_SIZE(uaud_snap_regs); i++) {
+		m = uaud_snap_regs[i].mask;
+		if (ums9117_adi_read_checked(&a->adi, uaud_snap_regs[i].reg, &v) ||
+		    !((v ^ a->snap[i]) & m))
+			continue;
+		if (ums9117_adi_update(&a->adi, uaud_snap_regs[i].reg, m, a->snap[i] & m))
+			dev_err(a->dev, "restore ADI %#x failed\n", uaud_snap_regs[i].reg);
+	}
+}
+
+/*
+ * The part playback and capture share: module on, codec reset, the digital
+ * part's set-up, the analog part on, every output off, interface clocks.
+ * @dac_code is the DAC rate code (0 when capture powers the codec, as stock).
+ */
+static int uaud_codec_common_on(struct uaud *a, unsigned int dac_code, bool snap)
 {
 	void __iomem *d = a->aud;
+	u32 module = 0;
 
 	a->adi_err = 0;
 
 	/* state 1 (0x81813ed0): module on, reset the codec */
+	if (snap && ums9117_adi_read_checked(&a->adi, PMIC_MODULE_EN, &module))
+		return -EIO;
 	aupd(a, PMIC_MODULE_EN, 0, 0x10);
+	if (snap && !a->adi_err) {
+		uaud_snapshot(a);
+		/* the module bit as it was before this driver set it */
+		a->snap[ARRAY_SIZE(uaud_snap_regs) - 1] = module;
+	}
 	aupd(a, PMIC_SOFT_RST, 0, PMIC_RST_AUD);
 	aupd(a, PMIC_SOFT_RST, PMIC_RST_AUD, 0);
 	if (a->adi_err)
@@ -360,7 +514,7 @@ static int uaud_codec_on(struct uaud *a, unsigned int rate_code)
 	/* digital part: clock, rate (0x812c3008), set-up (0x8184f09a) */
 	writel_relaxed(APB_EB_AUD, a->apb + APB_SET + APB_EB);
 	mm_update(d + AUD_14, 0, 0x8);
-	mm_update(d + AUD_DAC_CTL, 0xf, rate_code);
+	mm_update(d + AUD_DAC_CTL, 0xf, dac_code);
 	mm_update(d + AUD_TOP, 0xc0, 0);
 	mm_update(d + AUD_08, 0x600, 0);
 	mm_update(d + AUD_DAC_CTL, 0x3f0, 11 << 4);
@@ -403,10 +557,20 @@ static int uaud_codec_on(struct uaud *a, unsigned int rate_code)
 	aupd(a, ANA_CDC3, 0x0080, 0);
 	aupd(a, ANA_CDC2, 0x0020, 0);
 
-	/* state 9 (0x81815136): interface clocks, DAC on */
+	/* state 9 (0x81815136) and state 5 (0x8181439e): interface clocks */
 	aupd(a, PMIC_CLK_EN, 0, 0x3);
-	if (a->adi_err)
-		return a->adi_err;
+	return a->adi_err;
+}
+
+/* DAC and the loudspeaker (playback and FM), after the common part. */
+static int uaud_codec_da_on(struct uaud *a, unsigned int rate_code)
+{
+	void __iomem *d = a->aud;
+
+	a->adi_err = 0;
+
+	/* state 9 (0x81815136): DAC on */
+	mm_update(d + AUD_DAC_CTL, 0xf, rate_code);
 	writel_relaxed(0x9999, d + AUD_SDM_L);
 	writel_relaxed(0x1, d + AUD_SDM_H);
 	mm_update(d + AUD_TOP, 0, 0x1);
@@ -418,11 +582,16 @@ static int uaud_codec_on(struct uaud *a, unsigned int rate_code)
 	aupd(a, CFGA_30, 0, 0x04);
 	aupd(a, CFGA_30, 0, 0x10);
 
-	/* state 3 (0x812c33a4): gain; microphone bias off (0x8178250c) */
+	/*
+	 * state 3 (0x812c33a4): gain; microphone bias off (0x8178250c) unless
+	 * the microphone is recording (stock keeps an open input's mic on)
+	 */
 	uaud_speaker_gain(a);
-	aupd(a, ANA_PMU1, 0x7, 0x2);
-	aupd(a, ANA_PMU0, 0, 0x0004);
-	aupd(a, ANA_PMU0, 0x0400, 0);
+	if (!a->ad) {
+		aupd(a, ANA_PMU1, 0x7, 0x2);
+		aupd(a, ANA_PMU0, 0, 0x0004);
+		aupd(a, ANA_PMU0, 0x0400, 0);
+	}
 
 	/*
 	 * Speaker: "__sprd_codec_ap_lout 1" (0x8178317e), then the amplifier
@@ -453,8 +622,8 @@ static int uaud_codec_on(struct uaud *a, unsigned int rate_code)
 	return a->adi_err;
 }
 
-/* The same steps backwards, as stock closes the path (states 12, 13, 9, 1). */
-static void uaud_codec_off(struct uaud *a)
+/* Speaker and DAC off, as stock closes the output (states 12, 13, 9). */
+static void uaud_codec_da_off(struct uaud *a)
 {
 	void __iomem *d = a->aud;
 
@@ -471,18 +640,27 @@ static void uaud_codec_off(struct uaud *a)
 	msleep(30);
 	mm_update(d + AUD_TOP, 0x1, 0);
 	mm_update(d + AUD_TOP, 0x4, 0);
-	aupd(a, ANA_CLK0, 0x200, 0);
-	aupd(a, ANA_CLK0, 0x100, 0);
+	/* ap_en set these too: kept while the ADC runs (not traced in stock) */
+	if (!a->ad) {
+		aupd(a, ANA_CLK0, 0x200, 0);
+		aupd(a, ANA_CLK0, 0x100, 0);
+	}
 	aupd(a, ANA_CDC3, 0x1000, 0);
 	aupd(a, CFGA_30, 0x04, 0);
 	aupd(a, CFGA_30, 0x10, 0);
-	aupd(a, PMIC_CLK_EN, 0x3, 0);
+}
 
-	/* "__sprd_codec2720_ap_en 0" */
+/* Interface clocks off, then "__sprd_codec2720_ap_en 0" (state 1). */
+static void uaud_codec_common_off(struct uaud *a)
+{
+	a->adi_err = 0;
+	aupd(a, PMIC_CLK_EN, 0x3, 0);
 	aupd(a, ANA_CLK0, 0x4000, 0);
 	aupd(a, ANA_CLK0, 0x1000, 0);
 	apulse(a, ANA_CLK0, 0x400);
 	aupd(a, ANA_CLK0, 0x0800, 0);
+	aupd(a, ANA_CLK0, 0x0200, 0);
+	aupd(a, ANA_CLK0, 0x0100, 0);
 	aupd(a, ANA_3C, 0x40, 0);
 	aupd(a, CFGA_38, 0x10, 0);
 	aupd(a, CFGA_38, 0x02, 0);
@@ -493,6 +671,100 @@ static void uaud_codec_off(struct uaud *a)
 	writel_relaxed(APB_EB_AUD, a->apb + APB_CLR + APB_EB);
 }
 
+/* ADC reset pulses of "__sprd_codec_ap_adc" (0x817821ea): 1 ms each */
+static void uaud_adc_resets(struct uaud *a)
+{
+	aupd(a, ANA_CDC0, 0, 0x40);
+	usleep_range(1000, 1500);
+	aupd(a, ANA_CDC0, 0x40, 0);
+	aupd(a, ANA_CDC0, 0, 0x10);
+	usleep_range(1000, 1500);
+	aupd(a, ANA_CDC0, 0x10, 0);
+}
+
+static void uaud_mic_gain(struct uaud *a)
+{
+	u32 g = mic_gain & 7;
+
+	aupd(a, ANA_CDC1, 0x0fc0, g << 9 | g << 6);	/* 0x81782280 */
+}
+
+/*
+ * ADC and main microphone, after the common part: the stock record trace
+ * (audio_trace_emu.py rec): states 5, 6 and 3, then codec ioctl 4.
+ */
+static int uaud_codec_ad_on(struct uaud *a, unsigned int ad_code)
+{
+	void __iomem *d = a->aud;
+	unsigned int i;
+
+	a->adi_err = 0;
+	a->ad_saved_ok = false;
+	for (i = 0; i < ARRAY_SIZE(uaud_ad_fields); i++)
+		if (ums9117_adi_read_checked(&a->adi, uaud_ad_fields[i].reg, &a->ad_saved[i]))
+			return -EIO;
+	a->ad_saved_ok = true;
+
+	/* state 5 (0x8181439e): "__sprd_codec_ap_adc 1" (0x81783230) */
+	aupd(a, ANA_CDC0, 0, 0x8000);
+	aupd(a, ANA_CDC0, 0, 0x4000);
+	aupd(a, ANA_CDC0, 0, 0x2000);		/* left */
+	aupd(a, ANA_CDC0, 0, 0x1000);		/* right */
+	aupd(a, ANA_CDC0, 0, 0x0080);		/* left */
+	aupd(a, ANA_CDC0, 0, 0x0020);		/* right */
+	uaud_adc_resets(a);
+	aupd(a, ANA_CLK0, 0, 0x0800);		/* 0x817820f0 */
+	aupd(a, CFGA_30, 0, 0x08);		/* 0x817826f8 */
+	aupd(a, CFGA_30, 0, 0x20);
+	if (a->adi_err)
+		return a->adi_err;
+
+	/* state 6 (0x8181442c): ADC left and right on in the digital part */
+	mm_update(d + AUD_TOP, 0, 0x2);
+	mm_update(d + AUD_TOP, 0, 0x8);
+	uaud_adc_resets(a);
+
+	/* state 3: ADC rate (0x8184f122), PGA gain (0x812c2b24) */
+	mm_update(d + AUD_ADC_CTL, 0xf, ad_code);
+	uaud_mic_gain(a);
+
+	/* codec ioctl 4: "__sprd_codec_ap_main_mic 1" (0x8178250c) */
+	aupd(a, ANA_PMU1, 0x7, 0x2);		/* 0x81781fd8(2) */
+	aupd(a, ANA_PMU0, 0x0004, 0);		/* 0x81781fd0(0) */
+	aupd(a, ANA_PMU0, 0, 0x0400);		/* 0x81781f92(1): bias on */
+	aupd(a, ANA_PMU2, 0x01e0, 0x01e0);	/* 0x81781ffc(15) */
+	aupd(a, ANA_CDC3, 0, 0x0008);		/* 0x817824e4(1): main mic */
+	return a->adi_err;
+}
+
+/* The stock close order (trace "rec close"), then the saved fields back. */
+static void uaud_codec_ad_off(struct uaud *a)
+{
+	unsigned int i;
+
+	a->adi_err = 0;
+	/* "__sprd_codec_ap_main_mic 0" */
+	aupd(a, ANA_PMU1, 0x7, 0x2);
+	aupd(a, ANA_PMU0, 0, 0x0004);
+	aupd(a, ANA_PMU0, 0x0400, 0);
+	aupd(a, ANA_CDC3, 0x0008, 0);
+	/* "__sprd_codec_ap_adc 0" */
+	aupd(a, ANA_CDC0, 0x8000, 0);
+	aupd(a, ANA_CDC0, 0x4000, 0);
+	aupd(a, ANA_CDC0, 0x2000, 0);
+	aupd(a, ANA_CDC0, 0x1000, 0);
+	aupd(a, ANA_CDC0, 0x0080, 0);
+	aupd(a, ANA_CDC0, 0x0020, 0);
+	uaud_adc_resets(a);
+	aupd(a, ANA_CLK0, 0x0800, 0);
+	aupd(a, CFGA_30, 0x08, 0);
+	aupd(a, CFGA_30, 0x20, 0);
+	mm_update(a->aud + AUD_TOP, AUD_TOP_ADC, 0);
+	for (i = 0; a->ad_saved_ok && i < ARRAY_SIZE(uaud_ad_fields); i++)
+		aupd(a, uaud_ad_fields[i].reg, uaud_ad_fields[i].mask,
+		     a->ad_saved[i] & uaud_ad_fields[i].mask);
+}
+
 /* --- DMA (stock dma_phy.c 0x812a9698.., VBC use 0x81808dd4, 0x81813694) --- */
 
 static void uaud_dma_int_clear(struct uaud *a, unsigned int ch)
@@ -500,19 +772,35 @@ static void uaud_dma_int_clear(struct uaud *a, unsigned int ch)
 	mm_update(a->dma + DMA_CHN(ch) + CHN_INTC, 0, CHN_INT_CLR);
 }
 
-/* One period from @pos of the buffer to the channel's FIFO; lock held. */
+/*
+ * One period: channels 0, 1 from @pos of the PCM buffer to their DA FIFO;
+ * channels 2, 3 from their AD FIFO to the capture buffer (the PCM's for
+ * the side in cside, else the scratch buffer). Lock held.
+ */
 static void uaud_dma_arm(struct uaud *a, unsigned int ch)
 {
 	void __iomem *c = a->dma + DMA_CHN(ch);
+	u32 fifo = 0x40020000u + uaud_chn[ch].fifo;
+	bool cap = ch >= DMA_CH_AD;
+	unsigned int side = ch - DMA_CH_AD;
+	u32 mem, len;
 
+	if (cap) {
+		mem = (side == a->cside ? a->cbuf_phys : a->scratch_phys) + a->cpos[side];
+		len = a->cperiod_bytes;
+	} else {
+		mem = a->buf_phys + a->pos[ch];
+		len = a->period_bytes;
+	}
 	writel_relaxed(0, c + CHN_CFG);
 	writel_relaxed(CHN_CFG_PRIO3, c + CHN_CFG);
-	writel_relaxed(a->buf_phys + a->pos[ch], c + CHN_SRC);
-	writel_relaxed(0x40020000u + uaud_chn[ch].fifo, c + CHN_DES);
-	writel_relaxed(CHN_FRG_VBC | DMA_BLOCK, c + CHN_FRG_LEN);
+	writel_relaxed(cap ? fifo : mem, c + CHN_SRC);
+	writel_relaxed(cap ? mem : fifo, c + CHN_DES);
+	writel_relaxed((cap ? CHN_FRG_VBC_AD : CHN_FRG_VBC) | DMA_BLOCK, c + CHN_FRG_LEN);
 	writel_relaxed(DMA_BLOCK, c + CHN_BLK_LEN);
-	writel_relaxed(a->period_bytes, c + CHN_TRSC_LEN);
-	writel_relaxed(2, c + CHN_TRSF_STEP);	/* source +2, FIFO fixed */
+	writel_relaxed(len, c + CHN_TRSC_LEN);
+	/* playback: source +2, FIFO fixed; capture: FIFO fixed, destination +2 */
+	writel_relaxed(cap ? CHN_STEP_AD : 2, c + CHN_TRSF_STEP);
 	writel_relaxed(0, c + CHN_FRAG_STEP);
 	writel_relaxed(0, c + CHN_SRC_BLK_STEP);
 	writel_relaxed(0, c + CHN_DES_BLK_STEP);
@@ -539,13 +827,16 @@ static void uaud_dma_stop(struct uaud *a, unsigned int ch)
 	uaud_dma_int_clear(a, ch);
 }
 
-/* stock _VBC_DMA_Open 0x81809592: clock, request routing, interrupts */
-static void uaud_dma_open(struct uaud *a)
+/*
+ * stock _VBC_DMA_Open 0x81809592: clock, request routing, interrupts for
+ * channels @first and @first + 1 (0: playback, DMA_CH_AD: capture)
+ */
+static void uaud_dma_open(struct uaud *a, unsigned int first)
 {
 	unsigned int ch, req;
 
 	writel_relaxed(AHB_EB_DMA, a->ahb + AHB_EB_SET);
-	for (ch = 0; ch < 2; ch++) {
+	for (ch = first; ch < first + 2; ch++) {
 		/* no other request may still point at this channel */
 		for (req = 1; req <= DMA_REQ_MAX; req++)
 			if (readl_relaxed(a->dma + DMA_REQ_CID(req)) == ch + 1)
@@ -557,11 +848,11 @@ static void uaud_dma_open(struct uaud *a)
 	}
 }
 
-static void uaud_dma_close(struct uaud *a)
+static void uaud_dma_close(struct uaud *a, unsigned int first)
 {
 	unsigned int ch;
 
-	for (ch = 0; ch < 2; ch++) {
+	for (ch = first; ch < first + 2; ch++) {
 		uaud_dma_stop(a, ch);
 		writel_relaxed(0, a->dma + DMA_CHN(ch) + CHN_INTC);
 		uaud_dma_int_clear(a, ch);
@@ -572,15 +863,15 @@ static void uaud_dma_close(struct uaud *a)
 static irqreturn_t uaud_irq(int irq, void *data)
 {
 	struct uaud *a = data;
-	u32 pending = readl_relaxed(a->dma + DMA_INT_MSK_STS) & 0x3;
-	bool elapsed = false;
+	u32 pending = readl_relaxed(a->dma + DMA_INT_MSK_STS) & 0xf;
+	bool elapsed = false, celapsed = false;
 	unsigned int ch;
 
 	if (!pending)
 		return IRQ_NONE;
 	spin_lock(&a->lock);
 	a->irqs++;
-	for (ch = 0; ch < 2; ch++) {
+	for (ch = 0; ch < 4; ch++) {
 		u32 st;
 
 		if (!(pending & BIT(ch)))
@@ -591,6 +882,23 @@ static irqreturn_t uaud_irq(int irq, void *data)
 			a->cfg_errs++;
 		if (!(st & CHN_INT_TRSC))
 			continue;
+		if (ch >= DMA_CH_AD) {
+			unsigned int side = ch - DMA_CH_AD;
+
+			if (!a->crunning) {
+				a->spurious++;
+				continue;
+			}
+			a->cpos[side] += a->cperiod_bytes;
+			if (a->cpos[side] >= a->cbuf_bytes)
+				a->cpos[side] = 0;
+			uaud_dma_arm(a, ch);
+			if (side == a->cside) {
+				a->cirqs++;
+				celapsed = true;
+			}
+			continue;
+		}
 		if (!a->running) {
 			a->spurious++;
 			continue;
@@ -603,9 +911,166 @@ static irqreturn_t uaud_irq(int irq, void *data)
 			elapsed = true;
 	}
 	spin_unlock(&a->lock);
-	if (elapsed)
+	if (elapsed && a->ss)
 		snd_pcm_period_elapsed(a->ss);
+	if (celapsed && a->cs)
+		snd_pcm_period_elapsed(a->cs);
 	return IRQ_HANDLED;
+}
+
+/* --- power: a->pwr held --- */
+
+/*
+ * Someone else has the microphone or the VBC: stock's audio stack (mocord
+ * with T_AUDIO) during a call. The VBC owner bits (APB +0x20 19:18, stock
+ * 0x81812e50: cleared = the AP drives it) or the ADC or the main microphone
+ * switched on while this driver's microphone part is off.
+ */
+static const char *uaud_foreign(struct uaud *a)
+{
+	u32 v;
+
+	if (!call_check)
+		return NULL;
+	if (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)
+		return "the VBC is handed over";
+	if (ums9117_adi_read_checked(&a->adi, PMIC_MODULE_EN, &v))
+		return "ADI read failed";
+	if (!(v & 0x10))
+		return NULL;			/* audio module off: nobody uses it */
+	if (ums9117_adi_read_checked(&a->adi, ANA_CDC0, &v))
+		return "ADI read failed";
+	if (v & ANA_CDC0_ADC)
+		return "the ADC is on";
+	if (ums9117_adi_read_checked(&a->adi, ANA_CDC3, &v))
+		return "ADI read failed";
+	if (v & 0x8)
+		return "the main microphone is on";
+	return NULL;
+}
+
+/* VBC and the codec's common part; @snap: save the ADI state first */
+static int uaud_common_on(struct uaud *a, bool fm, unsigned int dac_code, bool snap)
+{
+	uaud_vbc_open(a, fm);
+	a->powered = true;
+	a->fm = fm;
+	return uaud_codec_common_on(a, dac_code, snap) ? -EIO : 0;
+}
+
+static void uaud_common_off(struct uaud *a)
+{
+	unsigned long flags;
+
+	uaud_codec_common_off(a);
+	spin_lock_irqsave(&a->lock, flags);
+	uaud_dma_close(a, 0);
+	uaud_dma_close(a, DMA_CH_AD);
+	spin_unlock_irqrestore(&a->lock, flags);
+	uaud_vbc_close(a);
+	uaud_restore(a);
+	a->powered = false;
+	a->fm = false;
+}
+
+static void uaud_da_off(struct uaud *a)
+{
+	unsigned long flags;
+
+	if (!a->da)
+		return;
+	uaud_codec_da_off(a);
+	spin_lock_irqsave(&a->lock, flags);
+	uaud_dma_close(a, 0);
+	spin_unlock_irqrestore(&a->lock, flags);
+	a->da = false;
+}
+
+static void uaud_ad_off(struct uaud *a)
+{
+	unsigned long flags;
+
+	if (!a->ad)
+		return;
+	spin_lock_irqsave(&a->lock, flags);
+	uaud_dma_close(a, DMA_CH_AD);
+	spin_unlock_irqrestore(&a->lock, flags);
+	mm_update(a->vbc + VBC_FIFO_CTL, VBC_FIFO_AD_ON | VBC_FIFO_AD_DMA, 0);
+	uaud_codec_ad_off(a);
+	a->ad = false;
+}
+
+/* Everything off (FM changes, errors). */
+static void uaud_power_off(struct uaud *a)
+{
+	uaud_ad_off(a);
+	uaud_da_off(a);
+	if (a->powered)
+		uaud_common_off(a);
+}
+
+/* DAC and speaker for the PCM (DMA) or the FM input, at uaud_rates[idx]. */
+static int uaud_da_on(struct uaud *a, bool fm, unsigned int idx)
+{
+	unsigned long flags;
+	int ret = 0;
+
+	if (a->da && a->rate == uaud_rates[idx])
+		return 0;
+	uaud_da_off(a);
+	if (!a->powered)
+		ret = uaud_common_on(a, fm, uaud_rate_code[idx], false);
+	if (!ret) {
+		if (!fm) {
+			spin_lock_irqsave(&a->lock, flags);
+			uaud_dma_open(a, 0);
+			spin_unlock_irqrestore(&a->lock, flags);
+		}
+		a->da = true;
+		a->rate = uaud_rates[idx];
+		ret = uaud_codec_da_on(a, uaud_rate_code[idx]) ? -EIO : 0;
+	}
+	if (ret) {
+		uaud_da_off(a);
+		if (!a->ad && a->powered)
+			uaud_common_off(a);
+	}
+	return ret;
+}
+
+/* ADC and microphone at @rate (a multiple of 4000). */
+static int uaud_ad_on(struct uaud *a, unsigned int rate)
+{
+	unsigned long flags;
+	const char *why;
+	bool snap;
+	int ret = 0;
+
+	if (a->ad && a->ad_rate == rate)
+		return 0;
+	uaud_ad_off(a);
+	why = uaud_foreign(a);
+	if (why) {
+		dev_warn(a->dev, "microphone busy: %s (a call?)\n", why);
+		return -EBUSY;
+	}
+	snap = !a->powered;
+	if (!a->powered)
+		ret = uaud_common_on(a, false, 0, snap);
+	if (!ret) {
+		spin_lock_irqsave(&a->lock, flags);
+		uaud_dma_open(a, DMA_CH_AD);
+		spin_unlock_irqrestore(&a->lock, flags);
+		a->ad = true;
+		a->ad_rate = rate;
+		ret = uaud_codec_ad_on(a, rate / 4000) ? -EIO : 0;
+	}
+	if (ret) {
+		uaud_ad_off(a);
+		if (!a->da && a->powered)
+			uaud_common_off(a);
+	}
+	return ret;
 }
 
 /* --- PCM --- */
@@ -626,30 +1091,18 @@ static const struct snd_pcm_hardware uaud_hw = {
 	.periods_max = UAUD_BUF_MAX / DMA_BLOCK,
 };
 
-static void uaud_power_off(struct uaud *a)
-{
-	unsigned long flags;
-
-	if (!a->powered)
-		return;
-	uaud_codec_off(a);
-	spin_lock_irqsave(&a->lock, flags);
-	uaud_dma_close(a);
-	spin_unlock_irqrestore(&a->lock, flags);
-	uaud_vbc_close(a);
-	a->powered = false;
-	a->fm = false;
-}
-
 static int uaud_pcm_open(struct snd_pcm_substream *ss)
 {
 	struct uaud *a = snd_pcm_substream_chip(ss);
 	struct snd_pcm_runtime *rt = ss->runtime;
+	bool cap = ss->stream == SNDRV_PCM_STREAM_CAPTURE;
+	void *scratch = NULL;
+	dma_addr_t scratch_phys = 0;
 	int ret;
 
 	rt->hw = uaud_hw;
 	ret = snd_pcm_hw_constraint_list(rt, 0, SNDRV_PCM_HW_PARAM_RATE,
-					 &uaud_rate_list);
+					 cap ? &uaud_ad_rate_list : &uaud_rate_list);
 	if (ret < 0)
 		return ret;
 	/* a DMA transaction is whole VBC requests of 320 bytes (stock check) */
@@ -660,50 +1113,69 @@ static int uaud_pcm_open(struct snd_pcm_substream *ss)
 	ret = snd_pcm_hw_constraint_integer(rt, SNDRV_PCM_HW_PARAM_PERIODS);
 	if (ret < 0)
 		return ret;
+	if (cap) {
+		/* the AD channel that is not recorded runs into this */
+		scratch = dma_alloc_coherent(a->dev, UAUD_BUF_MAX, &scratch_phys, GFP_KERNEL);
+		if (!scratch)
+			return -ENOMEM;
+	}
 	mutex_lock(&a->pwr);
-	ret = a->fm ? -EBUSY : 0;	/* the FM radio has the speaker */
-	if (!ret)
+	ret = a->fm ? -EBUSY : 0;	/* the FM radio has the VBC */
+	if (!ret && cap) {
+		a->cs = ss;
+		a->scratch = scratch;
+		a->scratch_phys = scratch_phys;
+		scratch = NULL;
+	} else if (!ret) {
 		a->ss = ss;
+	}
 	mutex_unlock(&a->pwr);
+	if (scratch)
+		dma_free_coherent(a->dev, UAUD_BUF_MAX, scratch, scratch_phys);
 	return ret;
 }
 
 static int uaud_pcm_close(struct snd_pcm_substream *ss)
 {
 	struct uaud *a = snd_pcm_substream_chip(ss);
+	void *scratch = NULL;
+	dma_addr_t scratch_phys = 0;
 
 	mutex_lock(&a->pwr);
-	if (!a->fm)
-		uaud_power_off(a);
-	a->ss = NULL;
+	if (ss->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		if (a->ad && call_check &&
+		    readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP) {
+			/* a call took the VBC meanwhile: leave the codec to it */
+			unsigned long flags;
+
+			dev_warn(a->dev, "VBC handed over during capture; codec left alone\n");
+			spin_lock_irqsave(&a->lock, flags);
+			uaud_dma_close(a, DMA_CH_AD);
+			spin_unlock_irqrestore(&a->lock, flags);
+			a->ad = false;
+			if (!a->da) {
+				a->powered = false;
+				a->snap_valid = false;
+			}
+		}
+		uaud_ad_off(a);
+		if (!a->da && !a->fm && a->powered)
+			uaud_common_off(a);
+		scratch = a->scratch;
+		scratch_phys = a->scratch_phys;
+		a->scratch = NULL;
+		a->cs = NULL;
+	} else {
+		if (!a->fm) {
+			uaud_da_off(a);
+			if (!a->ad && a->powered)
+				uaud_common_off(a);
+		}
+		a->ss = NULL;
+	}
 	mutex_unlock(&a->pwr);
-	return 0;
-}
-
-/* VBC (PCM with DMA, or the FM input), codec, speaker. a->pwr held. */
-static int uaud_power_on(struct uaud *a, bool fm, unsigned int rate_idx)
-{
-	unsigned long flags;
-
-	uaud_power_off(a);
-	uaud_vbc_open(a, fm);
-	if (!fm) {
-		spin_lock_irqsave(&a->lock, flags);
-		uaud_dma_open(a);
-		spin_unlock_irqrestore(&a->lock, flags);
-	}
-	a->powered = true;
-	a->fm = fm;
-	a->rate = uaud_rates[rate_idx];
-	if (uaud_codec_on(a, uaud_rate_code[rate_idx])) {
-		uaud_power_off(a);
-		return -EIO;
-	}
-	if (fm) {
-		/* nothing triggers this path: unmute the DAC now (codec ioctl 2) */
-		mm_update(a->aud + AUD_DAC_CTL, 0, AUD_DAC_RAMP);
-		mm_update(a->aud + AUD_DAC_CTL, AUD_DAC_MUTE, 0);
-	}
+	if (scratch)
+		dma_free_coherent(a->dev, UAUD_BUF_MAX, scratch, scratch_phys);
 	return 0;
 }
 
@@ -714,6 +1186,23 @@ static int uaud_pcm_prepare(struct snd_pcm_substream *ss)
 	unsigned long flags;
 	unsigned int i;
 	int ret;
+
+	if (ss->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		if (rt->rate % 4000 || rt->rate < 8000 || rt->rate > 48000)
+			return -EINVAL;
+		spin_lock_irqsave(&a->lock, flags);
+		a->cbuf_phys = rt->dma_addr;
+		a->cbuf_bytes = snd_pcm_lib_buffer_bytes(ss);
+		a->cperiod_bytes = snd_pcm_lib_period_bytes(ss);
+		a->cpos[0] = 0;
+		a->cpos[1] = 0;
+		a->cside = mic_side & 1;
+		spin_unlock_irqrestore(&a->lock, flags);
+		mutex_lock(&a->pwr);
+		ret = a->fm ? -EBUSY : uaud_ad_on(a, rt->rate);
+		mutex_unlock(&a->pwr);
+		return ret;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(uaud_rates); i++)
 		if (uaud_rates[i] == rt->rate)
@@ -730,11 +1219,7 @@ static int uaud_pcm_prepare(struct snd_pcm_substream *ss)
 	spin_unlock_irqrestore(&a->lock, flags);
 
 	mutex_lock(&a->pwr);
-	ret = 0;
-	if (a->fm)
-		ret = -EBUSY;
-	else if (!a->powered || a->rate != rt->rate)
-		ret = uaud_power_on(a, false, i);
+	ret = a->fm ? -EBUSY : uaud_da_on(a, false, i);
 	mutex_unlock(&a->pwr);
 	return ret;
 }
@@ -766,22 +1251,51 @@ static void uaud_stop(struct uaud *a)
 	mm_update(a->vbc + VBC_FIFO_CTL, 0x300, 0);
 }
 
+/*
+ * Capture start, as stock 0x81809f6c: AD FIFO levels, then per channel
+ * the transaction (0x81808f14), its DMA request and the AD FIFO.
+ */
+static void uaud_cstart(struct uaud *a)
+{
+	unsigned int ch;
+
+	uaud_vbc_levels(a, VBC_AD_LVL);
+	for (ch = DMA_CH_AD; ch < DMA_CH_AD + 2; ch++)
+		uaud_dma_arm(a, ch);
+	mm_update(a->vbc + VBC_FIFO_CTL, 0, VBC_FIFO_AD_DMA);
+	mm_update(a->vbc + VBC_FIFO_CTL, 0, VBC_FIFO_AD_ON);
+	a->crunning = true;
+}
+
+static void uaud_cstop(struct uaud *a)
+{
+	a->crunning = false;
+	uaud_dma_stop(a, DMA_CH_AD);
+	uaud_dma_stop(a, DMA_CH_AD + 1);
+	mm_update(a->vbc + VBC_FIFO_CTL, VBC_FIFO_AD_DMA, 0);
+}
+
 static int uaud_pcm_trigger(struct snd_pcm_substream *ss, int cmd)
 {
 	struct uaud *a = snd_pcm_substream_chip(ss);
+	bool cap = ss->stream == SNDRV_PCM_STREAM_CAPTURE;
 	unsigned long flags;
 	int ret = 0;
 
 	spin_lock_irqsave(&a->lock, flags);
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
-		if (a->powered)
-			uaud_start(a);
-		else
+		if (cap ? !a->ad : !a->da || a->fm)
 			ret = -EIO;
+		else if (cap)
+			uaud_cstart(a);
+		else
+			uaud_start(a);
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
-		if (a->powered)
+		if (cap && a->ad)
+			uaud_cstop(a);
+		else if (!cap && a->da && !a->fm)
 			uaud_stop(a);
 		break;
 	default:
@@ -794,20 +1308,35 @@ static int uaud_pcm_trigger(struct snd_pcm_substream *ss, int cmd)
 static snd_pcm_uframes_t uaud_pcm_pointer(struct snd_pcm_substream *ss)
 {
 	struct uaud *a = snd_pcm_substream_chip(ss);
+	bool cap = ss->stream == SNDRV_PCM_STREAM_CAPTURE;
+	unsigned int pos, period, bytes, reg, ch;
 	unsigned long flags;
-	unsigned int pos;
-	u32 src;
+	u32 addr, base;
 
 	spin_lock_irqsave(&a->lock, flags);
-	pos = a->pos[0];
-	if (a->running) {
-		/* the channel's source address counts up as it transfers */
-		src = readl_relaxed(a->dma + DMA_CHN(0) + CHN_SRC) - a->buf_phys;
-		if (src >= pos && src <= pos + a->period_bytes)
-			pos = src;
+	if (cap) {
+		ch = DMA_CH_AD + a->cside;
+		pos = a->cpos[a->cside];
+		period = a->cperiod_bytes;
+		bytes = a->cbuf_bytes;
+		base = a->cbuf_phys;
+		reg = CHN_DES;
+	} else {
+		ch = 0;
+		pos = a->pos[0];
+		period = a->period_bytes;
+		bytes = a->buf_bytes;
+		base = a->buf_phys;
+		reg = CHN_SRC;
+	}
+	if (cap ? a->crunning : a->running) {
+		/* the channel's buffer-side address counts up as it transfers */
+		addr = readl_relaxed(a->dma + DMA_CHN(ch) + reg) - base;
+		if (addr >= pos && addr <= pos + period)
+			pos = addr;
 	}
 	spin_unlock_irqrestore(&a->lock, flags);
-	if (pos >= a->buf_bytes)
+	if (pos >= bytes)
 		pos = 0;
 	return bytes_to_frames(ss->runtime, pos);
 }
@@ -889,14 +1418,15 @@ static ssize_t spk_gain_store(struct device *dev, struct device_attribute *attr,
 
 	if (kstrtouint(buf, 0, &v) || v > 15)
 		return -EINVAL;
+	mutex_lock(&a->pwr);
 	spk_gain = v;
-	if (a->powered) {
+	if (a->da) {
 		a->adi_err = 0;
 		uaud_speaker_gain(a);
-		if (a->adi_err)
-			return -EIO;
 	}
-	return count;
+	v = a->da && a->adi_err;
+	mutex_unlock(&a->pwr);
+	return v ? -EIO : count;
 }
 static DEVICE_ATTR_RW(spk_gain);
 
@@ -938,20 +1468,118 @@ static ssize_t fm_store(struct device *dev, struct device_attribute *attr,
 			uaud_power_off(a);
 	} else if (a->ss && a->running) {
 		ret = -EBUSY;		/* a sound is playing; try again after it */
+	} else if (a->cs) {
+		ret = -EBUSY;		/* the microphone is recording */
 	} else if (!a->fm || a->rate != v) {
-		ret = uaud_power_on(a, true, i);
-		if (!ret)
+		uaud_power_off(a);
+		ret = uaud_da_on(a, true, i);
+		if (!ret) {
+			/* nothing triggers this path: unmute the DAC now (codec ioctl 2) */
+			mm_update(a->aud + AUD_DAC_CTL, 0, AUD_DAC_RAMP);
+			mm_update(a->aud + AUD_DAC_CTL, AUD_DAC_MUTE, 0);
 			dev_info(dev, "FM path on (DAC %u Hz, speaker)\n", v);
+		}
 	}
 	mutex_unlock(&a->pwr);
 	return ret ? ret : count;
 }
 static DEVICE_ATTR_RW(fm);
 
+/* Largest and mean |sample| of one period of S16 samples. */
+static void uaud_level(const s16 *p, unsigned int n, unsigned int *peak, unsigned int *mean)
+{
+	unsigned long sum = 0;
+	unsigned int i, m = 0;
+
+	for (i = 0; i < n; i++) {
+		unsigned int v = abs((int)p[i]);
+
+		sum += v;
+		if (v > m)
+			m = v;
+	}
+	*peak = m;
+	*mean = n ? sum / n : 0;
+}
+
+/*
+ * The microphone's state and the level of the last captured period on
+ * both AD channels (RAM only, no register is read): tap the microphone and
+ * read it again to see which channel carries it.
+ */
+static ssize_t mic_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	unsigned int pos[2], period, bytes, side, s, peak, mean;
+	unsigned long flags, periods;
+	bool running;
+	ssize_t n;
+
+	mutex_lock(&a->pwr);
+	if (!a->cs || !a->ad) {
+		n = sysfs_emit(buf, "off (AD%u, PGA %u)\n", mic_side & 1, mic_gain & 7);
+		goto out;
+	}
+	spin_lock_irqsave(&a->lock, flags);
+	pos[0] = a->cpos[0];
+	pos[1] = a->cpos[1];
+	period = a->cperiod_bytes;
+	bytes = a->cbuf_bytes;
+	side = a->cside;
+	running = a->crunning;
+	periods = a->cirqs;
+	spin_unlock_irqrestore(&a->lock, flags);
+	n = sysfs_emit(buf, "on %u Hz, PCM gets AD%u, PGA %u, running %d, periods %lu, cfg_errs %lu\n",
+		       a->ad_rate, side, mic_gain & 7, running, periods, a->cfg_errs);
+	for (s = 0; s < 2 && bytes && period <= bytes; s++) {
+		const u8 *base = s == side ? (running ? a->cs->runtime->dma_area : NULL)
+					   : a->scratch;
+		unsigned int last = (pos[s] + bytes - period) % bytes;
+
+		if (!base)
+			continue;
+		uaud_level((const s16 *)(base + last), period / 2, &peak, &mean);
+		n += sysfs_emit_at(buf, n, "AD%u peak %u mean %u\n", s, peak, mean);
+	}
+out:
+	mutex_unlock(&a->pwr);
+	return n;
+}
+static DEVICE_ATTR_RO(mic);
+
+static ssize_t mic_gain_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	return sysfs_emit(buf, "%u\n", mic_gain & 7);
+}
+
+static ssize_t mic_gain_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	unsigned int v;
+	int ret = 0;
+
+	if (kstrtouint(buf, 0, &v) || v > 7)
+		return -EINVAL;
+	mutex_lock(&a->pwr);
+	mic_gain = v;
+	if (a->ad) {
+		a->adi_err = 0;
+		uaud_mic_gain(a);
+		ret = a->adi_err ? -EIO : 0;
+	}
+	mutex_unlock(&a->pwr);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(mic_gain);
+
 static struct attribute *uaud_attrs[] = {
 	&dev_attr_regs.attr,
 	&dev_attr_spk_gain.attr,
 	&dev_attr_fm.attr,
+	&dev_attr_mic.attr,
+	&dev_attr_mic_gain.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(uaud);
@@ -1007,27 +1635,33 @@ static int uaud_probe(struct platform_device *pdev)
 		writel_relaxed(0, a->dma + DMA_CHN(ch) + CHN_INTC);
 		uaud_dma_int_clear(a, ch);
 	}
-	uaud_dma_close(a);
+	uaud_dma_close(a, 0);
+	uaud_dma_close(a, DMA_CH_AD);
 	ret = devm_request_irq(dev, irq, uaud_irq, 0, "ums9117-audio", a);
 	if (ret)
 		return ret;
 
-	ret = snd_pcm_new(card, "IT9220 speaker", 0, 1, 0, &pcm);
+	ret = snd_pcm_new(card, "IT9220", 0, 1, 1, &pcm);
 	if (ret)
 		return ret;
 	pcm->private_data = a;
-	strscpy(pcm->name, "IT9220 speaker");
+	strscpy(pcm->name, "IT9220 speaker and microphone");
 	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_PLAYBACK, &uaud_pcm_ops);
-	snd_pcm_set_managed_buffer_all(pcm, SNDRV_DMA_TYPE_DEV, dev,
-				       UAUD_BUF_MAX, UAUD_BUF_MAX);
+	snd_pcm_set_ops(pcm, SNDRV_PCM_STREAM_CAPTURE, &uaud_pcm_ops);
+	snd_pcm_set_managed_buffer(pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream,
+				   SNDRV_DMA_TYPE_DEV, dev, UAUD_BUF_MAX, UAUD_BUF_MAX);
+	/* the capture buffer is only allocated while recording */
+	snd_pcm_set_managed_buffer(pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream,
+				   SNDRV_DMA_TYPE_DEV, dev, 0, UAUD_BUF_MAX);
 	strscpy(card->driver, "ums9117-audio");
 	strscpy(card->shortname, "IT9220");
-	strscpy(card->longname, "itel IT9220 loudspeaker (UMS9117 VBC, SC2720 codec)");
+	strscpy(card->longname, "itel IT9220 loudspeaker and microphone (UMS9117 VBC, SC2720 codec)");
 	ret = snd_card_register(card);
 	if (ret)
 		return ret;
 	dev_info(dev, "speaker PCM ready (gain %u, PA fields %s)\n", spk_gain & 0xf,
 		 pa_cfg < 0 ? "as found" : "from pa_cfg");
+	dev_info(dev, "microphone PCM ready (AD%u, PGA %u)\n", mic_side & 1, mic_gain & 7);
 	return 0;
 }
 

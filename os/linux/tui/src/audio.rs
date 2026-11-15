@@ -227,7 +227,7 @@ struct Interval {
 
 /// `struct snd_pcm_hw_params` (sound/asound.h): 604 bytes on 32-bit ARM.
 #[repr(C)]
-struct HwParams {
+pub(crate) struct HwParams {
     flags: u32,
     /// access, format, subformat
     masks: [[u32; 8]; 3],
@@ -256,15 +256,15 @@ const IV_PERIOD_SIZE: usize = 5;
 const IV_PERIODS: usize = 7;
 
 /// _IOWR('A', 0x11, struct snd_pcm_hw_params)
-const fn ioctl_hw_params() -> std::ffi::c_ulong {
+pub(crate) const fn ioctl_hw_params() -> std::ffi::c_ulong {
     ((3u32 << 30) | ((std::mem::size_of::<HwParams>() as u32) << 16) | (0x41 << 8) | 0x11) as std::ffi::c_ulong
 }
-const IOCTL_PREPARE: std::ffi::c_ulong = 0x4140; // _IO('A', 0x40)
+pub(crate) const IOCTL_PREPARE: std::ffi::c_ulong = 0x4140; // _IO('A', 0x40)
 const IOCTL_DRAIN: std::ffi::c_ulong = 0x4144; // _IO('A', 0x44)
 const EPIPE: i32 = 32;
 
 /// What `weaveros` asks the device for: S16_LE, mono, the shell's rate.
-fn hw_params(rate: u32, period_frames: u32, periods: u32) -> HwParams {
+pub(crate) fn hw_params(rate: u32, period_frames: u32, periods: u32) -> HwParams {
     let any = Interval { min: 0, max: u32::MAX, flags: 0 };
     let exact = |v: u32| Interval { min: v, max: v, flags: 4 };
     let mut p = HwParams {

@@ -1,9 +1,8 @@
-//! Voice recorder. The microphone path (ADC in the SC2720 codec, docs/54)
-//! is not in the Linux driver yet, so the backend is `NoMic`, which says so.
-//! Everything else is in place: recordings are WAV files in
-//! <card>/Recordings, listed here and played through the music engine.
-//! A real backend has to capture on its own thread (a 4 Hz screen tick
-//! would overrun the buffer), writing 16-bit mono WAV with `wav_header`.
+//! Voice recorder. Recordings are WAV files in <card>/Recordings, listed
+//! here and played through the music engine. `AlsaMic` records from the
+//! phone's capture PCM (ums9117-audio.c, /dev/snd/pcmC0D0c, docs/42) on its
+//! own thread (a 4 Hz screen tick would overrun the buffer); without that
+//! device (older kernel, PC) the backend is `NoMic`, which says so.
 
 use super::{arrow, dur, kit};
 use crate::app::{Cx, Nav, Screen};
@@ -19,6 +18,10 @@ pub trait MicBackend {
     fn stop(&mut self);
     /// Peak level 0..=100 of the last moments.
     fn level(&self) -> u8;
+    /// Why a running recording stopped by itself (taken once).
+    fn failed(&mut self) -> Option<String> {
+        None
+    }
 }
 
 pub struct NoMic;
@@ -36,8 +39,130 @@ impl MicBackend for NoMic {
     }
 }
 
+/// The capture PCM of the phone's microphone.
+pub const MIC_DEVICE: &str = "/dev/snd/pcmC0D0c";
+
+/// Records from `MIC_DEVICE`: S16_LE mono, 50 ms periods (whole 320-byte
+/// DMA blocks), written to the WAV as they come.
+pub struct AlsaMic {
+    run: Option<(std::sync::Arc<MicShared>, std::thread::JoinHandle<()>)>,
+    last: std::sync::Arc<MicShared>,
+}
+
+#[derive(Default)]
+struct MicShared {
+    stop: std::sync::atomic::AtomicBool,
+    level: std::sync::atomic::AtomicU8,
+    error: std::sync::Mutex<Option<String>>,
+}
+
+impl AlsaMic {
+    pub fn new() -> Self {
+        AlsaMic { run: None, last: Default::default() }
+    }
+
+    /// Open, set the format and prepare the capture PCM.
+    fn open(rate: u32, frames: u32) -> std::io::Result<std::fs::File> {
+        use std::os::fd::AsRawFd;
+        let f = std::fs::OpenOptions::new().read(true).open(MIC_DEVICE)?;
+        let mut p = crate::audio::hw_params(rate, frames, 8);
+        // SAFETY: `p` is a live, correctly sized snd_pcm_hw_params.
+        if unsafe { libc::ioctl(f.as_raw_fd(), crate::audio::ioctl_hw_params() as _, &mut p as *mut crate::audio::HwParams) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: PREPARE takes no argument. The driver powers the mic here
+        // and says EBUSY while a call has it.
+        if unsafe { libc::ioctl(f.as_raw_fd(), crate::audio::IOCTL_PREPARE as _) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(f)
+    }
+
+    /// The capture loop: read periods into the WAV, keep the level, fix the
+    /// header at the end. A read starts the PCM (start threshold 1).
+    fn record(mut pcm: std::fs::File, mut wav: std::fs::File, rate: u32, frames: u32, sh: &MicShared) -> std::io::Result<()> {
+        use std::io::{Read, Seek, Write};
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::Ordering;
+        let mut buf = vec![0u8; frames as usize * 2];
+        let mut len: u32 = 0;
+        let res = (|| {
+            while !sh.stop.load(Ordering::Relaxed) {
+                let n = match pcm.read(&mut buf) {
+                    Ok(n) => n & !1,
+                    // overrun: prepare again and go on
+                    Err(e) if e.raw_os_error() == Some(32) => {
+                        // SAFETY: PREPARE takes no argument.
+                        if unsafe { libc::ioctl(pcm.as_raw_fd(), crate::audio::IOCTL_PREPARE as _) } < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                let peak = buf[..n].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs()).max().unwrap_or(0);
+                sh.level.store((peak as u32 * 100 / 32768) as u8, Ordering::Relaxed);
+                wav.write_all(&buf[..n])?;
+                len = len.saturating_add(n as u32);
+            }
+            Ok(())
+        })();
+        wav.seek(std::io::SeekFrom::Start(0))?;
+        wav.write_all(&wav_header(rate, len))?;
+        res
+    }
+}
+
+impl MicBackend for AlsaMic {
+    fn ready(&self) -> Result<(), String> {
+        if std::path::Path::new(MIC_DEVICE).exists() { Ok(()) } else { Err("Microphone driver not ready".into()) }
+    }
+    fn start(&mut self, path: &std::path::Path, rate: u32) -> Result<(), String> {
+        use std::io::Write;
+        self.stop();
+        self.ready()?;
+        // about 50 ms, in whole 320-byte DMA blocks (160 frames)
+        let frames = (rate / 20).div_ceil(160).max(1) * 160;
+        let pcm = Self::open(rate, frames).map_err(|e| match e.raw_os_error() {
+            Some(16) => "Microphone busy (call?)".to_string(),
+            _ => format!("Microphone: {e}"),
+        })?;
+        let mut wav = std::fs::File::create(path).map_err(|e| format!("Cannot write: {e}"))?;
+        wav.write_all(&wav_header(rate, 0)).map_err(|e| format!("Cannot write: {e}"))?;
+        let sh = std::sync::Arc::new(MicShared::default());
+        let t = sh.clone();
+        let h = std::thread::Builder::new()
+            .name("mic".into())
+            .spawn(move || {
+                if let Err(e) = Self::record(pcm, wav, rate, frames, &t) {
+                    *t.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("Recording stopped: {e}"));
+                }
+            })
+            .map_err(|e| format!("Microphone: {e}"))?;
+        self.last = sh.clone();
+        self.run = Some((sh, h));
+        Ok(())
+    }
+    fn stop(&mut self) {
+        if let Some((sh, h)) = self.run.take() {
+            sh.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = h.join();
+            sh.level.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    fn level(&self) -> u8 {
+        self.last.level.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn failed(&mut self) -> Option<String> {
+        let e = self.last.error.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if e.is_some() {
+            self.stop();
+        }
+        e
+    }
+}
+
 /// The 44-byte header of a 16-bit mono WAV with `data_len` bytes of samples.
-#[allow(dead_code)]
 pub fn wav_header(rate: u32, data_len: u32) -> [u8; 44] {
     let mut h = [0u8; 44];
     h[0..4].copy_from_slice(b"RIFF");
@@ -83,6 +208,9 @@ impl Screen for Recorder {
         self.files.sort();
         self.files.reverse();
         self.list.n = self.files.len();
+        if self.recording.is_none() && std::path::Path::new(MIC_DEVICE).exists() {
+            self.be = Box::new(AlsaMic::new());
+        }
         self.msg = self.be.ready().err();
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
@@ -97,8 +225,16 @@ impl Screen for Recorder {
                 } else {
                     let _ = std::fs::create_dir_all(&self.dir);
                     let name = format!("rec-{}.wav", crate::clock_str("%Y%m%d-%H%M%S"));
-                    match self.be.start(&self.dir.join(name), 16000) {
-                        Ok(()) => self.recording = Some(std::time::Instant::now()),
+                    let path = self.dir.join(name);
+                    match self.be.start(&path, 16000) {
+                        Ok(()) => {
+                            self.recording = Some(std::time::Instant::now());
+                            self.msg = None;
+                            if !self.files.contains(&path) {
+                                self.files.insert(0, path);
+                                self.list.n = self.files.len();
+                            }
+                        }
                         Err(m) => {
                             self.msg = Some(m.clone());
                             cx.say(m);
@@ -127,6 +263,10 @@ impl Screen for Recorder {
         self.list.advance(dt)
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
+        if let Some(m) = self.be.failed() {
+            self.recording = None;
+            self.msg = Some(m);
+        }
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "voice recorder");
         let secs = self.recording.map_or(0, |s| s.elapsed().as_secs());
@@ -139,7 +279,8 @@ impl Screen for Recorder {
             Some(m) => {
                 g.rbox(10, 86, W - 20, 26, t.warn);
                 g.text_center(W / 2, 90, m, t.warn);
-                g.text_center(W / 2, 101, "recording is not possible yet", t.dim);
+                let hint = if std::path::Path::new(MIC_DEVICE).exists() { "press OK to try again" } else { "recording is not possible yet" };
+                g.text_center(W / 2, 101, hint, t.dim);
             }
             None => g.text_center(W / 2, 92, if rec { "recording..." } else { "OK to record" }, t.dim),
         }

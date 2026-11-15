@@ -367,6 +367,32 @@ def main():
         e.log("#### dai: capture buffers (op+0x28?), start")
         e.call(0x81809F6C, label="dai capture start 0x81809f6c")
         e.codec_task()
+        # The capture ring (dai op that stores it, read by 0x81808eb2): left
+        # buffer +0, right +4, size +8, positions +0xc/+0x10, count +0x14,
+        # largest transaction +0x18. Then one AD transaction per channel as
+        # the DMA-done handlers 0x8180935a / 0x81809384 start them
+        # (0x81808fb2(1, side, 0) -> 0x81808f14 -> 0x818136dc).
+        e.log("#### capture DMA: one transaction per AD channel (0x81808fb2(1, side, 0))")
+        ring = 0x81E5057C
+        for i, v in enumerate((0x81F20000, 0x81F30000, 0x3200, 0, 0, 0, 0x1400)):
+            e.wr32(ring + 4 * i, v)
+        e.log(f"  0x81E50550 after open = {e.rd32(0x81E50550):#x} (bits 2, 3: AD left, right)")
+        e.wr32(0x81E50550, e.rd32(0x81E50550) | 0x80 | 0x4 | 0x8)
+        e.call(0x81808FB2, 1, 1, 0, label="AD left 0x81808fb2(1, 1, 0)")
+        e.call(0x81808FB2, 1, 2, 0, label="AD right 0x81808fb2(1, 2, 0)")
+        e.log(f"  0x81E50550 = {e.rd32(0x81E50550):#x}")
+        if "close" in sys.argv:
+            e.log("#### close: codec ioctl 4 off, codec close, dai close")
+            e.wr32(arg, (8 << 24) | (8 << 4))
+            e.call(0x812C303E, 4, arg, label="codec ioctl(4) 0x812c303e")
+            e.codec_task()
+            e.call(0x812C2D2E, flags, label="codec close 0x812c2d2e")
+            e.codec_task()
+            for _ in range(4):
+                e.timer_due = True
+                e.codec_task()
+            e.call(0x81809BCC, flags, label="dai close 0x81809bcc")
+            e.codec_task()
     if e.out_calls:
         e.log("stubbed calls outside the audio code: " +
               ", ".join(f"{a:#x} x{n}" for a, n in sorted(e.out_calls.items())))
