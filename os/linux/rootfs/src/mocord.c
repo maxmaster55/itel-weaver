@@ -1144,9 +1144,47 @@ struct txctx {
 };
 static struct txctx tx_idle, tx_slots[160], *tx_now = &tx_idle;
 
+/* MOCORD_RTPROF: how long a self-signal (thread switch, deferred interrupt)
+ * takes from tgkill to its handler. On PREEMPT_RT both sides take the
+ * sighand lock, a sleeping lock the mocirq threads (FIFO 80) also take. */
+/* stock's LTE DSP deep-sleep status (layer1_adx_api.c skips the DSP interrupt while
+ * it is set); DRAM, safe to read. Logged with system-wide stalls (docs/55 r44..r47). */
+#define DSP_SLEEP_FLAG (*(volatile uint32_t *)0x80467C40u)
+static uint64_t sw_t0;
+static uint32_t idle_over_n, idle_over_max;
+static uint32_t sw_max_us, sw_hist[6], sw_n;
+static int sw_sig;
+
 static void tgkill_self(int sig)
 {
+	if (rtp) {
+		struct timespec t;
+
+		clock_gettime(CLOCK_MONOTONIC, &t);
+		sw_t0 = (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000;
+		sw_sig = sig;
+	}
 	syscall(SYS_tgkill, getpid(), syscall(SYS_gettid), sig);
+}
+
+static void sw_arrived(int sig)
+{
+	struct timespec t;
+	uint64_t now;
+	uint32_t d;
+
+	if (!rtp || !sw_t0 || sig != sw_sig)
+		return;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	now = (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000;
+	d = (uint32_t)(now - sw_t0);
+	sw_t0 = 0;
+	sw_n++;
+	sw_hist[d < 100 ? 0 : d < 500 ? 1 : d < 1000 ? 2 : d < 2000 ? 3 : d < 5000 ? 4 : 5]++;
+	if (d > sw_max_us)
+		sw_max_us = d;
+	if (d >= 1000)
+		rtp_log(12, (uint32_t)sig, d);
 }
 
 void deliver_pending(void)		/* also called from hook_common */
@@ -1363,7 +1401,8 @@ static void tx_where(uint32_t thread)
 
 static void on_switch(int sig, siginfo_t *si, void *ctx)
 {
-	(void)sig; (void)si;
+	(void)si;
+	sw_arrived(sig);
 	tx_save(ctx);
 	TX_CUR = 0;
 	tx_load(ctx);
@@ -1691,6 +1730,7 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	uint64_t t0 = 0;
 
 	(void)si;
+	sw_arrived(sig);
 	if (rtp) {
 		t0 = rtp_now();
 		rtp_sigs++;
@@ -1869,6 +1909,12 @@ static void rtp_report(unsigned last_events)
 	for (int k = 0; k < 6; k++)
 		printf(" %s ms %u;", hb[k], tick_late_hist[k]);
 	printf(" max %u us\n", tick_late_max);
+	printf("rtprof: self-signals (tgkill to handler) %u:", sw_n);
+	for (int k = 0; k < 6; k++)
+		printf(" %s ms %u;", hb[k], sw_hist[k]);
+	printf(" max %u us\n", sw_max_us);
+	printf("rtprof: idle waits overrun (1 ms asked, 3 ms or more taken): %u, max %u us\n", idle_over_n,
+	       idle_over_max);
 	printf("rtprof: interrupts off:");
 	for (int k = 0; k < 6; k++)
 		printf(" %s ms %u;", hb[k], off_hist[k]);
@@ -1932,8 +1978,18 @@ static void rtp_report(unsigned last_events)
 		case EV_LONG2 + 1:
 			printf("rtev %9u   in it: %u us CPU time, ends at pc %#x\n", rtp_ev[k].t, a, b);
 			break;
+		case 13:
+			printf("rtev %9u idle ppoll(1 ms) took %u us\n", rtp_ev[k].t, a);
+			break;
+		case 12:
+			printf("rtev %9u self-signal %u took %u us from tgkill to handler\n", rtp_ev[k].t, a, b);
+			break;
 		case EV_LONG2 + 4:
 			printf("rtev %9u slow hook %#x: %u us\n", rtp_ev[k].t, a, b);
+			break;
+		case 14:
+			printf("rtev %9u   LTE DSP deep-sleep flag [0x80467C40] %#x before, %#x after\n",
+			       rtp_ev[k].t, a, b);
 			break;
 		case EV_LONG2 + 5:
 			printf("rtev %9u   called from %#x, r0 %#x\n", rtp_ev[k].t, a, b);
@@ -2086,8 +2142,21 @@ static void tx_run(unsigned ms)
 		if (!TX_EXEC && !irq_pending) {
 			if (lte_poll || sim_held) {
 				struct timespec ms1 = { 0, 1000000 };
+				uint64_t p0 = rtp ? rtp_now() : 0;
+				uint32_t f0 = rtp ? DSP_SLEEP_FLAG : 0;
 
 				ppoll(NULL, 0, &ms1, &old);
+				if (rtp) {
+					uint32_t d = (uint32_t)(rtp_now() - p0);
+
+					if (d >= 3000) {
+						idle_over_n++;
+						if (d > idle_over_max)
+							idle_over_max = d;
+						rtp_log(13, d, 0);
+						rtp_log(14, f0, DSP_SLEEP_FLAG);
+					}
+				}
 			} else {
 				sigsuspend(&old);
 			}
@@ -2871,11 +2940,12 @@ uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 static unsigned long hook_slow_n;
 uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
-	uint32_t fn = hook_fn, sp = hook_caller_sp;
+	uint32_t fn = hook_fn, sp = hook_caller_sp, f0;
 	uint64_t t0, r;
 
 	if (!rtp)
 		return ((uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)fn)(a, b, c, d);
+	f0 = DSP_SLEEP_FLAG;
 	t0 = rtp_now();
 	r = ((uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)fn)(a, b, c, d);
 	t0 = rtp_now() - t0;
@@ -2883,6 +2953,7 @@ uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 		hook_slow_n++;
 		rtp_log(EV_LONG2 + 4, fn, (uint32_t)t0);
 		rtp_log(EV_LONG2 + 5, ((const uint32_t *)(uintptr_t)sp)[3], a);
+		rtp_log(14, f0, DSP_SLEEP_FLAG);
 		if (hook_slow_n <= 20)
 			printf("  slow hook %#x(%#x, %#x, %#x) %llu us, caller %#x\n", fn, a, b, c,
 			       (unsigned long long)t0, ((const uint32_t *)(uintptr_t)sp)[3]);

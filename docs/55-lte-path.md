@@ -7,6 +7,11 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-15, r44..r48 (LTE agent 5): the stalls that kill LTE are system-wide.** For 8..52 ms nothing on the CPU
+runs, not even mlock'ed FIFO 90 probes. This happens only with the LTE stack running (GSM control: none), it is not mocord's switch path
+(self-signal latency 99.8 % < 0.1 ms), not the LCD, not WFI, and not our drivers. The stall ends at a line-69 (LTE DSP)
+interrupt. Likely a bus access held while the LTE DSP sleeps (I). Best run: 62 s, past the attach. Details in the last section.
+
 **2026-11-15, r20..r38 (LTE agent 5): `CMD REGION IS FULL` explained.** The DSP takes one command per 1 ms
 subframe and the ARM side has no flow control. The region overflows when mocord stands still for 10..50 ms: after it,
 LGRANT issues 5..6 commands in one burst. After the attach the DSP even stops for good. The stand-stills are
@@ -780,3 +785,45 @@ secbounce adxwait`.
 **Next:** instrument mocord's switch path (log time spent in tgkill/sigsuspend per turn and whether TX_EXEC was set
 when the idle loop slept). Then fix the lost wake-up or the signal-lock wait. After that, LTE_DATA ping. Estimate: 1 session for the
 stall, 1 for data.
+
+### 2026-11-15: the remaining stalls are system-wide, LTE-only, and end with line 69 (runs r44..r48)
+
+New in mocord (with `MOCORD_RTPROF`): `tgkill` -> handler latency of every self-signal (summary line
+"self-signals"), the idle `ppoll(1 ms)` overrun (event "idle ppoll took", summary "idle waits overrun"), and with
+both that and slow hooks the stock LTE DSP deep-sleep flag [0x80467C40] before and after. Latency probes
+(scratch `rtlat`: `clock_nanosleep` ABSTIME every 400 us, mlockall, FIFO 90 and FIFO 70) ran beside mocord.
+
+| run | setup | lived | what killed it |
+|---|---|---|---|
+| r44 | SIMCOAL 1000, hot pages, adxwait | 62 s (37130 line-69, past the attach) | idle `ppoll(1 ms)` took 11.7 ms -> CMD REGION FULL |
+| r45 | + probes FIFO 90/70 | 28 s | idle ppoll 9.9 ms; **both probes late 8.4 ms at the same moment** |
+| r46 | + LCD blanked (`fb0/blank` = 1: the driver pushes no frames) | 17.8 s | idle ppoll 12.8 ms; both probes late 11.6 ms; stall ended exactly when line 69 arrived |
+| r47 | + SCHED_IDLE busy loop (CPU never enters WFI) | 50 s | one stall of 52 ms, both probes 52 ms late; mocord was inside `h_tr_e` (a trivial trace hook) at the first instruction of the LTE ADX response handler 0x81866EC4 (line 69 path) |
+| r48 | no probes, new build | 14.6 s | `T_P_ATC` turn of 13.6 ms with 0 us CPU and 6 voluntary blocks (cause U, no probes) |
+| control | GSM only (phoned), probes 150 s | - | worst wakeup 688 us FIFO 90, 350 us FIFO 70: **no stall** |
+
+What this settles (V):
+- **Not mocord's switch path and not signal-lock contention.** 104901 self-signals in r47: 99.8 % under 0.1 ms,
+  max 22.8 ms (once, inside the 52 ms stall). The coordinator's futex suggestion would not help: the stalls stop FIFO 90
+  tasks that take no lock of mocord's.
+- **System-wide:** for 8..52 ms nothing runs, not even an mlock'ed FIFO 90 task. Each run has only one or two, and the first
+  one kills the LTE DSP (CMD REGION FULL right after, because LGRANT sends the backlog in one burst).
+- **Not the LCD** (r46 blanked), **not WFI/idle** (r47 busy loop; the kernel has no cpuidle driver), **not the
+  pmic freeze-watchdog/ADI** (no locks, preemptible kworker), **not mmc** (mutex + usleep). All itel drivers
+  request threaded IRQs, and their `spin_lock_irqsave` is a sleeping lock on PREEMPT_RT, so none can hold off FIFO 90.
+- **LTE-only:** GSM with phoned for 150 s shows no stall at all.
+- The stall ends at a line-69 (LTE DSP) interrupt or right before one (r46, r47).
+
+Inference (I): the CPU itself is held on a bus access, so no interrupt is taken and nothing runs. The likely case is an access into the LTE
+DSP's domain while the DSP sleeps (for example a buffered write followed by the kernel's GIC access in the timer interrupt), released
+when the DSP wakes and raises line 69. Stock has a DSP sleep handshake: `layer1_adx_api.c` skips the DSP
+interrupt (`sub_812BA3F4(0,3)`, mailbox core 3) while [0x80467C40] != 0 ("DSP is Deep Sleep Status"), and
+0x8167FC98 waits up to 100 x 10 ms for [0x80467E14] == 0x22222222 ("dsp is still in sleep state"). But
+[0x80467C40] read 0 in every dump (healthy and at FULL), so the DSP does not report sleep through it under mocord.
+Which access stalls is U. The clocksource is `sprd_suspend_timer` (MMIO), so even `clock_gettime` touches the bus.
+
+**Next:** find the stalling access. Options: (1) log the last N stock accesses to non-DRAM pages (mocord maps
+I/O pages directly, so it needs a debug mode that maps 0x70xxxxxx/0x71xxxxxx/0x6083xxxx on demand and emulates
+them, as the emulated-I/O path does); (2) compare with stock's sleep path (0x80467E14 = 0x22222222 handshake,
+`ARM_FORCE_LTEDSPSleep_tmp`); (3) with probes, check whether the r48 `T_P_ATC` blocks are the same stall.
+Estimate: 1..2 sessions to name the access, uncertain; no data over LTE until this is fixed.
