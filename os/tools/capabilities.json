@@ -1,0 +1,303 @@
+{
+  "about": [
+    "The single list of WeaverOS phone features and their name on every surface:",
+    "imports = wasm host imports (module 'loom') in os/linux/tui/src/devapi/ (and wasm.rs);",
+    "sdk = safe wrappers in os/linux/wapps/weaver-phone ('module::fn', or 'fn' at the crate root);",
+    "perm = the app permission (devapi/perms.rs), null when none is needed;",
+    "prompt = words that must appear in os/tools/phone-agent/PROMPT.md (the cloud agent's reference);",
+    "devlink = 'METHOD /path' service routes in os/linux/tui/src/devsvc.rs; devlink_native = routes devlink.rs serves itself;",
+    "mcp = tools in os/tools/devlink-mcp/devlink_mcp.py; when an agent on a computer has no use for it, mcp is [] and mcp_why says why.",
+    "os/tools/check_capabilities.py checks every surface against this file (cargo test in os/linux/tui runs it) and",
+    "--write regenerates the table in docs/57-phone-agent.md. Adding a feature: add its entry here, then make the check pass."
+  ],
+  "features": [
+    {
+      "id": "permissions",
+      "what": "ask for and read app permissions, what hardware the phone has",
+      "imports": ["dev_perm", "dev_perm_request", "dev_has"],
+      "sdk": ["permission", "request", "has"],
+      "perm": null,
+      "prompt": ["weaver_phone::request", "permission(name)", "has(cap::"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "app side only: an agent on devlink holds the owner's token, its scopes are in Settings > Developer"
+    },
+    {
+      "id": "keep_awake",
+      "what": "keep the screen on while the app is open",
+      "imports": ["dev_keep_awake"],
+      "sdk": ["keep_awake"],
+      "perm": "awake",
+      "prompt": ["keep_awake"],
+      "devlink": [],
+      "mcp": ["settings_set"],
+      "mcp_why": null
+    },
+    {
+      "id": "torch",
+      "what": "the torch LED",
+      "imports": ["dev_torch"],
+      "sdk": ["torch::set", "torch::level"],
+      "perm": "torch",
+      "prompt": ["torch::set"],
+      "devlink": ["POST /torch"],
+      "mcp": ["torch"],
+      "mcp_why": null
+    },
+    {
+      "id": "lights",
+      "what": "screen backlight and keypad light",
+      "imports": ["dev_keylight", "dev_backlight"],
+      "sdk": ["lights::screen", "lights::keypad", "lights::restore_screen", "lights::restore_keypad"],
+      "perm": "lights",
+      "prompt": ["lights::screen", "lights::keypad"],
+      "devlink": ["POST /lights"],
+      "mcp": ["lights"],
+      "mcp_why": null
+    },
+    {
+      "id": "vibrate",
+      "what": "vibration (speaker buzz + PMIC output)",
+      "imports": ["dev_vibrate", "dev_vibrate_pattern"],
+      "sdk": ["vibrate::ms", "vibrate::pattern", "vibrate::stop"],
+      "perm": "vibrate",
+      "prompt": ["vibrate::ms", "vibrate::pattern"],
+      "devlink": ["POST /vibrate"],
+      "mcp": ["vibrate"],
+      "mcp_why": null
+    },
+    {
+      "id": "music",
+      "what": "play audio files from the card, pause, seek, volume, what is playing",
+      "imports": ["dev_audio_play", "dev_audio_ctl", "dev_audio_i32", "dev_audio_str", "dev_audio_song"],
+      "sdk": ["audio::play", "audio::toggle_pause", "audio::stop", "audio::set_volume", "audio::seek_by", "audio::playing", "audio::active", "audio::position_ms", "audio::duration_ms", "audio::volume", "audio::title", "audio::artist", "audio::error", "audio::song_count", "audio::song"],
+      "perm": "audio",
+      "prompt": ["audio::play", "audio::song_count", "set_volume"],
+      "devlink": ["GET /audio", "POST /audio/play", "POST /audio/stop", "POST /audio/volume"],
+      "mcp": ["audio_status", "audio_play", "audio_stop", "audio_volume"],
+      "mcp_why": null
+    },
+    {
+      "id": "tones",
+      "what": "tones and the app's own PCM on the speaker",
+      "imports": ["dev_audio_tone", "dev_audio_pcm"],
+      "sdk": ["audio::tone", "audio::pcm", "audio::stop_voice", "audio::queued_ms"],
+      "perm": "audio",
+      "prompt": ["audio::tone", "audio::pcm"],
+      "devlink": ["POST /audio/tone"],
+      "mcp": ["audio_tone"],
+      "mcp_why": null
+    },
+    {
+      "id": "sound_analysis",
+      "what": "live level, 16 bands, beat and bpm of the speaker or the mic",
+      "imports": ["dev_audio_analyze"],
+      "sdk": ["audio::analyze", "audio::analysis_cost_us"],
+      "perm": "audio",
+      "prompt": ["audio::analyze"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "made to be polled 30 times a second inside an app; an agent pushes an app that shows it (push_app, screenshot)"
+    },
+    {
+      "id": "mic",
+      "what": "the microphone: level, record to a WAV in the app's folder",
+      "imports": ["dev_mic_start", "dev_mic_stop", "dev_mic_record", "dev_mic_i32"],
+      "sdk": ["mic::start", "mic::stop", "mic::running", "mic::level", "mic::record", "mic::recording", "mic::recorded_ms"],
+      "perm": "mic",
+      "prompt": ["mic::start", "record("],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "privacy: recording stays inside apps the owner allowed on the phone (owner prompt); not offered to remote agents"
+    },
+    {
+      "id": "calls",
+      "what": "dial (through the phone's own call screen), answer, hang up, call state",
+      "imports": ["dev_call_dial", "dev_call_answer", "dev_call_hangup", "dev_call_i32", "dev_call_str"],
+      "sdk": ["call::dial", "call::answer", "call::hang_up", "call::state", "call::count", "call::number"],
+      "perm": "calls",
+      "prompt": ["call::dial", "call::state"],
+      "devlink": ["GET /call", "POST /call/dial", "POST /call/answer", "POST /call/hangup"],
+      "mcp": ["call_state", "call_dial", "call_answer", "call_hangup"],
+      "mcp_why": null
+    },
+    {
+      "id": "calllog",
+      "what": "the call log",
+      "imports": ["dev_calllog_count", "dev_calllog_i32", "dev_calllog_str"],
+      "sdk": ["calllog::count", "calllog::kind", "calllog::when", "calllog::seconds", "calllog::number"],
+      "perm": "calls",
+      "prompt": ["calllog::"],
+      "devlink": ["GET /calllog"],
+      "mcp": ["call_log"],
+      "mcp_why": null
+    },
+    {
+      "id": "sms",
+      "what": "send SMS, read the inbox and sent messages",
+      "imports": ["dev_sms_send", "dev_sms_refresh", "dev_sms_i32", "dev_sms_str"],
+      "sdk": ["sms::send", "sms::send_state", "sms::refresh", "sms::count", "sms::mine", "sms::number", "sms::body", "sms::date"],
+      "perm": "sms",
+      "prompt": ["sms::send", "sms::refresh"],
+      "devlink": ["GET /sms", "GET /sms/read", "POST /sms/send"],
+      "mcp": ["sms_list", "sms_read", "sms_send"],
+      "mcp_why": null
+    },
+    {
+      "id": "network",
+      "what": "signal, operator, radio, registration, roaming, SIM; mobile data on/off",
+      "imports": ["dev_net_i32", "dev_net_str", "dev_data_set"],
+      "sdk": ["net::signal", "net::dbm", "net::registered", "net::data_on", "net::sim_ready", "net::roaming", "net::operator", "net::radio", "net::registration", "net::set_data"],
+      "perm": "net",
+      "prompt": ["net::signal", "net::set_data"],
+      "devlink": ["GET /net", "POST /net/data"],
+      "mcp": ["network", "set_mobile_data"],
+      "mcp_why": null
+    },
+    {
+      "id": "contacts",
+      "what": "list and add contacts",
+      "imports": ["dev_contacts_count", "dev_contact_str", "dev_contact_add"],
+      "sdk": ["contacts::count", "contacts::name", "contacts::number", "contacts::add"],
+      "perm": "contacts",
+      "prompt": ["contacts::count"],
+      "devlink": ["GET /contacts", "POST /contacts"],
+      "mcp": ["contacts_list", "contact_add"],
+      "mcp_why": null
+    },
+    {
+      "id": "fm",
+      "what": "FM radio (the headset is the antenna)",
+      "imports": ["dev_fm_play", "dev_fm_stop", "dev_fm_i32"],
+      "sdk": ["fm::play", "fm::stop", "fm::state", "fm::signal", "fm::frequency"],
+      "perm": "fm",
+      "prompt": ["fm::play"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "not wired to devlink yet: the FM chip is owned by the Radio screen or an app while it plays; use push_app or press_keys"
+    },
+    {
+      "id": "alarm",
+      "what": "the Clock's alarm and timer",
+      "imports": ["dev_alarm_set", "dev_timer_start"],
+      "sdk": ["alarm::set", "alarm::off", "alarm::timer"],
+      "perm": "alarm",
+      "prompt": ["alarm::set"],
+      "devlink": ["POST /alarm", "POST /timer"],
+      "mcp": ["alarm_set", "timer_start", "clock_get"],
+      "mcp_why": null
+    },
+    {
+      "id": "notify",
+      "what": "post to the notification list (and read it from devlink)",
+      "imports": ["dev_notify"],
+      "sdk": ["notify"],
+      "perm": "notify",
+      "prompt": ["weaver_phone::notify"],
+      "devlink": ["GET /notifications", "POST /notifications"],
+      "mcp": ["notifications_list", "notification_post"],
+      "mcp_why": null
+    },
+    {
+      "id": "http",
+      "what": "HTTP(S) over mobile data",
+      "imports": ["http_start", "http_poll", "http_status", "http_read", "http_error", "dev_http_read_at", "dev_http_len"],
+      "sdk": ["http::get", "http::post", "http::poll", "http::status", "http::len", "http::body", "http::body_at", "http::text", "http::error"],
+      "perm": "net",
+      "prompt": ["http::get", "http::post"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "the computer has its own internet; to test the phone's own data path use the shell tool (wget) when the owner allows it"
+    },
+    {
+      "id": "battery",
+      "what": "battery percent, charging, current, voltage, temperature",
+      "imports": [],
+      "sdk": ["battery::percent", "battery::charging", "battery::drain_ma"],
+      "perm": null,
+      "prompt": ["battery::percent"],
+      "devlink": ["GET /battery"],
+      "mcp": ["battery"],
+      "mcp_why": null
+    },
+    {
+      "id": "clock",
+      "what": "the time, the time zone, 12/24 h, setting the time",
+      "imports": [],
+      "sdk": ["time::hour", "time::minute", "time::second", "time::day", "time::month", "time::year", "time::weekday", "time::unix"],
+      "perm": null,
+      "prompt": ["time::hour"],
+      "devlink": ["GET /clock", "POST /clock"],
+      "mcp": ["clock_get", "clock_set"],
+      "mcp_why": null
+    },
+    {
+      "id": "device",
+      "what": "model, versions, uptime, memory, card space, interfaces, the agent scopes",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": [],
+      "devlink": ["GET /device"],
+      "mcp": ["device_info"],
+      "mcp_why": null
+    },
+    {
+      "id": "files",
+      "what": "list, read and write files on the SD card (apps: their own folder through weaver-sdk fs)",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": ["fs::read/write"],
+      "devlink": ["GET /files", "GET /files/read", "PUT /files"],
+      "mcp": ["files_list", "file_read", "file_write"],
+      "mcp_why": null
+    },
+    {
+      "id": "settings",
+      "what": "wtui settings and the look (theme, accent); apps keep their own prefs through weaver-sdk prefs",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": ["prefs::get"],
+      "devlink": ["GET /settings", "POST /settings"],
+      "mcp": ["settings_get", "settings_set"],
+      "mcp_why": null
+    },
+    {
+      "id": "shell",
+      "what": "the Linux shell, only when the owner turned it on (Settings > Developer), logged",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": [],
+      "devlink": ["POST /shell"],
+      "mcp": ["shell"],
+      "mcp_why": null
+    },
+    {
+      "id": "logs",
+      "what": "wtui's log, filtered by app",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": [],
+      "devlink": [],
+      "devlink_native": ["GET /log"],
+      "mcp": ["read_log", "app_log"],
+      "mcp_why": null
+    },
+    {
+      "id": "apps_and_screen",
+      "what": "install, open and remove apps; keys; screenshots; home",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": [],
+      "devlink": [],
+      "devlink_native": ["GET /", "GET /apps", "PUT /apps/NAME.wasm", "PUT /run/NAME.wasm", "POST /run/NAME", "DELETE /apps/NAME.wasm", "POST /keys", "GET /screen", "POST /home"],
+      "mcp": ["phone_info", "list_apps", "push_app", "run_app", "delete_app", "press_keys", "screenshot", "go_home"],
+      "mcp_why": null
+    }
+  ]
+}

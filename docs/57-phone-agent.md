@@ -233,9 +233,21 @@ Measured (2026-11-15):
 ## devlink MCP server (agent on a computer)
 
 `os/tools/devlink-mcp/devlink_mcp.py`: Python 3 standard library only,
-stdio MCP. Tools: `phone_info`, `list_apps`, `push_app` (path, run=true),
-`run_app`, `delete_app`, `press_keys` (key letters; optional screenshot
-after), `screenshot` (PNG image content), `read_log`, `go_home`.
+stdio MCP. Two groups of tools:
+
+- **Apps and screen**: `phone_info`, `list_apps`, `push_app` (path,
+  run=true), `run_app`, `delete_app`, `press_keys` (key letters; optional
+  screenshot after), `screenshot` (PNG image content), `read_log`,
+  `go_home`.
+- **Phone services** (added 2026-11-15; JSON answers from
+  `os/linux/tui/src/devsvc.rs`): `device_info`, `battery`, `network`,
+  `set_mobile_data`, `call_state`, `call_dial`, `call_answer`,
+  `call_hangup`, `sms_list`, `sms_read`, `sms_send`, `contacts_list`,
+  `contact_add`, `call_log`, `notifications_list`, `notification_post`,
+  `audio_status`, `audio_play`, `audio_stop`, `audio_tone`, `audio_volume`,
+  `torch`, `lights`, `vibrate`, `clock_get`, `clock_set`, `alarm_set`,
+  `timer_start`, `files_list`, `file_read`, `file_write`, `app_log`,
+  `settings_get`, `settings_set`, `shell`.
 
 Add to a project `.mcp.json` (example; the repo's own `.mcp.json` is the
 owner's and untracked):
@@ -257,12 +269,93 @@ owner's and untracked):
 
 Use the tailnet IP in `DEVLINK_URL` when the phone is on Tailscale. The
 token is on the phone in `/sdcard/.weaveros/devlink.token` (Settings >
-About); `DEVLINK_TOKEN` can hold it directly. devlink accepts
-`X-Token: <token>` or `Authorization: Bearer <token>` (the latter lets a
-cloud environment's network secret inject it).
+Developer > Agent link); `DEVLINK_TOKEN` can hold it directly. devlink
+accepts `X-Token: <token>` or `Authorization: Bearer <token>` (the latter
+lets a cloud environment's network secret inject it).
 
 Key letters: `0-9 * #`, `o` OK, `u d l r` arrows, `[` `]` soft keys, `g`
 green, `e` red; a capital is a long press; `_` waits a second.
+
+### Phone services over devlink
+
+Every route needs the token. Arguments go in the query string or a JSON
+object body; answers are JSON (`{"error": ...}` with a 4xx/5xx code on
+failure). devlink serves each request on its own thread, so
+a 90 s SMS send or a shell command does not hold up keys or screenshots.
+Routes that need wtui's state (call screen, settings, notifications,
+clock, speaker) are handed to the main loop (`Dev::Svc`) and answered
+within the same frame; the rest run on the request thread.
+
+| Route | Does | Limits |
+| --- | --- | --- |
+| `GET /device` | model, wtui version, kernel, uptime, memory, card space, interfaces, battery, network, the agent scopes | |
+| `GET /battery` | percent, status, charging, voltage, current, temperature, charger | |
+| `GET /net`, `POST /net/data {on}` | registration, operator, radio, signal, SIM, GPRS, APN; mobile data on/off (saved like Settings > Network) | |
+| `GET /call`, `POST /call/dial {number}`, `POST /call/answer`, `POST /call/hangup` | dialling opens the phone's own call screen | calls & SMS scope; 3 dials / 10 min; not over a call |
+| `GET /sms?limit&number`, `GET /sms/read?i`, `POST /sms/send {to, text}` | newest first; asks the modem for the list (a few seconds); send waits for the network's answer (90 s) | calls & SMS scope; 640 chars; 5 / hour |
+| `GET /contacts?q`, `POST /contacts {name, number}` | phone and SIM contacts; adds to `<data>/contacts.vcf` | 20 adds / hour, no duplicates |
+| `GET /calllog?limit` | in / out / missed with contact names | |
+| `GET /notifications`, `POST /notifications {title, body}` | the notification list; posting shows the banner | 20 posts / 10 min |
+| `GET /audio`, `POST /audio/play {path}`, `/audio/stop`, `/audio/volume {level 0..10}`, `/audio/tone {hz, ms}` | the music engine; the tone uses the speaker thread | files on the card only |
+| `POST /torch {on}`, `POST /lights {screen 0..100, keypad}`, `POST /vibrate {ms}` | lights stay until the screen sleeps or Settings change them; the screen never goes fully dark | vibration max 5 s |
+| `GET /clock`, `POST /clock {tz_min, auto_time, clock24, unix}`, `POST /alarm {hour, minute, on}`, `POST /timer {secs}` | the Clock's own alarm and timer; setting the time needs `auto_time=false` | |
+| `GET /files?path`, `GET /files/read?path&offset&max`, `PUT /files?path&append` (body = content) | only under `/sdcard`; text or base64 | read 1 MB per call; write 4 MB, files scope, never into `/sdcard/.weaveros`, never the token |
+| `GET /log?app&lines` | wtui's log lines that mention the app | |
+| `GET /settings?key`, `POST /settings {key, value}` | every `settings.toml` key and the look (`theme`, `accent`, `mascot_follows_accent`) with their choices; side effects run as in Settings (brightness, data, airplane, time zone, call options) | the scopes and the lock PIN are read-only |
+| `POST /shell {cmd, timeout}` | `/bin/sh -c` as root; exit code, stdout, stderr (64 KB each) | **off by default**: Settings > Developer > Agent: Linux shell; 1-120 s |
+
+**Scopes (Settings > Developer).** The token is the owner's, so reading is
+open. Three switches say what an agent holding it may change: *Agent:
+calls & SMS* (on by default), *Agent: files* (writing; on) and *Agent:
+Linux shell* (off). While the shell is allowed the status bar shows a `$`
+(amber for 10 s after a command). Every command goes to
+`<data>/devlink-shell.log` and every change (dial, SMS, contact, file,
+setting, alarm, data) to `<data>/devlink.log`; both open from Settings >
+Developer. devlink cannot change the scopes or the lock PIN.
+
+### One list of features for every surface
+
+`os/tools/capabilities.json` names each feature once with its app imports
+(`dev_*`), SDK functions (`weaver_phone`), permission, PROMPT.md words,
+devlink routes and MCP tools (or why an agent has no use for one).
+`os/tools/check_capabilities.py` checks every surface against it and
+against the sources: each host import belongs to a feature, is declared
+and wrapped in the SDK and described in PROMPT.md; each SDK function,
+permission, route and MCP tool exists; each MCP tool belongs to a feature.
+`cargo test` in `os/linux/tui` runs it
+(`devsvc::tests::capabilities_consistent`), so a new `dev_*` import that
+misses a surface fails the tests. `--write` regenerates this table:
+
+<!-- capabilities:begin (os/tools/check_capabilities.py --write) -->
+| Feature | App imports (`loom`) | SDK (`weaver_phone`) | Perm | devlink | MCP tools |
+| --- | --- | --- | --- | --- | --- |
+| permissions: ask for and read app permissions, what hardware the phone has | `dev_perm`, `dev_perm_request`, `dev_has` | `permission`, `request`, `has` | - | - | - (app side only: an agent on devlink holds the owner's token, its scopes are in Settings > Developer) |
+| keep_awake: keep the screen on while the app is open | `dev_keep_awake` | `keep_awake` | awake | - | `settings_set` |
+| torch: the torch LED | `dev_torch` | `torch::*` | torch | `POST /torch` | `torch` |
+| lights: screen backlight and keypad light | `dev_keylight`, `dev_backlight` | `lights::*` | lights | `POST /lights` | `lights` |
+| vibrate: vibration (speaker buzz + PMIC output) | `dev_vibrate`, `dev_vibrate_pattern` | `vibrate::*` | vibrate | `POST /vibrate` | `vibrate` |
+| music: play audio files from the card, pause, seek, volume, what is playing | `dev_audio_play`, `dev_audio_ctl`, `dev_audio_i32`, `dev_audio_str`, `dev_audio_song` | `audio::*` | audio | `GET /audio`, `POST /audio/play`, `POST /audio/stop`, `POST /audio/volume` | `audio_status`, `audio_play`, `audio_stop`, `audio_volume` |
+| tones: tones and the app's own PCM on the speaker | `dev_audio_tone`, `dev_audio_pcm` | `audio::*` | audio | `POST /audio/tone` | `audio_tone` |
+| sound_analysis: live level, 16 bands, beat and bpm of the speaker or the mic | `dev_audio_analyze` | `audio::*` | audio | - | - (made to be polled 30 times a second inside an app; an agent pushes an app that shows it (push_app, screenshot)) |
+| mic: the microphone: level, record to a WAV in the app's folder | `dev_mic_start`, `dev_mic_stop`, `dev_mic_record`, `dev_mic_i32` | `mic::*` | mic | - | - (privacy: recording stays inside apps the owner allowed on the phone (owner prompt); not offered to remote agents) |
+| calls: dial (through the phone's own call screen), answer, hang up, call state | `dev_call_dial`, `dev_call_answer`, `dev_call_hangup`, `dev_call_i32`, `dev_call_str` | `call::*` | calls | `GET /call`, `POST /call/dial`, `POST /call/answer`, `POST /call/hangup` | `call_state`, `call_dial`, `call_answer`, `call_hangup` |
+| calllog: the call log | `dev_calllog_count`, `dev_calllog_i32`, `dev_calllog_str` | `calllog::*` | calls | `GET /calllog` | `call_log` |
+| sms: send SMS, read the inbox and sent messages | `dev_sms_send`, `dev_sms_refresh`, `dev_sms_i32`, `dev_sms_str` | `sms::*` | sms | `GET /sms`, `GET /sms/read`, `POST /sms/send` | `sms_list`, `sms_read`, `sms_send` |
+| network: signal, operator, radio, registration, roaming, SIM; mobile data on/off | `dev_net_i32`, `dev_net_str`, `dev_data_set` | `net::*` | net | `GET /net`, `POST /net/data` | `network`, `set_mobile_data` |
+| contacts: list and add contacts | `dev_contacts_count`, `dev_contact_str`, `dev_contact_add` | `contacts::*` | contacts | `GET /contacts`, `POST /contacts` | `contacts_list`, `contact_add` |
+| fm: FM radio (the headset is the antenna) | `dev_fm_play`, `dev_fm_stop`, `dev_fm_i32` | `fm::*` | fm | - | - (not wired to devlink yet: the FM chip is owned by the Radio screen or an app while it plays; use push_app or press_keys) |
+| alarm: the Clock's alarm and timer | `dev_alarm_set`, `dev_timer_start` | `alarm::*` | alarm | `POST /alarm`, `POST /timer` | `alarm_set`, `timer_start`, `clock_get` |
+| notify: post to the notification list (and read it from devlink) | `dev_notify` | `notify` | notify | `GET /notifications`, `POST /notifications` | `notifications_list`, `notification_post` |
+| http: HTTP(S) over mobile data | `http_start`, `http_poll`, `http_status`, `http_read`, `http_error`, `dev_http_read_at`, `dev_http_len` | `http::*` | net | - | - (the computer has its own internet; to test the phone's own data path use the shell tool (wget) when the owner allows it) |
+| battery: battery percent, charging, current, voltage, temperature | - | `battery::*` | - | `GET /battery` | `battery` |
+| clock: the time, the time zone, 12/24 h, setting the time | - | `time::*` | - | `GET /clock`, `POST /clock` | `clock_get`, `clock_set` |
+| device: model, versions, uptime, memory, card space, interfaces, the agent scopes | - | - | - | `GET /device` | `device_info` |
+| files: list, read and write files on the SD card (apps: their own folder through weaver-sdk fs) | - | - | - | `GET /files`, `GET /files/read`, `PUT /files` | `files_list`, `file_read`, `file_write` |
+| settings: wtui settings and the look (theme, accent); apps keep their own prefs through weaver-sdk prefs | - | - | - | `GET /settings`, `POST /settings` | `settings_get`, `settings_set` |
+| shell: the Linux shell, only when the owner turned it on (Settings > Developer), logged | - | - | - | `POST /shell` | `shell` |
+| logs: wtui's log, filtered by app | - | - | - | `GET /log` | `read_log`, `app_log` |
+| apps_and_screen: install, open and remove apps; keys; screenshots; home | - | - | - | `GET /`, `GET /apps`, `PUT /apps/NAME.wasm`, `PUT /run/NAME.wasm`, `POST /run/NAME`, `DELETE /apps/NAME.wasm`, `POST /keys`, `GET /screen`, `POST /home` | `phone_info`, `list_apps`, `push_app`, `run_app`, `delete_app`, `press_keys`, `screenshot`, `go_home` |
+<!-- capabilities:end -->
 
 ## Making an app by hand
 
@@ -358,6 +451,8 @@ EDGE, the permission prompts and an undeclared perm (-2).
 | `os/linux/tui/src/net.rs` | HTTPS client: rustls (ring) + webpki-roots, own DNS resolver (static binary) |
 | `os/linux/tui/src/devlink.rs` | devlink HTTP server (also takes `Authorization: Bearer`) |
 | `os/tools/devlink-mcp/devlink_mcp.py` | the MCP server |
+| `os/linux/tui/src/devsvc.rs` | devlink's phone services (JSON routes, scopes, audit log) |
+| `os/tools/capabilities.json`, `os/tools/check_capabilities.py` | the feature list for every surface and its check |
 | `os/tools/phone-agent/PROMPT.md` | the cloud agent's instructions (ABI, steps, delivery) |
 | `os/tools/phone-agent/routine-prompt.txt` | the routine's saved prompt |
 | `os/tools/phone-agent/phone-agent.yml` | optional GitHub Action workflow |

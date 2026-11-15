@@ -13,6 +13,7 @@ mod app;
 mod smspdu;
 mod notif;
 mod devlink;
+mod devsvc;
 mod usbbanner;
 mod audio;
 mod pcm;
@@ -219,7 +220,8 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     // percentage give way
     let tm = cx.hm();
     let n = cx.notifs.unread();
-    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + 12;
+    let shell = cx.prefs.dev_shell;
+    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + 12;
     let pct = cx.batt.0.filter(|_| cx.prefs.batt_pct).map(|p| format!("{p}%"));
     let radio = if cx.st.up { cx.st.radio() } else { "no modem" };
     let base_w = gfx::tw(m11, &tm) + 6 + 24 + 18;
@@ -257,7 +259,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     }
     let right = x - 6;
     // left: the small mascot, then the screen's name, music, unread count
-    let music = if media::indicator().is_some() { 10 } else { 0 };
+    let music = if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 };
     let x0 = if face { 21 } else { 6 };
     // the count goes when the title needs the room (the dot stays)
     let count_w = 10 + gfx::tw(m11, &n.min(99).to_string());
@@ -275,6 +277,12 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     if let Some(playing) = media::indicator() {
         g.glyph(x, 3, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
         x += 10;
+    }
+    // Settings > Developer > Agent: Linux shell is on: a $ (bright for 10 s after a command)
+    if shell {
+        let fresh = (unsafe { libc::time(std::ptr::null_mut()) } as u64).saturating_sub(devsvc::SHELL_LAST.load(std::sync::atomic::Ordering::Relaxed)) < 10;
+        g.tx(m11, x, base, "$", if fresh { t.warn } else { t.bar_dim });
+        x += 9;
     }
     // unread notifications: a dot with the count
     if n > 0 {
@@ -445,7 +453,7 @@ fn main() {
         rtc::load();
     }
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
-    let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into());
+    let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into(), Some(cx.modem.clone()), host);
     let mut shots: Vec<std::sync::mpsc::Sender<Vec<u16>>> = Vec::new();
     apps::clock::load_alarm(&mut cx);
     cx.apply_display();
@@ -525,9 +533,11 @@ fn main() {
             if let modem::Event::Done(0, false, t) = &e {
                 cx.say(t.clone());
             }
+            devsvc::on_event(&e);
             sh.top().event(&e, &mut cx);
         }
         // devlink: apps pushed from a computer or an agent
+        devsvc::sync(&cx);
         while let Some(r) = dev.as_ref().and_then(|d| d.rx.try_recv().ok()) {
             match r {
                 devlink::Dev::Run(p) => {
@@ -572,6 +582,16 @@ fn main() {
                         wake(&mut cx, &mut lcd);
                     }
                     shots.push(tx);
+                }
+                devlink::Dev::Svc(route, args, tx) => {
+                    let (answer, nav) = devsvc::main_req(&mut cx, &route, &args);
+                    if !matches!(nav, Nav::Stay) {
+                        if cx.asleep {
+                            wake(&mut cx, &mut lcd);
+                        }
+                        sh.apply(nav, &mut cx);
+                    }
+                    let _ = tx.send(answer);
                 }
             }
         }

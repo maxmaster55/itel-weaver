@@ -780,6 +780,7 @@ dependencies = [
  "png",
  "rustls",
  "serde",
+ "serde_json",
  "wasmi",
  "weaver-color",
  "weaver-icons",

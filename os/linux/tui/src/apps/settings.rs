@@ -296,11 +296,67 @@ pub fn main_page() -> Page {
             it("Battery", "saver, status", "", Kind::Open(|| Box::new(battery())))
                 .value(|cx| cx.batt.0.map_or(String::new(), |p| format!("{p}%"))),
             it("Apps", "what apps may use: calls, SMS, mic, internet", "", Kind::Open(|| Box::new(super::appperms::AppPerms::new()))),
+            it("Developer", "what an agent on a computer may do", "", Kind::Open(|| Box::new(developer())))
+                .value(|cx| if cx.prefs.dev_shell { "shell on".into() } else { String::new() }),
             it("USB", "network, files, keyboard, mouse", "", Kind::Open(|| Box::new(Usb::new()))).value(|cx| usb_name(&cx.prefs.usb).into()),
             it("About phone", "version, IMEI, storage", "", Kind::Open(|| Box::new(About::new()))),
             it("Hardware test", "vibration, lights, keys, screen", "", Kind::Open(|| Box::new(hardware()))),
             it("Power", "lock, restart, power off", "", Kind::Open(|| Box::new(super::power::Power::new()))),
             it("Reset settings", "every setting to its default", "", Kind::Open(|| Box::new(Confirm::new("Reset every setting?", reset_all)))),
+        ],
+    )
+}
+
+/// After devlink changed a setting (devsvc.rs): what the page would do.
+pub fn apply_key(cx: &mut Cx, key: &str) {
+    match key {
+        "theme" | "brightness" | "keylight" | "saver" => fx_look(cx),
+        "airplane" => fx_airplane(cx),
+        "data" => fx_data(cx),
+        "call_wait" => fx_callwait(cx),
+        "caller_id" => fx_clir(cx),
+        "call_vol" => fx_vol(cx),
+        "tz_min" => fx_tz(cx),
+        _ => {}
+    }
+}
+
+fn fx_shell(cx: &mut Cx) {
+    let on = cx.prefs.dev_shell;
+    crate::devsvc::audit(&cx.data, if on { "owner: Linux shell for agents ON" } else { "owner: Linux shell for agents off" });
+    cx.say(if on { "Agents may run shell commands ($ in the bar)" } else { "Agent shell off" });
+}
+
+/// Settings > Developer: the scopes of devlink (devsvc.rs). The token is the
+/// owner's; these say what an agent holding it may change.
+fn developer() -> Page {
+    Page::new(
+        "Developer",
+        vec![
+            it("Agent link", "devlink, port 4760", "", Kind::Info(|cx| {
+                std::fs::read_to_string(cx.path("devlink.token")).map_or("-".into(), |t| format!("token {}", t.trim()))
+            })),
+            it("Agent: calls & SMS", "dial, answer, send texts", "dev_comms", Kind::Toggle(|p| p.dev_comms, |p, v| p.dev_comms = v)),
+            it("Agent: files", "write files on the card", "dev_files", Kind::Toggle(|p| p.dev_files, |p, v| p.dev_files = v)),
+            it("Agent: Linux shell", "run commands; $ in the bar", "dev_shell", Kind::Toggle(|p| p.dev_shell, |p, v| p.dev_shell = v)).then(fx_shell),
+            it("Shell log", "commands agents ran", "", Kind::Act(|cx| {
+                let p = cx.path("devlink-shell.log");
+                if p.exists() {
+                    super::fview::open(&p, cx, None)
+                } else {
+                    cx.say("No commands yet");
+                    Nav::Stay
+                }
+            })),
+            it("Agent log", "everything agents changed", "", Kind::Act(|cx| {
+                let p = cx.path("devlink.log");
+                if p.exists() {
+                    super::fview::open(&p, cx, None)
+                } else {
+                    cx.say("Nothing yet");
+                    Nav::Stay
+                }
+            })),
         ],
     )
 }

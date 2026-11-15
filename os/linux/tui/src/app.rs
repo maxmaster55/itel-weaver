@@ -96,6 +96,10 @@ pub struct Prefs {
     /// battery saver comes on at this percent (0 = never)
     pub auto_saver: u32,
     pub usb: String,
+    /// Settings > Developer: what an agent on devlink may do (devsvc.rs)
+    pub dev_comms: bool,
+    pub dev_files: bool,
+    pub dev_shell: bool,
 }
 
 impl Default for Prefs {
@@ -131,6 +135,9 @@ impl Default for Prefs {
             saver: false,
             auto_saver: 15,
             usb: "net".into(),
+            dev_comms: true,
+            dev_files: true,
+            dev_shell: false,
         }
     }
 }

@@ -19,6 +19,8 @@
 //! | `POST /home` | back to the home screen |
 //! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen; the text is spoken into the call (docs/59) |
 //! | `PUT /say` | the speech for the next `/notify` (raw 8 kHz mono S16LE, rendered on the computer); without it the phone renders the text itself |
+//! | `GET /log?app=NAME&lines=N` | the log, only lines that mention NAME, last N lines |
+//! | phone services | `/device`, `/battery`, `/net`, `/call`, `/sms`, `/contacts`, `/calllog`, `/notifications`, `/audio`, `/torch`, `/lights`, `/vibrate`, `/clock`, `/alarm`, `/timer`, `/files`, `/settings`, `/shell`: JSON, see devsvc.rs and os/tools/capabilities.json |
 //!
 //! The server thread does the I/O; anything that touches the screen goes to
 //! the main loop as a [`Dev`] request.
@@ -40,6 +42,8 @@ pub enum Dev {
     Notify(String, String),
     /// the next frame's pixels (RGB565, W x H)
     Shot(Sender<Vec<u16>>),
+    /// a phone service that needs wtui's context (devsvc::main_req)
+    Svc(String, serde_json::Map<String, serde_json::Value>, Sender<crate::devsvc::Answer>),
 }
 
 pub struct Link {
@@ -66,7 +70,7 @@ pub fn token(data: &Path) -> String {
 
 /// Start the server. `apps` = where card apps go, `keys` = wtui's key FIFO,
 /// `log` = wtui's log file.
-pub fn start(data: &Path, apps: PathBuf, keys: String, log: String) -> Option<Link> {
+pub fn start(data: &Path, apps: PathBuf, keys: String, log: String, modem: Option<crate::modem::Modem>, host: bool) -> Option<Link> {
     let token = token(data);
     let owner_file = data.join("owner.number");
     let l = match TcpListener::bind(("0.0.0.0", PORT)) {
@@ -78,13 +82,19 @@ pub fn start(data: &Path, apps: PathBuf, keys: String, log: String) -> Option<Li
     };
     let (tx, rx) = mpsc::channel();
     let tok = token.clone();
+    let svc = std::sync::Arc::new(crate::devsvc::Ctx { data: data.to_path_buf(), modem, host, main: tx.clone() });
     let _ = std::thread::Builder::new().name("devlink".into()).spawn(move || {
         for s in l.incoming().flatten() {
             let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
-            if let Err(e) = serve(s, &tok, &apps, &keys, &log, &owner_file, &tx) {
-                eprintln!("devlink: {e}");
-            }
+            // one thread per request: an SMS send or a shell command waits
+            // for minutes and must not hold up screenshots or keys
+            let (tok, apps, keys, log, owner_file, tx, svc) = (tok.clone(), apps.clone(), keys.clone(), log.clone(), owner_file.clone(), tx.clone(), svc.clone());
+            let _ = std::thread::Builder::new().name("devlink-req".into()).spawn(move || {
+                if let Err(e) = serve(s, &tok, &apps, &keys, &log, &owner_file, &tx, &svc) {
+                    eprintln!("devlink: {e}");
+                }
+            });
         }
     });
     Some(Link { rx, token })
@@ -95,8 +105,11 @@ fn reply(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::Res
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
+        409 => "Conflict",
         413 => "Too Large",
+        429 => "Too Many Requests",
         _ => "Error",
     };
     write!(s, "HTTP/1.0 {code} {why}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
@@ -120,7 +133,8 @@ fn app_name(seg: &str) -> Option<String> {
     (!n.is_empty() && n.len() <= 48 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).then(|| n.to_string())
 }
 
-fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner: &Path, tx: &Sender<Dev>) -> std::io::Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner: &Path, tx: &Sender<Dev>, svc: &crate::devsvc::Ctx) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
@@ -258,11 +272,26 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner:
             reply(&mut s, 200, "image/png", &png(&px, half))
         }
         ("GET", ["log"]) => {
+            let a = crate::devsvc::args(&query, b"");
+            let app = a.get("app").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let n: usize = a.get("lines").and_then(|v| v.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0);
+            if app.is_empty() && n == 0 {
+                let b = std::fs::read(log).unwrap_or_default();
+                let from = b.len().saturating_sub(8192);
+                return reply(&mut s, 200, "text/plain; charset=utf-8", &b[from..]);
+            }
+            // the whole log (wtui's log is small), filtered, then the last N
             let b = std::fs::read(log).unwrap_or_default();
-            let from = b.len().saturating_sub(8192);
-            reply(&mut s, 200, "text/plain; charset=utf-8", &b[from..])
+            let t = String::from_utf8_lossy(&b[b.len().saturating_sub(512 << 10)..]).into_owned();
+            let lines: Vec<&str> = t.lines().filter(|l| app.is_empty() || l.contains(app.as_str())).collect();
+            let n = if n == 0 { 100 } else { n.min(2000) };
+            let out = lines[lines.len().saturating_sub(n)..].join("\n");
+            reply(&mut s, 200, "text/plain; charset=utf-8", format!("{out}\n").as_bytes())
         }
-        _ => text(&mut s, 404, "see GET / and the list in os/linux/tui/src/devlink.rs"),
+        _ => match crate::devsvc::handle(svc, &method, &path, &query, &body) {
+            Some((code, v)) => reply(&mut s, code, "application/json", format!("{v}\n").as_bytes()),
+            None => text(&mut s, 404, "see GET / and the list in os/linux/tui/src/devlink.rs"),
+        },
     }
 }
 

@@ -12,6 +12,8 @@
 //!   lights, vibration, sound with live analysis (bands, beat), microphone,
 //!   calls, SMS, contacts, FM, alarm, HTTP. Declare each one used in the
 //!   manifest's "perms" (calls/sms/mic/net/contacts also ask the owner).
+//!   Every feature, its SDK function and its permission:
+//!   os/tools/capabilities.json; examples: os/tools/phone-agent/PROMPT.md.
 //! Apps are `no_std` with no allocator: format into `Buf<N>` with `write!`.
 #![no_std]
 

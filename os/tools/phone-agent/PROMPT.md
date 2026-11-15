@@ -174,7 +174,9 @@ Apps can use the phone itself: torch, lights, vibration, music and tones
 with live sound analysis, the microphone, calls, SMS, contacts, the call
 log, network and mobile data, FM radio, the alarm and timer, notifications
 and HTTP. `use weaver_phone::{...}` (already a dependency of the template).
-Full docs: `os/linux/wapps/weaver-phone/src/lib.rs`. Working examples:
+Full docs: `os/linux/wapps/weaver-phone/src/lib.rs`. The list of every
+feature with its import, SDK function, permission and devlink/MCP name is
+`os/tools/capabilities.json`. Working examples:
 `os/linux/wapps/src/torchbeat` (torch flashes to a song's beat) and
 `os/linux/wapps/src/devcheck` (calls almost every function once).
 
@@ -319,6 +321,34 @@ fn render(_t: i32) {
     }
 }
 ```
+
+## The phone from a computer (devlink MCP)
+
+This is for an agent that can reach the phone (Claude Code on the owner's
+computer, or a cloud session on the tailnet) with the devlink MCP server
+(`os/tools/devlink-mcp/devlink_mcp.py`, docs/57). A routine session
+usually cannot; then skip this section.
+
+- Test an app: `push_app` (opens it), `press_keys`, `screenshot`,
+  `app_log` (its errors), `go_home`.
+- Read the phone: `device_info`, `battery`, `network`, `call_state`,
+  `sms_list`/`sms_read`, `contacts_list`, `call_log`,
+  `notifications_list`, `audio_status`, `clock_get`, `files_list`,
+  `file_read`, `settings_get`.
+- Change things: `torch`, `lights`, `vibrate`, `audio_play`/`audio_stop`/
+  `audio_tone`/`audio_volume`, `notification_post`, `contact_add`,
+  `alarm_set`, `timer_start`, `clock_set`, `settings_set` (theme, accent,
+  brightness, silent, ...), `file_write` (under `/sdcard`, not
+  `/sdcard/.weaveros`), `set_mobile_data`.
+- `call_dial`, `call_answer`, `call_hangup`, `sms_send` cost the owner
+  money: use them only when the request asks for that exact call or text
+  (3 dials per 10 min, 5 SMS per hour). The owner can switch them off in
+  Settings > Developer.
+- `shell` runs a command on the phone's Linux (busybox, root) only when the
+  owner turned on Settings > Developer > Agent: Linux shell; it is off by
+  default and every command is logged on the phone. Never write the
+  phone's flash partitions, and never read raw addresses (`devmem` on
+  0x40600000.., 0xE0.., 0xD15E..): it freezes the phone.
 
 ## Style
 
