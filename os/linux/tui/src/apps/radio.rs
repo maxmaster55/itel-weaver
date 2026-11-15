@@ -198,7 +198,7 @@ impl FmBackend for Wcn {
         })
     }
     fn headset(&self) -> Option<bool> {
-        None
+        crate::headset::plugged()
     }
 }
 
@@ -380,7 +380,11 @@ impl Screen for Radio {
             g.text(cx0 + 12, cy, &if p == 0 { "--.-".to_string() } else { fstr(p) }, if on { t.accent } else if p == 0 { t.faint } else { t.ink });
         }
         ui::divider(g, t, 6, W - 12, 198, "");
-        g.text_center(W / 2, 206, "headset cable is the antenna", t.dim);
+        match self.be.headset() {
+            Some(false) => g.text_center(W / 2, 206, "plug in the headset: it is the antenna", t.warn),
+            Some(true) => g.text_center(W / 2, 206, "playing on the headset", t.dim),
+            None => g.text_center(W / 2, 206, "headset cable is the antenna", t.dim),
+        }
         g.text_center(W / 2, 218, "</> tune  up/dn seek  1-9 preset", t.dim);
         g.text_center(W / 2, 230, "hold 1-9 save here  Save: next slot", t.dim);
         if let Some(m) = &self.msg {

@@ -149,7 +149,13 @@ pub mod cap {
     pub const AUDIO_ANALYSIS: i32 = 33;
     pub const ALARM: i32 = 34;
     pub const NOTIFY: i32 = 35;
+    /// The headset jack (see `headset`).
+    pub const HEADSET: i32 = 36;
+    /// The camera: not in this build (no driver yet).
+    pub const CAMERA: i32 = 37;
 }
+
+pub mod headset;
 pub fn has(capability: i32) -> bool {
     unsafe { dev_has(capability) == 1 }
 }

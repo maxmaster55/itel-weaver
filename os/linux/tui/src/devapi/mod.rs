@@ -22,6 +22,7 @@
 //! later), `LIMIT` -4 (rate limit), `BUSY` -5, `NONE` -6 (no such hardware).
 
 pub mod dsp;
+pub mod headset;
 pub mod mic;
 pub mod perms;
 
@@ -631,6 +632,8 @@ pub fn platform(cap: i32) -> i32 {
         29 => crate::apps::radio::Wcn::available(),
         30 | 31 | 33 | 34 | 35 => true, // contacts, HTTP, audio analysis, alarm, notifications
         32 => false,                      // motion/light/proximity sensors: none
+        36 => has(crate::headset::JACK),  // headset jack
+        37 => false,                      // camera: not in this build (docs/63)
         _ => return 0,
     };
     if ok { 2 } else { 0 }
@@ -1292,5 +1295,6 @@ pub fn link(l: &mut Linker<HostState>) -> Result<(), String> {
         };
         write_str(&mut c, out, cap, &e)
     });
+    headset::link(l)?;
     Ok(())
 }

@@ -188,7 +188,7 @@ feature with its import, SDK function, permission and devlink/MCP name is
 | `torch` | `torch::set(on)`, `torch::level(0..1000)` (LED is on/off only) | no |
 | `lights` | `lights::screen(0..1000)`, `lights::keypad(0..1000)`, `restore_*` | no |
 | `vibrate` | `vibrate::ms(ms)`, `vibrate::pattern(&[on, off, on, ...])`, `stop()` | no |
-| `audio` | `audio::*` play/tone/pcm/analyze(OUTPUT) | no |
+| `audio` | `audio::*` play/tone/pcm/analyze(OUTPUT), `headset::*` | no |
 | `mic` | `mic::*`, `audio::analyze(audio::MIC)` | **yes** |
 | `calls` | `call::dial/answer/hang_up/state/number`, `calllog::*` | **yes** |
 | `sms` | `sms::send/send_state/refresh/count/number/body/date/mine` | **yes** |
@@ -235,6 +235,17 @@ one speaker: do not use both at once.
 **Microphone.** `mic::start()` (16 kHz; `BUSY` during a call), `level()`
 0..100, `record("rec/a.wav")` into the app's folder (`record("")` stops),
 `recording()`, `recorded_ms()`, `stop()`.
+
+**Headset** (perm `audio`, read only; `has(cap::HEADSET)`). The phone moves
+all sound and the FM radio to the headset when it is plugged in and back to
+the speaker when it is pulled out (pausing music). `headset::plugged()`,
+`headset::on_headset()`, `headset::presses()` (button presses since boot:
+compare with the last frame's value to see a press), `headset::state()`
+(raw bits, negative = no driver/permission). The FM radio needs the headset
+plugged in: its cable is the antenna, so show "plug in the headset" when
+`!headset::plugged()`. Example:
+`let n = headset::presses(); if n != self.last { self.last = n; audio::toggle_pause(); }`.
+**Camera:** none in this build (`has(cap::CAMERA)` is false).
 
 **Calls and SMS.** `call::dial(num)` opens the phone's own call screen (the
 owner sees and can end it); max 3 dials per 10 min. `call::state()`: IDLE 0,

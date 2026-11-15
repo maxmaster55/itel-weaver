@@ -18,6 +18,7 @@ mod usbbanner;
 mod audio;
 mod pcm;
 mod media;
+mod headset;
 mod sound;
 mod speech;
 mod apps;
@@ -221,7 +222,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let tm = cx.hm();
     let n = cx.notifs.unread();
     let shell = cx.prefs.dev_shell;
-    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + 12;
+    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if headset::plugged() == Some(true) { 12 } else { 0 } + 12;
     let pct = cx.batt.0.filter(|_| cx.prefs.batt_pct).map(|p| format!("{p}%"));
     let radio = if cx.st.up { cx.st.radio() } else { "no modem" };
     let base_w = gfx::tw(m11, &tm) + 6 + 24 + 18;
@@ -259,7 +260,8 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     }
     let right = x - 6;
     // left: the small mascot, then the screen's name, music, unread count
-    let music = if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 };
+    let hs = headset::plugged() == Some(true);
+    let music = if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if hs { 12 } else { 0 };
     let x0 = if face { 21 } else { 6 };
     // the count goes when the title needs the room (the dot stays)
     let count_w = 10 + gfx::tw(m11, &n.min(99).to_string());
@@ -283,6 +285,18 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
         let fresh = (unsafe { libc::time(std::ptr::null_mut()) } as u64).saturating_sub(devsvc::SHELL_LAST.load(std::sync::atomic::Ordering::Relaxed)) < 10;
         g.tx(m11, x, base, "$", if fresh { t.warn } else { t.bar_dim });
         x += 9;
+    }
+    // headset in: a small pair of headphones
+    if hs {
+        let c = t.bar_ink;
+        g.fill(x + 2, 3, 5, 1, c);
+        g.fill(x + 1, 4, 1, 1, c);
+        g.fill(x + 7, 4, 1, 1, c);
+        g.fill(x, 5, 1, 4, c);
+        g.fill(x + 8, 5, 1, 4, c);
+        g.fill(x, 8, 3, 4, c);
+        g.fill(x + 6, 8, 3, 4, c);
+        x += 12;
     }
     // unread notifications: a dot with the count
     if n > 0 {
@@ -474,6 +488,7 @@ fn main() {
     let mut last = Instant::now();
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     let mut last_batt = Instant::now();
+    let mut last_hs = Instant::now();
     let mut animating = true;
     let debug = std::env::var_os("WTUI_DEBUG").is_some();
     let mut swallow = false;
@@ -661,6 +676,10 @@ fn main() {
             let nav = sh.top().tick(&mut cx);
             sh.apply(nav, &mut cx);
             sh.usb.poll(host);
+            if !host && last_hs.elapsed() >= Duration::from_millis(250) {
+                last_hs = Instant::now();
+                headset::tick(&mut cx);
+            }
             if last_batt.elapsed() >= Duration::from_secs(5) {
                 last_batt = Instant::now();
                 cx.batt = battery(host);
