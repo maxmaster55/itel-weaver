@@ -296,3 +296,14 @@ If step 4 or 5 fails mid-way: Linux runs from RAM, keep the phone on and run
 (rewrites just the broken block, even if it no longer reads), or reflash
 UserImg over USB. BOOT0/BOOT1/KernelImg/NV are never touched, so the hold-key
 USB recovery always stays.
+
+## First on-phone writes, 2026-11-15 (image 2a063754, write build)
+
+After the owner flashed 2a063754: `wota verify` MATCH (partition sha256 2a063754...), `wota rawcheck 0x160 0x1eb`
+all 140 blocks "spare = model". Then, with `allow_write=1` only for the duration of each command:
+- `wota rewrite-block 0x1eb` (padding): erase ok, 64 pages programmed, ECC read MATCH, raw vs model 0 differ,
+  raw after vs raw before IDENTICAL -> **PASS**.
+- `wota rewrite-block 0x1e0` (image payload): same, **PASS**.
+- `wota verify` of the whole partition afterwards: MATCH, 0 uncorrectable.
+The Linux write path writes exactly what stock FDL2 writes, parity included. The next step is a real OTA:
+`wota write IMAGE SHA256` with a new image (rewrites only blocks that differ).

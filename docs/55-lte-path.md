@@ -407,3 +407,19 @@ already started mocord at boot and was stopped by the script): **DSP still silen
 0x80467E10 = 0xAAAAAAAA as written by stock. A flash with download mode is not a cold power cycle (the battery stays
 in), so the "stuck state that only a power cycle clears" suspect is still open: next is a battery pull, then v0
 before phoned starts (boot with `/sdcard/.weaveros/mocord/disable` or similar to keep phoned off).
+
+### 2026-11-15, run c0 (write image 2a063754, phoned kept off at boot)
+
+Isolated release `phone-lte-iso.sh c0` as the first modem use after boot (uptime ~1 min; whether the battery was
+pulled is not confirmed): **DSP silent** (0x80467E14 = 0x55555555, 0xE478 = 0x30002 unchanged, PMU 0xC0 LTE_P1 stays 7,
+PMU 0x28 stays 0x2010204).
+Outside reviews (/mnt/data/agent-scratch/lte-review/codex-screen.txt, agy.md):
+- 0x55555555 appears once in ltedsp.bin (offset 0xB4EBA) next to the word address 0x40233F0A = 0x80467E14>>1: the
+  DSP firmware writes it (codex, I strong). 0x11111111 -> 0xAAAAAAAA is the deactivation handshake; cold power-on success
+  is VERSION only.
+- PMU 0x34 before the power-on: working v0/v1 0x2010402 (bit 25 FORCE_SHUTDOWN set, domain off: 0xC0 bits 14:10 = 7);
+  every failing run incl. c0 0x1010402 (bit 24 AUTO_SHUTDOWN_EN, domain already on: bits 14:10 = 0). But v4 forced the
+  domain off (0x34 = 0x2010402, 0xC0 = 0xe039ce0) and powered it on again, and the DSP stayed silent: a fresh domain
+  power-up alone is not enough.
+- Codex: no verified safe extra LTE subsystem reset exists in the stock path it traced; 0x80EAB51A(1) (0x402B10CC,
+  0x402B1044, 0x402B1034) is a stronger helper but its known caller passes 0.
