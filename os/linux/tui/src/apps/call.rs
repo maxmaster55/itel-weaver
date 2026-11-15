@@ -160,10 +160,15 @@ impl Screen for CallScreen {
                 self.hush(cx);
                 cx.vibrate(false)
             }
-            Ev::Press(Key::Digit(d)) if !ringing => {
-                // DTMF during a call
+            Ev::Press(k @ (Key::Digit(_) | Key::Star | Key::Hash)) if !ringing => {
+                // DTMF during a call (menus want * and # too)
+                let c = match k {
+                    Key::Digit(d) => (b'0' + d) as char,
+                    Key::Star => '*',
+                    _ => '#',
+                };
                 let id = cx.next_id();
-                cx.modem.send(Req::Raw(id, format!("AT+VTS={}", d), 3000));
+                cx.modem.send(Req::Raw(id, format!("AT+VTS={c}"), 3000));
             }
             _ => {}
         }
