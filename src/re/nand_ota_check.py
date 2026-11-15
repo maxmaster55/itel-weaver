@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Compare the Linux SPI-NAND driver's register sequences with the stock FDL2's.
 
-  python3 src/re/nand_ota_check.py work/loaders/fdl2.bin      (needs unicorn, cc)
+  python3 src/re/nand_ota_check.py work/loaders/fdl2.bin [ID]  (needs unicorn, cc)
+
+ID: the two READ ID bytes, default C881 (the phone's GigaDevice chip, read
+by `wota info` 2026-11-15). FDL2's sequences for C881 and C8C1 differ only
+in the block count of the chip record.
 
 1. src/re/nand_ota_emu.py runs FDL2's own NAND code in Unicorn and records
    every controller register write (read id, get/set feature, status, page
@@ -33,11 +37,13 @@ def stock_view(op):
 
 def main():
     fdl2 = sys.argv[1] if len(sys.argv) > 1 else "work/loaders/fdl2.bin"
+    chip = sys.argv[2] if len(sys.argv) > 2 else "C881"
     blk, page = 0x160, 5
     with tempfile.TemporaryDirectory() as tmp:
         sj = Path(tmp) / "stock.json"
         subprocess.run([sys.executable, str(here / "nand_ota_emu.py"), fdl2,
-                        f"--block={blk}", f"--page={page}", f"--json={sj}"],
+                        f"--block={blk}", f"--page={page}", f"--json={sj}",
+                        f"--id={chip}"],
                        check=True, stdout=subprocess.DEVNULL)
         stock = json.loads(sj.read_text())
         exe = Path(tmp) / "chk"
