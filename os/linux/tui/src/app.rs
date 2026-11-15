@@ -136,9 +136,6 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    pub fn theme_idx(&self) -> usize {
-        crate::theme::ACCENTS.iter().position(|a| a.0 == self.theme).unwrap_or(0)
-    }
     /// Brightness in use (the battery saver caps it).
     pub fn bright(&self) -> u32 {
         let b = self.brightness.clamp(5, 100);
@@ -173,6 +170,8 @@ pub const VIB_HZ: u32 = 175;
 
 pub struct Cx {
     pub t: Theme,
+    /// the theme and accent chosen in Settings > Appearance (<data>/theme.conf)
+    pub look: crate::theme::Conf,
     /// the current settings (a copy of cfg's)
     pub prefs: Prefs,
     pub cfg: weaver_settings::Settings<Prefs>,
@@ -256,6 +255,14 @@ impl Cx {
             }
         }
         cfg
+    }
+    /// Switch theme or accent: applies at once and is kept in theme.conf.
+    pub fn set_look(&mut self, f: impl FnOnce(&mut crate::theme::Conf)) {
+        f(&mut self.look);
+        self.t = Theme::from_conf(&self.look);
+        if let Err(e) = self.look.save(&self.data) {
+            self.say(format!("Not saved: {e}"));
+        }
     }
     /// Change settings and save them.
     pub fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {

@@ -210,34 +210,38 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str) {
     // music keeps playing under other screens: a note (dim when paused)
     let mut ix = tw + 10;
     if let Some(playing) = media::indicator() {
-        g.glyph(ix, 2, 0x0e, if playing { t.accent } else { t.dim }, &gfx::Font::Small);
+        g.glyph(ix, 2, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
         ix += 10;
     }
     // unread notifications: a bell-coloured dot with the count
     let n = cx.notifs.unread();
     if n > 0 {
         ui::dot(g, ix, 5, t.danger);
-        g.text(ix + 7, 2, &n.min(99).to_string(), t.ink);
+        g.text(ix + 7, 2, &n.min(99).to_string(), t.bar_ink);
     }
     // right: signal, radio, battery, clock
     let tm = cx.hm();
     let mut x = W - 4 - 6 * tm.len() as i32;
-    g.text(x, 2, &tm, t.ink);
+    g.text(x, 2, &tm, t.bar_ink);
     x -= 22;
-    ui::battery(g, t, x, 3, cx.batt.0, cx.batt.1);
+    // the battery in the bar's own colours (a coloured band needs light marks)
+    let mut bt = *t;
+    bt.ink = t.bar_ink;
+    bt.dim = t.bar_dim;
+    ui::battery(g, &bt, x, 3, cx.batt.0, cx.batt.1);
     if let Some(p) = cx.batt.0.filter(|_| cx.prefs.batt_pct) {
         let s = format!("{p}%");
         x -= 6 * s.len() as i32 + 3;
-        g.text(x, 2, &s, if cx.batt.1 { t.ok } else { t.dim });
+        g.text(x, 2, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_dim });
     }
     if cx.st.up {
         let r = cx.st.radio();
         x -= 6 * r.len() as i32 + 6;
-        g.text(x, 2, r, t.dim);
+        g.text(x, 2, r, t.bar_dim);
         x -= 15;
-        ui::sigbars(g, x, 2, cx.st.bars(), t.accent, t.faint);
+        ui::sigbars(g, x, 2, cx.st.bars(), t.bar_ink, crate::gfx::mix(t.bar_ink, t.bar, 70));
     } else {
-        g.text(x - 60, 2, "no modem", t.danger);
+        g.text(x - 60, 2, "no modem", t.bar_ink);
     }
 }
 
@@ -246,8 +250,8 @@ fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
     let y = H - KEYBAR_H;
     g.fill(0, y, W, KEYBAR_H, t.bar);
     if !k.0.is_empty() {
-        g.glyph(1, y + 2, 0x11, t.accent, &gfx::Font::Small);
-        g.text(8, y + 2, &k.0, t.ink);
+        g.glyph(1, y + 2, 0x11, if t.bar == t.ground { t.accent } else { t.bar_ink }, &gfx::Font::Small);
+        g.text(8, y + 2, &k.0, t.bar_ink);
     }
     if !k.1.is_empty() {
         let w = 6 * k.1.chars().count() as i32 + 10;
@@ -255,8 +259,8 @@ fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
         g.text(W / 2 - w / 2 + 5, y + 2, &k.1, t.on_accent);
     }
     if !k.2.is_empty() {
-        g.text_right(W - 8, y + 2, &k.2, t.ink);
-        g.glyph(W - 7, y + 2, 0x10, t.accent, &gfx::Font::Small);
+        g.text_right(W - 8, y + 2, &k.2, t.bar_ink);
+        g.glyph(W - 7, y + 2, 0x10, if t.bar == t.ground { t.accent } else { t.bar_ink }, &gfx::Font::Small);
     }
 }
 
@@ -364,9 +368,11 @@ fn main() {
     let cfg = Cx::open_settings(&data);
     let prefs = (*cfg.get()).clone();
     let notifs = notif::Store::open(&data);
+    let look = theme::Conf::load(&data);
     let mut cx = Cx {
         notifs,
-        t: theme::Theme::new(prefs.theme_idx()),
+        t: theme::Theme::from_conf(&look),
+        look,
         prefs,
         cfg,
         modem: modem::Modem::start(fake, data.clone()),

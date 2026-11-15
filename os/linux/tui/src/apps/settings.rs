@@ -11,7 +11,7 @@ use crate::app::{Cx, Nav, Prefs, Screen};
 use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
 use crate::modem::Event;
-use crate::theme::{Theme, ACCENTS};
+use crate::theme::{Theme, BASES};
 use crate::ui::{self, List, BODY_H};
 
 // ---------------------------------------------------------------- engine
@@ -220,7 +220,7 @@ impl Screen for Page {
 // ---------------------------------------------------------------- effects
 
 fn fx_look(cx: &mut Cx) {
-    cx.t = Theme::new(cx.prefs.theme_idx());
+    cx.t = Theme::from_conf(&cx.look);
     cx.apply_display();
 }
 fn fx_airplane(cx: &mut Cx) {
@@ -282,7 +282,8 @@ pub fn main_page() -> Page {
     Page::new(
         "Settings",
         vec![
-            it("Display", "brightness, theme, sleep", "", Kind::Open(|| Box::new(display()))),
+            it("Appearance", "theme, accent colour", "", Kind::Open(|| Box::new(super::appearance::Appearance::new()))).value(|cx| BASES[cx.look.base_idx()].name.into()),
+            it("Display", "brightness, sleep, motion", "", Kind::Open(|| Box::new(display()))),
             it("Sound & vibration", "silent, vibration, volume", "", Kind::Open(|| Box::new(sound()))),
             it("Date & time", "clock, time zone, format", "", Kind::Open(|| Box::new(date_time()))),
             it("Network", "airplane, data, APN", "", Kind::Open(|| Box::new(network()))),
@@ -314,7 +315,6 @@ fn display() -> Page {
         "Display",
         vec![
             it("Brightness", "", "brightness", Kind::Level { get: |p| p.brightness as i32, set: |p, v| p.brightness = v as u32, min: 5, max: 100, step: 5, fmt: pct }).then(fx_look),
-            it("Theme", "accent colour", "theme", Kind::Choice(|p| p.theme_idx(), |p, i| p.theme = ACCENTS[i].0.into(), &["Ember", "Amber", "Frost", "Moss"])).then(fx_look),
             it("Screen timeout", "screen off without keys", "timeout_s", Kind::Choice(
                 |p| [15, 30, 60, 120, 300, 0].iter().position(|&t| t == p.timeout_s).unwrap_or(1),
                 |p, i| p.timeout_s = [15, 30, 60, 120, 300, 0][i],

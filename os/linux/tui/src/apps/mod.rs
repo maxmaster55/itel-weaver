@@ -1,6 +1,7 @@
 //! The screens.
 
 pub mod agent;
+pub mod appearance;
 pub mod allapps;
 pub mod call;
 pub mod calllog;
