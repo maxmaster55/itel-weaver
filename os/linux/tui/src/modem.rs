@@ -356,11 +356,15 @@ impl Worker {
         }
         self.sh.lock().unwrap().status = s;
     }
-    /// The phone has no clock battery: take the time from the network once
-    /// (AT+CCLK? answers local time; TZ comes from the environment).
+    /// Clock from the network: AT+CCLK? answers local time (TZ comes from
+    /// the environment). At start the clock already comes from the RTC
+    /// (rtc.rs); this fills it in if the RTC was empty and re-checks it every
+    /// 6 hours, correcting drift of 20 s or more (and the RTC with it).
     fn network_time(&mut self) {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        if now > 1_700_000_000 {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static LAST: AtomicI64 = AtomicI64::new(0);
+        let now = crate::rtc::now();
+        if now > crate::rtc::SANE && now - LAST.load(Ordering::Relaxed) < 6 * 3600 {
             return;
         }
         let Some(v) = self.first("AT+CCLK?", "+CCLK:") else { return };
@@ -377,10 +381,12 @@ impl Worker {
         tm.tm_min = n[4];
         tm.tm_sec = n[5];
         tm.tm_isdst = -1;
-        let t = unsafe { libc::mktime(&mut tm) };
-        if t > 1_700_000_000 {
-            let ts = libc::timespec { tv_sec: t, tv_nsec: 0 };
-            unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
+        let t = unsafe { libc::mktime(&mut tm) } as i64;
+        if t > crate::rtc::SANE {
+            LAST.store(t, Ordering::Relaxed);
+            if (t - crate::rtc::now()).abs() >= 20 {
+                crate::rtc::set_clock(t, true);
+            }
         }
     }
     fn poll_calls(&mut self) {

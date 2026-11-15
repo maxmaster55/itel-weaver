@@ -29,6 +29,7 @@ mod net;
 mod t9;
 mod theme;
 mod ui;
+mod rtc;
 
 use app::{ClockState, Cx, Kind, Nav, Screen};
 use gfx::{Canvas, Rect, H, W};
@@ -423,6 +424,10 @@ fn main() {
         mascot: mascot::Mood::new(),
     };
     cx.apply_tz();
+    // the RTC keeps local time across power-offs: the clock is right from the first frame
+    if !host {
+        rtc::load();
+    }
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
     let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into());
     let mut shots: Vec<std::sync::mpsc::Sender<Vec<u16>>> = Vec::new();

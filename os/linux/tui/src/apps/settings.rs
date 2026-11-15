@@ -258,6 +258,10 @@ fn fx_msg(cx: &mut Cx) {
 }
 fn fx_tz(cx: &mut Cx) {
     cx.apply_tz();
+    // the RTC holds local time: keep it in step with the new zone
+    if !cx.host {
+        crate::rtc::save();
+    }
 }
 fn radio_off(cx: &Cx) -> Option<&'static str> {
     cx.prefs.airplane.then_some("Airplane mode is on")
@@ -910,8 +914,7 @@ impl Screen for SetClock {
                 tm.tm_min = self.v[4];
                 tm.tm_isdst = -1;
                 let t = unsafe { libc::mktime(&mut tm) };
-                let ts = libc::timespec { tv_sec: t, tv_nsec: 0 };
-                if cx.host || unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) } == 0 {
+                if cx.host || crate::rtc::set_clock(t as i64, true) {
                     cx.say("Time set");
                     return Nav::Pop;
                 }
