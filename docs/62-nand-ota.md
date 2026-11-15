@@ -187,3 +187,17 @@ Only after step 3 matches: build with `CONFIG_ITEL_UMS9117_NAND_WRITE=y`,
 flash that once over USB, then test `wota write` with an image that differs
 in one block (for example a rebuilt image with one changed card-independent
 file), `echo 1 > /sys/module/ums9117_nand/parameters/allow_write` first.
+
+## On-phone results, 2026-11-15 (image d158ca3f, first boot after the owner's flash)
+
+- Probe: "/dev/userimg: UserImg blocks 0x160..0x1eb, read only; hardware untouched until first open".
+- `wota info`: chip id **c8 81** (GigaDevice, in the stock table), 1024 blocks of 128 KiB; features a0=00 b0=7f c0=00;
+  VBM_BOOT block 0x3ff page 0, version 258, 43 boot blocks, 22 partitions; UserImg id 4 0x160..0x1eb attr 0x100 as
+  expected; bad-block map 0x3fd/0x3fc, 0 replaced, none touch UserImg.
+- `wota verify /sdcard/ota/user-linux-d158ca3f.bin`: **MATCH**, all 0x1180000 bytes, partition sha256 d158ca3f...,
+  0 uncorrectable sectors, 5.9 s. The controller state left by the stock kernel works without re-init.
+- Spare of block 0x160 page 0 (raw): per 512-byte sector `ff d4 40 ff` + 21 bytes BCH parity + `ff` padding, as
+  predicted. Raw dump of blocks 0x160..0x161 (ECC off, 2112-byte pages): PC copy
+  `/mnt/data/agent-scratch/nand-ota-out/phone/raw-0x160.bin`, sha256 78d61556...
+- Next: write build (`CONFIG_ITEL_UMS9117_NAND_WRITE`), checked against this raw dump (the driver's BCH output for
+  these pages must equal the parity bytes stored on the chip) before the first `wota write`.

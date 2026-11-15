@@ -399,3 +399,11 @@ not done by me: no writes were allowed).
 
 Files: /mnt/data/agent-scratch/research/lte/ (run1..run6 .log/.out, physsum16k.raw, physsum_after.raw, pmu.log, aon.log, irqscan.py/.out, run-lte.sh, run-rat.sh, run-flag.sh).
 No repo files were edited; no mocord change was needed (the extra probes use `get:`, `pr:`, `chain:`, `physsum:`, `set:`, `call:` of the existing mocord).
+
+### 2026-11-15, after a reflash (download mode + fresh boot)
+
+`phone-lte-iso.sh v0` as the first modem test after the owner's flash of d158ca3f (uptime under 2 min; phoned had
+already started mocord at boot and was stopped by the script): **DSP still silent**, 0x80467E14 = 0x55555555, shared
+0x80467E10 = 0xAAAAAAAA as written by stock. A flash with download mode is not a cold power cycle (the battery stays
+in), so the "stuck state that only a power cycle clears" suspect is still open: next is a battery pull, then v0
+before phoned starts (boot with `/sdcard/.weaveros/mocord/disable` or similar to keep phoned off).
