@@ -7,8 +7,19 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-15, later (LTE agent 5, runs r10..r15): correction and new blocker.** The AUTHENTICATION RESPONSE does
+go up (UL SRB1, 17 bytes, RLC-acked). The attach stops one step later, at the NAS SECURITY MODE COMMAND (DL SRB1,
+37 bytes, EMM msg 0x5D). EMM accepts it (HashMME check OK, scm.c result 0). It then asks the LRRC HAL to
+integrity-protect the SECURITY MODE COMPLETE on the **LTE security engine "SEC" (0x60810000, sec_phy.c)**, and that
+job never completes. The engine takes one command shortly after stack start-up (submit counter 0x81C5B6C0 = 1,
+completion counter 0x81C5B6C4 = 0) and never processes it. Its interrupt line **54** is also not forwarded, though
+that is secondary. Every later job waits behind it in the HAL queue. Details and
+register dump in the last section. **LTE+GSM mode works**: `AT+SPTESTMODEM=21,254` removes WCDMA. r15 ran 70 s
+without an assert and fell back to GSM registration (`+CREG: 2,1`) after the LTE attempts.
+
 **2026-11-15 (LTE agent 5): the subframe real-time problem is solved; attach now stalls after AUTHENTICATION
-RESPONSE.** Details in the last section ("real-time measurements"). Use
+RESPONSE** (corrected above: it stops after the SECURITY MODE COMMAND). Details in the section "real-time
+measurements". Use
 `MOCORD_PREFAULT=1` + `prio:LGRANT+Task:11`. With both, a 60 s LTE run (r9) had no assert: the subframe ring never
 held more than 1 entry and 31005 interrupts were serviced. It made 5 attach attempts and got 5 network AUTHENTICATE
 challenges. It ended on `+CEREG: 2,8,"3B10","04D8B520",7` (searching, not registered). Two causes were verified:
@@ -525,3 +536,74 @@ The network retransmits AUTH REQUEST about 4 times, then the attach fails (I). N
 **Power-off recipe caution:** a `mv phoned phoned.off` followed directly by `poweroff -f` once left phoned as a 0-byte
 file after the reboot (FAT not flushed), and GSM stayed down until phoned was restored from the repo. Keep a copy
 (`cp phoned phoned.keep`), `sync; sleep 3; sync` before the power-off, and check `[ -s phoned ]` after the boot.
+
+### 2026-11-15: attach stops at the SECURITY MODE COMMAND, the SEC engine never completes (runs r10..r15)
+
+Logs: /mnt/data/agent-scratch/lte/r10..r15(.log, -mocord.log). Traces: `MOCORD_TRACE=64,104 MOCORD_TRACE_RATE=3000`.
+The default rate of 100 lines/s suppressed exactly the EMM lines that matter (r7: "mod 104: 129 lines suppressed").
+
+**What the air interface shows (V, every run r5..r15).** The UL MAC log line `MAC_SubHeader_UL_MSG: LCID=1` gives the SRB1 PDU size:
+1. DL SRB1 46 bytes = AUTHENTICATION REQUEST; the USIM answers (AUTHENTICATE APDU, `DB` success, RES/CK/IK/Kc, 90 00).
+2. UL SRB1 17 bytes = AUTHENTICATION RESPONSE, RLC-acked by the network (DL LCID 1, 2 bytes).
+3. DL SRB1 37 bytes = NAS SECURITY MODE COMMAND (`nam.c | 5D`). In the first attempt of every run the UE sends nothing
+   back (only RLC STATUS). The network repeats the SMC twice (3 in all), then T3410 expires (`New EMM cause = 17`). In later
+   attempts the UE sends two 13-byte SRB1 PDUs, the network answers with a 9-byte DL (probably RRCConnectionRelease) and EMM
+   goes back to state 1 (I: what the 13-byte PDUs are is not decoded).
+The UL after authentication carries only padding and a Long BSR of 0 (LCID 30/31), as seen in r9.
+
+**EMM side (V, r10 traces; decompile 0x811717BE = scm.c SMC handler).** The SMC is accepted. The UE security capability
+replay is compared (`f0 f0 f0 f0` / `e0 e0 60 60`), and the HashMME check passes (`0x6801348 | 0`: byte +369 = 0). The handler's
+result `0x6800bdb | 0` = success, and security parameters are configured (`CMD_SEC_AL_CFG_SECU_PARA`, sec_al `| 2` twice).
+Then sec_al 0x812413AC (`CMD_SEC_AL_CIPHER_AND_INT_PROTECT`, trace `474 3` = security header type 3) builds a
+`commonPDCP_Request` and posts it to the LRRC HAL (hal.c, 0x815A179A -> queue *(0x82664DB4), thread "HAL serve msg
+queue" 0x815A1736). The reply handler 0x812409C0 (sec_al ids 0x6800644..) is never reached after the first SMC.
+
+**HAL -> SEC engine (V by decompile).** 0x815A10EC: with keys set (+64/+68 != -1) the job state becomes 1 and
+0x815A0DE2 queues it on the "PDCP HW Processing Request" queue *(0x82664D50). Completed jobs are popped by 0x8159F2F0
+and passed to 0x812409C0. The hardware is `sec_phy.c` at **0x60810000**:
+- command FIFOs at 0x60811000 / 0x60811800 (0x8183FCAE/0x8183FDBC, `++0x81C5B6C0` per submit);
+- status 0x60810028 (bits 8/6/4/2/0, bit 31 = fifo full), acknowledged through 0x6081002C;
+- enable 0x60810010 bit 0, interrupt enable 0x60810024 = 0x144, 0x60810210 = 0;
+- AHB clock 0x60830034 bit 3 (set/clear aliases 0x60831034/0x60832034 = 8), reset 0x60830060 bit 14.
+Init is 0x817F4DB4 (called by 0x817E9068 with the "Sec hal Event" group). It registers **ISR 0x8183FA61 on line 54 (0x36)**
+and enables it. The ISR sets the event that the "SEC_FREQ" thread (entry 0x817EEC5D, prio 48) waits for; that thread calls the
+HAL callback 0x8159ED9E (stored at 0x826B51FC+0x34), which posts the completion back to the HAL queue.
+Section 2's table filed 0x36 under "not LTE"; that is wrong.
+
+**Measured (V, r13/r15, new AT-port command `!sec`):** `sec: submitted 1 completed 0 state 0 ahb34 0x18 rst60 0:
+10=1 24=144 28=0 2c=0 30=0 34=110000 38=f010000 3c=0 40=0 44=33300 210=0` from t=2 s (before any attach) to the end.
+- One command was taken right after stack start-up. It sits in the buffer (0x34 = 0x110000, manager 0x38 = 0x0f010000) and
+  no status entry or interrupt bit ever appears.
+- The submit counter stays at 1, so the SECURITY MODE COMPLETE job is never even handed to the engine: it waits behind the
+  stuck first job.
+- `MOCORD_SECPOLL=1` (new) polls status while jobs are outstanding and runs stock's line-54 handler. It made 7371 checks
+  and found 0 hits in r11.
+- So the missing interrupt is not the cause. The engine does not run at all.
+
+Not the cause (V): stock's heap is stock's own physical DRAM (`native:alloc` removes mocord's allocator hooks), clock bit 3
+is on, reset is released, and the engine is enabled. Linux never touches 0x6081/0x6083 (no driver/DT user).
+Candidates (U, ranked):
+1. A bus/clock path the engine needs as an AXI master that the boot clock code (IRAM 0x878, 0x71400008..0x71700008)
+   sets and that is different now. Stock's own SEC debug dump 0x8159ECEC prints `0x71500000` next to the SEC registers.
+   docs/55 above warns that the 0x7140 block has a low safety margin; read 0x71500000..0x7150000C with the watchdog armed.
+2. The first job is malformed under mocord (bad buffer pointer or key handle), and the engine stalls on it. Find who
+   submits it before t=2 s (break on 0x8183FCAE/0x8183FDBC with `hook:`) and dump the descriptor (`*(r0)` 40 bytes).
+3. Bit 4 of 0x60830034 / other modem AHB enables (0x60830034 = 0x18: only bits 3 and 4 set).
+4. A SEC job needs a key load or "manager" start command first (0x60810210 is written 0; MANAGER_BUF_STAT 0x0f010000).
+
+**LTE+GSM network mode (V, r14/r15).** `AT+SPTESTMODEM=21,254` after the SIM power-on and before the stack power-on
+(lte-test.sh `LTE_MODE=21,254`). The query answers `+SPTESTMODEM: 21,254,0,19,3,1`. Decompile 0x81507C00: mode 21 ->
+0x81507A6A(0, RAT 17, 3, 0, 255, sim). Mode 6 (default) = RAT 19 (LTE+WCDMA+GSM), 24 = RAT 18, 10 = GSM only (RAT 0).
+In r15 (70 s, prefault + LTEPOLL + LGRANT 11 + SECPOLL) there was no WCDMA assert (r6/r8/r10 died on
+`drv_rf_ic_comanche.c 0x633` GPTA busy or `wl1c_rf_iram.c 0x61d` WSLP_Get_FRC). After the failed LTE attaches, the stack fell
+back to GSM and registered: `+CREG: 2,1,"57E5","00008C76",3` at t=54 s, `+CEREG: 2,0`. So an LTE-first phoned mode with GSM
+fallback looks possible once the SEC engine works.
+
+Other observations: `LTE_ADX: CMD REGION IS FULL` (layer1_adx_api.c 0xdd) killed 2 of 6 runs within 2 s of the
+start (r12, r14; LTEPOLL off in both). r15 with LTEPOLL had none, so keep LTEPOLL on. One `mbox_phy.c 0x149` assert
+happened in normal GSM operation (installed mocord c44e8fd7) at 00:23:05; phoned restarted the modem and GSM came back
+in 30 s. Its origin is not known.
+
+**Run recipe now:** `bash /mnt/data/agent-scratch/lte5/cycle.sh` (power-off recipe with phoned copy/restore), then
+`LTE_ENV="LTE_MODE=21,254 MOCORD=<build> MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_RTPROF=1"
+scripts/with-phone.sh scripts/phone-lte-test.sh NAME 70 prio:LGRANT+Task:11`.

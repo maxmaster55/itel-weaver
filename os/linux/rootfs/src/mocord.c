@@ -988,6 +988,9 @@ static volatile uint32_t *cipher_regs;	/* own mapping of 0x21C00000: prd()'s ali
 					 * cache is not reentrant (a tick inside an
 					 * emulated access got SIGBUS) */
 static unsigned long cipher_irqs;
+static int sec_poll;			/* MOCORD_SECPOLL: LTE security engine (line 54) */
+static volatile uint32_t *sec_regs;	/* own mapping of 0x60810000 */
+static unsigned long sec_irqs, sec_polls;
 
 static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
@@ -1261,6 +1264,8 @@ static void tx_irq_report(void)
 			       fwd_off & (1u << n) ? " (off)" : "");
 	if (cipher_poll)
 		printf(" cipher (polled): %lu;", cipher_irqs);
+	if (sec_poll)
+		printf(" sec engine (polled): %lu of %lu checks;", sec_irqs, sec_polls);
 	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
 }
 
@@ -1351,6 +1356,58 @@ static void run_line(uint32_t line)
 		((void (*)(uint32_t))HISR_QUEUE)(index);
 }
 
+/* MOCORD_SECPOLL=1 (LTE mode, docs/55): the LTE security engine "SEC"
+ * (0x60810000, sec_phy.c) does NAS/PDCP integrity and ciphering for stock's
+ * LRRC HAL. Its completion interrupt is line 54 (ISR 0x8183FA61, registered at
+ * 0x817f4dfe), which is not in the mocirq node. (Measured 2026-11-15: the engine
+ * does not complete even its first job, so this poll found nothing yet; the
+ * integrity-protected SECURITY MODE COMPLETE never comes back and the attach
+ * stops after the NAS SECURITY MODE COMMAND, docs/55.) While jobs are
+ * outstanding (stock's submit counter 0x81C5B6C0 != completion counter
+ * 0x81C5B6C4) mocord reads the engine's interrupt status (0x60810028, bits
+ * 8/6/4/2/0, acknowledged by stock's ISR through 0x6081002C) on each tick and
+ * when idle, and runs stock's line-54 handler when one is set. */
+#define SEC_SUBMITTED	(*(volatile uint32_t *)0x81C5B6C0u)
+#define SEC_COMPLETED	(*(volatile uint32_t *)0x81C5B6C4u)
+
+static void sec_check(int from_idle)
+{
+	volatile uint32_t st = 0;	/* survives siglongjmp */
+
+	if (!sec_poll || SEC_SUBMITTED == SEC_COMPLETED)
+		return;
+	if (!sec_regs) {
+		void *m = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, (off_t)0x60810000u);
+
+		if (m == MAP_FAILED) {
+			printf("  sec engine: mmap: %s, polling off\n", strerror(errno));
+			sec_poll = 0;
+			return;
+		}
+		sec_regs = m;
+	}
+	sec_polls++;
+	if (!sigsetjmp(cipher_jb, 1)) {
+		cipher_probing = 1;
+		st = sec_regs[0x28 / 4] & 0x155u;
+	}
+	cipher_probing = 0;
+	if (!st)
+		return;
+	sec_irqs++;
+	if (rtp)
+		rtp_log(EV_IRQ, 54, st);
+	if (from_idle) {
+		TX_STATE++;
+		virq_off = 1;
+		run_line(54);
+		virq_off = 0;
+		TX_STATE--;
+	} else {
+		run_line(54);
+	}
+}
+
 /* bit 0 = ThreadX timer; bit 1 + n = /dev/mocirq line n; bits 17.. = raise: */
 static uint32_t raised_line[14];
 
@@ -1379,6 +1436,7 @@ static void tx_service(uint32_t bits)
 				run_line(93);
 			}
 		}
+		sec_check(0);
 	}
 	for (int n = 0; n < 16; n++)
 		if ((bits & (2u << n)) && fwd_line[n]) {
@@ -1842,6 +1900,8 @@ static void tx_run(unsigned ms)
 		sigprocmask(SIG_SETMASK, &old, NULL);
 		if (lte_poll && !TX_EXEC && !irq_pending)
 			lte_resp_poll();
+		if (sec_poll && !TX_EXEC && !irq_pending)
+			sec_check(1);
 		deliver_pending();
 	}
 	if (tx_timer) {
@@ -2154,6 +2214,38 @@ static void serve_cmd(char *s, int who)
 		virq_off = 0;
 		deliver_pending();
 		snprintf(out, sizeof(out), "! rtprof %s\r\n", rtp ? "written to the log" : "off (MOCORD_RTPROF=1)");
+	} else if (n == 1 && !strcmp(f[0], "sec")) {	/* LTE security engine state (docs/55) */
+		static const uint16_t offs[] = { 0x10, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x210 };
+		volatile uint32_t v[11] = { 0 }, ahb = 0, rst = 0;
+		volatile int ok = 0;
+		int o;
+
+		if (!sec_regs) {
+			void *m = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, (off_t)0x60810000u);
+			if (m != MAP_FAILED)
+				sec_regs = m;
+		}
+		if (sec_regs && !sigsetjmp(cipher_jb, 1)) {
+			cipher_probing = 1;
+			ahb = prd(0x60830034u, 4);
+			rst = prd(0x60830060u, 4);
+			for (int i = 0; i < 11; i++)
+				v[i] = sec_regs[offs[i] / 4];
+			ok = 1;
+		}
+		cipher_probing = 0;
+		{
+			char line[320];
+
+			o = snprintf(line, sizeof(line), "sec: submitted %u completed %u state %u ahb34 %#x rst60 %#x%s:",
+				     SEC_SUBMITTED, SEC_COMPLETED, *(volatile uint32_t *)0x81C5B6BCu, ahb, rst,
+				     ok ? "" : " (fault)");
+			for (int i = 0; i < 11 && o < (int)sizeof(line) - 24; i++)
+				o += snprintf(line + o, sizeof(line) - o, " %x=%x", offs[i], v[i]);
+			printf("  %s\n", line);
+			snprintf(out, sizeof(out), "! sec %u/%u st28 %#x ahb34 %#x\r\n",
+				 SEC_SUBMITTED, SEC_COMPLETED, v[2], ahb);
+		}
 	} else if (n >= 2 && !strcmp(f[0], "say")) {
 		if (!strcmp(f[1], "stop")) {
 			say_stop();
@@ -3072,6 +3164,10 @@ int main(int argc, char **argv)
 	if (getenv("MOCORD_LTEPOLL") && strcmp(getenv("MOCORD_LTEPOLL"), "0")) {
 		lte_poll = 1;
 		printf("LTE response ring polled while idle (MOCORD_LTEPOLL)\n");
+	}
+	if (getenv("MOCORD_SECPOLL") && strcmp(getenv("MOCORD_SECPOLL"), "0")) {
+		sec_poll = 1;
+		printf("LTE security engine (line 54) polled (MOCORD_SECPOLL)\n");
 	}
 	setup(fake);
 	lock_memory();

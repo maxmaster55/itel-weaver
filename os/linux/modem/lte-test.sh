@@ -25,11 +25,14 @@ sleep 2
 p=$(val 0x81C49948)
 at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
 sleep 5
+# LTE_MODE=21,254: network mode (+SPTESTMODEM, docs/53/55) after the SIM power-on, before the stack power-on
+[ -n "$LTE_MODE" ] && echo "mode: $(at "AT+SPTESTMODEM=$LTE_MODE" 'AT+SPTESTMODEM?' | tr '\n' ' ')"
 at '!call:0x8150B3EE:0' >/dev/null
 t=0
 while [ $t -lt $secs ] && pidof mocord >/dev/null; do
   sleep 2; t=$((t+2)); pid=$(pidof mocord); [ -n "$pid" ] && echo "cpu $(cut -d" " -f14,15 /proc/$pid/stat) majflt $(cut -d" " -f12 /proc/$pid/stat) $(grep -E 'MemAvail|SwapFree' /proc/meminfo | tr -s ' ' | tr '\n' ' ')"
   echo "t=$t loading=$(hex $(val 0x81c8e494)) ver=$(hex $(val 0x81c8e496)) e478=$(hex $(val 0xe478)) e47c=$(hex $(val 0xe47c)) e14=$(hex $(val 0x80467e14)) $(at 'AT+CEREG?' 'AT+CREG?' | tr '\n' ' ')"
+  [ -n "$MOCORD_SECPOLL" ] && echo "  $(at '!sec' | tr -d '\r')"
 done
 at 'AT+COPS?' 'AT+CEREG?' 'AT+CSQ' 'AT+CESQ' '!rtprof' 2>/dev/null
 pidof mocord >/dev/null || echo "mocord died"
