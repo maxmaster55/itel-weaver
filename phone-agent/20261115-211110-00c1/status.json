@@ -1,1 +1,1 @@
-{"state": "working", "message": "Listening to your voice request", "time": 1794769945}
+{"state": "done", "message": "Audiobook player: lists audio files on the card, OK plays/pauses, LEFT/RIGHT skip 10s, 4/6 +-1 min, UP/DOWN volume. Resumes where you stopped. Speed change and link download are not possible on this phone yet.", "time": 1794770096, "app": "audiobook", "file": "phone-agent/20261115-211110-00c1/audiobook.wasm"}
