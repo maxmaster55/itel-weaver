@@ -7,6 +7,15 @@ The last experiment (run7, forcing the work mode byte to 0) was refused by the p
 
 ## 0. Short answer
 
+**2026-11-15, r20..r38 (LTE agent 5): `CMD REGION IS FULL` explained.** The DSP takes one command per 1 ms
+subframe and the ARM side has no flow control. The region overflows when mocord stands still for 10..50 ms: after it,
+LGRANT issues 5..6 commands in one burst. After the attach the DSP even stops for good. The stand-stills are
+mocord's own: first-touch **SD-card page faults on stock's user image** (V: kernel stacks `filemap_fault` /
+`mmc_blk_rw_wait`) and **SIM0 interrupt storms** (line 10, about 7 ms of HISR). This is not Linux latency: FIFO 60/90
+probes saw none. LTE **did register** (`+CEREG: 2,1,"3B10","04D8B53E",7`, `+CGEV: NW PDN ACT 1`, IP 62.240.110.198;
+r20..r22), but no data passed. Fix in progress: `MOCORD_UPAGES` (prefault and lock the user-image working set).
+Details in the last section.
+
 **2026-11-15, r19 (LTE agent 5): THE LTE ATTACH COMPLETES.** The SEC engine stall was DMA into mocord-private
 memory. Stock gives the engine link-list nodes and data in its heap (0x8327xxxx). Under mocord that is a private
 mapping, so physically those addresses are Linux's RAM. The new mocord command `secbounce` copies each job into a
@@ -666,3 +675,79 @@ interconnect was not read (not needed).
 
 **Recipe:** `LTE_ENV="LTE_MODE=21,254 MOCORD=<build> MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1"
 scripts/with-phone.sh scripts/phone-lte-test.sh NAME 60 prio:LGRANT+Task:11 secbounce` after cycle.sh.
+
+### 2026-11-15: CMD REGION IS FULL = mocord stalls of 7..50 ms (SD-card page faults), runs r20..r36
+
+**The region (V, decompile):** `LTE_ADX` L2 command region in on-chip RAM. Header at `[0x81C8E4B4]` = 0xE444:
+u16 usInIndex (ARM writes), u16 usOutIndex (the DSP writes). 6 slots of 440 bytes at 0xF160 + 440*i. Allocator
+`0x812C8952` asserts at layer1_adx_api.c 0xdd when in+1 == out. Commit `0x812C89AE` writes {12, 440, 440*i},
+advances in and rings mailbox core 3 (`0x812BA3F4(0, 3)`). There is no flow control and no semaphore on it:
+stock assumes the DSP takes every command within the subframe. The other rings: 0xE400 = L3 command ring
+(8 slots), 0xE478 = DSP response ring (12 slots, ARM advances out).
+The producer is `LGRANT Task`, through pal_sci_adx.c `0x8116AF5E` (msg 33), **one command per 1 ms subframe** (V, r29..r31 history).
+
+**New mocord tools:** `adxwait[:MS]` replaces the allocator. It logs the last 16 commands (time, in, out, thread)
+and the ring headers, the DSP-shared flags 0x80467C00..0x80467E40 and the line-69 count when the region is full.
+With MS > 0 it waits for the DSP in 1 ms stock sleeps before falling through to stock's assert.
+With MOCORD_RTPROF, every non-raw hook that takes 3 ms or more is logged (`slow hook`), and a long thread turn
+shows the printf/usleep time in it. Each first-touch device page is logged (`io page`), and the rtprof header gives CLOCK_MONOTONIC.
+
+**What the DSP does (V):**
+- Early deaths (r26, r29, r31, r32): commands go out at exactly 1/ms. Then mocord stands still for 13..23 ms (a
+  "long run" of whatever thread is current, about 0 us CPU, 4..6 voluntary switches, timer 23..100 ms late). After it, LGRANT
+  works through the backlog of subframe indications and issues 5..6 commands within 1 ms. The DSP takes one per
+  subframe, so the region overflows.
+- Post-attach deaths (r20..r24): the same 22 ms stand-still (in `MM Task`, just before `TCPIP_SetState` in the
+  user image) right after ATTACH COMPLETE. Here the DSP **stops for good**: no line-69 interrupt, out index and
+  0x80467C04 frozen for 6.6 s (r22, adxwait:5000). Still, r20..r22 got `+CEREG: 1,"3B10","04D8B53E",7` and
+  `+CGEV: NW PDN ACT 1` (IP 62.240.110.198) from what had already arrived: **LTE registration was reported** (V, AT).
+- Waiting in the producer does not help: in r28 the DSP itself asserted while LGRANT waited
+  (`dsp assert:0x0,0xea,0x2222,0xa0a: LTEDSP: dsp assert, reason 0`). The DSP needs its per-subframe commands on time.
+
+**Why mocord stands still (V):**
+- Probes at SCHED_FIFO 90 and 60 (`rtlat`, wakes every 1 ms) ran alongside LTE runs r33/r34. They saw no stall
+  while mocord saw 25..82 lateness events of 5 ms or more. So this is not system-wide latency, not RT throttling,
+  and no other thread was competing. (The kernel is now 6.12 PREEMPT_RT; the mocirq threads run at FIFO 80.)
+- A /proc/PID/wchan + /proc/PID/stack sampler (`wwatch`, FIFO 95) during r35/r36 shows mocord in **D state in
+  `filemap_fault` -> `folio_wait_bit_common` / `mmc_blk_rw_wait`**: instruction (`do_PrefetchAbort`) and data
+  (`do_DataAbort`) faults on **file-backed pages read from the SD card**, 4..11 ms each, back to back. r36 died
+  right after a 7 ms `mmc_blk_rw_wait` plus a 7 ms `folio_wait` in `T_P_ATC` (15.4 ms turn).
+  Those pages belong to stock's **user image** (0x88000000, mapped from user.bin on the card; MM, ATC, tcpip,
+  MN code live there). lte-test.sh/phoned run with `MOCORD_LOCK=core`, which leaves that image pageable. Even when it is
+  locked on fault (`MOCORD_LOCK=user`, r36), the first touch of a page still reads the card. Code that LTE
+  reaches only after attach (AT, tcpip, NAS) is touched for the first time exactly then.
+- Not the cause: printf (30 us), SCI_Sleep fallbacks (0), slow hooks (none at the stalls), polling by lte-test.sh
+  (`LTE_QUIET=20`, r30: same stall), mocord priority (MOCORD_RT=70, r32: same).
+
+**Fix being tried (r37/r38 below):** `MOCORD_UPAGES=FILE` keeps a bitmap of the user-image pages seen resident. They are saved on a stock
+assert, on `!upages`, and by lte-test.sh at the end. On the next start they are touched before stock runs; with
+`MOCORD_LOCK=user` they stay locked. Runs r37/r38 below.
+
+**r37/r38 (MOCORD_UPAGES + MOCORD_LOCK=user, adxwait:50):** r37 collected 1153 of the 4480 user-image pages
+(4.5 MB). r38 prefaulted and locked them (1313 after the run). Both runs still ended with
+`dsp assert ... reason 0`, because adxwait:50 made LGRANT wait. Use plain `adxwait` (measure only) from now on.
+In r38 the stand-still that started it was **not** a page fault (majflt flat). It was a **SIM0 interrupt storm**:
+line 10 fired 25 times within 2 ms and `hisr1` (the SIM HISR) ran about 7 ms in 1 ms turns. A HISR is above every
+thread, so LGRANT waited 10 ms and then issued 6 commands at once. Under mocord each forwarded interrupt costs
+30..60 us (signal, LISR, HISR switch) where stock spends a few. A fast SIM byte stream (USIM reads/updates around the
+attach) therefore eats the CPU.
+
+**State and next steps (honest):**
+- Verified: LTE registers (`+CEREG: 1/2,1 ... ,7`, r20..r22) and the default bearer is activated by the network
+  (`+CGEV: NW PDN ACT 1`, IP 62.240.110.198), all after the DSP had already stopped. No data passed over LTE yet.
+- The blocker is mocord's own real time: every stand-still of 10 ms or more in the first ~20 s of LTE kills the
+  DSP's 1 ms command cadence. Known sources: (1) SD-card page faults on the user image (fix:
+  `MOCORD_UPAGES` + `MOCORD_LOCK=user`, built, needs the page set to converge over a few runs and a memory check:
+  +4.5..5 MB locked, MemAvailable was about 8 MB); (2) SIM0 bursts (fix idea: service line 10 from mocord's own
+  poll with the SIM FIFO drained in one LISR call, or defer line 10 while a subframe indication is waiting;
+  needs care, because a late SIM byte breaks the SIM); (3) start-up paging (PREFAULT covers the kernel image only).
+- Estimate: 1..2 more sessions to make LTE stay up (UPAGES convergence + SIM fix), then the data path
+  (SEC per-job status for PDCP, tun bridge on the LTE bearer).
+
+**Tools (scratch, not in the repo):** `/mnt/data/agent-scratch/lte5/rtlat.c` (FIFO latency probe),
+`/mnt/data/agent-scratch/lte5/wwatch.c` (samples /proc/PID/wchan and /proc/PID/stack at FIFO 95; prints blocking
+waits of 3 ms or more with their kernel stack). Logs: /mnt/data/agent-scratch/lte/r20..r38*.log.
+**Recipe now:** cycle.sh, then `LTE_ENV="MOCORD_UPAGES=/sdcard/.weaveros/lte/upages.bin MOCORD_LOCK=user
+LTE_QUIET=20 LTE_MODE=21,254 MOCORD=/sdcard/.weaveros/lte/rt/mocord MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1
+MOCORD_PREFAULT=1 MOCORD_RTPROF=1" scripts/with-phone.sh scripts/phone-lte-test.sh NAME 90 prio:LGRANT+Task:11
+secbounce adxwait`.

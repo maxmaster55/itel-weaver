@@ -277,7 +277,7 @@ static void rtp_log(uint32_t kind, uint32_t a, uint32_t b)
 
 static void rtp_report(unsigned last_events);
 static unsigned long lte_polled, lte_poll_hits;
-static uint64_t printf_us;
+static uint64_t printf_us, usleep_us, rtp_printf_us0, rtp_usleep_us0;
 static unsigned long printf_n;
 
 #define EMU_N 512
@@ -516,6 +516,9 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		if (mmap((void *)(fa & ~(PG - 1)), PG, PROT_READ | PROT_WRITE,
 			 MAP_SHARED | MAP_FIXED, memfd, (off_t)(fa & ~(PG - 1))) != MAP_FAILED) {
 			mapped_pages++;
+			if (rtp)	/* which device pages stock touches, and when (docs/55) */
+				printf("  io page %#x mapped at t=%llu ms, pc %#lx lr %#lx\n", fa & ~(PG - 1),
+				       (unsigned long long)(rtp_now() / 1000), mc->arm_pc, mc->arm_lr);
 			return;
 		}
 	}
@@ -725,7 +728,12 @@ static uint32_t h_sleep(uint32_t ms)
 	if (tx_running_fwd && *(volatile uint32_t *)0x81C21F78u &&
 	    !*(volatile uint32_t *)0x81C21F94u)
 		return ((uint32_t (*)(uint32_t))0x80F33061u)(ms);
-	usleep(ms * 1000);
+	{
+		uint64_t t0 = rtp_now();
+
+		usleep(ms * 1000);
+		usleep_us += rtp_now() - t0;
+	}
 	return 0;
 }
 
@@ -748,6 +756,74 @@ static void hook_backtrace(void)
 	printf("\n");
 }
 
+/*
+ * MOCORD_UPAGES=FILE (docs/55): stock's user image (0x88000000) is mapped from
+ * the SD card, and the first touch of a page there costs a 7..20 ms card read
+ * during which the whole stock system stands (no interrupt is serviced). In LTE
+ * mode the DSP's per-subframe command region (6 slots) overflows then, or the
+ * DSP stops. FILE is a bitmap of the user-image pages seen resident (1 bit per
+ * 4 KiB): at start-up they are touched (and with MOCORD_LOCK other than "core"
+ * kept locked); on a stock assert, on "!upages" and at exit the pages resident
+ * now are added to FILE.
+ */
+static const char *upages_path;
+
+static void upages_save(void)
+{
+	unsigned n = user_len / PG, set = 0;
+	unsigned char *v, *bits;
+	FILE *fp;
+
+	if (!upages_path || !user_len)
+		return;
+	v = calloc(n, 1);
+	bits = calloc((n + 7) / 8, 1);
+	if (!v || !bits || mincore((void *)0x88000000u, user_len, v)) {
+		free(v);
+		free(bits);
+		return;
+	}
+	if ((fp = fopen(upages_path, "rb"))) {
+		if (fread(bits, 1, (n + 7) / 8, fp) != (n + 7) / 8)
+			memset(bits, 0, (n + 7) / 8);
+		fclose(fp);
+	}
+	for (unsigned i = 0; i < n; i++) {
+		if (v[i] & 1)
+			bits[i / 8] |= 1 << (i % 8);
+		set += bits[i / 8] >> (i % 8) & 1;
+	}
+	if ((fp = fopen(upages_path, "wb"))) {
+		fwrite(bits, 1, (n + 7) / 8, fp);
+		fclose(fp);
+		printf("  upages: %u of %u user-image pages in %s\n", set, n, upages_path);
+	}
+	free(v);
+	free(bits);
+}
+
+static void upages_load(void)
+{
+	unsigned n = user_len / PG, got = 0;
+	unsigned char *bits;
+	volatile uint8_t sum = 0;
+	FILE *fp;
+
+	upages_path = getenv("MOCORD_UPAGES");
+	if (!upages_path || !user_len || !(fp = fopen(upages_path, "rb")))
+		return;
+	bits = calloc((n + 7) / 8, 1);
+	if (bits && fread(bits, 1, (n + 7) / 8, fp) == (n + 7) / 8)
+		for (unsigned i = 0; i < n; i++)
+			if (bits[i / 8] >> (i % 8) & 1) {
+				sum += *(volatile uint8_t *)(uintptr_t)(0x88000000u + i * PG);
+				got++;
+			}
+	fclose(fp);
+	free(bits);
+	printf("  upages: %u user-image pages prefaulted from %s\n", got, upages_path);
+}
+
 static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
 	uint32_t cur = *(volatile uint32_t *)0x81C21F78u;
@@ -757,6 +833,7 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 		printf("   detail: %s\n", str(d));
 	hook_backtrace();
 	rtp_report(800);
+	upages_save();
 	if (cur)
 		printf("   in thread %#x \"%s\", system state %#x\n", cur,
 		       str(*(uint32_t *)(uintptr_t)(cur + 0x28)), *(volatile uint32_t *)0x81C21F94u);
@@ -993,6 +1070,9 @@ static volatile uint32_t *sec_regs;	/* own mapping of 0x60810000 */
 static unsigned long sec_irqs, sec_polls;
 static volatile uint8_t *secb;		/* secbounce area (uncached /dev/mem) */
 static unsigned secb_next, secb_n, secb_back;
+/* adxwait (LTE command region, see h_adxwait) */
+static unsigned adxw_ms, adxw_calls, adxw_full, adxw_waited_max, adxw_last_out = 99;
+static uint64_t adxw_out_t, adxw_stuck_max;
 
 static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
@@ -1068,6 +1148,8 @@ static void tx_save(ucontext_t *uc)
 			rtp_log(EV_LONG2 + 1, st, (uint32_t)tx_now->regs[15]);
 			rtp_log(EV_LONG2 + 2, (uint32_t)(emu_n - rtp_emu0) << 16 | (uint32_t)(printf_n - rtp_printf0),
 				(uint32_t)(rtp_sigs - rtp_sigs0));
+			rtp_log(EV_LONG2 + 3, (uint32_t)(printf_us - rtp_printf_us0),
+				(uint32_t)(usleep_us - rtp_usleep_us0));
 		}
 		tx_now->since = 0;
 	}
@@ -1187,6 +1269,8 @@ static void tx_load(ucontext_t *uc)
 		rtp_cpu0 = rtp_cpu();
 		rtp_emu0 = emu_n;
 		rtp_printf0 = printf_n;
+		rtp_printf_us0 = printf_us;
+		rtp_usleep_us0 = usleep_us;
 		rtp_sigs0 = rtp_sigs;
 		rtp_log(EV_RUN, next, (uint32_t)(rtp_ru.ru_majflt & 0xffff) | lv << 16);
 	}
@@ -1270,6 +1354,9 @@ static void tx_irq_report(void)
 		printf(" sec engine (polled): %lu of %lu checks;", sec_irqs, sec_polls);
 	if (secb)
 		printf(" secbounce: %u bounced, %u copied back;", secb_n, secb_back);
+	if (adxw_calls)
+		printf(" adx cmds %u, full %u, longest wait %u ms, out stuck max %llu ms;", adxw_calls,
+		       adxw_full, adxw_waited_max, (unsigned long long)(adxw_stuck_max / 1000));
 	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
 }
 
@@ -1664,8 +1751,8 @@ static void rtp_report(unsigned last_events)
 	if (!rtp)
 		return;
 	now = rtp_now();
-	printf("rtprof: %llu ms since start, %lu major faults, %lu switches\n",
-	       (unsigned long long)now / 1000, rtp_majflt(), tx_switches);
+	printf("rtprof: %llu ms since start (CLOCK_MONOTONIC %llu ms then), %lu major faults, %lu switches\n",
+	       (unsigned long long)now / 1000, (unsigned long long)rtp_base / 1000, rtp_majflt(), tx_switches);
 	for (size_t i = 0; i < sizeof(tx_slots) / sizeof(tx_slots[0]) + 1; i++) {
 		struct txctx *c = i < sizeof(tx_slots) / sizeof(tx_slots[0]) ? &tx_slots[i] : &tx_idle;
 
@@ -1754,6 +1841,16 @@ static void rtp_report(unsigned last_events)
 			break;
 		case EV_LONG2 + 1:
 			printf("rtev %9u   in it: %u us CPU time, ends at pc %#x\n", rtp_ev[k].t, a, b);
+			break;
+		case EV_LONG2 + 4:
+			printf("rtev %9u slow hook %#x: %u us\n", rtp_ev[k].t, a, b);
+			break;
+		case EV_LONG2 + 5:
+			printf("rtev %9u   called from %#x, r0 %#x\n", rtp_ev[k].t, a, b);
+			break;
+		case EV_LONG2 + 3:
+			printf("rtev %9u   in it: %u us in printf, %u us in usleep (SCI_Sleep outside a thread)\n",
+			       rtp_ev[k].t, a, b);
 			break;
 		case EV_LONG2 + 2:
 			printf("rtev %9u   in it: %u emulated I/O, %u printf, %u async signals\n", rtp_ev[k].t,
@@ -2216,7 +2313,13 @@ static void serve_cmd(char *s, int who)
 	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
 		f[n++] = t;
 	out[0] = 0;
-	if (n == 1 && !strcmp(f[0], "rtprof")) {
+	if (n == 1 && !strcmp(f[0], "upages")) {
+		virq_off = 1;
+		upages_save();
+		virq_off = 0;
+		deliver_pending();
+		snprintf(out, sizeof(out), "! upages %s\r\n", upages_path ? "saved" : "off (MOCORD_UPAGES=FILE)");
+	} else if (n == 1 && !strcmp(f[0], "rtprof")) {
 		virq_off = 1;
 		rtp_report(0);
 		virq_off = 0;
@@ -2637,7 +2740,10 @@ __asm__(
 "	ldreq sp, [lr]\n"
 "	add r6, r6, #1\n"
 "	str r6, [r5]\n"
-"	blx ip\n"
+"	ldr r6, =hook_fn\n"
+"	str ip, [r6]\n"
+"	bl hook_dispatch\n"
+"	ldr r5, =in_hook\n"
 "	ldr r6, [r5]\n"
 "	sub r6, r6, #1\n"
 "	str r6, [r5]\n"
@@ -2655,6 +2761,33 @@ __asm__(
 "	.ltorg\n"
 "	.thumb\n");
 extern void hook_common(void);
+
+/* hook_common calls every non-raw hook through here: with MOCORD_RTPROF, a
+ * hook that runs 3 ms or more (interrupts are held meanwhile) is logged with
+ * its address and the stock caller (docs/55: a 22 ms stretch killed the LTE DSP) */
+uint32_t hook_fn;
+uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+static unsigned long hook_slow_n;
+uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	uint32_t fn = hook_fn, sp = hook_caller_sp;
+	uint64_t t0, r;
+
+	if (!rtp)
+		return ((uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)fn)(a, b, c, d);
+	t0 = rtp_now();
+	r = ((uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)fn)(a, b, c, d);
+	t0 = rtp_now() - t0;
+	if (t0 >= 3000) {
+		hook_slow_n++;
+		rtp_log(EV_LONG2 + 4, fn, (uint32_t)t0);
+		rtp_log(EV_LONG2 + 5, ((const uint32_t *)(uintptr_t)sp)[3], a);
+		if (hook_slow_n <= 20)
+			printf("  slow hook %#x(%#x, %#x, %#x) %llu us, caller %#x\n", fn, a, b, c,
+			       (unsigned long long)t0, ((const uint32_t *)(uintptr_t)sp)[3]);
+	}
+	return r;
+}
 
 #include "mocord_trace.h"
 
@@ -2872,6 +3005,110 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 			secb_job[k].busy = 0;
 	}
 	return ret;
+}
+
+/* adxwait[:MS] (LTE, docs/55): the ARM -> LTE DSP command region is 6 slots of
+ * 440 bytes in on-chip RAM; the header at [0x81C8E4B4] (= 0xE444) holds
+ * usInIndex (ARM writes) and usOutIndex (DSP writes). Stock's slot allocator
+ * 0x812C8952 asserts "LTE_ADX: CMD REGION IS FULL" when in + 1 == out. This
+ * replacement logs each call (time, in, out) and, when the region is full,
+ * waits for the DSP in 1 ms stock sleeps (other stock threads run) for up to
+ * MS (default 0 = measure only), then returns the slot as stock does or falls
+ * through to stock's assert. */
+static uint8_t adxw_orig[12];
+static struct { uint32_t t, thread; uint16_t in, out; } adxw_hist[16];
+
+static void adxw_hist_print(void)
+{
+	for (unsigned k = adxw_calls > 16 ? adxw_calls - 16 : 0; k < adxw_calls; k++) {
+		unsigned i = k % 16;
+
+		printf("    cmd %u t=%u.%03u in %u out %u by %s\n", k + 1, adxw_hist[i].t / 1000000,
+		       adxw_hist[i].t / 1000 % 1000, adxw_hist[i].in, adxw_hist[i].out,
+		       tx_name(adxw_hist[i].thread));
+	}
+	for (int k = 0; k < 6; k++) {
+		const volatile uint16_t *c = (const volatile uint16_t *)(uintptr_t)(0xF160u + 440u * k);
+
+		printf("    slot %d: %04x %04x %04x %04x %04x %04x %04x %04x\n", k, c[0], c[1], c[2], c[3],
+		       c[4], c[5], c[6], c[7]);
+	}
+}
+
+static void adxw_note(uint32_t in, uint32_t out, const char *what)
+{
+	uint64_t t = rtp_now();
+
+	if (out != adxw_last_out) {
+		adxw_last_out = out;
+		adxw_out_t = t;
+	} else if (in != out && t - adxw_out_t > adxw_stuck_max) {
+		adxw_stuck_max = t - adxw_out_t;
+	}
+	if (adxw_calls <= 60 || *what != '.')
+		printf("  adx cmd %u t=%llu.%03llu in %u out %u%s (out unchanged %llu ms)\n", adxw_calls,
+		       (unsigned long long)(t / 1000000), (unsigned long long)(t / 1000 % 1000), in, out,
+		       what, (unsigned long long)((t - adxw_out_t) / 1000));
+}
+
+static void adxw_dump(void)
+{
+	unsigned long l69 = 0;
+
+	for (int n = 0; n < 16; n++)
+		if (fwd_line[n] == 69)
+			l69 = fwd_count[n];
+	printf("  adx state: line 69 count %lu\n", l69);
+	for (uint32_t a = 0x80467C00u; a < 0x80467E40u; a += 32) {	/* DSP-shared flags */
+		printf("    dram %#x:", a);
+		for (int k = 0; k < 8; k++)
+			printf(" %08x", *(volatile uint32_t *)(uintptr_t)(a + 4 * k));
+		printf("\n");
+	}
+	for (uint32_t a = 0xE400; a < 0xE4DC; a += 16) {
+		printf("    iram %#x:", a);
+		for (int k = 0; k < 4; k++)
+			printf(" %08x", *(volatile uint32_t *)(uintptr_t)(a + 4 * k));
+		printf("\n");
+	}
+}
+
+static uint32_t h_adxwait(void)
+{
+	volatile uint16_t *h = (volatile uint16_t *)(uintptr_t)*(volatile uint32_t *)0x81C8E4B4u;
+	uint32_t in = h[0], out = h[1];
+	unsigned w = 0;
+
+	adxw_hist[adxw_calls % 16].t = (uint32_t)rtp_now();
+	adxw_hist[adxw_calls % 16].thread = *(volatile uint32_t *)0x81C21F78u;
+	adxw_hist[adxw_calls % 16].in = in;
+	adxw_hist[adxw_calls % 16].out = out;
+	adxw_calls++;
+	if (adxw_calls == 30)
+		adxw_dump();	/* a healthy moment, to compare */
+	adxw_note(in, out, (in + 1) % 6 == out ? " FULL" : ".");
+	if (in < 6 && out < 6 && (in + 1) % 6 == out) {
+		adxw_full++;
+		adxw_dump();
+		adxw_hist_print();
+		while (w < adxw_ms && (h[0] + 1) % 6 == h[1]) {
+			h_sleep(1);
+			w++;
+		}
+		if (w > adxw_waited_max)
+			adxw_waited_max = w;
+		in = h[0];
+		out = h[1];
+		adxw_note(in, out, (in + 1) % 6 == out ? " still FULL -> stock assert" : " freed");
+		adxw_dump();
+	}
+	if (in >= 6 || out >= 6 || (in + 1) % 6 == out) {
+		fflush(stdout);
+		memcpy((void *)(uintptr_t)0x812C8952u, adxw_orig, 12);
+		__builtin___clear_cache((char *)0x812C8952u, (char *)0x812C8952u + 12);
+		return ((uint32_t (*)(void))0x812C8953u)();
+	}
+	return 440 * in + 61792;
 }
 
 /* engine signalled: copy finished outputs back (all busy slots: the engine
@@ -3177,6 +3414,11 @@ static void run(char *cmd)
 			hook(0x8183FCAEu, h_secbounce);
 			printf("  secbounce on: %u slots at phys %#x\n", SECB_SLOTS, SECB_PHYS);
 		}
+	} else if ((n == 1 || n == 2) && !strcmp(f[0], "adxwait")) {	/* LTE cmd region */
+		adxw_ms = n == 2 ? (unsigned)num(f[1]) : 0;
+		memcpy(adxw_orig, (void *)(uintptr_t)0x812C8952u, 12);
+		hook(0x812C8952u, h_adxwait);
+		printf("  adxwait on: wait up to %u ms when the LTE command region is full\n", adxw_ms);
 	} else if (n == 2 && !strcmp(f[0], "spy")) {	/* spy:ADDR  log calls, run them unchanged */
 		uint32_t at = num(f[1]) & ~1u;
 		int i = 0;
@@ -3361,6 +3603,7 @@ static void lock_memory(void)
 			sum += *(volatile uint8_t *)(uintptr_t)a;
 		printf("stock kernel image prefaulted\n");
 	}
+	upages_load();
 }
 
 int main(int argc, char **argv)
