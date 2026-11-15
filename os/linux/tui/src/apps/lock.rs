@@ -89,6 +89,8 @@ impl Screen for Lock {
         let t = &cx.t;
         let (h, m, s) = crate::local_hm();
         let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
+        // the mascot rests above the clock (sleepy while locked)
+        cx.mascot.draw(g, t, (W - 72) / 2, 0, 72, true, crate::ui::calm());
         let cell = 9;
         let txt = format!("{h:02}:{m:02}");
         let tw = 4 * (3 * cell + 3) + cell + 2;

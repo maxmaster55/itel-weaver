@@ -115,6 +115,22 @@ impl Canvas {
             self.px[i] = c565(mix(c, (r << 16) | (g << 8) | b, a));
         }
     }
+    /// A square of RGB565 pixels with 8-bit alpha (the mascot's cache).
+    pub fn blit_alpha(&mut self, x: i32, y: i32, size: i32, px: &[u16], a: &[u8]) {
+        for yy in 0..size {
+            for xx in 0..size {
+                let k = (yy * size + xx) as usize;
+                match a[k] {
+                    0 => {}
+                    255 => self.put(x + xx, y + yy, px[k]),
+                    al => {
+                        let (r, g, b) = rgb_of(px[k]);
+                        self.blend(x + xx, y + yy, (r << 16) | (g << 8) | b, al as u32);
+                    }
+                }
+            }
+        }
+    }
     pub fn pixel(&mut self, x: i32, y: i32, c: Rgb) {
         self.put(x, y, c565(c));
     }

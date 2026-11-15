@@ -91,7 +91,13 @@ impl Conf {
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         let f = data.join("theme.conf");
         let tmp = f.with_extension("tmp");
-        std::fs::write(&tmp, format!("# WeaverOS look (Settings > Appearance)\ntheme={}\naccent={}\nmascot_follows_accent={}\n", self.base, self.accent, self.mascot_follows as u8))?;
+        // synced before the rename: the phone loses power without warning
+        // (a FAT card then keeps a 0-byte file)
+        use std::io::Write;
+        let mut o = std::fs::File::create(&tmp)?;
+        write!(o, "# WeaverOS look (Settings > Appearance)\ntheme={}\naccent={}\nmascot_follows_accent={}\n", self.base, self.accent, self.mascot_follows as u8)?;
+        o.sync_all()?;
+        drop(o);
         std::fs::rename(tmp, f)
     }
     pub fn base_idx(&self) -> usize {

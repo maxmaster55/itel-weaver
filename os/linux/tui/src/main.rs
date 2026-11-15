@@ -21,6 +21,7 @@ mod sound;
 mod speech;
 mod apps;
 mod gfx;
+mod mascot;
 mod wasm;
 mod input;
 mod modem;
@@ -157,6 +158,11 @@ impl Shell {
         match nav {
             Nav::Stay => return,
             Nav::Push(mut s) => {
+                cx.mascot.react(match s.kind() {
+                    Kind::Lock => mascot::Ev::Lock,
+                    Kind::Call if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) => mascot::Ev::Incoming,
+                    _ => mascot::Ev::Open(s.title()),
+                });
                 s.enter(cx);
                 self.stack.push(s);
                 self.pushing = true;
@@ -172,6 +178,9 @@ impl Shell {
             Nav::Pop => {
                 if self.stack.len() > 1 {
                     self.leaving = self.stack.pop();
+                    if self.leaving.as_ref().is_some_and(|l| l.kind() == Kind::Lock) {
+                        cx.mascot.react(mascot::Ev::Unlock);
+                    }
                     self.pushing = false;
                     self.top().enter(cx);
                 }
@@ -197,7 +206,7 @@ impl Shell {
     }
 }
 
-fn draw_status(g: &mut Canvas, cx: &Cx, title: &str) {
+fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let t = &cx.t;
     g.fill(0, 0, W, STATUS_H, t.bar);
     // powerline title segment
@@ -209,6 +218,13 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str) {
     }
     // music keeps playing under other screens: a note (dim when paused)
     let mut ix = tw + 10;
+    // the small mascot, on screens without the big one
+    if face {
+        let old = g.clip_local(0, 0, W, STATUS_H);
+        cx.mascot.draw(g, t, ix - 3, -3, 20, false, ui::calm());
+        g.restore_clip(old);
+        ix += 18;
+    }
     if let Some(playing) = media::indicator() {
         g.glyph(ix, 2, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
         ix += 10;
@@ -345,6 +361,11 @@ fn main() {
         std::thread::sleep(Duration::from_millis(300));
         return;
     }
+    // `wtui mascot-bench`: time the mascot renders on this CPU and exit
+    if args.get(1).map(String::as_str) == Some("mascot-bench") {
+        mascot::bench();
+        return;
+    }
     let host = args.iter().any(|a| a == "--host");
     let fake = args.iter().any(|a| a == "--fake");
     let data = PathBuf::from(arg(&args, "--data").unwrap_or_else(|| "/sdcard/.weaveros".into()));
@@ -391,6 +412,7 @@ fn main() {
         snd: audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")),
         vib_on: std::cell::Cell::new(false),
         sms_pending: false,
+        mascot: mascot::Mood::new(),
     };
     cx.apply_tz();
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
@@ -422,6 +444,8 @@ fn main() {
     let mut roam_cut = false;
     let mut batt_warned = false;
     let mut stats = (0u64, 0u64, 0u64, 0u64);
+    let mut mood_prev = MoodPrev::default();
+    cx.mascot.react(mascot::Ev::Boot);
 
     loop {
         // wait for keys, or the next frame / tick
@@ -431,6 +455,11 @@ fn main() {
         let mut timeout: i32 = if animating { (FRAME_MS - last.elapsed().as_millis() as i32).max(1) } else { 250 };
         if let Some(d) = due {
             timeout = timeout.min(d as i32);
+        }
+        // the mascot's next frame (12 fps) while it moves on screen
+        let big = matches!(sh.stack.last().map(|s| s.kind()), Some(Kind::Home | Kind::Lock));
+        if !cx.asleep && cx.mascot.wants_frames(big, cx.prefs.is_calm()) {
+            timeout = timeout.min(83);
         }
         let mut pfd: Vec<libc::pollfd> = input.fds().iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         unsafe { libc::poll(pfd.as_mut_ptr(), pfd.len() as _, timeout) };
@@ -534,6 +563,7 @@ fn main() {
                     continue;
                 }
                 cx.tick_vibe();
+                cx.mascot.react(mascot::Ev::Key);
             }
             if swallow {
                 if let Ev::Release(_) = e {
@@ -644,6 +674,7 @@ fn main() {
             sh.leaving = None;
         }
         if let Some(t) = cx.toast.take() {
+            cx.mascot.react(if mascot::is_error(&t) { mascot::Ev::Error } else { mascot::Ev::Toast });
             sh.toast = Some((t, Instant::now()));
             sh.toast_y.set_target(1.0);
         }
@@ -653,6 +684,12 @@ fn main() {
         moving |= sh.toast_y.advance(dt);
         moving |= sh.usb.active();
         if let Some(n) = cx.notifs.fresh.take() {
+            cx.mascot.react(match n.kind {
+                notif::NKind::Sms => mascot::Ev::Sms { known: !n.title.starts_with(|c: char| c == '+' || c.is_ascii_digit()) && n.title != "New message" },
+                notif::NKind::Missed => mascot::Ev::Missed,
+                notif::NKind::Battery => mascot::Ev::BattLow,
+                notif::NKind::Info => mascot::Ev::Notice,
+            });
             if cx.asleep && !host {
                 wake(&mut cx, &mut lcd);
             }
@@ -661,6 +698,71 @@ fn main() {
         moving |= sh.banner.active();
         if sh.toast_y.value() < 0.01 && sh.toast_y.target() == 0.0 {
             sh.toast = None;
+        }
+
+        // what the mascot reacts to: changes in calls, network, battery
+        {
+            let ringing = cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5);
+            let up = cx.calls.iter().any(|c| c.stat == 0);
+            if up && !mood_prev.up {
+                cx.mascot.react(mascot::Ev::CallUp);
+            }
+            if cx.calls.is_empty() && mood_prev.up {
+                cx.mascot.react(mascot::Ev::CallEnd);
+            }
+            if cx.st.up {
+                let reg = cx.st.registered();
+                if mood_prev.reg.is_some_and(|r| r != reg) {
+                    cx.mascot.react(if reg { mascot::Ev::NetBack } else { mascot::Ev::NetLost });
+                }
+                mood_prev.reg = Some(reg);
+                if let (Some(was), Some(now)) = (mood_prev.data, cx.st.cgatt) {
+                    if was != now {
+                        cx.mascot.react(if now { mascot::Ev::DataUp } else { mascot::Ev::DataDown });
+                    }
+                }
+                mood_prev.data = cx.st.cgatt;
+            }
+            let charging = cx.batt.1;
+            if charging && !mood_prev.charging {
+                cx.mascot.react(mascot::Ev::Charging);
+            }
+            if charging && cx.batt.0 == Some(100) && !mood_prev.full {
+                cx.mascot.react(mascot::Ev::Full);
+            }
+            mood_prev.full = charging && cx.batt.0 == Some(100);
+            mood_prev.charging = charging;
+            mood_prev.up = up;
+            if cx.clock.ringing != 0 && !mood_prev.alarm {
+                cx.mascot.react(mascot::Ev::Alarm);
+            }
+            mood_prev.alarm = cx.clock.ringing != 0;
+            if sh.stack.last().is_some_and(|s| s.title() != "Agent") {
+                cx.mascot.agent_busy = false;
+            }
+            // the ambient face when no reaction runs
+            let (hh, _, _) = local_hm();
+            let idle = cx.last_key.elapsed().as_secs();
+            let low = matches!(cx.batt, (Some(p), false) if p <= 10);
+            use mascot_core::State as S;
+            cx.mascot.ambient = if ringing {
+                if cx.mascot.now() / 1500 % 2 == 0 { S::Bell } else { S::Excited }
+            } else if cx.clock.ringing != 0 {
+                S::Bell
+            } else if !cx.calls.is_empty() {
+                S::Listening
+            } else if cx.mascot.agent_busy {
+                S::Working
+            } else if media::indicator() == Some(true) {
+                S::Narrating
+            } else if low || cx.locked || idle >= 30 {
+                if idle >= 120 && !(7..23).contains(&hh) { S::Moon } else { S::Sleepy }
+            } else if !(7..23).contains(&hh) && idle >= 10 {
+                S::Sleepy
+            } else {
+                S::Idle
+            };
+            cx.mascot.step();
         }
 
         ui::set_calm(cx.prefs.is_calm());
@@ -706,7 +808,7 @@ fn main() {
             g.reset();
         }
         let title = sh.stack[n - 1].title();
-        draw_status(&mut g, &cx, &title);
+        draw_status(&mut g, &cx, &title, !matches!(sh.stack[n - 1].kind(), Kind::Home | Kind::Lock));
         if !top_bare {
             let k = sh.stack[n - 1].keys(&cx);
             draw_keybar(&mut g, &cx, &k);
@@ -738,12 +840,24 @@ fn main() {
                 stats.3 = stats.3.max(t_draw.duration_since(prev_frame).as_millis() as u64);
             }
             if stats.0 == 30 {
-                eprintln!("frames: draw {} us, draw+show {} us, worst gap {} ms", stats.1 / 30, stats.2 / 30, stats.3);
+                let (mn, mus) = cx.mascot.cost_us.replace((0, 0));
+                eprintln!("frames: draw {} us, draw+show {} us, worst gap {} ms; mascot {} renders, {} us each", stats.1 / 30, stats.2 / 30, stats.3, mn, mus / mn.max(1));
                 stats = (0, 0, 0, 0);
             }
         }
         prev_frame = t_draw;
     }
+}
+
+/// What the mascot saw last frame, to react to changes.
+#[derive(Default)]
+struct MoodPrev {
+    up: bool,
+    reg: Option<bool>,
+    data: Option<bool>,
+    charging: bool,
+    full: bool,
+    alarm: bool,
 }
 
 thread_local! {

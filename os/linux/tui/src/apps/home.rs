@@ -119,22 +119,23 @@ impl Screen for Home {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        // clock panel
+        // clock panel: the mascot on the left, the clock beside it
         ui::panel(g, t, 2, 6, W - 4, 74, &crate::clock_str("%a %d %b").to_lowercase());
+        cx.mascot.draw(g, t, 6, 10, 68, true, ui::calm());
         let (h, m, s) = crate::local_hm();
         let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
         let txt = format!("{h:02}:{m:02}");
-        let cell = 6;
+        let cell = 5;
         let tw = 4 * (3 * cell + 3) + cell + 2;
-        g.block_digits((W - tw) / 2, 18, &txt, cell, t.accent, mix(t.accent, t.ground, 150), t.faint, s % 2 == 0);
+        let cx0 = W - 14 - tw;
+        g.block_digits(cx0, 18, &txt, cell, t.accent, mix(t.accent, t.ground, 150), t.faint, s % 2 == 0);
         // seconds ticker under the digits
-        let sx = (W - 120) / 2;
         for i in 0..60 {
-            let x = sx + i * 2;
-            g.fill(x, 56, 1, if i % 15 == 0 { 3 } else { 2 }, if (i as u8) <= s { t.accent_soft } else { t.faint });
+            let x = cx0 + 1 + i * tw / 60;
+            g.fill(x, 48, 1, if i % 15 == 0 { 3 } else { 2 }, if (i as u8) <= s { t.accent_soft } else { t.faint });
         }
         let date = cx.date();
-        g.text_center(W / 2, 63, &date, t.dim);
+        g.text_center(cx0 + tw / 2, 58, &date, t.dim);
 
         // status line
         let y = 88;

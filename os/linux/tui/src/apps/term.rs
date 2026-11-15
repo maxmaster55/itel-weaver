@@ -281,7 +281,9 @@ impl Term {
             }
         }
         self.hpos = self.hist.len();
-        let _ = cx;
+        if !l.is_empty() {
+            cx.mascot.react(crate::mascot::Ev::CmdRun);
+        }
     }
     fn open_quick(&mut self) {
         let f = self.data.join("term_snippets.txt");

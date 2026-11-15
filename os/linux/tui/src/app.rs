@@ -198,6 +198,8 @@ pub struct Cx {
     pub notifs: crate::notif::Store,
     /// a new SMS arrived: post it when the next message list comes
     pub sms_pending: bool,
+    /// the system mascot and its mood bus (crate::mascot)
+    pub mascot: crate::mascot::Mood,
 }
 
 extern "C" {

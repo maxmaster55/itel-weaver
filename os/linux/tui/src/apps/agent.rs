@@ -341,12 +341,14 @@ impl Agent {
                         match r {
                             Ok(link) => {
                                 q.st = St::Sent;
+                                cx.mascot.react(crate::mascot::Ev::AgentSent);
                                 q.msg = "sent; waiting for the agent".into();
                                 q.link = link;
                                 cx.say("Sent");
                             }
                             Err(e) => {
                                 q.st = St::Failed;
+                                cx.mascot.react(crate::mascot::Ev::AgentFailed);
                                 q.msg = e;
                             }
                         }
@@ -367,11 +369,13 @@ impl Agent {
                         match r {
                             Ok(name) => {
                                 q.st = St::Done;
+                                cx.mascot.react(crate::mascot::Ev::AgentReady);
                                 q.app = name;
                                 cx.say(format!("App ready: {}", q.app));
                             }
                             Err(e) => {
                                 q.st = St::Failed;
+                                cx.mascot.react(crate::mascot::Ev::AgentFailed);
                                 q.msg = format!("delivery: {e}");
                             }
                         }
@@ -416,6 +420,7 @@ impl Screen for Agent {
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
         self.take(cx);
+        cx.mascot.agent_busy = self.busy || self.reqs.iter().any(|r| r.st == St::Sending);
         let every = self.conf.as_ref().map_or(20, |c| c.poll_s);
         if self.last_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(every)) {
             self.check(cx);

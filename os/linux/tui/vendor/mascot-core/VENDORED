@@ -1,0 +1,13 @@
+mascot-core, vendored from the owner's material-mascot repository
+(github.com/maxmaster55/material-mascot) so the phone build needs no network.
+
+Source: /home/maxmaster/Projects/material-mascot/mascot-core on 2026-11-15.
+The directory was not committed in that repository yet (its HEAD was 5d6e0e0,
+"feat: port to Kotlin Multiplatform"), so there is no commit to pin; the
+sources are identified by this hash instead:
+
+  find src Cargo.toml -type f | sort | xargs sha256sum | sha256sum
+  c961784adb76505124033d4a8f08cf598b777accf201bee02d842b979fbb8276
+
+Copied unchanged except that examples/ was left out. Do not edit here; update
+from the owner's repository and refresh the hash.
