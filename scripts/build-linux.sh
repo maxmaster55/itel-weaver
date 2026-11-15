@@ -74,7 +74,9 @@ cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
 # The rootfs is a RAM disk: every file in it stays in RAM. wtui runs from the
 # card (/bin/wtui is a launcher, rootfs/wtui-launch); the image carries it
 # xz-compressed only as the no-card fallback. Card files: $out/card/
-xz -9e -T1 --check=crc32 -c "$rd/wtui" > "$rd/wtui.xz"
+# lc/lp/pb tuned for 4-byte ARM code: ~25 KB smaller than -9e; busybox xzcat
+# decodes it (it has no BCJ filters, so --arm would not work).
+xz --lzma2=preset=9e,lc=2,lp=2,pb=2,nice=273 -T1 --check=crc32 -c "$rd/wtui" > "$rd/wtui.xz"
 mkdir -p "$out/card/.weaveros/bin"
 cp "$rd/wtui" "$out/card/.weaveros/bin/wtui"
 # atc: AT command client for the modem service's AT server (phoned, port 4750)
