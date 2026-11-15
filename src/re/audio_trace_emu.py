@@ -10,7 +10,8 @@ everything else outside the audio code returns 0 and is listed.
 
   nix develop .#kernel -c python3 src/re/audio_trace_emu.py dump/hello-*/kernel.bin [scenario]
 
-Scenarios: play (default; speaker playback at 44100 Hz), ear, hp, rec.
+Scenarios: play (default; speaker playback at 44100 Hz), ear, hp, rec,
+fm and fmhp (the FM open flags 0xC0000080 to the speaker or headphone).
 docs/42-linux-audio.md is written from this output.
 """
 import struct
@@ -311,8 +312,10 @@ def main():
     e.wr32(0x8200FACC, 0x41554449)  # codec task initialised
     e.wr32(0x8200FAC0, 0x5678)     # codec timer exists
     rate = next((int(a) for a in sys.argv[3:] if a.isdigit()), 44100)
-    if scenario in ("play", "ear", "hp"):
-        flags = 0xC0001000
+    if scenario in ("play", "ear", "hp", "fm", "fmhp"):
+        # FM: ARMVB_FM_Play (UserImg 0x8868270e) opens the device with
+        # 0xC0000080 instead of the PCM's 0xC0001000 (docs/58)
+        flags = 0xC0000080 if scenario.startswith("fm") else 0xC0001000
         e.log("#### audio_hal open (0x81744f38): dai init, dai open, codec init, codec open")
         e.wr32(0x81E50214, rate)
         e.call(0x81809AB4, 0, label="dai init 0x81809ab4")
@@ -322,7 +325,7 @@ def main():
         e.wr32(0x81E50168, 0x8196B724)
         e.call(0x812C2CBC, flags, rate, label="codec open 0x812c2cbc")
         e.codec_task()
-        route = {"play": 1, "ear": 2, "hp": 4}[scenario]
+        route = {"play": 1, "ear": 2, "hp": 4, "fm": 1, "fmhp": 4}[scenario]
         e.log(f"#### codec ioctl 3 (output on): route {route}")
         arg = 0x81E60000
         e.wr32(arg, (route << 24) | (1 << 8) | (8 << 4))

@@ -125,8 +125,15 @@ Function 1, 512-byte blocks (stage 1 sets this):
   two, each with the chip address set again. Also: Linux sends a write of
   exactly 512 bytes in byte mode (count 0), stock as one block; an FM packet
   sent that way crashed the firmware once ("Mpufault"), so `wcnctl` pads
-  packet writes to 1024 bytes (block mode). The kernel's `WCN_IOC_DT` and
-  `WCN_IOC_PT` still have both behaviours; user space works around them.
+  packet writes to 1024 bytes (block mode) on such a kernel.
+- **Kernel uapi version 2** (`wcn_info.version`, image after 2a063754): the
+  driver's own transfer helper `wcn_rw()` does it the stock way for
+  `WCN_IOC_DT`, `WCN_IOC_PT`, function-1 `WCN_IOC_CMD53` and its own firmware
+  download: whole 512-byte blocks in block mode (at most 511 per command)
+  through `mmc_io_rw_extended`, then the rest in byte mode, every command to
+  the same SDIO address; 512 bytes go as one block. `wcnctl` reads the
+  version and sends one ioctl (no split, no 1024 padding) on version 2, and
+  keeps both workarounds on version 1.
 - After a failed packet transfer stock reads `0x184`, `0x1BC..0x1BF`, writes
   function 0 register 6 = 1 (abort) and runs a "dummy data read"
   (`0x886963ee`).
@@ -321,7 +328,16 @@ Still open:
    shared line once stormed (100000 interrupts with no GPIO 18 status; another
    GPIO line with nothing in Linux handling it, `others` 0x2000 was seen) and
    the kernel disabled the line ("irq 26: nobody cared"; only `wcn` uses it).
-   `wcnctl` polls and only `wcnctl irq` turns the interrupt on.
+   `wcnctl` polls and only `wcnctl irq` turns the interrupt on. Uapi version
+   2 (section 10): nothing is requested at boot (the probe also masks GPIO
+   18, which stock leaves enabled: `ie 1` was read after a boot), the line
+   is requested only by `WCN_IOC_IRQ` and given back by mode 0 or the close
+   of the file that set it, and a hit without GPIO 18 status no longer
+   returns IRQ_NONE: it parks the GIC line for 20 ms (a timer re-enables it),
+   so a stuck foreign GPIO line costs at most ~50 interrupts a second
+   instead of a storm. Other GPIO lines' registers are not touched (mocord
+   may use them). Counts: `/sys/bus/sdio/devices/*/irq`. Not yet run on
+   the phone.
 2. Why the alive tag is not set after a cold start (harmless so far).
 3. The Wi-Fi response byte 0 is `0x20` for a command sent with `0x10`; what
    bit 5 means is not decoded.
@@ -343,15 +359,15 @@ one mutex shared with the start-up worker. All transfers are at most 8192 bytes.
 |---|---|
 | `WCN_IOC_CMD52` {addr, func 0/1, write, val} | one byte |
 | `WCN_IOC_CMD53` {buf, addr, len, func 0/1, write, incr} | raw CMD53. Function 0: byte mode, up to 512 bytes, through the MMC core (`mmc_io_rw_extended`); function 1: incrementing or fixed address |
-| `WCN_IOC_DT` {buf, addr, len, write} | direct transfer to chip memory (sets `0x15C`, moves through `0x0F`) |
-| `WCN_IOC_PT` {buf, len, write} | packet mode on function 1 address `0x20`; a write is zero padded to 512; a read is `len` (multiple of 512) |
-| `WCN_IOC_IRQ` mode | GPIO 18 interrupt: off, level high (default), level low, rising, falling. First use requests the GPIO block's interrupt (the second `interrupts` entry of the `mmc@20400000` node, SPI 35), shared |
+| `WCN_IOC_DT` {buf, addr, len, write} | direct transfer to chip memory (sets `0x15C`, moves through `0x0F`); version 2: blocks + byte tail, all to `0x0F` (section 4) |
+| `WCN_IOC_PT` {buf, len, write} | packet mode on function 1 address `0x20`; a write is zero padded to 512 (version 2: block mode, 512 = one block); a read is `len` (multiple of 512) |
+| `WCN_IOC_IRQ` mode | GPIO 18 interrupt: off, level high (default), level low, rising, falling. A mode requests the GPIO block's interrupt (the second `interrupts` entry of the `mmc@20400000` node, SPI 35), shared; off (or closing the file that set it) frees it. Hits that are not GPIO 18 park the line for 20 ms (section 9) |
 | `WCN_IOC_IRQ_ARM` | re-enable after an event (the line is masked in the handler) |
 | `WCN_IOC_PIN` | GPIO 18 data / raw / masked / enable bit, "other lines pending" (a warning if the shared interrupt is held by something else), event count |
 | `WCN_IOC_CPU` 0/1 | hold / release the chip CPU (bit 0 of `0x40060288`) |
 | `WCN_IOC_RELOAD` flags | hold the CPU, download `/lib/firmware/itel/wcn.bin`, optionally start it |
 | `WCN_IOC_POWER` 0/1 | chip off (enable and reset low), or the stock power-up pulses plus a new SDIO card start (`mmc_hw_reset`) and function 1 set-up. Cycle **works** (2026-11-15): it is the only way back after a firmware assert; holding the CPU and reloading is not enough then |
-| `WCN_IOC_INFO` | chip id, firmware size, CPU state, driver state text |
+| `WCN_IOC_INFO` | chip id, firmware size, CPU state, uapi version (`WCN_UAPI_VERSION`, 2), driver state text |
 | `read()` / `poll()` | u32 event count / POLLIN on a GPIO 18 event |
 
 Firmware does not have to be in the image: `wcnctl load FILE run` writes it from
@@ -401,7 +417,24 @@ is not enough (alive tag 0, no calibration interrupt); `wcnctl power cycle`
 then load + handshake brings it back.
 
 Next: a `/dev/vhci` bridge for BT (section 6) with NV 401 / 409 sent by the
-`HCI_MARLIN_WRITE_PSKEY` / `_RF` vendor commands (opcodes still to find), FM
-audio routing (docs/58), and the Wi-Fi OPEN / SCAN payloads (section 8). The
-kernel's `WCN_IOC_DT` / `WCN_IOC_PT` should send the tail to the same address
-and 512 bytes as one block when the kernel is next rebuilt.
+`HCI_MARLIN_WRITE_PSKEY` / `_RF` vendor commands (opcodes still to find), and
+the Wi-Fi OPEN / SCAN payloads (section 8). FM audio: docs/58.
+
+## 13. Kernel uapi 2 and `wcnctl up` / `fm play` (2026-11-15)
+
+- The transfer fix of section 4 and the interrupt rework of section 9 are in
+  the kernel (image e0c9a9ff, sha256 `e0c9a9ff196a2c6e...`, on the card as
+  `/sdcard/ota/user-linux-e0c9a9ff.bin`; `wcnctl info` prints `uapi 2`). Built
+  with W=1, no warnings; not yet run on the phone.
+- `wcnctl up`: if the chip does not acknowledge a wake request, power cycle,
+  firmware from the card, handshake. `wcnctl fm play MHZ [RATE]`: up, FM
+  open, tune (muted while tuning), then `1` (or RATE) into the audio
+  driver's sysfs `fm` (docs/58). `wcnctl fm stop`: path off, FM close.
+- **Seen on the phone (old kernel, uapi 1, the new `wcnctl`)**: from a cold
+  boot (`chip found, no firmware file`) `wcnctl fm play 100.6` brought the
+  chip up in 11.7 s (alive tag not set again, calibration interrupt in time),
+  FM open answered, tune answered `status 0 rssi 115 snr 12 freq 100.60`; the
+  route step failed as expected on that kernel (no sysfs `fm`). A second
+  tune (95.0) answered `snr 10`. RSSI 115 on both stations, so RSSI is
+  probably not on a useful scale or is saturated; `wtui` shows the SNR.
+

@@ -50,6 +50,7 @@
 #include <linux/of_irq.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
+#include <linux/timer.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 #include <linux/workqueue.h>
@@ -107,15 +108,74 @@ struct wcn {
 	struct miscdevice misc;
 	/* chip interrupt (GPIO 18) */
 	int irq;		/* the GPIO block's GIC line, from the DT (2nd interrupt) */
-	bool irq_ok;		/* request_irq done */
+	bool irq_ok;		/* request_irq done (only while a mode is set) */
+	bool irq_parked;	/* line disabled after a hit that was not ours */
+	struct file *irq_owner;	/* the opener that set the mode; its close turns it off */
 	u32 irq_mode;
 	u32 events;		/* since read(), under irq_lock */
 	u32 events_total;
+	u32 spurious;		/* hits with no GPIO 18 status */
 	spinlock_t irq_lock;
+	struct timer_list irq_unpark;
 	wait_queue_head_t wq;
 };
 
 static struct wcn *wcn_dev;	/* the one chip; set when /dev/wcn exists */
+
+/* function 0 has no sdio_func of its own, and wcn_rw() needs the block and
+ * byte modes chosen by hand: straight to the MMC core (built in only) */
+int mmc_io_rw_extended(struct mmc_card *card, int write, unsigned int fn,
+		       unsigned int addr, int incr_addr, u8 *buf,
+		       unsigned int blocks, unsigned int blksz);
+
+/*
+ * One function-1 CMD53 transfer the way stock's host helper does it
+ * (UserImg 0x886b7d94, docs/61 section 4): whole 512-byte blocks in block
+ * mode (at most 511 per command), then the rest in byte mode, all to the
+ * SAME SDIO address. Linux's sdio_memcpy_toio/fromio differ twice: they move
+ * the address of an incrementing transfer on by what was sent (the tail of a
+ * direct transfer then lands on 0x0f + n, which is not the port, and the
+ * chip times out), and they send exactly 512 bytes in byte mode (count 0),
+ * which once crashed the chip firmware with an FM packet. The chip moves
+ * its own pointer through the direct-transfer window, so the SDIO address
+ * stays 0x0f. The host must be claimed; buf must be DMA-safe.
+ */
+static int wcn_rw(struct wcn *w, bool write, u32 addr, bool incr, u8 *buf, u32 len)
+{
+#ifdef MODULE
+	if (write)
+		return incr ? sdio_memcpy_toio(w->func, addr, buf, len)
+			    : sdio_writesb(w->func, addr, buf, len);
+	return incr ? sdio_memcpy_fromio(w->func, buf, addr, len)
+		    : sdio_readsb(w->func, buf, addr, len);
+#else
+	struct mmc_card *card = w->func->card;
+	u32 max = min(card->host->max_blk_count, 511u);
+	u32 blocks = len / 512, n;
+	int ret;
+
+	if (!card->cccr.multi_block)
+		max = 0;	/* not this chip; byte mode only */
+	while (blocks && max) {
+		n = min(blocks, max);
+		ret = mmc_io_rw_extended(card, write, w->func->num, addr, incr, buf, n, 512);
+		if (ret)
+			return ret;
+		buf += n * 512;
+		len -= n * 512;
+		blocks -= n;
+	}
+	while (len) {
+		n = min(len, 512u);
+		ret = mmc_io_rw_extended(card, write, w->func->num, addr, incr, buf, 0, n);
+		if (ret)
+			return ret;
+		buf += n;
+		len -= n;
+	}
+	return 0;
+#endif
+}
 
 /* The host must be claimed. */
 static int wcn_set_addr(struct wcn *w, u32 addr)
@@ -137,7 +197,7 @@ static int wcn_dt_write(struct wcn *w, u32 addr, const void *data, size_t len)
 	sdio_claim_host(w->func);
 	ret = wcn_set_addr(w, addr);
 	if (!ret)
-		ret = sdio_memcpy_toio(w->func, F1_DT_ADDR, w->buf, len);
+		ret = wcn_rw(w, true, F1_DT_ADDR, true, w->buf, len);
 	sdio_release_host(w->func);
 	return ret;
 }
@@ -151,7 +211,7 @@ static int wcn_dt_read(struct wcn *w, u32 addr, void *data, size_t len)
 	sdio_claim_host(w->func);
 	ret = wcn_set_addr(w, addr);
 	if (!ret)
-		ret = sdio_memcpy_fromio(w->func, w->buf, F1_DT_ADDR, len);
+		ret = wcn_rw(w, false, F1_DT_ADDR, true, w->buf, len);
 	sdio_release_host(w->func);
 	if (!ret)
 		memcpy(data, w->buf, len);
@@ -357,23 +417,61 @@ static int wcn_gpio_map(struct wcn *w)
 	return w->gpio ? 0 : -ENOMEM;
 }
 
+/*
+ * The GPIO block has one GIC line (SPI 35) for all its pins and nothing
+ * else in this Linux handles it. If another pin's interrupt is enabled and
+ * pending (stock left some set up; "others" 0x2000 was seen) the line stays
+ * high: returning IRQ_NONE then storms until the kernel disables the line as
+ * "nobody cared" (seen on the phone, 100000 hits). Other pins' registers
+ * belong to whoever set them up (mocord may poll them), so they are not
+ * touched: a hit without GPIO 18 status parks the GIC line for
+ * WCN_PARK_MS and a timer brings it back (at most ~50 wasted interrupts a
+ * second). A GPIO 18 level that arrives meanwhile is still pending then.
+ */
+#define WCN_PARK_MS	20
+
 static irqreturn_t wcn_irq(int irq, void *data)
 {
 	struct wcn *w = data;
 	void __iomem *bank = wcn_bank(w, WCN_GPIO_INT);
 	u32 bit = BIT(WCN_GPIO_INT & 15);
 	unsigned long flags;
+	bool ours;
 
-	if (!(readl_relaxed(bank + GPIO_MIS) & bit))
-		return IRQ_NONE;	/* another line of the shared GPIO interrupt */
 	spin_lock_irqsave(&w->irq_lock, flags);
-	writel_relaxed(readl_relaxed(bank + GPIO_IE) & ~bit, bank + GPIO_IE);
-	writel_relaxed(bit, bank + GPIO_IC);	/* edge status; a level stays until the chip drops it */
-	w->events++;
-	w->events_total++;
+	ours = readl_relaxed(bank + GPIO_MIS) & bit;
+	if (ours) {
+		/* masked until WCN_IOC_IRQ_ARM: user space services the chip first */
+		writel_relaxed(readl_relaxed(bank + GPIO_IE) & ~bit, bank + GPIO_IE);
+		writel_relaxed(bit, bank + GPIO_IC);	/* edge status; a level stays until the chip drops it */
+		w->events++;
+		w->events_total++;
+	} else {
+		w->spurious++;
+		if (!w->irq_parked) {
+			w->irq_parked = true;
+			disable_irq_nosync(irq);
+			mod_timer(&w->irq_unpark, jiffies + msecs_to_jiffies(WCN_PARK_MS));
+		}
+	}
 	spin_unlock_irqrestore(&w->irq_lock, flags);
-	wake_up_interruptible(&w->wq);
+	if (ours)
+		wake_up_interruptible(&w->wq);
+	/* handled either way: the line was quieted (masked or parked) */
 	return IRQ_HANDLED;
+}
+
+static void wcn_irq_unpark(struct timer_list *t)
+{
+	struct wcn *w = from_timer(w, t, irq_unpark);
+	unsigned long flags;
+
+	spin_lock_irqsave(&w->irq_lock, flags);
+	if (w->irq_parked) {
+		w->irq_parked = false;
+		enable_irq(w->irq);
+	}
+	spin_unlock_irqrestore(&w->irq_lock, flags);
 }
 
 static void wcn_irq_arm(struct wcn *w)
@@ -382,7 +480,7 @@ static void wcn_irq_arm(struct wcn *w)
 	u32 bit = BIT(WCN_GPIO_INT & 15);
 	unsigned long flags;
 
-	if (!w->gpio || !w->irq_mode)
+	if (!w->gpio || !w->irq_mode || !w->irq_ok)
 		return;
 	spin_lock_irqsave(&w->irq_lock, flags);
 	writel_relaxed(bit, bank + GPIO_IC);
@@ -390,25 +488,60 @@ static void wcn_irq_arm(struct wcn *w)
 	spin_unlock_irqrestore(&w->irq_lock, flags);
 }
 
-static int wcn_irq_config(struct wcn *w, u32 mode)
+/* GPIO 18 masked, the GIC line given back. w->io held (or remove). */
+static void wcn_irq_release(struct wcn *w)
+{
+	u32 bit = BIT(WCN_GPIO_INT & 15);
+	unsigned long flags;
+
+	w->irq_mode = WCN_IRQ_OFF;
+	w->irq_owner = NULL;
+	if (w->gpio) {
+		void __iomem *bank = wcn_bank(w, WCN_GPIO_INT);
+
+		spin_lock_irqsave(&w->irq_lock, flags);
+		writel_relaxed(readl_relaxed(bank + GPIO_IE) & ~bit, bank + GPIO_IE);
+		writel_relaxed(bit, bank + GPIO_IC);
+		spin_unlock_irqrestore(&w->irq_lock, flags);
+	}
+	if (!w->irq_ok)
+		return;
+	/* no handler and no timer may run past this point; a new request_irq
+	 * starts the line with a fresh disable depth */
+	disable_irq(w->irq);
+	timer_delete_sync(&w->irq_unpark);
+	w->irq_parked = false;
+	free_irq(w->irq, w);
+	w->irq_ok = false;
+}
+
+/*
+ * The interrupt is requested only here, on demand (WCN_IOC_IRQ with a mode),
+ * and given back with WCN_IRQ_OFF or when the file that asked is closed.
+ * Nothing is requested or armed at boot.
+ */
+static int wcn_irq_config(struct wcn *w, struct file *f, u32 mode)
 {
 	void __iomem *bank;
 	u32 bit = BIT(WCN_GPIO_INT & 15), v;
 	unsigned long flags;
-	int ret;
+	int ret, i;
 
 	if (mode > WCN_IRQ_FALLING)
 		return -EINVAL;
 	ret = wcn_gpio_map(w);
 	if (ret)
 		return ret;
+	if (mode == WCN_IRQ_OFF) {
+		wcn_irq_release(w);
+		return 0;
+	}
+	if (w->irq <= 0)
+		return -ENXIO;
 	bank = wcn_bank(w, WCN_GPIO_INT);
 	spin_lock_irqsave(&w->irq_lock, flags);
 	writel_relaxed(readl_relaxed(bank + GPIO_IE) & ~bit, bank + GPIO_IE);
 	spin_unlock_irqrestore(&w->irq_lock, flags);
-	w->irq_mode = mode;
-	if (!mode)
-		return 0;
 
 	/* an input with the pad enabled, as the stock GPIO_SetDirection does */
 	writel_relaxed(readl_relaxed(bank + GPIO_DMSK) | bit, bank + GPIO_DMSK);
@@ -421,28 +554,28 @@ static int wcn_irq_config(struct wcn *w, u32 mode)
 	v = readl_relaxed(bank + GPIO_IEV);
 	writel_relaxed(mode == WCN_IRQ_LEVEL_HIGH || mode == WCN_IRQ_RISING ? v | bit : v & ~bit,
 		       bank + GPIO_IEV);
+	writel_relaxed(bit, bank + GPIO_IC);	/* drop an edge latched while it was off */
+	w->irq_mode = mode;
+	w->irq_owner = f;
 
 	if (!w->irq_ok) {
-		int i;
-
-		if (w->irq <= 0)
-			return -ENXIO;
-		/* the GPIO block's interrupt is shared: do not take it if another
-		 * line holds it asserted (nothing would ever clear that) */
+		/* another pin holding the shared line costs parked hits, no storm */
 		for (i = 0; i < 8; i++) {
 			u32 m = readl_relaxed(w->gpio + i * GPIO_BANK + GPIO_MIS);
 
 			if (i == (WCN_GPIO_INT >> 4))
 				m &= ~bit;
-			if (m) {
-				dev_warn(&w->func->dev, "gpio bank %d has interrupts pending (%08x), not requesting the line\n",
+			if (m)
+				dev_info(&w->func->dev, "gpio bank %d has interrupts pending (%08x): they will be parked, not handled\n",
 					 i, m);
-				return -EBUSY;
-			}
 		}
+		w->irq_parked = false;
 		ret = request_irq(w->irq, wcn_irq, IRQF_SHARED, "wcn", w);
-		if (ret)
+		if (ret) {
+			w->irq_mode = WCN_IRQ_OFF;
+			w->irq_owner = NULL;
 			return ret;
+		}
 		w->irq_ok = true;
 	}
 	wcn_irq_arm(w);
@@ -522,11 +655,6 @@ static int wcn_io_cmd52(struct wcn *w, struct wcn_cmd52 *c)
 	return ret;
 }
 
-/* function 0 has no sdio_func of its own: straight to the MMC core */
-int mmc_io_rw_extended(struct mmc_card *card, int write, unsigned int fn,
-		       unsigned int addr, int incr_addr, u8 *buf,
-		       unsigned int blocks, unsigned int blksz);
-
 static int wcn_io_cmd53(struct wcn *w, struct wcn_cmd53 *c)
 {
 	int ret = 0;
@@ -545,12 +673,8 @@ static int wcn_io_cmd53(struct wcn *w, struct wcn_cmd53 *c)
 		ret = mmc_io_rw_extended(w->func->card, c->write, 0, c->addr,
 					 c->incr, w->buf, 0, c->len);
 #endif
-	} else if (c->write) {
-		ret = c->incr ? sdio_memcpy_toio(w->func, c->addr, w->buf, c->len)
-			      : sdio_writesb(w->func, c->addr, w->buf, c->len);
 	} else {
-		ret = c->incr ? sdio_memcpy_fromio(w->func, w->buf, c->addr, c->len)
-			      : sdio_readsb(w->func, w->buf, c->addr, c->len);
+		ret = wcn_rw(w, c->write, c->addr, c->incr, w->buf, c->len);
 	}
 	sdio_release_host(w->func);
 	if (!ret && !c->write && copy_to_user(u64_to_user_ptr(c->buf), w->buf, c->len))
@@ -570,14 +694,14 @@ static int wcn_io_dt(struct wcn *w, struct wcn_dt *d)
 		sdio_claim_host(w->func);
 		ret = wcn_set_addr(w, d->addr);
 		if (!ret)
-			ret = sdio_memcpy_toio(w->func, F1_DT_ADDR, w->buf, d->len);
+			ret = wcn_rw(w, true, F1_DT_ADDR, true, w->buf, d->len);
 		sdio_release_host(w->func);
 		return ret;
 	}
 	sdio_claim_host(w->func);
 	ret = wcn_set_addr(w, d->addr);
 	if (!ret)
-		ret = sdio_memcpy_fromio(w->func, w->buf, F1_DT_ADDR, d->len);
+		ret = wcn_rw(w, false, F1_DT_ADDR, true, w->buf, d->len);
 	sdio_release_host(w->func);
 	if (!ret && copy_to_user(u64_to_user_ptr(d->buf), w->buf, d->len))
 		ret = -EFAULT;
@@ -599,14 +723,14 @@ static int wcn_io_pt(struct wcn *w, struct wcn_pt *p)
 		if (copy_from_user(w->buf, u64_to_user_ptr(p->buf), p->len))
 			return -EFAULT;
 		sdio_claim_host(w->func);
-		ret = sdio_writesb(w->func, F1_PT_ADDR, w->buf, n);
+		ret = wcn_rw(w, true, F1_PT_ADDR, false, w->buf, n);
 		sdio_release_host(w->func);
 		return ret;
 	}
 	if (p->len % 512)
 		return -EINVAL;
 	sdio_claim_host(w->func);
-	ret = sdio_readsb(w->func, w->buf, F1_PT_ADDR, p->len);
+	ret = wcn_rw(w, false, F1_PT_ADDR, false, w->buf, p->len);
 	sdio_release_host(w->func);
 	if (!ret && copy_to_user(u64_to_user_ptr(p->buf), w->buf, p->len))
 		ret = -EFAULT;
@@ -688,7 +812,7 @@ static long wcn_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		break;
 	case WCN_IOC_IRQ:
 		memcpy(&v, &u, sizeof(v));
-		ret = wcn_irq_config(w, v);
+		ret = wcn_irq_config(w, f, v);
 		break;
 	case WCN_IOC_IRQ_ARM:
 		wcn_irq_arm(w);
@@ -715,7 +839,7 @@ static long wcn_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		u.info.chip_id = w->chip_id;
 		u.info.fw_size = w->fw_size;
 		u.info.cpu_running = w->cpu_running;
-		u.info.version = 1;
+		u.info.version = WCN_UAPI_VERSION;
 		strscpy(u.info.state, w->state, sizeof(u.info.state));
 		ret = 0;
 		break;
@@ -768,8 +892,23 @@ static __poll_t wcn_poll(struct file *f, poll_table *wait)
 	return READ_ONCE(w->events) ? EPOLLIN | EPOLLRDNORM : 0;
 }
 
+/* the interrupt lives only as long as the file that turned it on */
+static int wcn_release(struct inode *inode, struct file *f)
+{
+	struct wcn *w = wcn_dev;
+
+	if (!w)
+		return 0;
+	mutex_lock(&w->io);
+	if (w->irq_owner == f)
+		wcn_irq_release(w);
+	mutex_unlock(&w->io);
+	return 0;
+}
+
 static const struct file_operations wcn_fops = {
 	.owner = THIS_MODULE,
+	.release = wcn_release,
 	.unlocked_ioctl = wcn_ioctl,
 	.compat_ioctl = compat_ptr_ioctl,
 	.read = wcn_read,
@@ -793,9 +932,28 @@ static ssize_t state_show(struct device *dev, struct device_attribute *attr, cha
 }
 static DEVICE_ATTR_RO(state);
 
+/* the chip interrupt as the driver sees it (no ioctl change for this) */
+static ssize_t irq_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct wcn *w = dev_get_drvdata(dev);
+	unsigned long flags;
+	u32 ev, sp;
+	bool parked;
+
+	spin_lock_irqsave(&w->irq_lock, flags);
+	ev = w->events_total;
+	sp = w->spurious;
+	parked = w->irq_parked;
+	spin_unlock_irqrestore(&w->irq_lock, flags);
+	return sysfs_emit(buf, "mode %u requested %d events %u not-ours %u parked %d\n",
+			  w->irq_mode, w->irq_ok, ev, sp, parked);
+}
+static DEVICE_ATTR_RO(irq);
+
 static struct attribute *wcn_attrs[] = {
 	&dev_attr_chip_id.attr,
 	&dev_attr_state.attr,
+	&dev_attr_irq.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(wcn);
@@ -826,11 +984,24 @@ static int wcn_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	mutex_init(&w->io);
 	spin_lock_init(&w->irq_lock);
 	init_waitqueue_head(&w->wq);
+	timer_setup(&w->irq_unpark, wcn_irq_unpark, 0);
 	w->irq = of_irq_get(host->of_node, 1);	/* the GPIO block, 2nd interrupt of the node */
 	if (w->irq < 0)
 		w->irq = 0;
 	INIT_WORK(&w->work, wcn_work);
 	sdio_set_drvdata(func, w);
+	/*
+	 * Stock leaves GPIO 18's interrupt enabled (ie = 1 seen after boot).
+	 * Nothing is requested here; mask it so a later request starts clean
+	 * and only WCN_IOC_IRQ arms it.
+	 */
+	if (!wcn_gpio_map(w)) {
+		void __iomem *bank = wcn_bank(w, WCN_GPIO_INT);
+		u32 bit = BIT(WCN_GPIO_INT & 15);
+
+		writel_relaxed(readl_relaxed(bank + GPIO_IE) & ~bit, bank + GPIO_IE);
+		writel_relaxed(bit, bank + GPIO_IC);
+	}
 	/* the address registers are outside the range Linux lets a driver write */
 	func->card->quirks |= MMC_QUIRK_LENIENT_FN0;
 
@@ -855,8 +1026,9 @@ static void wcn_remove(struct sdio_func *func)
 		misc_deregister(&w->misc);
 		wcn_dev = NULL;
 	}
-	if (w->irq_ok)
-		free_irq(w->irq, w);
+	mutex_lock(&w->io);
+	wcn_irq_release(w);
+	mutex_unlock(&w->io);
 	cancel_work_sync(&w->work);
 	sdio_claim_host(func);
 	sdio_disable_func(func);

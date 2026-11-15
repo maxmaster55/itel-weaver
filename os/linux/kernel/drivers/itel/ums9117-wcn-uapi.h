@@ -5,7 +5,8 @@
  * kernel, the protocol lives in user space (tools/wcnctl).
  *
  * read(2) returns one u32: the number of chip interrupt events (GPIO 18)
- * since the last read. It blocks until one arrives (O_NONBLOCK: -EAGAIN).
+ * since the last read. Events only come while WCN_IOC_IRQ has set a mode
+ * (nothing is requested at boot; the close of that file turns it off). It blocks until one arrives (O_NONBLOCK: -EAGAIN).
  * poll(2) reports POLLIN while an event is pending. The interrupt stays
  * masked after an event until WCN_IOC_IRQ_ARM: service the chip first
  * (the status register is function 0 0x1f0, acknowledge at 0x1d0).
@@ -17,6 +18,19 @@
 #include <linux/types.h>
 
 #define WCN_IO_MAX	8192	/* bytes per transfer, every ioctl below */
+
+/*
+ * wcn_info.version:
+ * 1  function-1 transfers went through sdio_memcpy_toio/fromio: a length
+ *    that is not a multiple of 512 sent its tail to address + blocks, and
+ *    exactly 512 bytes went in byte mode. User space split and padded.
+ * 2  as stock (docs/61 section 4): whole 512-byte blocks in block mode,
+ *    then the rest in byte mode, all to the same SDIO address (CMD53 on
+ *    function 1, WCN_IOC_DT, WCN_IOC_PT). The GPIO 18 interrupt is
+ *    requested only by WCN_IOC_IRQ and given back by WCN_IRQ_OFF or the
+ *    close of the file that set it; hits that are not GPIO 18 are parked.
+ */
+#define WCN_UAPI_VERSION	2
 
 /* CMD52: one byte, function 0 or 1, 17-bit address */
 struct wcn_cmd52 {
@@ -30,7 +44,8 @@ struct wcn_cmd52 {
 /*
  * CMD53, function 0 (byte mode, at most 512 bytes) or 1 (any length up to
  * WCN_IO_MAX). incr = 0 keeps the address fixed (packet mode, function 1
- * address 0x20); incr = 1 counts up.
+ * address 0x20); incr = 1 counts up inside each command. Function 1, version
+ * 2: whole blocks then a byte-mode tail, every command to the same addr.
  */
 struct wcn_cmd53 {
 	__u64 buf;		/* user pointer */
@@ -59,7 +74,8 @@ struct wcn_dt {
 /*
  * Packet mode: CMD53 on function 1 address 0x20, fixed address. A write
  * is padded with zeros up to a multiple of 512 bytes (len any size up to
- * WCN_IO_MAX). A read takes exactly len bytes, a multiple of 512.
+ * WCN_IO_MAX) and goes in block mode (version 2; 512 bytes = one block). A
+ * read takes exactly len bytes, a multiple of 512.
  */
 struct wcn_pt {
 	__u64 buf;
@@ -83,7 +99,7 @@ struct wcn_info {
 	__u32 chip_id;		/* 0x23490001 for this phone */
 	__u32 fw_size;		/* bytes written by the last download, 0 = none */
 	__u32 cpu_running;	/* the driver released the chip CPU */
-	__u32 version;		/* uapi version, 1 */
+	__u32 version;		/* WCN_UAPI_VERSION of the running kernel */
 	char state[64];		/* same text as the sysfs "state" file */
 };
 

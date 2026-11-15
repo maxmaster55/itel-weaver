@@ -18,8 +18,13 @@
  * mono buffer (stock keeps one buffer per channel), a period is re-armed
  * from the interrupt handler, and the speaker gain default.
  *
- * Nothing here has played on a phone yet. /sys/.../40020000.audio/regs
- * dumps the registers for the first test.
+ * FM radio (docs/58): the Marlin2 chip sends the radio's audio digitally to
+ * the VBC, which feeds the same DAC and speaker path straight from that
+ * input, with no DMA. Stock's ARMVB_FM_Play (UserImg 0x8868270e) opens the
+ * audio device with flags 0xC0000080 instead of the PCM's 0xC0001000; the
+ * DAI table sends bit 2 of that to the VBC set-up 0x81809914. Writing a
+ * sample rate (or 1) to the sysfs file "fm" sets that path up with the
+ * speaker on, "0" turns it off. While it is on the PCM cannot be opened.
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
@@ -56,6 +61,15 @@ static int pa_cfg = -1;
 module_param(pa_cfg, int, 0644);
 MODULE_PARM_DESC(pa_cfg, "Speaker PA set-up byte (-1 = leave the PMIC fields as found)");
 
+/*
+ * DAC rate for the FM path when "1" is written to sysfs "fm". Stock passes
+ * the FM device's rate to ARMVB_FM_Play; which one it is was not found, so
+ * 48000 is a guess (wrong pitch = wrong rate: write 44100 or 32000).
+ */
+static unsigned int fm_rate = 48000;
+module_param(fm_rate, uint, 0644);
+MODULE_PARM_DESC(fm_rate, "DAC sample rate of the FM radio path");
+
 /* APB (0x402e0000): +0x1000 sets bits, +0x2000 clears them */
 #define APB_EB			0x0000
 #define APB_RST			0x0008
@@ -84,6 +98,7 @@ MODULE_PARM_DESC(pa_cfg, "Speaker PA set-up byte (-1 = leave the PMIC fields as 
 #define VBC_C8			0xc8
 #define VBC_DA_LVL		0xe4	/* 8:0 full level, 17:9 empty level */
 #define VBC_AD_LVL		0xec
+#define VBC_FM			0xf8	/* FM input: 16 on, 14:13 both sides, 12:0 = 30 */
 #define VBC_DA1_FIFO		0x1000
 #define VBC_DA0_FIFO		0x1004
 #define VBC_LVL_FULL		160u
@@ -164,6 +179,8 @@ struct uaud {
 	spinlock_t lock;		/* DMA state, against the interrupt */
 	struct snd_card *card;
 	struct snd_pcm_substream *ss;
+	struct mutex pwr;		/* powered, fm, rate: PCM open/prepare/close and sysfs */
+	bool fm;			/* powered for the FM radio, not the PCM */
 	bool powered;			/* codec and VBC are set up */
 	bool running;
 	u32 buf_phys;
@@ -225,7 +242,9 @@ static void uaud_vbc_levels(struct uaud *a, unsigned int reg)
 	mm_update(a->vbc + reg, 0x3ffff, VBC_LVL_EMPTY << 9 | VBC_LVL_FULL);
 }
 
-static void uaud_vbc_open(struct uaud *a)
+static void uaud_vbc_fill(struct uaud *a, unsigned int pairs);
+
+static void uaud_vbc_open(struct uaud *a, bool fm)
 {
 	void __iomem *v = a->vbc;
 
@@ -252,10 +271,29 @@ static void uaud_vbc_open(struct uaud *a)
 	mm_update(v + VBC_IIS_3C, 0x40000, 0);
 	mm_update(v + VBC_IIS_38, 0x30, 0);
 	uaud_vbc_levels(a, VBC_AD_LVL);
-	mm_update(v + VBC_DA_PATH, 0xf, 0);
-	mm_update(v + VBC_IIS_3C, 0x7, 0);
-	mm_update(v + VBC_FIFO_CTL, 0, 0x1);
+	if (!fm) {
+		mm_update(v + VBC_DA_PATH, 0xf, 0);
+		mm_update(v + VBC_IIS_3C, 0x7, 0);
+		mm_update(v + VBC_FIFO_CTL, 0, 0x1);
+		mm_update(v + VBC_FIFO_CTL, 0, 0x2);
+		return;
+	}
+	/*
+	 * FM (0x81809914, DAI path bit 2, trace "fm" of audio_trace_emu.py):
+	 * interface mode 2, the FM input on, the DA path fed from it, DA FIFOs
+	 * on without DMA requests, 64 zero pairs.
+	 */
+	mm_update(v + VBC_IIS_3C, 0x7, 0x2);		/* 0x81813370(2) */
+	mm_update(v + VBC_FM, 0, 0x2000);		/* 0x818131f4(1, 8) */
+	mm_update(v + VBC_FM, 0, 0x4000);
+	mm_update(v + VBC_FM, 0, 0x10000);		/* 0x8181326c(1) */
+	mm_update(v + VBC_FM, 0x1fff, 30);		/* 0x81813276(30) */
+	mm_update(v + VBC_DA_PATH, 0, 0x100);		/* 0x818132aa(1) */
+	mm_update(v + VBC_DA_PATH, 0x3, 0x1);		/* 0x818132b6(1, 8) */
+	mm_update(v + VBC_DA_PATH, 0xc, 0x4);
+	mm_update(v + VBC_FIFO_CTL, 0, 0x1);		/* 0x8181306c(1) */
 	mm_update(v + VBC_FIFO_CTL, 0, 0x2);
+	uaud_vbc_fill(a, 0x40);
 }
 
 static void uaud_vbc_fill(struct uaud *a, unsigned int pairs)
@@ -270,6 +308,14 @@ static void uaud_vbc_fill(struct uaud *a, unsigned int pairs)
 static void uaud_vbc_close(struct uaud *a)
 {
 	void __iomem *v = a->vbc;
+
+	if (a->fm) {
+		/* 0x81809914(.., 0): FM input off, DA path and interface back */
+		mm_update(v + VBC_DA_PATH, 0x100, 0);
+		mm_update(v + VBC_FM, 0x10000, 0);
+		mm_update(v + VBC_DA_PATH, 0xf, 0);
+		mm_update(v + VBC_IIS_3C, 0x7, 0);
+	}
 
 	mm_update(v + VBC_DA_PATH, 0xf, 0);
 	mm_update(v + VBC_C8, 0x3, 0);
@@ -592,6 +638,7 @@ static void uaud_power_off(struct uaud *a)
 	spin_unlock_irqrestore(&a->lock, flags);
 	uaud_vbc_close(a);
 	a->powered = false;
+	a->fm = false;
 }
 
 static int uaud_pcm_open(struct snd_pcm_substream *ss)
@@ -613,15 +660,50 @@ static int uaud_pcm_open(struct snd_pcm_substream *ss)
 	ret = snd_pcm_hw_constraint_integer(rt, SNDRV_PCM_HW_PARAM_PERIODS);
 	if (ret < 0)
 		return ret;
-	a->ss = ss;
-	return 0;
+	mutex_lock(&a->pwr);
+	ret = a->fm ? -EBUSY : 0;	/* the FM radio has the speaker */
+	if (!ret)
+		a->ss = ss;
+	mutex_unlock(&a->pwr);
+	return ret;
 }
 
 static int uaud_pcm_close(struct snd_pcm_substream *ss)
 {
 	struct uaud *a = snd_pcm_substream_chip(ss);
 
+	mutex_lock(&a->pwr);
+	if (!a->fm)
+		uaud_power_off(a);
+	a->ss = NULL;
+	mutex_unlock(&a->pwr);
+	return 0;
+}
+
+/* VBC (PCM with DMA, or the FM input), codec, speaker. a->pwr held. */
+static int uaud_power_on(struct uaud *a, bool fm, unsigned int rate_idx)
+{
+	unsigned long flags;
+
 	uaud_power_off(a);
+	uaud_vbc_open(a, fm);
+	if (!fm) {
+		spin_lock_irqsave(&a->lock, flags);
+		uaud_dma_open(a);
+		spin_unlock_irqrestore(&a->lock, flags);
+	}
+	a->powered = true;
+	a->fm = fm;
+	a->rate = uaud_rates[rate_idx];
+	if (uaud_codec_on(a, uaud_rate_code[rate_idx])) {
+		uaud_power_off(a);
+		return -EIO;
+	}
+	if (fm) {
+		/* nothing triggers this path: unmute the DAC now (codec ioctl 2) */
+		mm_update(a->aud + AUD_DAC_CTL, 0, AUD_DAC_RAMP);
+		mm_update(a->aud + AUD_DAC_CTL, AUD_DAC_MUTE, 0);
+	}
 	return 0;
 }
 
@@ -647,22 +729,14 @@ static int uaud_pcm_prepare(struct snd_pcm_substream *ss)
 	a->pos[1] = 0;
 	spin_unlock_irqrestore(&a->lock, flags);
 
-	if (a->powered && a->rate == rt->rate)
-		return 0;
-	uaud_power_off(a);
-
-	uaud_vbc_open(a);
-	spin_lock_irqsave(&a->lock, flags);
-	uaud_dma_open(a);
-	spin_unlock_irqrestore(&a->lock, flags);
-	a->powered = true;
-	a->rate = rt->rate;
-	ret = uaud_codec_on(a, uaud_rate_code[i]);
-	if (ret) {
-		uaud_power_off(a);
-		return -EIO;
-	}
-	return 0;
+	mutex_lock(&a->pwr);
+	ret = 0;
+	if (a->fm)
+		ret = -EBUSY;
+	else if (!a->powered || a->rate != rt->rate)
+		ret = uaud_power_on(a, false, i);
+	mutex_unlock(&a->pwr);
+	return ret;
 }
 
 /* stock 0x81808dd4 for each channel, then DAC unmute (codec ioctl 2) */
@@ -826,9 +900,58 @@ static ssize_t spk_gain_store(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RW(spk_gain);
 
+/*
+ * FM radio path: "0" off; "1" on at fm_rate; or a sample rate. Reading never
+ * touches a register. The radio itself is tuned through /dev/wcn (wcnctl fm).
+ */
+static ssize_t fm_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	ssize_t n;
+
+	mutex_lock(&a->pwr);
+	n = a->fm ? sysfs_emit(buf, "on %u\n", a->rate) : sysfs_emit(buf, "off\n");
+	mutex_unlock(&a->pwr);
+	return n;
+}
+
+static ssize_t fm_store(struct device *dev, struct device_attribute *attr,
+			const char *buf, size_t count)
+{
+	struct uaud *a = dev_get_drvdata(dev);
+	unsigned int v, i;
+	int ret = 0;
+
+	if (kstrtouint(buf, 0, &v))
+		return -EINVAL;
+	if (v == 1)
+		v = fm_rate;
+	for (i = 0; v && i < ARRAY_SIZE(uaud_rates); i++)
+		if (uaud_rates[i] == v)
+			break;
+	if (v && i == ARRAY_SIZE(uaud_rates))
+		return -EINVAL;
+
+	mutex_lock(&a->pwr);
+	if (!v) {
+		if (a->fm)
+			uaud_power_off(a);
+	} else if (a->ss && a->running) {
+		ret = -EBUSY;		/* a sound is playing; try again after it */
+	} else if (!a->fm || a->rate != v) {
+		ret = uaud_power_on(a, true, i);
+		if (!ret)
+			dev_info(dev, "FM path on (DAC %u Hz, speaker)\n", v);
+	}
+	mutex_unlock(&a->pwr);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(fm);
+
 static struct attribute *uaud_attrs[] = {
 	&dev_attr_regs.attr,
 	&dev_attr_spk_gain.attr,
+	&dev_attr_fm.attr,
 	NULL
 };
 ATTRIBUTE_GROUPS(uaud);
@@ -861,6 +984,7 @@ static int uaud_probe(struct platform_device *pdev)
 	a->dev = dev;
 	a->card = card;
 	spin_lock_init(&a->lock);
+	mutex_init(&a->pwr);
 	a->vbc = uaud_map(pdev, 0);
 	a->aud = uaud_map(pdev, 1);
 	a->apb = uaud_map(pdev, 2);

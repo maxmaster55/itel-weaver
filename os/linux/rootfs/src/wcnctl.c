@@ -16,7 +16,13 @@
  *   wcnctl peek ADDR [N] | poke ADDR VAL | dump ADDR N FILE   chip memory (direct transfer)
  *   wcnctl r0|r1 ADDR | w0|w1 ADDR VAL    CMD52
  *   wcnctl rx [ms]             read and decode what the chip has queued
+ *   wcnctl up                  bring the chip up if it does not answer: power
+ *                              cycle, firmware from the card, handshake
  *   wcnctl fm open|close|tune MHZ|seek up|down|mute|unmute|ant long|short|raw CMD HEX
+ *   wcnctl fm play MHZ [RATE]  up, FM open, tune, and the audio path to the
+ *                              speaker (ums9117-audio sysfs "fm", docs/58)
+ *   wcnctl fm stop             audio path off, FM close
+ *   wcnctl fm route 0|1|RATE   only the audio path
  *   wcnctl bt reset|version|addr|raw HEX
  *   wcnctl wifi info
  *
@@ -69,6 +75,8 @@
 #define BT_TX_ADDR	0x51004000u
 
 static int fd = -1, verbose;
+static const char *fw_path = "/sdcard/.weaveros/wcn/wcn.bin", *cal_path;
+static unsigned kver = 1;	/* /dev/wcn uapi version (wcn_info.version) */
 
 static long now_ms(void)
 {
@@ -152,7 +160,8 @@ static int dt1(uint32_t addr, void *buf, uint32_t len, int write)
 }
 
 /*
- * Direct transfer of any length. Linux's sdio_memcpy_toio/fromio sends a
+ * Direct transfer of any length. Kernel uapi version 2 does this the stock
+ * way itself (one ioctl). Version 1 used Linux's sdio_memcpy_toio/fromio, which sends a
  * length that is not a multiple of 512 as blocks plus a byte-mode tail and
  * moves the SDIO address of the tail forward by the block part (0x0f + n),
  * which is no longer the direct-transfer port: the chip times out. Stock
@@ -165,7 +174,7 @@ static int dt(uint32_t addr, void *buf, uint32_t len, int write)
 	uint32_t blk = len & ~511u;
 	int r;
 
-	if (!blk || blk == len)
+	if (kver >= 2 || !blk || blk == len)
 		return dt1(addr, buf, len, write);
 	r = dt1(addr, buf, blk, write);
 	return r ? r : dt1(addr + blk, (uint8_t *)buf + blk, len - blk, write);
@@ -287,8 +296,8 @@ static void cmd_info(void)
 
 	if (ioctl(fd, WCN_IOC_INFO, &i) < 0)
 		die("info");
-	printf("chip id %08x, firmware %u bytes, cpu %s, state: %s\n", i.chip_id, i.fw_size,
-	       i.cpu_running ? "running" : "held", i.state);
+	printf("chip id %08x, firmware %u bytes, cpu %s, uapi %u, state: %s\n", i.chip_id, i.fw_size,
+	       i.cpu_running ? "running" : "held", i.version, i.state);
 	if (ioctl(fd, WCN_IOC_PIN, &p) == 0)
 		printf("GPIO18 level %u ris %u mis %u ie %u, other gpio lines pending 0x%x, "
 		       "events %u, irq mode %u requested %u\n",
@@ -448,8 +457,9 @@ static size_t pk_put(uint8_t *buf, size_t off, unsigned type, unsigned sub, cons
 /*
  * One packet, with the end marker; the kernel pads the write to 512 bytes.
  * Stock's host helper (sub_886B7D94) sends whole 512-byte blocks in block
- * mode; Linux sends a write of exactly 512 bytes in byte mode (count 0).
- * Padding to at least 1024 makes Linux use block mode as well.
+ * mode; a version-1 kernel sends a write of exactly 512 bytes in byte mode
+ * (count 0), so for it the write is padded to 1024 (block mode). Version 2
+ * sends 512 as one block, as stock.
  */
 static int pk_send(unsigned type, unsigned sub, const uint8_t *p, size_t len)
 {
@@ -465,7 +475,9 @@ static int pk_send(unsigned type, unsigned sub, const uint8_t *p, size_t len)
 	n += 4;
 	if (verbose)
 		hexdump("tx", buf, n);
-	return pt(buf, n <= 1024 ? 1024 : n, 1);
+	if (kver < 2 && n <= 1024)
+		n = 1024;
+	return pt(buf, n, 1);
 }
 
 static int rd_hint = 2048;
@@ -674,6 +686,79 @@ static int fm_cmd(unsigned id, const uint8_t *pl, size_t n, uint8_t *resp, size_
 	return w.len > 6 && w.out[0] == 4 && w.out[1] == 0x0e ? 0 : -EPROTO;
 }
 
+/*
+ * The chip answers a wake request only when its firmware runs and the
+ * handshake is done. If it does not: power cycle, firmware, handshake (the
+ * same steps as `probe`, without the tests).
+ */
+static int chip_up(void)
+{
+	int r;
+
+	if (wake() == 0)
+		return 0;
+	printf("chip does not answer: power cycle, firmware %s, handshake\n", fw_path);
+	if (access(fw_path, R_OK)) {
+		printf("no firmware file %s (scripts/wcn-card-files.sh)\n", fw_path);
+		return -ENOENT;
+	}
+	{
+		uint32_t v = WCN_POWER_CYCLE;
+
+		if (ioctl(fd, WCN_IOC_POWER, &v) < 0)
+			return -errno;
+	}
+	cmd_load(fw_path, 1);
+	sleep(1);
+	r = handshake(cal_path, NULL);
+	return r ? -EIO : wake();
+}
+
+/* The FM audio path of ums9117-audio (docs/58): "0" off, "1" or a rate on. */
+#define FM_ROUTE "/sys/bus/platform/devices/40020000.audio/fm"
+
+static int fm_route(const char *how)
+{
+	int r = 0, tries;
+
+	/* EBUSY while a sound plays; the interface keeps the PCM 2 s after one */
+	for (tries = 0; tries < 40; tries++) {
+		int fdr = open(FM_ROUTE, O_WRONLY);
+
+		if (fdr < 0)
+			return printf("fm route: %s: %s (this kernel has no FM audio path)\n", FM_ROUTE,
+				      strerror(errno)), -errno;
+		r = write(fdr, how, strlen(how)) < 0 ? -errno : 0;
+		close(fdr);
+		if (r != -EBUSY)
+			break;
+		usleep(100000);
+	}
+	if (r)
+		printf("fm route %s: %s\n", how, strerror(-r));
+	else
+		printf("fm route: %s\n", how);
+	return r;
+}
+
+static int fm_tune(unsigned f, uint8_t *resp, size_t *rn)
+{
+	uint8_t pl[4];
+	int r;
+
+	pl[0] = 1;
+	fm_cmd(2, pl, 1, resp, rn);			/* mute while tuning, as stock */
+	pl[0] = (f * 10) & 0xff;			/* 10 kHz units, little endian */
+	pl[1] = (f * 10) >> 8;
+	r = fm_cmd(1, pl, 2, resp, rn);
+	if (!r && *rn >= 5)
+		printf("tuned: status %u rssi %u snr %u freq %u.%02u MHz\n", resp[0], resp[1],
+		       resp[2], (resp[3] | resp[4] << 8) / 100, (resp[3] | resp[4] << 8) % 100);
+	pl[0] = 0;
+	fm_cmd(2, pl, 1, resp, rn);
+	return r;
+}
+
 static int cmd_fm(int argc, char **argv)
 {
 	uint8_t pl[16], resp[64];
@@ -681,7 +766,33 @@ static int cmd_fm(int argc, char **argv)
 	int r;
 
 	if (argc < 1)
-		return fprintf(stderr, "fm open|close|tune MHZ|seek up|down|mute|unmute|ant long|short|raw\n"), 2;
+		return fprintf(stderr, "fm open|close|tune MHZ|seek up|down|mute|unmute|ant long|short|raw|"
+				"play MHZ [RATE]|stop|route 0|1|RATE\n"), 2;
+	if (!strcmp(argv[0], "route") && argc > 1)
+		return fm_route(argv[1]) ? 1 : 0;
+	if (!strcmp(argv[0], "stop")) {
+		fm_route("0");
+		pl[0] = 0;
+		return fm_cmd(18, pl, 1, resp, &rn) ? 1 : 0;
+	}
+	if (!strcmp(argv[0], "play") && argc > 1) {
+		unsigned f = mhz10(argv[1]);
+
+		if (f < 875 || f > 1080)
+			return fprintf(stderr, "87.5 .. 108.0 MHz\n"), 2;
+		r = chip_up();
+		if (r)
+			return printf("fm play: chip not up: %s\n", strerror(-r)), 1;
+		pl[0] = 0;
+		pl[1] = 1;
+		r = fm_cmd(0, pl, 2, resp, &rn);
+		if (r)
+			return printf("fm play: open failed\n"), 1;
+		r = fm_tune(f, resp, &rn);
+		if (r)
+			return 1;
+		return fm_route(argc > 2 ? argv[2] : "1") ? 1 : 0;
+	}
 	if (!strcmp(argv[0], "open")) {
 		pl[0] = 0;
 		pl[1] = 1;
@@ -696,17 +807,7 @@ static int cmd_fm(int argc, char **argv)
 
 		if (f < 875 || f > 1080)
 			return fprintf(stderr, "87.5 .. 108.0 MHz\n"), 2;
-		pl[0] = 1;
-		fm_cmd(2, pl, 1, resp, &rn);			/* mute while tuning, as stock */
-		pl[0] = (f * 10) & 0xff;				/* 10 kHz units, little endian */
-		pl[1] = (f * 10) >> 8;
-		r = fm_cmd(1, pl, 2, resp, &rn);
-		if (!r && rn >= 5)
-			printf("tuned: status %u rssi %u snr %u freq %u.%02u MHz\n", resp[0], resp[1],
-			       resp[2], (resp[3] | resp[4] << 8) / 100, (resp[3] | resp[4] << 8) % 100);
-		pl[0] = 0;
-		fm_cmd(2, pl, 1, resp, &rn);
-		return r;
+		return fm_tune(f, resp, &rn) ? 1 : 0;
 	}
 	if (!strcmp(argv[0], "seek") && argc > 1) {
 		unsigned f = 875;
@@ -863,7 +964,7 @@ static void cmd_probe(const char *fw, const char *cal)
 
 int main(int argc, char **argv)
 {
-	const char *dev = "/dev/wcn", *cal = NULL, *save = NULL, *fw = "/sdcard/.weaveros/wcn/wcn.bin";
+	const char *dev = "/dev/wcn", *cal = NULL, *save = NULL, *fw = fw_path;
 	int c;
 
 	while ((c = getopt(argc, argv, "+vd:c:s:f:")) != -1) {
@@ -885,9 +986,17 @@ int main(int argc, char **argv)
 	argv += optind;
 	if (!cal && access("/sdcard/.weaveros/wcn/wcn-cal.bin", R_OK) == 0)
 		cal = "/sdcard/.weaveros/wcn/wcn-cal.bin";
+	fw_path = fw;
+	cal_path = cal;
 	fd = open(dev, O_RDWR);
 	if (fd < 0)
 		die(dev);
+	{
+		struct wcn_info i;
+
+		if (ioctl(fd, WCN_IOC_INFO, &i) == 0 && i.version)
+			kver = i.version;
+	}
 
 	if (!strcmp(argv[0], "probe")) {
 		cmd_probe(access(fw, R_OK) == 0 ? fw : NULL, cal);
@@ -947,6 +1056,11 @@ int main(int argc, char **argv)
 		}
 	} else if (!strcmp(argv[0], "rx")) {
 		cmd_rx(argc > 1 ? num(argv[1]) : 0);
+	} else if (!strcmp(argv[0], "up")) {
+		int r = chip_up();
+
+		printf(r ? "chip not up: %s\n" : "chip up%s\n", r ? strerror(-r) : "");
+		return r ? 1 : 0;
 	} else if (!strcmp(argv[0], "fm")) {
 		return cmd_fm(argc - 1, argv + 1);
 	} else if (!strcmp(argv[0], "bt")) {

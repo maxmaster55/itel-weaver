@@ -1,83 +1,129 @@
-# 58. FM radio: what is known and the plan for a Linux driver
+# 58. FM radio under Linux
 
-Status: **no driver yet.** The wtui FM radio app (`os/linux/tui/src/apps/radio.rs`)
-has the whole interface (dial 87.5 to 108.0 MHz, seek, presets, headset hint)
-behind the `FmBackend` trait; the only backend today is `NoDriver`, which says
-"FM radio driver not written yet". Nothing here was tested on the phone.
+Status (2026-11-15): **the chip side works, the sound path is written but
+not yet heard.** `wcnctl fm play 100.6` brings the Marlin2 chip up, opens
+FM and tunes it (seen on the phone, docs/61 section 13). The audio path
+from the chip to the loudspeaker is reconstructed from the stock code and
+implemented in `ums9117-audio.c` (sysfs `fm`); it needs image **e0c9a9ff** (`/sdcard/ota/user-linux-e0c9a9ff.bin`, the
+first with it; NAND write build kept) and nobody has listened to it yet. The wtui FM radio
+app plays through it when the kernel has the path.
 
-## What the FM chip is
+## What the FM radio is
 
-- The FM receiver is **not a separate chip**: it is a function of the Unisoc
-  **Marlin2** Wi-Fi / Bluetooth / FM combo chip (WCN), which has its own
-  Cortex-M4 running `WCNCODE` (docs/01, docs/45). Strings in the WCN firmware
-  include `marlin_fm_ctrl.c` and `marlin_fm_rds.c`.
-- The host reaches it over **SDIO1** ("Packet mode" in docs/45: CMD53 on
-  function 1, address 0x20, writes padded to 512 bytes). Linux already powers
-  the chip and downloads its firmware: `os/linux/kernel/drivers/itel/ums9117-wcn.c`
-  (stage 1: chip id read, firmware download, start). The FM driver would sit on
-  top of that same SDIO function.
-- FM commands do **not** go through I2C to a tuner. Stock sends them to the
-  Cortex-M4 as messages over **SIPC** (the kernel string `fm_sipc_thread`;
-  docs/29 notes this is the only SIPC channel in the kernel besides Wi-Fi/BT).
-- The audio is analogue: the headset cable is the antenna (stock has
-  `FM_Switch_Antenna Long` / `Short`, i.e. a switch between the headset
-  antenna and a short one). FM audio reaches the headphones through the SC2720
-  codec line input path, not through the PCM we use for the music player.
+- Not a separate chip: a function of the Unisoc **Marlin2** Wi-Fi /
+  Bluetooth / FM chip (WCN) on SDIO1. Linux powers it, loads its firmware
+  and runs the handshake (`ums9117-wcn.c`, `/dev/wcn`, `wcnctl`; docs/45,
+  docs/61).
+- FM commands are HCI vendor commands (opcode `0xFC8C`) in SDIO packets of
+  type 1 (docs/61 section 7). The `fm_sipc_thread` / "SIPC" names in the
+  stock kernel are only local naming; there is no SIPC on the wire.
+- The headset cable is the antenna (`FM_Switch_Antenna Long` / `Short`,
+  FM command 27).
 
-## Stock firmware facts (kernel.bin, base 0x80E65E00)
+## How stock gets the sound to the speaker
 
-Strings (from `dump/hello-20261106-092734/kernel.bin`):
+**Digitally, through the VBC, not through the codec's line input.** (The
+earlier version of this page guessed an analog line-in path; that was
+wrong.)
 
-- API names: `FM_Open %d`, `FM_Close Error %d`, `FM_ManualSeek Error %d`,
-  `FM_AutoSeek Error %d`, `FM_PlayStop Error %d`, `FM_Softmute`,
-  `FM_UnSoftmute`, `FM_Switch_Antenna Long/Short`.
-- Messaging: `fm_sipc_thread`, `FM SIPC recv 0x%x`,
-  `FM SIPC incoming tag_len=%d, count_len=%d`,
-  `fm_send_cmd recv flag 0x%x, g_fm_sipc_recv_data_len=%d`,
-  `fm_recv_and_dispatch_data return fail`, `fm_common_func.c`.
-- "FM marlin is NOT ready": the same readiness check as Bluetooth ("QBT marlin
-  is NOT ready", kernel 0x811c7f28): the combo chip must be booted first.
-- Engineering/test operations (useful to learn the command set):
-  `FM_OPERATION_get_rssi_info`, `get_rf_rssi_info`, `get_freq_seek_info`,
-  `get_seek_cnt_info`, `get_pilot_info` (stereo pilot), `get_agc_sts_info`,
-  `get_inpwr_info`, `get_freq_offset_info`, `get_fm_sts_info`,
-  `FM_OPERATION_setscanlevel`, `Eng_Tune_Mode_Get/Set_Para`,
-  `Eng_Audio_Mode_Get/Set_Para`, `Eng_Noise_Scan`, `Eng_RDS_Get_BLER`.
-- Tune completion log: `FM tune have finshed! RSSI=%d (fmdrv) SNR=%d, freq=%d`.
-- Stock API entry points (docs/17 section 5, UserImg veneers): `FM_Init`
-  0x811c76a9, `FM_Open` 0x811c7a3b, `FM_Close` 0x811c7ac3, `FM_PlayStop`
-  0x811c7a7d, `FM_ManualSeek(freq_100khz, 1, 0, 0)` 0x811c7b25 with the valid
-  range 875..1080 (87.5 to 108.0 MHz in 100 kHz units), `FM_AutoSeek(start,
-  direction, step, callback)` 0x811c7b7f, `FM_Softmute` 0x811c7c4d,
-  `FM_UnSoftmute` 0x811c7c6f; volume `ARMVB_FM_SetVolume` 0x88682518 (0..7)
-  and `ARMVB_FM_SetMute` 0x886820ca.
-- Profile volume: `SetEnvSetOptValue` opt 14 is the FM volume (0..7).
+UserImg (`dump/backup-20261106-093440/user.bin`, base `0x88000000`):
 
-## Plan for the Linux driver
+- The FM audio device is `ARMVB_FM` (ops table `0x88682c04`: Play
+  `0x8868270e`, Stop `0x8868279a`, SetVolume `0x88682518`, SetDevMode
+  `0x88682660`, SetMute `0x886820ca`). ARMVB_FM_Play opens the audio
+  device with **`AUDDEV_Open(0xC0000080, sample_rate)`** (veneer
+  `0x88604bd8`); PCM playback uses `0xC0001000`. Then SetDevMode,
+  SetVolume (gain from the audio NV mode table, index 18 + volume 1..15,
+  sent as codec parameter 17 or 20 through `0x8867f77c`, plus a digital
+  gain through `0x88b73b46`) and SetMute.
+- `ARMVB_FM_AD`, `ARMVB_LINEIN` are recording devices (FM recording, line
+  in); they are not on the play path.
 
-1. **Reverse the SIPC framing** of the FM channel: decompile `fm_send_cmd`,
-   `fm_recv_and_dispatch_data` and `fm_sipc_thread` (IDA on kernel.bin;
-   strings above are the anchors). Find the channel id, the message header
-   (tag_len / count_len) and the command codes for open, close, tune, seek,
-   mute, get RSSI/SNR.
-2. **Find how SIPC rides on SDIO1**: the packet-mode access in docs/45 (CMD53
-   function 1, 0x20). Check whether the Wi-Fi/BT traffic uses the same framing
-   (`sdio_bt.c`) so one small mux can carry FM too.
-3. **Driver**: extend `ums9117-wcn.c` (or a sibling `ums9117-fm.c`) with a
-   character device `/dev/fm0` exposing: `open`, `tune(freq_khz)`,
-   `seek(dir)`, `mute`, `rssi`, and a poll for "tune done". Keep it a plain
-   misc device so wtui needs no library.
-4. **Audio path**: route the codec's FM/line input to the headphone output
-   (SC2720 registers; docs/54 says the headphone path and headset detect are
-   not in the Linux codec driver yet). Needed before sound can be heard.
-5. **Antenna**: select the long antenna when a headset is detected
-   (`FM_Switch_Antenna`). Headset detect also feeds the "headset needed" hint
-   in the app (today it only prints the hint).
-6. In wtui: add `FmDev` implementing `FmBackend` (set_freq, seek, signal,
-   mute, available) and pick it instead of `NoDriver` when `/dev/fm0`
-   exists. The UI, presets (`<data>/radio.txt`) and key handling stay as they
-   are.
+Kernel (`dump/hello-20261106-092734/kernel.bin`, base `0x80E65E00`), traced
+with `src/re/audio_trace_emu.py ... fm close 48000` (scenario added for
+this):
 
-Risks: the Marlin2 firmware download and the SDIO power sequence are only
-partly proven on hardware (docs/45); never test FM before Wi-Fi/BT chip bring-up
-is solid, and test from RAM-image first as for every other driver.
+- DAI open `0x81809b18` with `0xC0000080`: the DAI table `0x8196b75c`
+  turns bit `0x80` into VBC path bit 2, set up by `0x81809914`. No AP DMA
+  is opened (that is only for the PCM path).
+- VBC writes of that path (after the same common part as PCM: clock, reset,
+  `+0xc8`, `+0x00`, FIFO levels):
+
+| Write | Stock |
+|---|---|
+| `+0x3c` bits 2:0 = 2 (PCM: 0) | `0x81813370(2)` |
+| `+0xf8` \|= `0x2000`, \|= `0x4000` | `0x818131f4(1, 8)` |
+| `+0xf8` \|= `0x10000` (the FM input on; off clears only this bit) | `0x8181326c(1)` |
+| `+0xf8` bits 12:0 = 30 | `0x81813276(30)` |
+| `+0x40` \|= `0x100`, bits 1:0 = 1, bits 3:2 = 1 (`0x105`; PCM: 0) | `0x818132aa(1)`, `0x818132b6(1, 8)` |
+| `+0x18` \|= 1, \|= 2 (DA FIFOs on, **no** DMA request bits 8, 9) | `0x8181306c(1)` |
+| 64 zero pairs into the DA FIFOs | `0x81813460(0x40)` |
+
+  Closing (`0x81809914(.., 0)`): `+0x40` clear `0x100` and bits 3:0,
+  `+0xf8` clear `0x10000`, `+0x3c` bits 2:0 = 0.
+- The **codec** part (codec open `0x812c2cbc`, then codec ioctl 3 "output
+  on" with route 1 = speaker) is the same register sequence as PCM
+  playback in docs/42: DAC on, "lout", the PMIC's speaker PA.
+- The stock FM driver itself (`kernel 0x811c7xxx`, ops table at RAM
+  `0x81c28590`: init, open, close, play = tune, stop = mute, seek, ...)
+  sends nothing about audio to the chip: open is command 0 with `00 01`.
+  FM_Init only reads NV item 419 (seek thresholds); the values are not sent
+  in the code read. Its two power/pin hooks are empty functions in this
+  build, so the pins between the chip and the VBC are set once at boot by
+  stock and Linux does not touch them.
+
+So the radio's samples come from the Marlin2 into the VBC's FM input
+(register `+0xf8`), the VBC sends them down its DA path, and the codec
+plays them like PCM.
+
+## The Linux side
+
+- **Kernel** (`ums9117-audio.c`): sysfs
+  `/sys/bus/platform/devices/40020000.audio/fm`. Write `1` (the rate in the
+  `fm_rate` parameter, default 48000) or a rate (8000..48000) to set up
+  the VBC FM path above plus the codec and speaker, and unmute the DAC;
+  `0` turns it off. Reading prints `off` or `on RATE` and touches no
+  register. While it is on, opening the PCM gives `EBUSY` (key sounds are
+  silent); turning it on while a sound plays gives `EBUSY` (`wcnctl`
+  retries for 4 s, wtui keeps its PCM 2 s after a sound). Speaker gain is
+  the PCM's `spk_gain`.
+- **wcnctl**: `wcnctl fm play MHZ [RATE]` (up, open, tune, route),
+  `wcnctl fm stop`, `wcnctl fm route 0|1|RATE`, `wcnctl fm tune MHZ`,
+  `wcnctl up`.
+- **wtui** (`os/linux/tui/src/apps/radio.rs`): the `Wcn` backend is used
+  when `/dev/wcn`, `/bin/wcnctl` and the sysfs `fm` file exist (else
+  `NoDriver`, as before). Entering the app plays the last station (the
+  first start takes ~12 s: "starting the radio chip..."), left/right tune,
+  OK mutes, leaving the app stops the radio and gives the speaker back.
+  Seek is not offered (the seek-result event is not proven): up/down step
+  1 MHz. The signal bars come from the SNR of the tune answer (steps
+  guessed).
+
+## Not known / guessed
+
+1. **The DAC rate.** Stock passes the FM device's rate to ARMVB_FM_Play;
+   where it is set was not found. 48000 is a guess. Wrong rate = wrong
+   pitch or noise: `wcnctl fm route 0; wcnctl fm route 44100` (or 32000)
+   while the radio plays.
+2. Whether the VBC's FM input needs the chip to be told to send its audio
+   (stock sends nothing beyond open `00 01`, so probably not).
+3. Whether the chip-to-VBC pins are still set up when Linux runs (stock
+   sets them at boot; Linux does not change pin functions).
+4. The meaning of `+0xf8` bits 12:0 = 30 and of `+0x3c` mode 2 (copied).
+5. Headphone output (no headphone route in the Linux codec code yet) and
+   volume steps (only `spk_gain`).
+6. RSSI read 115 on every station tried; the scale is not known.
+
+## Phone test (after installing the image)
+
+1. `wcnctl info` shows `uapi 2`.
+2. Headset plugged in (antenna). `wcnctl fm play 100.6` (or a local
+   station): expect `tuned: status 0 ...` and `fm route: 1`.
+   `cat /sys/bus/platform/devices/40020000.audio/fm` -> `on 48000`.
+3. Listen to the speaker. Silent: `echo 15 > .../spk_gain` then 0 (which
+   end is loud is a guess, docs/42). Wrong pitch or noise: try
+   `wcnctl fm route 0; wcnctl fm route 44100`, then 32000, and report which
+   sounds right.
+4. `wcnctl fm stop`; a key sound in wtui must play again.
+5. In wtui: Menu > FM radio, wait for the first start, tune with
+   left/right, leave the app (the radio must stop).

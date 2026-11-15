@@ -176,6 +176,9 @@ S16_LE, mono, the ten codec rates, periods that are multiples of 320 bytes.
   blocking write, the underrun handling and a device node that standard
   tools understand, for 30 KB of zImage (1 399 616 -> 1 429 544 bytes).
 - No mixer controls, no capture, no headphone or earpiece route yet.
+- FM radio path (2026-11-15): sysfs `fm` sets the VBC up for the Marlin2's
+  digital FM input instead of the DMA and plays it on the speaker; the PCM
+  is busy meanwhile. Stock sequence and test: docs/58.
 - `/sys/devices/platform/.../regs` prints the codec, PMIC, APB, DMA, VBC
   registers and the interrupt counters.
 

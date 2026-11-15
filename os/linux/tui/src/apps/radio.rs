@@ -1,8 +1,9 @@
 //! FM radio: the interface (dial, seek, presets, headset hint) and a backend
-//! trait. The radio is a function of the Marlin2 combo chip and there is no
-//! Linux driver for it yet (docs/58-fm-radio.md), so the only backend is
-//! `NoDriver`, which says so. Presets and the last station are kept in
-//! <data>/radio.txt.
+//! trait. The radio is a function of the Marlin2 combo chip
+//! (docs/58-fm-radio.md, docs/61). `Wcn` drives it with `wcnctl` over
+//! /dev/wcn and turns on the kernel's FM audio path to the speaker
+//! (ums9117-audio, sysfs "fm"); `NoDriver` is used when either is missing.
+//! Presets and the last station are kept in <data>/radio.txt.
 
 use super::arrow;
 use crate::app::{Cx, Nav, Screen};
@@ -47,6 +48,160 @@ impl FmBackend for NoDriver {
     }
 }
 
+const WCNCTL: &str = "/bin/wcnctl";
+const FM_ROUTE: &str = "/sys/bus/platform/devices/40020000.audio/fm";
+
+/// What the worker last heard from the chip.
+#[derive(Default)]
+struct WcnState {
+    /// The chip and the audio path are up (the first `fm play` worked).
+    playing: bool,
+    snr: Option<u32>,
+    err: Option<String>,
+    busy: bool,
+}
+
+enum WcnCmd {
+    Tune(u32),
+    Mute(bool),
+    Stop,
+}
+
+/// The Marlin2 radio through `wcnctl`. The commands run on a worker thread
+/// (bringing the chip up takes about 12 s, a tune about half a second); a
+/// tune that is overtaken by a newer one is skipped. Dropping it (leaving
+/// the screen) stops the radio and gives the speaker back.
+pub struct Wcn {
+    tx: std::sync::mpsc::Sender<WcnCmd>,
+    st: std::sync::Arc<std::sync::Mutex<WcnState>>,
+}
+
+fn wcnctl(args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new(WCNCTL).args(args).output().map_err(|e| format!("wcnctl: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        Ok(text)
+    } else {
+        // the last line says what went wrong
+        Err(text.lines().last().unwrap_or("wcnctl failed").chars().take(36).collect())
+    }
+}
+
+/// "tuned: status 0 rssi 115 snr 12 freq 100.60 MHz" -> 12
+fn snr_of(text: &str) -> Option<u32> {
+    let l = text.lines().find(|l| l.starts_with("tuned:"))?;
+    let mut w = l.split_whitespace();
+    w.find(|&x| x == "snr")?;
+    w.next()?.parse().ok()
+}
+
+fn mhz(f: u32) -> String {
+    format!("{}.{}", f / 10, f % 10)
+}
+
+impl Wcn {
+    pub fn available() -> bool {
+        std::path::Path::new("/dev/wcn").exists()
+            && std::path::Path::new(WCNCTL).exists()
+            && std::path::Path::new(FM_ROUTE).exists()
+    }
+
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<WcnCmd>();
+        let st = std::sync::Arc::new(std::sync::Mutex::new(WcnState::default()));
+        let s2 = st.clone();
+        std::thread::spawn(move || {
+            let set = |f: &dyn Fn(&mut WcnState)| {
+                if let Ok(mut g) = s2.lock() {
+                    f(&mut g)
+                }
+            };
+            while let Ok(mut cmd) = rx.recv() {
+                // only the newest of a run of tunes matters
+                while let WcnCmd::Tune(_) = cmd {
+                    match rx.try_recv() {
+                        Ok(next) => cmd = next,
+                        Err(_) => break,
+                    }
+                }
+                set(&|g| g.busy = true);
+                match cmd {
+                    WcnCmd::Tune(f) => {
+                        let playing = s2.lock().map(|g| g.playing).unwrap_or(false);
+                        let m = mhz(f);
+                        let r = if playing { wcnctl(&["fm", "tune", &m]) } else { wcnctl(&["fm", "play", &m]) };
+                        set(&|g| match &r {
+                            Ok(t) => {
+                                g.playing = true;
+                                g.snr = snr_of(t);
+                                g.err = None;
+                            }
+                            Err(e) => {
+                                g.snr = None;
+                                g.err = Some(e.clone());
+                            }
+                        });
+                    }
+                    WcnCmd::Mute(on) => {
+                        let _ = wcnctl(&["fm", if on { "mute" } else { "unmute" }]);
+                    }
+                    WcnCmd::Stop => {
+                        let _ = wcnctl(&["fm", "stop"]);
+                        set(&|g| g.playing = false);
+                        return;
+                    }
+                }
+                set(&|g| g.busy = false);
+            }
+        });
+        Wcn { tx, st }
+    }
+}
+
+impl Drop for Wcn {
+    fn drop(&mut self) {
+        let _ = self.tx.send(WcnCmd::Stop);
+    }
+}
+
+impl FmBackend for Wcn {
+    fn ready(&self) -> Result<(), String> {
+        match self.st.lock() {
+            Ok(g) if g.err.is_some() => Err(g.err.clone().unwrap_or_default()),
+            Ok(g) if g.busy && !g.playing => Err("starting the radio chip...".into()),
+            _ => Ok(()),
+        }
+    }
+    fn tune(&mut self, f100k: u32) -> Result<(), String> {
+        self.tx.send(WcnCmd::Tune(f100k)).map_err(|_| "radio stopped".to_string())?;
+        if let Ok(mut g) = self.st.lock() {
+            g.busy = true;
+        }
+        Ok(())
+    }
+    fn seek(&mut self, _: u32, _: bool) -> Result<u32, String> {
+        // the chip's seek event is not proven (docs/61 section 9): step instead
+        Err("seek: not in this build".into())
+    }
+    fn mute(&mut self, on: bool) {
+        let _ = self.tx.send(WcnCmd::Mute(on));
+    }
+    fn signal(&self) -> Option<u8> {
+        // SNR in dB from the tune answer; the bar steps are a guess
+        let snr = self.st.lock().ok()?.snr?;
+        Some(match snr {
+            0..=4 => 0,
+            5..=9 => 1,
+            10..=14 => 2,
+            15..=19 => 3,
+            _ => 4,
+        })
+    }
+    fn headset(&self) -> Option<bool> {
+        None
+    }
+}
+
 pub struct Radio {
     be: Box<dyn FmBackend>,
     f: u32,
@@ -68,7 +223,8 @@ fn load(cx: &Cx) -> (u32, [u32; 9]) {
 
 impl Radio {
     pub fn new() -> Self {
-        Radio { be: Box::new(NoDriver), f: 987, presets: [0; 9], muted: false, msg: None }
+        let be: Box<dyn FmBackend> = if Wcn::available() { Box::new(Wcn::new()) } else { Box::new(NoDriver) };
+        Radio { be, f: 987, presets: [0; 9], muted: false, msg: None }
     }
     fn save(&self, cx: &Cx) {
         let p: Vec<String> = self.presets.iter().map(|v| v.to_string()).collect();
@@ -95,7 +251,15 @@ impl Screen for Radio {
         let (f, p) = load(cx);
         self.f = f;
         self.presets = p;
-        self.msg = self.be.ready().err();
+        // start playing the last station (a no-op without a driver)
+        self.msg = self.be.tune(self.f).err().or_else(|| self.be.ready().err());
+    }
+    fn tick(&mut self, _cx: &mut Cx) -> Nav {
+        // the worker reports in the background: show its errors as they come
+        if !matches!(self.msg.as_deref(), Some(m) if m.starts_with("seek")) {
+            self.msg = self.be.ready().err();
+        }
+        Nav::Stay
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if let Some(k) = arrow(e) {

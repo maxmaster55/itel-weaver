@@ -14,7 +14,7 @@ pub struct App {
 
 pub const APPS: &[App] = &[
     App { name: "Music", hint: "mp3 wav ogg player", icon: &ICON_MUSIC, open: |_| Box::new(super::music::Music::new()) },
-    App { name: "FM radio", hint: "dial, presets (no driver yet)", icon: &ICON_RADIO, open: |_| Box::new(super::radio::Radio::new()) },
+    App { name: "FM radio", hint: "Marlin2 FM to the speaker, presets", icon: &ICON_RADIO, open: |_| Box::new(super::radio::Radio::new()) },
     App { name: "Calculator", hint: "keypad arithmetic", icon: &ICON_CALC, open: |_| Box::new(super::calc::Calc::new()) },
     App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |_| Box::new(super::calendar::Calendar::new()) },
     App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |_| Box::new(super::notes::Notes::new()) },
