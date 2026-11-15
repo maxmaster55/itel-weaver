@@ -1,4 +1,6 @@
-//! Bakes the fonts (the Linux console fonts in ../rootfs/src/wtui/font.h)
+//! Bakes the Lexend Deca faces (assets/fonts, SIL OFL 1.1) into 8-bit
+//! coverage atlases, the Lucide icons at 14 and 20 px, and the console
+//! fonts (the Linux console fonts in ../rootfs/src/wtui/font.h)
 //! and the Lucide icons this interface uses (from weaver-icons, as 8-bit
 //! coverage masks) into $OUT_DIR/assets.rs, so the binary carries bitmaps
 //! only and not the whole icon set.
@@ -27,14 +29,18 @@ fn seg_dist(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {
 }
 
 fn raster(name: &str) -> Vec<u8> {
+    raster_at(name, S)
+}
+
+fn raster_at(name: &str, sz: usize) -> Vec<u8> {
     let icon = weaver_icons::get(&format!("lucide:{name}")).or_else(|| weaver_icons::get(name)).unwrap_or_else(|| panic!("no icon {name}"));
     let lines = icon.polylines(0.1);
-    let scale = S as f64 / 24.0;
+    let scale = sz as f64 / 24.0;
     let half = 1.0; // stroke 2 units on the 24 grid, a touch bolder than scaled for 14 px
-    let mut out = vec![0u8; S * S];
+    let mut out = vec![0u8; sz * sz];
     const N: usize = 4; // 4x4 samples per pixel
-    for y in 0..S {
-        for x in 0..S {
+    for y in 0..sz {
+        for x in 0..sz {
             let mut hit = 0;
             for sy in 0..N {
                 for sx in 0..N {
@@ -44,7 +50,7 @@ fn raster(name: &str) -> Vec<u8> {
                     hit += near as u32;
                 }
             }
-            out[y * S + x] = (hit * 255 / (N * N) as u32) as u8;
+            out[y * sz + x] = (hit * 255 / (N * N) as u32) as u8;
         }
     }
     out
@@ -73,5 +79,68 @@ fn main() {
     for (c, n) in ICONS {
         writeln!(s, "pub static ICON_{c}: [u8; {}] = {:?};", S * S, raster(n)).unwrap();
     }
+    for (c, n) in ICONS {
+        writeln!(s, "pub static ICON20_{c}: [u8; {}] = {:?};", 20 * 20, raster_at(n, 20)).unwrap();
+    }
+    faces(&mut s);
     std::fs::write(format!("{out}/assets.rs"), s).unwrap();
+}
+
+/// The type scale: (const name, file, px per em, characters).
+const FACES: &[(&str, &str, f32, &str)] = &[
+    ("R11", "Regular", 11.0, TEXT),
+    ("R13", "Regular", 13.0, TEXT),
+    ("M11", "Medium", 11.0, TEXT),
+    ("M13", "Medium", 13.0, TEXT),
+    ("SB13", "SemiBold", 13.0, TEXT),
+    ("SB16", "SemiBold", 16.0, TEXT),
+    ("SB20", "SemiBold", 20.0, TEXT),
+    ("SB28", "SemiBold", 28.0, TEXT),
+    ("SB44", "SemiBold", 44.0, DIGITS),
+    ("L56", "Light", 56.0, DIGITS),
+];
+const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·•…°←→↑↓–—’“”";
+const DIGITS: &str = " 0123456789:.APM";
+
+/// Each face: glyph table (char, advance in 1/4 px, x and y offsets from
+/// the pen on the baseline, size, offset) and one coverage array.
+fn faces(s: &mut String) {
+    use ab_glyph::{point, Font, FontRef, ScaleFont};
+    for (name, file, em, chars) in FACES {
+        let path = format!("assets/fonts/LexendDeca-{file}.ttf");
+        println!("cargo:rerun-if-changed={path}");
+        let data = std::fs::read(&path).expect("font");
+        let f = FontRef::try_from_slice(&data).unwrap();
+        let scale = ab_glyph::PxScale::from(em * f.height_unscaled() / f.units_per_em().unwrap());
+        let sf = f.as_scaled(scale);
+        let mut alpha: Vec<u8> = Vec::new();
+        let mut glyphs = Vec::new();
+        for ch in chars.chars() {
+            let id = f.glyph_id(ch);
+            if id.0 == 0 && ch != ' ' {
+                continue; // not in the font: the bitmap font draws it
+            }
+            let adv = (sf.h_advance(id) * 4.0).round() as u32;
+            let (mut x0, mut y0, mut w, mut h) = (0i32, 0i32, 0u32, 0u32);
+            let off = alpha.len();
+            if let Some(o) = f.outline_glyph(id.with_scale_and_position(scale, point(0.0, 0.0))) {
+                let b = o.px_bounds();
+                x0 = b.min.x as i32;
+                y0 = b.min.y as i32;
+                w = b.width() as u32;
+                h = b.height() as u32;
+                let mut a = vec![0u8; (w * h) as usize];
+                o.draw(|x, y, c| {
+                    if x < w && y < h {
+                        a[(y * w + x) as usize] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                });
+                alpha.extend_from_slice(&a);
+            }
+            glyphs.push(format!("super::Glyph {{ c: {}, adv: {adv}, x: {x0}, y: {y0}, w: {w}, h: {h}, off: {off} }}", ch as u32));
+        }
+        writeln!(s, "pub static {name}_A: [u8; {}] = {:?};", alpha.len(), alpha).unwrap();
+        writeln!(s, "pub static {name}_G: [super::Glyph; {}] = [{}];", glyphs.len(), glyphs.join(", ")).unwrap();
+        writeln!(s, "pub static {name}: super::Face = super::Face {{ ascent: {}, descent: {}, glyphs: &{name}_G, alpha: &{name}_A }};", sf.ascent().round() as i32, (-sf.descent()).round() as i32).unwrap();
+    }
 }

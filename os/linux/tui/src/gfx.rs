@@ -32,6 +32,42 @@ pub fn mix(a: Rgb, b: Rgb, t: u32) -> Rgb {
     (f(16) << 16) | (f(8) << 8) | f(0)
 }
 
+/// One glyph in a face's atlas: advance in 1/4 px, offsets from the pen on
+/// the baseline, size and where its coverage starts.
+pub struct Glyph {
+    pub c: u32,
+    pub adv: u16,
+    pub x: i16,
+    pub y: i16,
+    pub w: u16,
+    pub h: u16,
+    pub off: u32,
+}
+/// A rasterised face (build.rs).
+pub struct Face {
+    pub ascent: i32,
+    pub descent: i32,
+    pub glyphs: &'static [Glyph],
+    pub alpha: &'static [u8],
+}
+impl Face {
+    pub fn get(&self, ch: char) -> Option<&Glyph> {
+        let c = ch as u32;
+        // the ASCII faces are in order from the space
+        if let Some(g) = c.checked_sub(32).and_then(|i| self.glyphs.get(i as usize)) {
+            if g.c == c {
+                return Some(g);
+            }
+        }
+        self.glyphs.iter().find(|g| g.c == c)
+    }
+}
+/// Width of `s` in face `f`, px.
+pub fn tw(f: &Face, s: &str) -> i32 {
+    let q: i32 = s.chars().map(|ch| f.get(ch).map_or(24, |g| g.adv as i32)).sum();
+    (q + 2) / 4
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: i32,
@@ -206,7 +242,14 @@ impl Canvas {
     }
     /// Text in the 6x10 font; returns its width. Characters outside ASCII
     /// are taken as CP437 codes (the font is CP437).
+    /// Text in the UI face (Lexend Deca 11) on the 6x10 grid's baseline:
+    /// `y` is the top of a 10 px row, as with the old console font.
+    /// Returns its width.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: Rgb) -> i32 {
+        self.tx(&assets::R11, x, y + 8, s, c)
+    }
+    /// Old fixed-width console text (the terminal's grid).
+    pub fn text_mono(&mut self, x: i32, y: i32, s: &str, c: Rgb) -> i32 {
         let mut cx = x;
         for ch in s.chars() {
             self.glyph(cx, y, cp437(ch), c, &Font::Small);
@@ -214,27 +257,76 @@ impl Canvas {
         }
         cx - x
     }
+    /// The bigger line (names, numbers): Lexend Deca SemiBold 16 in a 16 px row.
     pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Rgb) -> i32 {
-        let mut cx = x;
-        for ch in s.chars() {
-            self.glyph(cx, y, cp437(ch), c, &Font::Big);
-            cx += 8;
-        }
-        cx - x
+        self.tx(&assets::SB16, x, y + 13, s, c)
     }
-    /// Text cut to at most n characters (with "~" at the cut).
+    /// Text cut to fit about n old 6 px cells (with "…" at the cut).
     pub fn text_fit(&mut self, x: i32, y: i32, s: &str, n: usize, c: Rgb) -> i32 {
-        if s.chars().count() <= n {
-            return self.text(x, y, s, c);
-        }
-        let t: String = s.chars().take(n.saturating_sub(1)).collect::<String>() + "~";
-        self.text(x, y, &t, c)
+        self.tx_fit(&assets::R11, x, y + 8, s, 6 * n as i32, c)
     }
     pub fn text_right(&mut self, right: i32, y: i32, s: &str, c: Rgb) {
-        self.text(right - 6 * s.chars().count() as i32, y, s, c);
+        let w = tw(&assets::R11, s);
+        self.text(right - w, y, s, c);
     }
     pub fn text_center(&mut self, cx: i32, y: i32, s: &str, c: Rgb) {
-        self.text(cx - 3 * s.chars().count() as i32, y, s, c);
+        let w = tw(&assets::R11, s);
+        self.text(cx - w / 2, y, s, c);
+    }
+
+    // ---- the type scale (Lexend Deca atlases baked by build.rs)
+    /// Draw `s` in face `f` with its baseline at `base`. Returns the width.
+    pub fn tx(&mut self, f: &Face, x: i32, base: i32, s: &str, c: Rgb) -> i32 {
+        let mut pen = x * 4;
+        for ch in s.chars() {
+            match f.get(ch) {
+                Some(g) => {
+                    let gx = (pen + 2) / 4 + g.x as i32;
+                    let gy = base + g.y as i32;
+                    let (w, h) = (g.w as i32, g.h as i32);
+                    for yy in 0..h {
+                        let row = g.off as usize + (yy * w) as usize;
+                        for xx in 0..w {
+                            let a = f.alpha[row + xx as usize];
+                            if a != 0 {
+                                self.blend(gx + xx, gy + yy, c, a as u32);
+                            }
+                        }
+                    }
+                    pen += g.adv as i32;
+                }
+                None => {
+                    self.glyph((pen + 2) / 4, base - 8, cp437(ch), c, &Font::Small);
+                    pen += 24;
+                }
+            }
+        }
+        (pen + 2) / 4 - x
+    }
+    /// `tx`, cut with "…" to `maxw` px.
+    pub fn tx_fit(&mut self, f: &Face, x: i32, base: i32, s: &str, maxw: i32, c: Rgb) -> i32 {
+        if tw(f, s) <= maxw {
+            return self.tx(f, x, base, s, c);
+        }
+        let ell = tw(f, "\u{2026}");
+        let mut cut = String::new();
+        for ch in s.chars() {
+            cut.push(ch);
+            if tw(f, &cut) + ell > maxw {
+                cut.pop();
+                break;
+            }
+        }
+        cut.push('\u{2026}');
+        self.tx(f, x, base, &cut, c)
+    }
+    pub fn tx_right(&mut self, f: &Face, right: i32, base: i32, s: &str, c: Rgb) -> i32 {
+        let w = tw(f, s);
+        self.tx(f, right - w, base, s, c)
+    }
+    pub fn tx_center(&mut self, f: &Face, cx: i32, base: i32, s: &str, c: Rgb) -> i32 {
+        let w = tw(f, s);
+        self.tx(f, cx - w / 2, base, s, c)
     }
 
     pub fn icon(&mut self, x: i32, y: i32, mask: &[u8], c: Rgb) {

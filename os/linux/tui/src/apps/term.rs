@@ -562,7 +562,7 @@ impl Screen for Term {
         let start = end.saturating_sub(rows);
         for (i, l) in self.lines[start..end].iter().enumerate() {
             let c = if l.starts_with("# ") || l.starts_with("$ ") { t.accent } else { t.ink };
-            g.text(2, 2 + 10 * i as i32, l, c);
+            g.text_mono(2, 2 + 10 * i as i32, l, c);
         }
         if self.scroll > 0 {
             g.text_right(W - 2, 2, &format!("-{}", self.scroll), t.warn);
@@ -609,16 +609,16 @@ impl Screen for Term {
         let room = COLS - 2;
         let n = full.chars().count();
         let vis: String = full.chars().skip(n.saturating_sub(room)).collect();
-        let mut x = 2 + g.text(2, input_y + 1, prompt, t.accent);
+        let mut x = 2 + g.text_mono(2, input_y + 1, prompt, t.accent);
         let lw = 6 * vis.chars().count().saturating_sub(typed.chars().count()) as i32;
-        g.text(x, input_y + 1, &vis, t.ink);
+        g.text_mono(x, input_y + 1, &vis, t.ink);
         if !typed.is_empty() {
             // underline the word being typed
             g.hline(x + lw, input_y + 11, 6 * typed.chars().count() as i32, t.accent);
         }
         x += 6 * vis.chars().count() as i32;
         let restv: String = rest.chars().take(((W - x) / 6).max(0) as usize).collect();
-        g.text(x, input_y + 1, &restv, t.faint);
+        g.text_mono(x, input_y + 1, &restv, t.faint);
         if blink() && self.seq.is_empty() {
             g.fill(x, input_y + 1, 5, 10, t.accent);
         }
