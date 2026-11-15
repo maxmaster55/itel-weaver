@@ -761,12 +761,45 @@ static void hook_backtrace(void)
  * the SD card, and the first touch of a page there costs a 7..20 ms card read
  * during which the whole stock system stands (no interrupt is serviced). In LTE
  * mode the DSP's per-subframe command region (6 slots) overflows then, or the
- * DSP stops. FILE is a bitmap of the user-image pages seen resident (1 bit per
- * 4 KiB): at start-up they are touched (and with MOCORD_LOCK other than "core"
- * kept locked); on a stock assert, on "!upages" and at exit the pages resident
- * now are added to FILE.
+ * DSP stops. FILE is a bitmap (1 bit per 4 KiB) of the hot set: user-image
+ * pages that came in after "!upmark" (taken by lte-test.sh at the stack
+ * power-on). On a stock assert and on "!upages" they are added to FILE; at
+ * start-up they are touched and mlock'ed, page by page while MemAvailable
+ * stays above 4 MB (all unlocked again if it ends below).
  */
 static const char *upages_path;
+static unsigned char *upages_mark;	/* resident at "!upmark" (stack power-on) */
+static uint32_t *upages_locked;	/* page numbers locked at start-up */
+static unsigned upages_nlocked;
+
+static long mem_available_kb(void)
+{
+	char line[128];
+	long kb = -1;
+	FILE *fp = fopen("/proc/meminfo", "r");
+
+	while (fp && fgets(line, sizeof(line), fp))
+		if (sscanf(line, "MemAvailable: %ld", &kb) == 1)
+			break;
+	if (fp)
+		fclose(fp);
+	return kb;
+}
+
+static void upages_mark_now(void)
+{
+	unsigned n = user_len / PG;
+
+	if (!user_len)
+		return;
+	if (!upages_mark)
+		upages_mark = calloc(n, 1);
+	if (upages_mark && mincore((void *)0x88000000u, user_len, upages_mark))
+		memset(upages_mark, 0, n);
+	if (upages_mark)
+		for (unsigned i = 0; i < n; i++)
+			upages_mark[i] |= 2;	/* marked */
+}
 
 static void upages_save(void)
 {
@@ -789,7 +822,9 @@ static void upages_save(void)
 		fclose(fp);
 	}
 	for (unsigned i = 0; i < n; i++) {
-		if (v[i] & 1)
+		/* the hot set: pages that came in after the mark (LTE power-on),
+		 * or every resident page when no mark was taken */
+		if ((v[i] & 1) && (!upages_mark || !(upages_mark[i] & 1)))
 			bits[i / 8] |= 1 << (i % 8);
 		set += bits[i / 8] >> (i % 8) & 1;
 	}
@@ -812,16 +847,35 @@ static void upages_load(void)
 	upages_path = getenv("MOCORD_UPAGES");
 	if (!upages_path || !user_len || !(fp = fopen(upages_path, "rb")))
 		return;
+	long before = mem_available_kb(), after;
+
 	bits = calloc((n + 7) / 8, 1);
-	if (bits && fread(bits, 1, (n + 7) / 8, fp) == (n + 7) / 8)
+	upages_locked = calloc(n, sizeof(uint32_t));
+	if (bits && upages_locked && fread(bits, 1, (n + 7) / 8, fp) == (n + 7) / 8)
 		for (unsigned i = 0; i < n; i++)
 			if (bits[i / 8] >> (i % 8) & 1) {
+				/* keep 4 MB for Linux (wtui must not swap-thrash) */
+				if ((got & 63) == 0 && mem_available_kb() < 4096) {
+					printf("  upages: MemAvailable below 4 MB, stopped at %u pages\n", got);
+					break;
+				}
 				sum += *(volatile uint8_t *)(uintptr_t)(0x88000000u + i * PG);
+				if (!mlock((void *)(uintptr_t)(0x88000000u + i * PG), PG))
+					upages_locked[upages_nlocked++] = i;
 				got++;
 			}
 	fclose(fp);
 	free(bits);
-	printf("  upages: %u user-image pages prefaulted from %s\n", got, upages_path);
+	after = mem_available_kb();
+	if (after >= 0 && after < 4096) {
+		for (unsigned k = 0; k < upages_nlocked; k++)
+			munlock((void *)(uintptr_t)(0x88000000u + upages_locked[k] * PG), PG);
+		printf("  upages: MemAvailable %ld kB after locking: all %u unlocked again\n", after,
+		       upages_nlocked);
+		upages_nlocked = 0;
+	}
+	printf("  upages: %u hot user-image pages prefaulted, %u locked, from %s (MemAvailable %ld -> %ld kB)\n",
+	       got, upages_nlocked, upages_path, before, mem_available_kb());
 }
 
 static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
@@ -1071,6 +1125,7 @@ static unsigned long sec_irqs, sec_polls;
 static volatile uint8_t *secb;		/* secbounce area (uncached /dev/mem) */
 static unsigned secb_next, secb_n, secb_back;
 /* adxwait (LTE command region, see h_adxwait) */
+static unsigned sim_coal_us, sim_services;	/* MOCORD_SIMCOAL, see sim_coal_check */
 static unsigned adxw_ms, adxw_calls, adxw_full, adxw_waited_max, adxw_last_out = 99;
 static uint64_t adxw_out_t, adxw_stuck_max;
 
@@ -1354,6 +1409,8 @@ static void tx_irq_report(void)
 		printf(" sec engine (polled): %lu of %lu checks;", sec_irqs, sec_polls);
 	if (secb)
 		printf(" secbounce: %u bounced, %u copied back;", secb_n, secb_back);
+	if (sim_coal_us)
+		printf(" SIM lines serviced %u times (coalesced, %u us);", sim_services, sim_coal_us);
 	if (adxw_calls)
 		printf(" adx cmds %u, full %u, longest wait %u ms, out stuck max %llu ms;", adxw_calls,
 		       adxw_full, adxw_waited_max, (unsigned long long)(adxw_stuck_max / 1000));
@@ -1506,9 +1563,36 @@ static void sec_check(int from_idle)
 /* bit 0 = ThreadX timer; bit 1 + n = /dev/mocirq line n; bits 17.. = raise: */
 static uint32_t raised_line[14];
 
+/*
+ * MOCORD_SIMCOAL=US (docs/55): coalesce the SIM controllers' interrupts (lines
+ * 10/13). A fast SIM byte stream raised line 10 about 25 times in 2 ms, and each
+ * forwarded interrupt costs mocord 30..60 us plus a HISR turn: the SIM HISR held
+ * the LTE threads off for 7..10 ms. Stock's SIM LISR (0x80F318CA -> 0x80F31782)
+ * drains the whole RX FIFO (264 bytes) per call, so the line is serviced at
+ * once but unmasked again only US microseconds later; bytes that arrived
+ * meanwhile are taken in one call.
+ */
+static unsigned sim_held;
+static uint64_t sim_last;
+
+static void sim_coal_check(void)
+{
+	if (!sim_held || rtp_now() - sim_last < sim_coal_us)
+		return;
+	for (int n = 0; n < 16; n++)
+		if (sim_held & (1u << n)) {
+			unsigned int ack = 1u << n;
+
+			if (!(fwd_off & ack))
+				ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+		}
+	sim_held = 0;
+}
+
 static void tx_service(uint32_t bits)
 {
 	TX_STATE++;
+	sim_coal_check();
 	if (bits & IRQ_TICK) {
 		tx_ticks++;
 		((void (*)(void))TX_TICK)();
@@ -1549,6 +1633,12 @@ static void tx_service(uint32_t bits)
 
 			fwd_count[n]++;
 			run_line(fwd_line[n]);
+			if (sim_coal_us && (fwd_line[n] == 10 || fwd_line[n] == 13)) {
+				sim_services++;
+				sim_held |= ack;	/* unmasked by sim_coal_check */
+				sim_last = rtp_now();
+				continue;
+			}
 			if (!(fwd_off & ack))
 				ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
 		}
@@ -1994,7 +2084,7 @@ static void tx_run(unsigned ms)
 		}
 		sigprocmask(SIG_BLOCK, &async, &old);
 		if (!TX_EXEC && !irq_pending) {
-			if (lte_poll) {
+			if (lte_poll || sim_held) {
 				struct timespec ms1 = { 0, 1000000 };
 
 				ppoll(NULL, 0, &ms1, &old);
@@ -2003,6 +2093,11 @@ static void tx_run(unsigned ms)
 			}
 		}
 		sigprocmask(SIG_SETMASK, &old, NULL);
+		if (sim_held) {
+			sigprocmask(SIG_BLOCK, &async, &old);
+			sim_coal_check();
+			sigprocmask(SIG_SETMASK, &old, NULL);
+		}
 		if (lte_poll && !TX_EXEC && !irq_pending)
 			lte_resp_poll();
 		if (sec_poll && !TX_EXEC && !irq_pending)
@@ -2313,7 +2408,13 @@ static void serve_cmd(char *s, int who)
 	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
 		f[n++] = t;
 	out[0] = 0;
-	if (n == 1 && !strcmp(f[0], "upages")) {
+	if (n == 1 && !strcmp(f[0], "upmark")) {
+		virq_off = 1;
+		upages_mark_now();
+		virq_off = 0;
+		deliver_pending();
+		snprintf(out, sizeof(out), "! upmark %s\r\n", upages_mark ? "taken" : "failed");
+	} else if (n == 1 && !strcmp(f[0], "upages")) {
 		virq_off = 1;
 		upages_save();
 		virq_off = 0;
@@ -3631,6 +3732,11 @@ int main(int argc, char **argv)
 	if (getenv("MOCORD_LTEPOLL") && strcmp(getenv("MOCORD_LTEPOLL"), "0")) {
 		lte_poll = 1;
 		printf("LTE response ring polled while idle (MOCORD_LTEPOLL)\n");
+	}
+	if (getenv("MOCORD_SIMCOAL") && atoi(getenv("MOCORD_SIMCOAL")) > 0) {
+		sim_coal_us = atoi(getenv("MOCORD_SIMCOAL"));
+		printf("SIM interrupts coalesced: lines 10/13 unmasked %u us after service (MOCORD_SIMCOAL)\n",
+		       sim_coal_us);
 	}
 	if (getenv("MOCORD_SECPOLL") && strcmp(getenv("MOCORD_SECPOLL"), "0")) {
 		sec_poll = 1;

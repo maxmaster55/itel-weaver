@@ -751,3 +751,32 @@ waits of 3 ms or more with their kernel stack). Logs: /mnt/data/agent-scratch/lt
 LTE_QUIET=20 LTE_MODE=21,254 MOCORD=/sdcard/.weaveros/lte/rt/mocord MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1
 MOCORD_PREFAULT=1 MOCORD_RTPROF=1" scripts/with-phone.sh scripts/phone-lte-test.sh NAME 90 prio:LGRANT+Task:11
 secbounce adxwait`.
+
+### 2026-11-15: SIM coalescing, hot user pages, LTE_DATA (runs r39..r43)
+
+- **`MOCORD_SIMCOAL=US`** (new): lines 10/13 are serviced at once but unmasked only US us later. Stock's SIM LISR
+  (0x80F318CA -> 0x80F31782) drains the whole RX FIFO (264 bytes) per call, so nothing is lost; bytes that arrive
+  in between are taken together. With 1000 us: at most 2 line-10 services per ms (r41), where r38 had 15
+  (and 7 ms of SIM HISR). SIM still works with it (V): USIM AUTHENTICATE answered and the attach completed in r41
+  (11 SEC jobs). lte-test.sh now also asks `AT+CPIN?`/`AT+CIMI` at the end. Those were not reached because mocord died before the final polls.
+- **Hot user pages** (`MOCORD_UPAGES`, reworked): lte-test.sh sends `!upmark` right before the stack power-on.
+  Only user-image pages that come in after it are saved. At start-up they are prefaulted and mlock'ed page by page
+  while MemAvailable stays above 4 MB; if it ends below, everything is unlocked again. The old all-pages file
+  is kept as upages-all.bin. Result (V): the hot set is tiny, 0..36 pages after 4 runs, and MemAvailable stayed at about
+  17 MB. **So after power-on, user-image faults are not the main remaining stall source.** The faults seen in
+  r35/r36 were mostly start-up paging.
+- **Remaining stalls (V, cause U):** 10..22 ms with mocord neither computing nor in a wait the sampler sees.
+  r42: `hisr0` turn of 12.4 ms, 0 blocked, 1 preempted, ending in the `syscall()` wrapper (the switch `tgkill`),
+  with no `run -` and no line 69 in between. r39: `System Timer Thread` 19.6 ms, same pattern. r41: `MM Task` 22 ms
+  just before `TCPIP_SetState` (6 voluntary switches). Candidates: a lost wake-up in mocord's own switch path
+  (a ready thread not run until the next interrupt), or contention on the signal lock under PREEMPT_RT (siglock is
+  a sleeping lock; mocirq threads at FIFO 80 send the signals). Not it: mocord at FIFO 85 (r43, above mocirq, died
+  even earlier) or 70 (r32).
+- **`LTE_DATA=1`** (lte-test.sh, new): mocord gets `tun:1`. Once stock's context-1 record (0x81E70BEC) has an address,
+  mdm0 gets it with a host route for 1.1.1.1 only, and every full poll pings through it. Not reached yet.
+- Also seen: `upages_save` on an assert closes a FAT file, which took 103 ms (vfat `flush`). Harmless after the
+  assert, but do not save from the running stack.
+
+**Next:** instrument mocord's switch path (log time spent in tgkill/sigsuspend per turn and whether TX_EXEC was set
+when the idle loop slept). Then fix the lost wake-up or the signal-lock wait. After that, LTE_DATA ping. Estimate: 1 session for the
+stall, 1 for data.
