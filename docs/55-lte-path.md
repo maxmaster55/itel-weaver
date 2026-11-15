@@ -423,3 +423,21 @@ Outside reviews (/mnt/data/agent-scratch/lte-review/codex-screen.txt, agy.md):
   power-up alone is not enough.
 - Codex: no verified safe extra LTE subsystem reset exists in the stock path it traced; 0x80EAB51A(1) (0x402B10CC,
   0x402B1044, 0x402B1034) is a stronger helper but its known caller passes 0.
+
+### 2026-11-15: the DSP comes back after a PMIC power-off (reproducible recipe)
+
+**Cause of "never came back": state that survives warm reboots and download-mode reflashes, cleared only by a real
+power-off.** Recipe (no owner needed while USB is connected: the PMIC powers the phone straight back on, ~6 s):
+1. keep phoned from starting at the next boot: `mv /sdcard/.weaveros/mocord/phoned phoned.off`;
+2. `sync; poweroff -f` (the pmic driver's power-down bit, stock POWER_PowerOff); the phone returns by itself with
+   USB power; Linux clock starts at 00:00 (RTC reset or not yet read);
+3. `mv phoned.off phoned` (phoned not yet running), then run the LTE test before anything else touches the modem.
+Results on that boot:
+- p0 (`phone-lte-iso.sh p0`): **DSP runs**: 0x80467E14 = 0xAAAAAAAA, PMU 0x28 0x2010204 -> 0x1010204,
+  PMU 0xC0 0x380e0 -> 0x38000 (LTE_P1 on), 0xE478 = 1. Before release PMU 0x34 = 0x2010402 (domain forced off) as in
+  the old working runs.
+- n1 (`phone-lte-test.sh n1 60`, full stack, right after p0): "LTEDSP_Ver[64]: Dsp branch:117a, svn ddaf", then
+  the same real-time assert as f1: mar_pal_mimoon.c 0x94c ("no idle subframeInd buffer"), this time before the
+  cell search output.
+Next: the subframe real-time problem (section 0 "Next blocker"). Every experiment that ends in an assert may leave the
+DSP stuck again: repeat the power-off recipe before each attempt.
