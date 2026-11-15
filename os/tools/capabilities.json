@@ -177,6 +177,17 @@
       "mcp_why": "not wired to devlink yet: the FM chip is owned by the Radio screen or an app while it plays; use push_app or press_keys"
     },
     {
+      "id": "headset",
+      "what": "the headset jack and its button (docs/64); sound and the FM radio follow the jack",
+      "imports": ["dev_headset_i32"],
+      "sdk": ["headset::state", "headset::plugged", "headset::presses", "headset::on_headset"],
+      "perm": "audio",
+      "prompt": ["headset::plugged", "headset::presses"],
+      "devlink": ["GET /headset"],
+      "mcp": ["headset"],
+      "mcp_why": null
+    },
+    {
       "id": "alarm",
       "what": "the Clock's alarm and timer",
       "imports": ["dev_alarm_set", "dev_timer_start"],

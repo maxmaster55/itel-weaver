@@ -1,4 +1,4 @@
-# 63. Headset jack, headphone output, FM sound check, camera, other hardware
+# 64. Headset jack, headphone output, FM sound check, camera, other hardware
 
 Status 2026-11-15. Kernel: `ums9117-pmic.c` (jack), `ums9117-audio.c`
 (route, headphone, FM recording). wtui: `src/headset.rs`, status bar,

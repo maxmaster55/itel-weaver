@@ -165,6 +165,10 @@ def t_battery(a):
     return jcall("GET", "/battery")
 
 
+def t_headset(a):
+    return jcall("GET", "/headset")
+
+
 def t_network(a):
     return jcall("GET", "/net")
 
@@ -358,6 +362,7 @@ TOOLS = [
     # ---- phone services (JSON answers)
     ("device_info", "Phone facts: model, wtui version, kernel, uptime, memory, card space, network interfaces, battery, network, the owner's agent scopes.", {}, [], t_device_info),
     ("battery", "Battery: percent, status, charging, voltage, current, temperature, charger online.", {}, [], t_battery),
+    ("headset", "Headset jack: plugged in, button down, button presses since boot, sound routed to the headset. Read only.", {}, [], t_headset),
     ("network", "Cellular state: registered, operator, radio (GSM/EDGE/LTE), signal (csq, %, dBm), SIM, GPRS attach, APN.", {}, [], t_network),
     ("set_mobile_data", "Turn mobile data on or off (saved in Settings > Network).", {"on": B}, ["on"], t_set_mobile_data),
     ("call_state", "Calls in progress: state (idle, dialling, ringing out, active, incoming, held) and numbers.", {}, [], t_call_state),

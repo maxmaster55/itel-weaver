@@ -15,9 +15,7 @@
 //! | `DELETE /apps/NAME.wasm` | remove a card app |
 //! | `POST /keys` | press keys: body in the test letters (0-9 * # o u d l r [ ] g e, capitals = long, `_` = 1 s pause) |
 //! | `GET /screen` | PNG of the screen (240x320, the logical canvas; `?half` = 120x160) |
-//! | `GET /log` | the last 8 KB of wtui's log (app errors land here) |
-//! | `GET /headset` | `{"plugged":..,"button":..,"presses":N,"headphone":..}` (docs/63) |
-//! | `POST /home` | back to the home screen |
+//! | `GET /log` | the last 8 KB of wtui's log (app errors land here) |//! | `POST /home` | back to the home screen |
 //! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen; the text is spoken into the call (docs/59) |
 //! | `PUT /say` | the speech for the next `/notify` (raw 8 kHz mono S16LE, rendered on the computer); without it the phone renders the text itself |
 //! | `GET /log?app=NAME&lines=N` | the log, only lines that mention NAME, last N lines |
@@ -271,16 +269,6 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner:
             let Ok(px) = srx.recv_timeout(Duration::from_secs(5)) else { return text(&mut s, 500, "no frame (screen asleep?)") };
             let half = query.contains("half");
             reply(&mut s, 200, "image/png", &png(&px, half))
-        }
-        ("GET", ["headset"]) => {
-            let b = match crate::headset::read() {
-                Some((p, b, n)) => format!(
-                    "{{\"plugged\":{p},\"button\":{b},\"presses\":{n},\"headphone\":{}}}\n",
-                    crate::headset::routed_to_headphone() == Some(true)
-                ),
-                None => "{\"plugged\":null}\n".to_string(),
-            };
-            reply(&mut s, 200, "application/json", b.as_bytes())
         }
         ("GET", ["log"]) => {
             let a = crate::devsvc::args(&query, b"");

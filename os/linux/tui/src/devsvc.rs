@@ -266,6 +266,11 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
     let r = match route.as_str() {
         "GET /device" => device(ctx),
         "GET /battery" => ok(battery(ctx)),
+        // the headset jack (docs/64); read only
+        "GET /headset" => ok(match crate::headset::read() {
+            Some((p, b, n)) => json!({ "plugged": p, "button": b, "presses": n, "headphone": crate::headset::routed_to_headphone() == Some(true) }),
+            None => json!({ "plugged": null, "driver": false }),
+        }),
         "GET /net" => ok(net(ctx)),
         "POST /net/data" => {
             let Some(on) = a_bool(&a, "on") else { return Some(err(400, "on=true|false")) };

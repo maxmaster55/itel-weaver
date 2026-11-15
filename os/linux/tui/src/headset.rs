@@ -1,4 +1,4 @@
-//! The headset jack (docs/63). The PMIC driver polls the jack and its button
+//! The headset jack (docs/64). The PMIC driver polls the jack and its button
 //! (sysfs `headset`: "plugged button presses raw"); the audio driver's
 //! `route` sends the PCM and the FM radio to the speaker or the headphone.
 //! The main loop calls `poll` a few times a second: plugging in moves the

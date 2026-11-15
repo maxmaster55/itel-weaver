@@ -344,6 +344,7 @@ misses a surface fails the tests. `--write` regenerates this table:
 | network: signal, operator, radio, registration, roaming, SIM; mobile data on/off | `dev_net_i32`, `dev_net_str`, `dev_data_set` | `net::*` | net | `GET /net`, `POST /net/data` | `network`, `set_mobile_data` |
 | contacts: list and add contacts | `dev_contacts_count`, `dev_contact_str`, `dev_contact_add` | `contacts::*` | contacts | `GET /contacts`, `POST /contacts` | `contacts_list`, `contact_add` |
 | fm: FM radio (the headset is the antenna) | `dev_fm_play`, `dev_fm_stop`, `dev_fm_i32` | `fm::*` | fm | - | - (not wired to devlink yet: the FM chip is owned by the Radio screen or an app while it plays; use push_app or press_keys) |
+| headset: the headset jack and its button (docs/64); sound and the FM radio follow the jack | `dev_headset_i32` | `headset::*` | audio | `GET /headset` | `headset` |
 | alarm: the Clock's alarm and timer | `dev_alarm_set`, `dev_timer_start` | `alarm::*` | alarm | `POST /alarm`, `POST /timer` | `alarm_set`, `timer_start`, `clock_get` |
 | notify: post to the notification list (and read it from devlink) | `dev_notify` | `notify` | notify | `GET /notifications`, `POST /notifications` | `notifications_list`, `notification_post` |
 | http: HTTP(S) over mobile data | `http_start`, `http_poll`, `http_status`, `http_read`, `http_error`, `dev_http_read_at`, `dev_http_len` | `http::*` | net | - | - (the computer has its own internet; to test the phone's own data path use the shell tool (wget) when the owner allows it) |
@@ -418,7 +419,7 @@ reference for app authors, with examples, is in
 | Alarm | `dev_alarm_set`, `dev_timer_start` | `cx.clock` (the Clock app's alarm/timer, `alarm.txt`) |
 | Notify | `dev_notify` | `cx.notifs` |
 | HTTP | `http_start/poll/status/read/error` (weaver-sdk names), `dev_http_read_at`, `dev_http_len` | `net::request` on a worker thread; body <= 64 KB, response <= 256 KB |
-| Headset | `dev_headset_i32(which)` (perm `audio`): 0 bits, 1 plugged, 2 button presses, 3 sound on the headset | `crate::headset` (sysfs `40600000.pmic/headset`, route `40020000.audio/route`; docs/63); devlink `GET /headset` |
+| Headset | `dev_headset_i32(which)` (perm `audio`): 0 bits, 1 plugged, 2 button presses, 3 sound on the headset | `crate::headset` (sysfs `40600000.pmic/headset`, route `40020000.audio/route`; docs/64); devlink `GET /headset` |
 | Platform | `dev_has(cap)`, `platform_i32` 5 and 20-37 | real presence checks (no notification LED, no sensors; 36 headset jack, 37 camera = no) |
 | Permissions | `dev_perm`, `dev_perm_request`, `dev_keep_awake` | manifest `"perms"`; owner prompt over the app; `<data>/wapps/perms.txt`; Settings > Apps |
 
