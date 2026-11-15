@@ -65,8 +65,9 @@ issue was created.
 
 GitHub > Settings > Developer settings > Fine-grained tokens > Generate:
 repository access **only `maxmaster55/itel-weaver`**, permissions
-**Contents: Read** (issue mode: also **Issues: Read and write**). Expiry as
-you like.
+**Contents: Read** (issue mode: also **Issues: Read and write**; voice
+requests: **Contents: Read and write**, to put the recording on its own
+branch). Expiry as you like.
 
 ### B1. Routine mode (recommended)
 
@@ -80,7 +81,14 @@ you like.
    ```sh
    command -v rustup >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
    ~/.cargo/bin/rustup target add wasm32-unknown-unknown || rustup target add wasm32-unknown-unknown
+   # voice requests: Whisper and its model, kept in the environment's cached snapshot
+   pip install -q faster-whisper || true
+   HF_HUB_DISABLE_XET=1 python3 -c "from faster_whisper import WhisperModel; WhisperModel('mobiuslabsgmbh/faster-whisper-large-v3-turbo', device='cpu', compute_type='int8')" || true
    ```
+   For voice requests, also add to **Allowed domains** (one per line):
+   `huggingface.co` and `*.hf.co` (the Whisper models; they are not on the
+   default allowlist, PyPI is). Without them the agent answers voice
+   requests with "Can't transcribe".
 3. claude.ai/code/routines > New: repository `maxmaster55/itel-weaver`, the
    environment above, prompt = the text of
    `os/tools/phone-agent/routine-prompt.txt`. No schedule needed.
@@ -127,6 +135,100 @@ fetched to `/sdcard/apps`; OK opens it; the Apps screen lists it too) or
 request that is not ready, OK shows the full text, the agent's message and
 the session or issue link. Requests are kept in
 `/sdcard/.weaveros/agent/requests.tsv`.
+
+## Voice requests
+
+The owner can say the request instead of typing it, in any language;
+Egyptian Arabic is expected. Claude takes text, images and PDFs, not audio,
+so the cloud session transcribes the recording itself with Whisper and then
+reads the transcript, fixing misheard words from the context.
+
+**On the phone** (Agent screen, nothing typed): **green** starts listening.
+The mascot listens, and the card shows a live level meter and the seconds,
+up to 45 s. **OK** (or green) stops and **Cancel** drops the take. Then
+**Send** (left soft key or green), **Play** (OK, through the speaker) or
+**Drop**. On Send the worker:
+
+1. normalises the take (DC out, peak to -3 dBFS, at most 8x gain) and packs
+   it as an **IMA ADPCM WAV**, 16 kHz mono, 4 bits per sample (about
+   8 KB/s, so 18 s is 140 KB). The format is `0x11` with 512-byte blocks;
+   ffmpeg, PyAV and faster-whisper decode it. The copy is kept as
+   `<data>/agent/voice-<id>.wav`;
+2. puts it on an **orphan branch** `claude/phone-voice-<id>` (one file,
+   `voice.wav`) with four GitHub REST calls: blob (base64), tree, commit
+   with no parent, ref. A separate branch keeps the audio out of the reply
+   branch, so the agent's deliver script never switches into it. The token
+   needs Contents: write;
+3. opens the request as before (issue or routine). The text has
+   `voice-branch:`/`voice-file:` lines and a note: "Voice request ... likely
+   Egyptian Arabic: transcribe it first". The issue title is
+   `Phone: voice request (N s)`.
+
+While uploading, the request row says `uploading voice, N KB`, then `voice
+up (N KB, T s)`. When the agent's `status.json` has `understood_en`, the row
+shows it in quotes, and the request view starts with **"I understood: ..."**.
+wtui has no Arabic glyphs or shaping (its atlases are Latin Lexend), so the
+Arabic reading and the raw transcript are only in `status.json` and on the
+issue. TODO: a small Noto Sans Arabic atlas with presentation-form shaping
+and RTL.
+
+**In the cloud session** (PROMPT.md, "Voice requests"): `git fetch --depth 1
+origin <voice-branch>` and `git show FETCH_HEAD:voice.wav` (or `gh api
+.../contents/voice.wav?ref=...` raw). Then `pip install faster-whisper` (PyPI
+is on the default allowlist) and `os/tools/phone-agent/transcribe.py` with
+`--lang ar --models large-v3-turbo,medium,small`. The script runs int8 on the
+CPU with an Egyptian-dialect prompt hint and VAD. It decodes the audio
+itself with PyAV, because faster-whisper 1.2.1's own decoder breaks with
+PyAV 16+. A model that cannot download or load, or that runs past
+`--budget` seconds, gives way to the next one. The agent writes
+`phone-agent/<id>/heard.json` (`transcript`, `understood_ar`,
+`understood_en`, `stt_model`). `phone-agent-deliver.sh` merges it into every
+`status.json` and commits it. The agent comments the transcript and its
+understanding on the issue, then builds the app. No outside STT API is used.
+If the model cannot be downloaded (huggingface.co not allowed), the agent
+fails the request with "Can't transcribe ..." and the reason.
+
+Measured (2026-11-15):
+
+- **Phone UI** (on the phone): green, listening card with meter and
+  mascot, OK, review card (Send/Play/Drop), Send. The request row shows
+  `uploading voice, 141 KB` for an 18 s take. A failed voice request keeps
+  its packed audio, and the left soft key becomes **Retry**, which sends it
+  again under a new id.
+- **Upload** (the same Rust code, `voice::tests::upload_live`, from the PC):
+  143 KB in 6.6 s, then `git fetch --depth 1` plus `git show` in a fresh
+  repo gave back the identical file in 4 s. The `gh api ... contents` raw
+  fallback matched too. **Over EDGE it is not measured yet.** The first
+  tries failed at DNS, and on the last one (DNS fine, `uploading voice,
+  141 KB`) the phone reset mid-upload. It also resets with no upload
+  running: phoned.log shows mocord stopping on `dspintisr.c` DSP asserts,
+  and the PMIC freeze watchdog (10 s) resets the phone. The modem work going
+  on now causes these, not this code. Expected: 191 KB of JSON (base64) at
+  50-100 kbit/s up is about 15-30 s, plus four TLS round trips.
+- **Transcription** (`transcribe.py`, fresh venv, faster-whisper 1.2.1 and
+  CTranslate2 4.9, int8, 4 threads of an i7-10750H). The clip is a 17.8 s
+  Egyptian Arabic request: edge-tts `ar-EG-ShakirNeural`, then made phone-like
+  (quiet, high-passed, noise) and passed through the phone's
+  normaliser/ADPCM encoder. The original text:
+  "عايز تطبيق بسيط يعدّ كام كوباية مية شربت النهارده. لما أدوس على الزرار
+  الأخضر يزوّد واحدة، والزرار التاني يمسح العداد. وكمان اعرضلي الرقم كبير في
+  نص الشاشة، ولو عدّيت تمن كوبايات قولّي برافو."
+  - large-v3-turbo (1.6 GB): 37 s load + 10 s run. "عايز تطبيق بسيط يعد
+    كمكوباين يشرف في النهى أرض، لما أدوس على الزرار الأخضر يزود واحدة،
+    والزرار الثاني يمسح العبدال، وكمين إعرض للرقم كبير في نص الشاشة، ولو
+    عدّي 8 كوبايات كل ذراته."
+  - medium (1.5 GB): 33 s load + 13 s run. "عايز طبيق بسيط يعد كم كوباين من
+    يشرفنها أرض، لما أدوس على زرار الأخضر يزود واحدة، والزرار الثاني يمسح
+    العداد، وكمين إعرضل الرقم كبير في نص الشاشة، ولو عدى 8 كوباين قلي برقه."
+  - Both get the structure (counter app, green button adds one, the other
+    clears, big number in the middle, a goal of 8 cups). Both garble the
+    dialect phrase "كام كوباية مية شربت النهارده" and the "برافو" at the end.
+    This is the case the agent's context step fixes. Downloads ran at
+    ~1.8 MB/s here (about 15 min a model). A cloud VM is faster, and the
+    environment snapshot keeps the model once the setup script fetched it.
+  - huggingface_hub's Xet transfer stalled at 0 bytes here.
+    `transcribe.py` sets `HF_HUB_DISABLE_XET=1` (plain HTTPS from
+    huggingface.co and its `*.hf.co` CDN).
 
 ## devlink MCP server (agent on a computer)
 
@@ -259,6 +361,8 @@ EDGE, the permission prompts and an undeclared perm (-2).
 | `os/tools/phone-agent/PROMPT.md` | the cloud agent's instructions (ABI, steps, delivery) |
 | `os/tools/phone-agent/routine-prompt.txt` | the routine's saved prompt |
 | `os/tools/phone-agent/phone-agent.yml` | optional GitHub Action workflow |
+| `os/tools/phone-agent/transcribe.py` | the cloud agent's Whisper step for voice requests |
+| `os/linux/tui/src/apps/agent/voice.rs` | recording, IMA ADPCM packing, the voice-branch upload |
 | `os/tools/phone-agent/agent.conf.example` | the phone's config template |
 | `os/linux/wapps/src/template/` | app template |
 | `os/vendor/weaver-sdk/` | the SDK, vendored |
@@ -275,6 +379,10 @@ while sending or polling; nothing runs when the Agent screen is closed.
 
 ## Not done / open
 
+- Voice: no end-to-end run through a cloud session yet. The routine or
+  Action is not set up, and master does not have os/tools/phone-agent yet.
+  The EDGE upload time is not measured (see Voice requests). wtui cannot
+  show Arabic.
 - Polling only happens while the Agent screen is open (or when it is
   opened); there is no background notification when an app is ready.
 - Not yet tested on the phone itself (GPRS DNS, TLS, clock). Tested on the

@@ -104,6 +104,20 @@ pub fn normalize(s: &mut [i16]) {
 
 // ---------------------------------------------------------------- IMA ADPCM
 
+/// An already packed take (an IMA ADPCM WAV), to send again as it is.
+pub fn packed(path: &Path) -> Option<Vec<u8>> {
+    let b = std::fs::read(path).ok()?;
+    (b.len() > 60 && &b[0..4] == b"RIFF" && b[20..22] == [0x11, 0]).then_some(b)
+}
+
+/// The length of a packed take in seconds, from its fact chunk.
+pub fn packed_secs(path: &Path) -> Option<f64> {
+    use std::io::Read;
+    let mut h = [0u8; 52];
+    std::fs::File::open(path).ok()?.read_exact(&mut h).ok()?;
+    (&h[0..4] == b"RIFF" && h[20..22] == [0x11, 0] && &h[40..44] == b"fact").then(|| u32::from_le_bytes([h[48], h[49], h[50], h[51]]) as f64 / RATE as f64)
+}
+
 const STEPS: [i32; 89] = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
     408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
@@ -274,6 +288,15 @@ mod tests {
         let sig: f64 = pcm.iter().map(|a| (*a as f64).powi(2)).sum::<f64>() / pcm.len() as f64;
         let snr = 10.0 * (sig / err).log10();
         assert!(snr > 20.0, "snr {snr}");
+    }
+
+    #[test]
+    fn packed_header() {
+        let d = std::env::temp_dir().join("wtui-voice-test.wav");
+        std::fs::write(&d, adpcm_wav(&vec![0i16; 32_000], RATE)).unwrap();
+        assert_eq!(packed_secs(&d), Some(2.0));
+        assert!(packed(&d).is_some());
+        let _ = std::fs::remove_file(d);
     }
 
     #[test]

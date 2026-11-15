@@ -294,10 +294,16 @@ fn poll(c: &Conf, id: &str, apps: &Path, tx: &Sender<Msg>) {
 
 /// Pack the take (normalised IMA ADPCM, kept as <data>/agent/voice-<id>.wav)
 /// and put it on its voice branch; the screen shows the progress.
-fn send_voice(c: &Conf, id: &str, pcm: &Path, dir: &Path, tx: &Sender<Msg>) -> Result<String, String> {
-    let mut s = voice::read_pcm(pcm)?;
-    voice::normalize(&mut s);
-    let wav = voice::adpcm_wav(&s, voice::RATE);
+/// `take` is the PCM take, or (Retry) the packed copy of a failed request.
+fn send_voice(c: &Conf, id: &str, take: &Path, dir: &Path, tx: &Sender<Msg>) -> Result<String, String> {
+    let wav = match voice::packed(take) {
+        Some(w) => w,
+        None => {
+            let mut s = voice::read_pcm(take)?;
+            voice::normalize(&mut s);
+            voice::adpcm_wav(&s, voice::RATE)
+        }
+    };
     let _ = std::fs::write(dir.join(format!("voice-{id}.wav")), &wav);
     let kb = wav.len().div_ceil(1024);
     let _ = tx.send(Msg::Status(id.into(), None, format!("uploading voice, {kb} KB")));
@@ -358,6 +364,14 @@ impl Agent {
                 poll(&c, &id, &apps, tx);
             }
         });
+    }
+    /// The selected request is a failed voice request whose packed audio is
+    /// still here: (file, seconds) to send again.
+    fn retry_path(&self, cx: &Cx) -> Option<(PathBuf, f64)> {
+        let r = self.reqs.get(self.list.sel).filter(|r| r.st == St::Failed)?;
+        let p = cx.data.join(format!("agent/voice-{}.wav", r.id));
+        let secs = voice::packed_secs(&p)?;
+        Some((p, secs))
     }
     fn take_path(cx: &Cx) -> PathBuf {
         cx.data.join("agent/voice-take.wav")
@@ -533,7 +547,8 @@ impl Screen for Agent {
             Some(_) => "View",
             None => "",
         };
-        ("Check".into(), mid.into(), "Back".into())
+        let left = if self.retry_path(_cx).is_some() { "Retry" } else { "Check" };
+        (left.into(), mid.into(), "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
         self.conf = Conf::load(&cx.data);
@@ -626,6 +641,16 @@ impl Screen for Agent {
         match e {
             Ev::Press(Key::Call) if !typing => {
                 self.listen(cx);
+                return Nav::Stay;
+            }
+            Ev::Press(Key::SoftL) if !typing && self.retry_path(cx).is_some() => {
+                if self.busy {
+                    cx.say("Busy, one moment");
+                } else if let Some((p, secs)) = self.retry_path(cx) {
+                    self.reqs.remove(self.list.sel);
+                    self.list.n = self.reqs.len();
+                    self.submit_with(cx, Some((p, secs)));
+                }
                 return Nav::Stay;
             }
             Ev::Press(Key::SoftR) if !typing => return Nav::Pop,
