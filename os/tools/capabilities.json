@@ -309,6 +309,17 @@
       "devlink_native": ["GET /", "GET /apps", "PUT /apps/NAME.wasm", "PUT /run/NAME.wasm", "POST /run/NAME", "DELETE /apps/NAME.wasm", "POST /keys", "GET /screen", "POST /home"],
       "mcp": ["phone_info", "list_apps", "push_app", "run_app", "delete_app", "press_keys", "screenshot", "go_home"],
       "mcp_why": null
+    },
+    {
+      "id": "arabic",
+      "what": "Arabic text: shaped, bidi-ordered drawing in every text call; the text field's Arabic keypad; right-to-left layout helpers",
+      "imports": ["dev_text_lang", "dev_text_rtl", "dev_text_fit"],
+      "sdk": ["arabic::keypad", "arabic::keypad_mode", "arabic::is_rtl", "arabic::fit"],
+      "perm": null,
+      "prompt": ["arabic::is_rtl", "arabic::keypad"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)"
     }
   ]
 }

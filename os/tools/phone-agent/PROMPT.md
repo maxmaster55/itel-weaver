@@ -116,8 +116,8 @@ Voice request, 18 s, IMA ADPCM WAV 16 kHz mono. The language is likely Egyptian 
     "stt_model": "<model> (<secs> s)"}
    ```
    `scripts/phone-agent-deliver.sh` merges these fields into every
-   `status.json`. The phone shows `understood_en` as "I understood: ...".
-   It cannot draw Arabic yet.
+   `status.json`. The phone shows "I understood: <understood_en>" with
+   `understood_ar` under it (right-aligned Arabic).
 6. Send `scripts/phone-agent-deliver.sh <request-id> working "Building <short name>"`
    so the phone shows what you understood early. On an issue, comment the
    transcript, `understood_ar` and `understood_en` before you build.
@@ -255,6 +255,28 @@ text)` (max 640 chars, 5 per hour, 10 s apart), then poll `sms::send_state()`
 arrives a second later in `sms::count()`/`number(i)`/`body(i)`/`date(i)`/`mine(i)`
 (newest first). Never dial or text on your own initiative: only when the
 owner presses a key that clearly says so.
+
+**Arabic** (the owner is in Egypt; no permission). Apps show and accept
+Arabic text: `draw_text`, `px::text` and `px::text_width` shape it (joined
+letters, lam-alef, harakat dropped) and put a line that mixes Arabic,
+English and digits in reading order, so just pass the UTF-8 string. Lay an
+Arabic line out right-aligned: `if weaver_phone::arabic::is_rtl(s) { x =
+right - px::text_width(s, size) }`. `arabic::fit(s, size, max_w, &mut buf)` cuts
+a long label with "…". Typing: the shared `text::*` field has an Arabic
+keypad; `#` (`text::cycle_mode()`) goes abc, ABC, Arabic, or set it with
+`arabic::keypad(true)`; `arabic::keypad_mode()` is `ABC` 0, `UPPER` 1,
+`ARABIC` 2 (show "abc" / "ABC" / "عربي" in the input pill). Keys: 2 ب ت ث ة,
+3 ا أ إ آ ء ؤ ئ ى, 4 س ش ص ض, 5 د ذ ر ز, 6 ج ح خ, 7 ن ه و ي, 8 ف ق ك ل م,
+9 ط ظ ع غ, 1 punctuation (، ؟), 0 space. SMS in Arabic go as UCS-2: 70
+characters in one part, 67 per part after. The grid layer puts one Arabic
+letter per 6 px cell; for Arabic paragraphs prefer `px::text`. Example:
+
+```rust
+let mut b = [0u8; 160];
+let s = weaver_phone::arabic::fit(text::get(&mut buf), px::T_13, 440, &mut b);
+let x = if weaver_phone::arabic::is_rtl(s) { 460 - px::text_width(s, px::T_13) } else { 20 };
+px::text(x, 100, s, px::T_13, ink::INK);
+```
 
 **HTTP** over mobile data: `http::get(url)` / `http::post(url, json)`
 (0 = started, -2 another request running), then each frame `http::poll()`:

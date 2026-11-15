@@ -104,6 +104,41 @@ extern "C" {
     fn dev_http_len() -> i32;
     fn svc_i32(which: i32) -> i32;
     fn clock_i32(which: i32) -> i32;
+    fn dev_text_lang(mode: i32) -> i32;
+    fn dev_text_rtl(p: *const u8, n: i32) -> i32;
+    fn dev_text_fit(p: *const u8, n: i32, size: i32, max_w: i32, out: *mut u8, cap: i32) -> i32;
+}
+
+/// Arabic (no permission). Every text call draws Arabic already: `text`,
+/// `px_text` and `px_text_w` shape it (joined letters, lam-alef) and put a
+/// line mixing Arabic, English and digits in reading order. This adds the
+/// keypad language of the shared text field (weaver-sdk `text::*`; `#` /
+/// `text::cycle_mode` goes abc, ABC, Arabic) and two layout helpers.
+pub mod arabic {
+    pub const ABC: i32 = 0;
+    pub const UPPER: i32 = 1;
+    pub const ARABIC: i32 = 2;
+    /// Switch the text field's keypad to Arabic (true) or abc; returns the
+    /// mode now: `ABC`, `UPPER` or `ARABIC`. The Arabic keypad: 2 ب ت ث ة,
+    /// 3 ا أ إ آ ء ؤ ئ ى, 4 س ش ص ض, 5 د ذ ر ز, 6 ج ح خ, 7 ن ه و ي,
+    /// 8 ف ق ك ل م, 9 ط ظ ع غ, 1 . ، ؟ ! : - ' @, 0 space.
+    pub fn keypad(arabic: bool) -> i32 {
+        unsafe { super::dev_text_lang(arabic as i32) }
+    }
+    /// The text field's mode (for the input pill: "abc", "ABC", "عربي").
+    pub fn keypad_mode() -> i32 {
+        unsafe { super::dev_text_lang(-1) }
+    }
+    /// The text reads right to left (its first letter is Arabic): draw it
+    /// right-aligned (x = right edge - `px_text_w`).
+    pub fn is_rtl(s: &str) -> bool {
+        unsafe { super::dev_text_rtl(s.as_ptr(), s.len() as i32) == 1 }
+    }
+    /// `s` cut with "…" to fit `max_w` (480 space) at `px_text` size `size`.
+    pub fn fit<'a>(s: &str, size: i32, max_w: i32, buf: &'a mut [u8]) -> &'a str {
+        let n = unsafe { super::dev_text_fit(s.as_ptr(), s.len() as i32, size, max_w, buf.as_mut_ptr(), buf.len() as i32) };
+        super::text(buf, n)
+    }
 }
 
 /// The bytes the host wrote, as text (cut at the last whole character).

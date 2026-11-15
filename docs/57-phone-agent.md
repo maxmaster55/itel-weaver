@@ -356,6 +356,7 @@ misses a surface fails the tests. `--write` regenerates this table:
 | shell: the Linux shell, only when the owner turned it on (Settings > Developer), logged | - | - | - | `POST /shell` | `shell` |
 | logs: wtui's log, filtered by app | - | - | - | `GET /log` | `read_log`, `app_log` |
 | apps_and_screen: install, open and remove apps; keys; screenshots; home | - | - | - | `GET /`, `GET /apps`, `PUT /apps/NAME.wasm`, `PUT /run/NAME.wasm`, `POST /run/NAME`, `DELETE /apps/NAME.wasm`, `POST /keys`, `GET /screen`, `POST /home` | `phone_info`, `list_apps`, `push_app`, `run_app`, `delete_app`, `press_keys`, `screenshot`, `go_home` |
+| arabic: Arabic text: shaped, bidi-ordered drawing in every text call; the text field's Arabic keypad; right-to-left layout helpers | `dev_text_lang`, `dev_text_rtl`, `dev_text_fit` | `arabic::*` | - | - | - (drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)) |
 <!-- capabilities:end -->
 
 ## Making an app by hand
