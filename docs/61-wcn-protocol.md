@@ -1,6 +1,11 @@
 # 61. Marlin2 (Wi-Fi / Bluetooth / FM): the protocol after the firmware start (2026-11-15)
 
-Status: **read from the stock code, never run against the chip.** Everything
+Status (2026-11-15, image d158ca3f, `wcnctl` sha256 `584ae89d...`): **works on
+the chip.** From a cold chip (`wcnctl power cycle`) `wcnctl probe` loads the
+firmware, completes the calibration handshake, and Bluetooth, FM and Wi-Fi all
+answer a command. Section 12 has what was run, what came back, and the four
+fixes that made it work. Sections 1 to 9 were read from the stock code first;
+each one now says what the chip confirmed. Everything
 below comes from the phone's own images (UserImg
 `dump/backup-20261106-093440/user.bin`, base `0x88000000`; kernel
 `dump/hello-20261106-092734/kernel.bin`, base `0x80E65E00`) decompiled with
@@ -46,7 +51,7 @@ All memory accesses are direct transfer (section 4). Chip addresses:
 | 3 | up to 20 times: read `0x70040004`; it must be `0xCCCCCCCC` ("[alive]"), else wait 100 ms. Stock goes on after 20 tries anyway | `0x883a6370` |
 | 4 | write `0xAAAAAAAA` to `0x70040000` ("Notify cp to start cali") | `0x883a6370` |
 | 5 | function 0 register `0x1C0` (REG_AP_INT_EN0) |= `0x07`; enable the GPIO 18 interrupt | `0x8845ae42` |
-| 6 | the chip calibrates, then raises its interrupt: function 0 `0x1F0` bit 0 | slp_mgr task `0x8845a4f2` |
+| 6 | the chip calibrates, then raises its interrupt: function 0 `0x1F0` bit 0 (seen on the chip within a second; polling `0x1F0` is enough) | slp_mgr task `0x8845a4f2` |
 | 7 | read 3292 bytes at `0x70040010` (the calibration results; stock saves them to NV 417 if byte `0xd7 & 0x10` of the config says so and `is_calibrated` byte 1 of the data is 0), write `0xBBBBBBBB` to `0x70040000` ("marlin_read_cali_data: completed"), post the "cp2 notify" event | `0x883a5cfe` |
 
 The calibration data of this phone is already in NV: item 417 in
@@ -57,6 +62,11 @@ cuts the two blobs into `/lib/firmware/itel/wcn-cal.bin` (616 + 3292 bytes,
 never in the repo: it is the phone's own calibration). An all-zero block
 may also make the chip calibrate from scratch (not checked; stock sends
 whatever NV holds, after a factory reset it would hold defaults).
+
+On the chip: the alive tag at step 3 was `0xCCCCCCCC` once (the firmware had
+been restarted without a power cycle) and was **not** set after a cold power
+cycle, but calibration still finished, as stock's "go on after 20 tries"
+allows. Step 1's `0x60300004` read `0x73` after a run (bit 5 already set).
 
 Before step 2 the stock code also reads the 616-byte config for a version
 check ("conf ver"); the layout of the config is not decoded and is not needed
@@ -105,6 +115,18 @@ Function 1, 512-byte blocks (stage 1 sets this):
 - **Packet mode** (`sdiom_sdio_pt_write 0x88694f1c`, `_write_raw 0x88694f9e`,
   `_pt_read 0x88695024`): CMD53 on function 1 address `0x20`, fixed address.
   A write is rounded up to a multiple of 512: `(len + 511) & ~511`.
+- **Lengths that are not a multiple of 512 (seen on the chip).** Stock's host
+  helper (`0x886b7d94`) sends whole 512-byte blocks (block mode, up to 511
+  per command), then the rest in byte mode, **both to the same SDIO address**
+  (`0x0f` or `0x20`). Linux's `sdio_memcpy_toio/fromio` moves the address
+  forward for the tail of an incrementing transfer (`0x0f + 3584 = 0xe0f` for
+  the 3908-byte calibration block), which is not the direct-transfer port: the
+  first run died there with `ETIMEDOUT`. `wcnctl` splits such transfers in
+  two, each with the chip address set again. Also: Linux sends a write of
+  exactly 512 bytes in byte mode (count 0), stock as one block; an FM packet
+  sent that way crashed the firmware once ("Mpufault"), so `wcnctl` pads
+  packet writes to 1024 bytes (block mode). The kernel's `WCN_IOC_DT` and
+  `WCN_IOC_PT` still have both behaviours; user space works around them.
 - After a failed packet transfer stock reads `0x184`, `0x1BC..0x1BF`, writes
   function 0 register 6 = 1 (abort) and runs a "dummy data read"
   (`0x886963ee`).
@@ -148,6 +170,22 @@ without it: read function 0 CCCR `0x05` and test bit 1 (`wcnctl` does this
 every 10 ms while waiting) or, if that bit proves unusable, read a 2048-byte
 packet blindly. CCCR `0x04` (interrupt enable) may have to be set to `3` for
 the pending bit to appear; `wcnctl r0 0x05` / `w0 0x04 3` tests this.
+
+**Seen on the chip:**
+
+- CCCR `0x05` bit 1 shows queued data **only after CCCR `0x04` = 3** (master
+  + function 1 interrupt enable). With `0x04` = 0 answers sat in the chip and
+  `0x05` stayed 0. `wcnctl` sets it before the first read.
+- The low 7 bits of a received header are 1s (`0x000003ff` = type 0, sub 0,
+  length 7); stock ignores them (`(u16)(h >> 7)`), so does `wcnctl`.
+- A buffer usually **starts with a type-15 padding packet** of length 60
+  (`7f 1e 00 ff`), and the area after the last packet is `0xff`. Stock skips
+  type 15 without counting it (`0x8818d936`); the trailer's `used` counts only
+  real payload bytes (7 for one 7-byte event).
+- One answer per read in practice (`next` = 0).
+- Type 3 carries the firmware's text log (type 3 sub 3 for asserts, e.g.
+  "WCN Assert in nvic_fault.c line 132 ... [Mpufault!]") and type 3 sub 1/2
+  binary log records; `wcnctl` prints and ignores them.
 
 **Channel map** (the host side handler table `0x81e9c7c0`, 4 x 4 entries,
 filled by `0x886b86b0`; the defaults `0x8818d0ca...` just drop the packet):
@@ -271,18 +309,24 @@ payload layouts of OPEN, SCAN, CONNECT are in the stock driver (`0x885e0c70`
 ...) and in the open uwe5622 sources and are not decoded here: that is stage
 3 of the Wi-Fi work. The firmware does the WPA handshake (docs/45).
 
-## 9. What is guessed, or not known (the first test decides)
+## 9. What is guessed, or not known
 
-1. Whether the chip accepts the calibration block while the firmware sits at
-   the same point as after stock's start (the first bytes are written before the
-   firmware says it is ready: the alive tag `0xCCCCCCCC` decides, section 2).
-2. GPIO 18: level high? Is the pad muxed as GPIO already? `wcnctl pin` shows the
-   level, the raw and masked status; `wcnctl irq 5000` counts events. If the
-   interrupt never arrives `wcnctl` falls back to polling function 0 `0x1F0`.
-3. Whether the function 0 CCCR interrupt-pending bit (0x05, bit 1) works
-   without the interrupt enable (0x04) being set.
-4. The Wi-Fi command subtype (0 guessed) and the 8-byte BT alignment rule (from
-   the stock copy loop, not checked on the wire).
+Settled on the chip (section 12): the calibration block is accepted right after
+the start; polling `0x1F0` works; CCCR `0x05` needs `0x04` = 3; Wi-Fi commands
+on subtype 0 are answered; BT commands padded to 8 bytes are answered.
+
+Still open:
+
+1. GPIO 18 as an interrupt: never needed. Level-high mode on the GPIO block's
+   shared line once stormed (100000 interrupts with no GPIO 18 status; another
+   GPIO line with nothing in Linux handling it, `others` 0x2000 was seen) and
+   the kernel disabled the line ("irq 26: nobody cared"; only `wcn` uses it).
+   `wcnctl` polls and only `wcnctl irq` turns the interrupt on.
+2. Why the alive tag is not set after a cold start (harmless so far).
+3. The Wi-Fi response byte 0 is `0x20` for a command sent with `0x10`; what
+   bit 5 means is not decoded.
+4. Whether the FM crash was really the byte-mode 512 write (the only
+   difference found; same bytes worked in block mode three times since).
 5. FM seek direction byte (`up` = 0 is a guess), and whether FM needs the NV
    parameters first.
 6. Wake handshake details when the chip has gone to sleep: the stock code is
@@ -306,7 +350,7 @@ one mutex shared with the start-up worker. All transfers are at most 8192 bytes.
 | `WCN_IOC_PIN` | GPIO 18 data / raw / masked / enable bit, "other lines pending" (a warning if the shared interrupt is held by something else), event count |
 | `WCN_IOC_CPU` 0/1 | hold / release the chip CPU (bit 0 of `0x40060288`) |
 | `WCN_IOC_RELOAD` flags | hold the CPU, download `/lib/firmware/itel/wcn.bin`, optionally start it |
-| `WCN_IOC_POWER` 0/1 | chip off (enable and reset low), or the stock power-up pulses plus a new SDIO card start (`mmc_hw_reset`) and function 1 set-up. Best effort, untested |
+| `WCN_IOC_POWER` 0/1 | chip off (enable and reset low), or the stock power-up pulses plus a new SDIO card start (`mmc_hw_reset`) and function 1 set-up. Cycle **works** (2026-11-15): it is the only way back after a firmware assert; holding the CPU and reloading is not enough then |
 | `WCN_IOC_INFO` | chip id, firmware size, CPU state, driver state text |
 | `read()` / `poll()` | u32 event count / POLLIN on a GPIO 18 event |
 
@@ -324,3 +368,40 @@ were not enabled. A
 module could not replace `/dev/wcn` anyway: the transfer code, the interrupt
 and the MMC glue are what the module would contain, and the kernel with
 `/dev/wcn` already makes the protocol work user space.
+
+## 12. On the chip (2026-11-15)
+
+Image d158ca3f (`/dev/wcn`), no firmware in the image, files on the card from
+`scripts/wcn-card-files.sh`. Run: `wcnctl power cycle; wcnctl probe`.
+
+| Step | Result |
+|---|---|
+| CPU running after release? | yes: two RAM dumps of `0..0x90c00` (`wcnctl dump`) 1 s apart differ in ~950 bytes and differ from `wcn.bin` in 55k bytes (data/bss/stack) |
+| order | as stock: hold CPU (`0x40060288` bit 0), download, `0x60300150` bit 31, release, then calibration block. Reset value of `0x40060288` after a power cycle is 1 (held) |
+| calibration block | 3908 bytes at `0x70040010` (split 3584 + 324, section 4), start tag, `0x1F0` = 1 within a second, results read back, `0xBBBBBBBB` |
+| wake | `0x1A2` = 0, status bit 1 every time; status 0x04 (allow sleep) also arrives and is acknowledged |
+| BT HCI Reset | `04 0e 04 01 03 0c 00` (status 0) |
+| BT Read Local Version | `04 0e 0c 01 01 10 00 0a 80 13 0a 00 00 80 13`: HCI 5.1 (0x0a), revision 0x1380, LMP 0x0a, manufacturer 0, subversion 0x1380 |
+| BT Read BD_ADDR | `27:93:31:14:22:11`: the chip's default; NV 401 (`3e 62 93 1e a3 6c`) is not sent yet |
+| BT vendor events | `04 ff 05 0a 00 ...` arrive unasked; `wcnctl` now waits for the Command Complete/Status of its own opcode |
+| FM open (CMD 0) | `04 0e 04 01 8c fc 00` |
+| FM tune 100.6 MHz (CMD 1, after mute) | `04 0e 08 01 8c fc 00 73 0b 4c 27`: status 0, RSSI 0x73, SNR 11, frequency 10060 (100.60 MHz). Mute/unmute echo their byte. FM close answers status 0 |
+| Wi-Fi GET_INFO (type 2 sub 0) | 40 bytes `20 01 28 00 ..., status 0`: chip model 0x2332, chip version 0x01050000, firmware version 0xa0c5 (41157, the "Marlin2_20b" build the log names), standard 0x5f, capabilities 0x0f7e, then `08 08 08 00 03 00 00 00`; followed by the credit event `21 b3 10 00 ...` |
+
+The four fixes in `wcnctl` (all user space; the kernel was not changed):
+
+1. Direct transfers not a multiple of 512 go out as two transfers (section 4).
+   This was the "write calibration block: Connection timed out".
+2. CCCR `0x04` = 3 before reading packets (section 5).
+3. Type-15 padding packets are skipped, as stock does (section 5).
+4. Packet writes padded to 1024 bytes so Linux uses block mode (section 4).
+
+After a firmware assert the chip stops acknowledging wake; a CPU hold + reload
+is not enough (alive tag 0, no calibration interrupt); `wcnctl power cycle`
+then load + handshake brings it back.
+
+Next: a `/dev/vhci` bridge for BT (section 6) with NV 401 / 409 sent by the
+`HCI_MARLIN_WRITE_PSKEY` / `_RF` vendor commands (opcodes still to find), FM
+audio routing (docs/58), and the Wi-Fi OPEN / SCAN payloads (section 8). The
+kernel's `WCN_IOC_DT` / `WCN_IOC_PT` should send the tail to the same address
+and 512 bytes as one block when the kernel is next rebuilt.

@@ -85,7 +85,7 @@ own images; scripts in `/mnt/data/agent-scratch/net-re`).
 | Packet mode (Wi-Fi, Bluetooth, FM traffic) | CMD53 with fixed address on function 1 address `0x20`; writes are padded to 512 bytes (`0x88694f9e`, `0x88695024`) |
 | Length of the waiting packet | function 0 `0x1bc..0x1bf`, after status `0x184` (`0x88694e3a`) |
 | After an error | function 0 register 6 = 1 (abort) and a self-test on `0xf0` (`0x8869475e`, `0x8869477e`) |
-| Block transfers | up to 511 blocks of 512, the rest in byte mode (`0x886b7d94`): what Linux's `sdio_memcpy_toio` does too |
+| Block transfers | up to 511 blocks of 512, the rest in byte mode, all to the same SDIO address (`0x886b7d94`). Linux's `sdio_memcpy_toio` moves the address of the tail forward, which misses the direct-transfer port (docs/61 section 4) |
 
 Above `sdiom` the stock Wi-Fi driver uses Unisoc's `sprdwl` message types
 (`SPRDWL_TYPE_CMD`, `_EVENT`, `_DATA`, UserImg `0x880f6bf8`). The firmware

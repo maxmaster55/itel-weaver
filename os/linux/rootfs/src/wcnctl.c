@@ -13,7 +13,7 @@
  *   wcnctl handshake [-c CAL] [-s SAVE]   calibration block + "cp2 is running"
  *                              (files from scripts/wcn-card-files.sh, default
  *                              /sdcard/.weaveros/wcn/{wcn.bin,wcn-cal.bin})
- *   wcnctl peek ADDR [N] | poke ADDR VAL  chip memory (direct transfer)
+ *   wcnctl peek ADDR [N] | poke ADDR VAL | dump ADDR N FILE   chip memory (direct transfer)
  *   wcnctl r0|r1 ADDR | w0|w1 ADDR VAL    CMD52
  *   wcnctl rx [ms]             read and decode what the chip has queued
  *   wcnctl fm open|close|tune MHZ|seek up|down|mute|unmute|ant long|short|raw CMD HEX
@@ -144,11 +144,31 @@ static int c52(int func, uint32_t addr, int write, int val)
 static int r0(uint32_t a) { return c52(0, a, 0, 0); }
 static int w0(uint32_t a, int v) { return c52(0, a, 1, v); }
 
-static int dt(uint32_t addr, void *buf, uint32_t len, int write)
+static int dt1(uint32_t addr, void *buf, uint32_t len, int write)
 {
 	struct wcn_dt d = { .buf = (uintptr_t)buf, .addr = addr, .len = len, .write = write };
 
 	return ioctl(fd, WCN_IOC_DT, &d) < 0 ? -errno : 0;
+}
+
+/*
+ * Direct transfer of any length. Linux's sdio_memcpy_toio/fromio sends a
+ * length that is not a multiple of 512 as blocks plus a byte-mode tail and
+ * moves the SDIO address of the tail forward by the block part (0x0f + n),
+ * which is no longer the direct-transfer port: the chip times out. Stock
+ * (sub_886B7D94) sends the tail to the same address 0x0f. Without a kernel
+ * change: the block part and the tail are two transfers, each with the chip
+ * address set again.
+ */
+static int dt(uint32_t addr, void *buf, uint32_t len, int write)
+{
+	uint32_t blk = len & ~511u;
+	int r;
+
+	if (!blk || blk == len)
+		return dt1(addr, buf, len, write);
+	r = dt1(addr, buf, blk, write);
+	return r ? r : dt1(addr + blk, (uint8_t *)buf + blk, len - blk, write);
 }
 
 static int dt_big(uint32_t addr, uint8_t *buf, size_t len, int write)
@@ -358,7 +378,12 @@ static int handshake(const char *cal, const char *save)
 		printf("no calibration file: sending zeros (the chip calibrates from scratch)\n");
 	}
 
-	irq_on();
+	/*
+	 * No GPIO 18 interrupt here: polling 0x1f0 is enough (seen on the chip),
+	 * and the GPIO block's shared line once stormed 100000 times with no
+	 * GPIO 18 status (another, unhandled GPIO line) until the kernel
+	 * disabled it. `wcnctl irq` still turns it on for tests.
+	 */
 	r = rd32(REG_CHIP_ID, &v);
 	if (r)
 		return printf("chip id read failed: %s\n", strerror(-r)), -1;
@@ -420,7 +445,12 @@ static size_t pk_put(uint8_t *buf, size_t off, unsigned type, unsigned sub, cons
 	return off + 4 + ((len + 3) & ~3u);
 }
 
-/* One packet, with the end marker; the kernel pads the write to 512 bytes. */
+/*
+ * One packet, with the end marker; the kernel pads the write to 512 bytes.
+ * Stock's host helper (sub_886B7D94) sends whole 512-byte blocks in block
+ * mode; Linux sends a write of exactly 512 bytes in byte mode (count 0).
+ * Padding to at least 1024 makes Linux use block mode as well.
+ */
 static int pk_send(unsigned type, unsigned sub, const uint8_t *p, size_t len)
 {
 	static uint8_t buf[WCN_IO_MAX];
@@ -429,13 +459,13 @@ static int pk_send(unsigned type, unsigned sub, const uint8_t *p, size_t len)
 
 	if (len + 8 > sizeof(buf))
 		return -EMSGSIZE;
-	memset(buf, 0, 16);
+	memset(buf, 0, sizeof(buf));
 	n = pk_put(buf, 0, type, sub, p, len);
 	memcpy(buf + n, &eof, 4);
 	n += 4;
 	if (verbose)
 		hexdump("tx", buf, n);
-	return pt(buf, n, 1);
+	return pt(buf, n <= 1024 ? 1024 : n, 1);
 }
 
 static int rd_hint = 2048;
@@ -456,8 +486,21 @@ static int rx_once(void (*cb)(const struct pk *, void *), void *arg, int force)
 {
 	static uint8_t buf[WCN_IO_MAX];
 	uint32_t used, hint, pos = 0, got = 0;
+	static int ien;
 	int n = rd_hint, r;
 
+	/*
+	 * CCCR 0x05 bit 1 ("function 1 has data") only shows with the SDIO
+	 * interrupt enabled in CCCR 0x04 (master + function 1): seen on the
+	 * chip, 0x05 stayed 0 with answers queued until 0x04 = 3. Stock's
+	 * card stack enables it for its in-band interrupt.
+	 */
+	if (!ien) {
+		r = r0(0x04);
+		if (r >= 0 && (r & 3) != 3)
+			w0(0x04, r | 3);
+		ien = 1;
+	}
 	if (!force && !(r0(F0_INT_PENDING) & 2))
 		return 0;
 	r = pt(buf, n, 0);
@@ -465,8 +508,10 @@ static int rx_once(void (*cb)(const struct pk *, void *), void *arg, int force)
 		return r;
 	memcpy(&used, buf + n - 8, 4);
 	memcpy(&hint, buf + n - 4, 4);
-	if (verbose)
+	if (verbose) {
 		hexdump("rx head", buf, n < 64 ? n : 64);
+		printf("rx trailer: used %u next %u\n", used, hint);
+	}
 	if (hint)
 		rd_hint = (hint + 8 * ((hint >> 10) + 1) + 575) & ~511u;
 	else
@@ -484,6 +529,13 @@ static int rx_once(void (*cb)(const struct pk *, void *), void *arg, int force)
 		k.sub = (h >> 24) & 15;
 		k.len = (h >> 7) & 0xffff;
 		k.p = buf + pos + 4;
+		if (k.type == 15) {
+			/* padding packet: stock skips it without counting it
+			 * (sdiom_rx_parser 0x8818d936); the chip fills with 0xff,
+			 * so this is also how the buffer usually ends */
+			pos += 4 + ((k.len + 3) & ~3u);
+			continue;
+		}
 		if (k.type > 3 || k.sub > 3 || !k.len || k.len > 0x2800 ||
 		    pos + 4 + k.len > (uint32_t)n - 8) {
 			printf("rx: bad header %08x at %u (used %u)\n", h, pos, used);
@@ -527,18 +579,33 @@ static void cmd_rx(int ms)
 /* wait for one packet of (type, sub); copy its payload into out */
 struct want {
 	unsigned type, sub;
+	int opcode;		/* HCI: only the Command Complete / Status of this opcode */
 	uint8_t out[512];
 	size_t len;
 	int hit;
 };
 
+/* H4 event 04 0e len ncmd op_lo op_hi ... or 04 0f len status ncmd op_lo op_hi */
+static int hci_answers(const struct pk *k, int op)
+{
+	const uint8_t *p = k->p;
+
+	if (k->len >= 6 && p[0] == 4 && p[1] == 0x0e)
+		return (p[4] | p[5] << 8) == op;
+	if (k->len >= 7 && p[0] == 4 && p[1] == 0x0f)
+		return (p[5] | p[6] << 8) == op;
+	return 0;
+}
+
 static void want_cb(const struct pk *k, void *arg)
 {
 	struct want *w = arg;
+	int match = k->type == w->type && k->sub == w->sub &&
+		    (!w->opcode || hci_answers(k, w->opcode));
 
-	if (verbose || k->type != w->type || k->sub != w->sub)
+	if (verbose || !match)
 		show(k, NULL);
-	if (k->type == w->type && k->sub == w->sub && !w->hit) {
+	if (match && !w->hit) {
 		w->len = k->len < sizeof(w->out) ? k->len : sizeof(w->out);
 		memcpy(w->out, k->p, w->len);
 		w->hit = 1;
@@ -578,7 +645,7 @@ static unsigned mhz10(const char *s)
 static int fm_cmd(unsigned id, const uint8_t *pl, size_t n, uint8_t *resp, size_t *rn)
 {
 	uint8_t msg[64];
-	struct want w = { .type = PT_FM, .sub = 0 };
+	struct want w = { .type = PT_FM, .sub = 0, .opcode = 0xfc8c };
 	int r;
 
 	msg[0] = 0x01;
@@ -682,7 +749,7 @@ static int cmd_fm(int argc, char **argv)
 static int bt_cmd(const uint8_t *h4, size_t n)
 {
 	uint8_t buf[64];
-	struct want w = { .type = PT_BT, .sub = 0 };
+	struct want w = { .type = PT_BT, .sub = 0, .opcode = n > 2 && h4[0] == 1 ? h4[1] | h4[2] << 8 : 0 };
 	size_t pad = (n + 7) & ~7u;
 	int r;
 
@@ -786,8 +853,9 @@ static void cmd_probe(const char *fw, const char *cal)
 	printf("== 4. bluetooth: HCI reset, local version\n");
 	bt_cmd((const uint8_t[]){ 1, 0x03, 0x0c, 0 }, 4);
 	bt_cmd((const uint8_t[]){ 1, 0x01, 0x10, 0 }, 4);
-	printf("== 5. fm: open\n");
-	fm_cmd(0, pl, 2, resp, &rn);
+	printf("== 5. fm: open, close\n");
+	if (fm_cmd(0, pl, 2, resp, &rn) == 0)
+		fm_cmd(18, (const uint8_t[]){ 0 }, 1, resp, &rn);
 	printf("== 6. wifi: get info\n");
 	wifi_cmd(1, NULL, 0);
 	printf("== done\n");
@@ -852,6 +920,18 @@ int main(int argc, char **argv)
 		else
 			for (i = 0; i < n; i += 16)
 				hexdump("", b + i, n - i < 16 ? n - i : 16);
+	} else if (!strcmp(argv[0], "dump") && argc > 3) {
+		/* chip memory to a file, e.g. to compare RAM with wcn.bin (is the CPU running?) */
+		size_t n = num(argv[2]);
+		uint8_t *b = malloc(n);
+		FILE *f = fopen(argv[3], "wb");
+
+		if (!b || !f)
+			die("dump");
+		need(dt_big(num(argv[1]), b, n, 0), "dump");
+		if (fwrite(b, 1, n, f) != n)
+			die(argv[3]);
+		fclose(f);
 	} else if (!strcmp(argv[0], "poke") && argc > 2) {
 		need(wr32(num(argv[1]), num(argv[2])), "poke");
 	} else if ((argv[0][0] == 'r' || argv[0][0] == 'w') && (argv[0][1] == '0' || argv[0][1] == '1') &&
