@@ -827,3 +827,25 @@ I/O pages directly, so it needs a debug mode that maps 0x70xxxxxx/0x71xxxxxx/0x6
 them, as the emulated-I/O path does); (2) compare with stock's sleep path (0x80467E14 = 0x22222222 handshake,
 `ARM_FORCE_LTEDSPSleep_tmp`); (3) with probes, check whether the r48 `T_P_ATC` blocks are the same stall.
 Estimate: 1..2 sessions to name the access, uncertain; no data over LTE until this is fixed.
+
+### 2026-11-15: I/O trap mode, SD-card load, the T_P_ATC block (runs r49..r51)
+
+- **`MOCORD_IOTRAP=1 | LO-HI[,...]`** (new): pages in those physical ranges are never mapped, so each stock
+  access traps, is emulated, and is timed (a write ends with a DSB). An access of 1 ms or more is printed with pc/lr
+  and the DSP words [0x80467C40]/[0x80467E14]. A ring of the last 64 accesses is printed on a slow access, an
+  idle-wait overrun and an assert. "1" means 0x33000000..0x34000000, 0x60800000..0x60900000 and 0x70000000..0x72000000.
+  - r49: 16965 accesses, none of 1 ms or more (slowest 91 us). r50: 16564, slowest 396 us (0x70f00010).
+  - **The LTE DSP command path does not touch these ranges.** In r50 the last trapped access was at 15.37 s
+    (SIM block 0x70f000xx), and the DSP stopped at 20.49 s. The DSP's queues are in on-chip RAM
+    (0x2000..0x20000, mapped directly) and DRAM. So the 52 ms stalls are not a slow register access in these ranges (V).
+- **SD-card load:** probes during a 4 MB write+fsync with GSM only: worst 298 us. r51: LTE plus 256 KB+fsync every 2 s:
+  worst 601 us at FIFO 90. **SD I/O does not cause the system stall, with or without LTE (V).** (r50's only
+  stall came after the assert, during `upages_save`'s FAT write.)
+- **r48, r49 and r51 all died at 14.6..15.1 s the same way:** `T_P_ATC` blocks for 10..15 ms (5..6 voluntary
+  switches, 0 us CPU, no page faults). Its turn ends at pc **0x88bd9c28**, the entry (`stmdb`) of a user-image
+  function. The probes stayed clean before the death, so this is a mocord-level block, not a system stall. Next: find what
+  T_P_ATC blocks on at that point (wwatch stack at ~14.5 s, or hook 0x88bd9c28 and time its syscalls).
+- The system-wide stall (r45..r47) did not appear in r49..r51. It is rarer than the T_P_ATC block, and its cause is still U.
+- Phone hygiene: `phone-lte-test.sh` restarts phoned right after the LTE run, without a power cycle. phoned then loops on
+  GSM DSP asserts (`dspintisr.c 0x24b`, `0x1c20`). A test round must end with the power-off recipe and then the phoned
+  start (scratch cycle.sh now does both; runs.sh uses `NOPHONED=1` before LTE runs).

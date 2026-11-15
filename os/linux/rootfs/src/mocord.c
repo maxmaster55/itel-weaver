@@ -297,6 +297,67 @@ static void emu_count(uint32_t pc)
 		}
 }
 
+/*
+ * MOCORD_IOTRAP=1 | LO-HI[,LO-HI...] (LTE, docs/55 r49+): device pages in these
+ * physical ranges are never mapped, so every stock access to them traps and is
+ * emulated here. Each real access is timed with CLOCK_MONOTONIC (writes end
+ * with a DSB, so a held posted write shows on its own access). An access of
+ * 1 ms or more is printed at once with pc/lr and the LTE DSP sleep words; the
+ * last 64 accesses are kept in a ring, printed after a slow access, on an
+ * idle-wait overrun and on a stock assert. "1" = the LTE/DSP-side ranges.
+ */
+static struct { uint32_t lo, hi; } iot_rng[8];
+static int iot_n;
+static struct iot_ent { uint32_t t, pa, v, pc, lr, us; uint8_t load, size; } iot_ring[64];
+static unsigned iot_pos, iot_slow, iot_dumps;
+static unsigned long iot_count;
+static uint32_t iot_max_us, iot_max_pa, iot_max_pc;
+
+static int iot_match(uint32_t pa)
+{
+	for (int k = 0; k < iot_n; k++)
+		if (pa >= iot_rng[k].lo && pa < iot_rng[k].hi)
+			return 1;
+	return 0;
+}
+
+static void iot_parse(const char *e)
+{
+	if (!strcmp(e, "1"))
+		e = "0x33000000-0x34000000,0x60800000-0x60900000,0x70000000-0x72000000";
+	while (*e && iot_n < 8) {
+		char *end;
+
+		iot_rng[iot_n].lo = strtoul(e, &end, 16);
+		if (*end != '-')
+			break;
+		iot_rng[iot_n].hi = strtoul(end + 1, &end, 16);
+		printf("  iotrap: %#x..%#x emulated and timed\n", iot_rng[iot_n].lo, iot_rng[iot_n].hi);
+		iot_n++;
+		e = *end == ',' ? end + 1 : end;
+		if (*end != ',')
+			break;
+	}
+}
+
+static void iot_dump(const char *why)
+{
+	if (!iot_n || iot_dumps++ >= 12)
+		return;
+	printf("  iotrap ring (%s): last %u of %lu accesses, t in us since start\n", why,
+	       iot_count < 64 ? (unsigned)iot_count : 64, iot_count);
+	unsigned n = iot_count < 64 ? (unsigned)iot_count : 64;
+
+	for (unsigned i = 0; i < n; i++) {
+		const struct iot_ent *e = &iot_ring[(iot_pos - n + i) % 64];
+
+		printf("    t=%u %c%u %#x %s %#x took %u us pc %#x lr %#x\n", e->t, e->load ? 'R' : 'W',
+		       e->size * 8, e->pa, e->load ? "->" : "=", e->v, e->us, e->pc, e->lr);
+	}
+}
+
+static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size, uint32_t pc, uint32_t lr);
+
 static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uint32_t a)
 {
 	last_pa = a; last_size = size; last_load = load; last_stock_pc = mc->arm_pc; last_stock_lr = mc->arm_lr;
@@ -335,7 +396,8 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 		return;
 	}
 	if (load) {
-		uint32_t v = prd(a, size);
+		uint32_t v = iot_n && iot_match(a) ? iot_access(1, a, 0, size, mc->arm_pc, mc->arm_lr)
+						   : prd(a, size);
 
 		if (tracing)
 			printf("  %08lx R%d %#x -> %#x\n", mc->arm_pc & ~1ul, size * 8, a, v);
@@ -351,7 +413,10 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 			v &= (1u << (size * 8)) - 1;
 		if (tracing)
 			printf("  %08lx W%d %#x = %#x\n", mc->arm_pc & ~1ul, size * 8, a, v);
-		pwr(a, v, size);
+		if (iot_n && iot_match(a))
+			iot_access(0, a, v, size, mc->arm_pc, mc->arm_lr);
+		else
+			pwr(a, v, size);
 	}
 }
 
@@ -476,6 +541,45 @@ static int emulate_ls(mcontext_t *mc, uint32_t fa)
 	return 0;
 }
 
+static const char *tx_name(uint32_t thread);
+
+static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size, uint32_t pc, uint32_t lr)
+{
+	struct timespec t0, t1;
+	struct iot_ent *e;
+	uint32_t us;
+
+	clock_gettime(CLOCK_MONOTONIC, &t0);
+	if (load) {
+		v = prd(a, size);
+	} else {
+		pwr(a, v, size);
+		__asm__ volatile("dsb" ::: "memory");
+	}
+	clock_gettime(CLOCK_MONOTONIC, &t1);
+	us = (uint32_t)((t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000);
+	e = &iot_ring[iot_pos++ % 64];
+	iot_count++;
+	e->t = rtp ? (uint32_t)rtp_now() : (uint32_t)(t0.tv_sec * 1000000 + t0.tv_nsec / 1000);
+	e->pa = a; e->v = v; e->pc = pc & ~1u; e->lr = lr; e->us = us; e->load = load; e->size = size;
+	if (us > iot_max_us) {
+		iot_max_us = us;
+		iot_max_pa = a;
+		iot_max_pc = pc & ~1u;
+	}
+	if (us >= 1000) {
+		iot_slow++;
+		printf("  iotrap SLOW: %c%u %#x %s %#x took %u us, pc %#x lr %#x, thread \"%s\", "
+		       "DSP words [0x80467C40] %#x [0x80467E14] %#x\n", load ? 'R' : 'W', size * 8, a,
+		       load ? "->" : "=", v, us, pc & ~1u, lr, tx_name(*(volatile uint32_t *)0x81C21F78u),
+		       *(volatile uint32_t *)0x80467C40u, *(volatile uint32_t *)0x80467E14u);
+		if (rtp)
+			rtp_log(15, a, us);
+		iot_dump("slow access");
+	}
+	return v;
+}
+
 /* tx_service's cipher engine probe: the engine's registers bus-fault while
  * stock has its clock off (between operations), so a fault while probing
  * means "no interrupt" */
@@ -506,6 +610,9 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 			if (!r)
 				return;
 		} else if (!emulate_ls(mc, fa))
+			return;
+	} else if (iot_n && iot_match(fa)) {
+		if (!emulate_ls(mc, fa))
 			return;
 	} else if (tracing && fa >= 0x20000000u && fa < 0x80000000u) {
 		if (!emulate_ls(mc, fa))
@@ -886,6 +993,12 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 	if (d)
 		printf("   detail: %s\n", str(d));
 	hook_backtrace();
+	if (iot_n) {
+		printf("  iotrap: %lu accesses, %u of 1 ms or more, slowest %u us at %#x (pc %#x)\n",
+		       iot_count, iot_slow, iot_max_us, iot_max_pa, iot_max_pc);
+		iot_dumps = 0;
+		iot_dump("assert");
+	}
 	rtp_report(800);
 	upages_save();
 	if (cur)
@@ -1987,6 +2100,9 @@ static void rtp_report(unsigned last_events)
 		case EV_LONG2 + 4:
 			printf("rtev %9u slow hook %#x: %u us\n", rtp_ev[k].t, a, b);
 			break;
+		case 15:
+			printf("rtev %9u iotrap slow access %#x: %u us\n", rtp_ev[k].t, a, b);
+			break;
 		case 14:
 			printf("rtev %9u   LTE DSP deep-sleep flag [0x80467C40] %#x before, %#x after\n",
 			       rtp_ev[k].t, a, b);
@@ -2155,6 +2271,7 @@ static void tx_run(unsigned ms)
 							idle_over_max = d;
 						rtp_log(13, d, 0);
 						rtp_log(14, f0, DSP_SLEEP_FLAG);
+						iot_dump("idle wait overrun");
 					}
 				}
 			} else {
@@ -3804,6 +3921,8 @@ int main(int argc, char **argv)
 		lte_poll = 1;
 		printf("LTE response ring polled while idle (MOCORD_LTEPOLL)\n");
 	}
+	if (getenv("MOCORD_IOTRAP") && strcmp(getenv("MOCORD_IOTRAP"), "0"))
+		iot_parse(getenv("MOCORD_IOTRAP"));
 	if (getenv("MOCORD_SIMCOAL") && atoi(getenv("MOCORD_SIMCOAL")) > 0) {
 		sim_coal_us = atoi(getenv("MOCORD_SIMCOAL"));
 		printf("SIM interrupts coalesced: lines 10/13 unmasked %u us after service (MOCORD_SIMCOAL)\n",
