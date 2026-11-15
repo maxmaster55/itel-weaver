@@ -31,6 +31,14 @@ STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
 [ -f "$CONF" ] && . "$CONF"
 
 say() { echo "$(date +%T) $*" >> "$LOG"; }
+# Across boots (/tmp is lost on every reboot): service starts and mocord stops /
+# stock asserts, so they can be counted over time. Rotated at 256 KB.
+PLOG=/sdcard/.weaveros/log/phoned.log
+plog() {
+    mkdir -p "${PLOG%/*}" 2>/dev/null || return 0
+    [ "$(wc -c < "$PLOG" 2>/dev/null || echo 0)" -gt 262144 ] && mv -f "$PLOG" "$PLOG.1"
+    echo "$(date '+%F %T') up $(cut -d' ' -f1 /proc/uptime)s $*" >> "$PLOG"
+}
 state() { echo "$*" > "$STATE"; say "state: $*"; }
 at() { atc -q -t "${T:-10}" "$@" 2>/dev/null; }
 val() {	# value of a stock word, decimal; 0 if unreadable
@@ -172,6 +180,7 @@ data_down() {
 run() {
     echo $$ > "$PIDF"
     fails=0
+    plog "phoned started"
     while :; do
         state starting
         if ! start_mocord; then
@@ -214,7 +223,8 @@ run() {
                 fi
             fi
         done
-        say "mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"
+        why="mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"
+        say "$why"; plog "$why"
         cp /tmp/mocord.log /tmp/mocord.last.log 2>/dev/null
         fails=$((fails + 1)); state "restarting ($fails)"
         sleep 3
