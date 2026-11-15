@@ -102,6 +102,8 @@ pub struct HostState {
     pub signal: i32,
     pub oper: String,
     pub modem: String,
+    /// phone services and hardware for the app (crate::devapi)
+    pub dev: crate::devapi::Dev,
 }
 
 fn sys(p: &str) -> Option<String> {
@@ -161,7 +163,7 @@ fn svc_str(st: &HostState, which: i32) -> Option<String> {
 fn mem_of(c: &mut Caller<HostState>) -> Option<wasmi::Memory> {
     c.get_export("memory").and_then(Extern::into_memory)
 }
-fn read_str(c: &mut Caller<HostState>, ptr: i32, len: i32) -> Option<String> {
+pub(crate) fn read_str(c: &mut Caller<HostState>, ptr: i32, len: i32) -> Option<String> {
     if !(0..=4096).contains(&len) || ptr < 0 {
         return None;
     }
@@ -170,7 +172,7 @@ fn read_str(c: &mut Caller<HostState>, ptr: i32, len: i32) -> Option<String> {
     mem.read(&*c, ptr as usize, &mut buf).ok()?;
     Some(String::from_utf8_lossy(&buf).into_owned())
 }
-fn write_bytes(c: &mut Caller<HostState>, out: i32, cap: i32, b: &[u8]) -> i32 {
+pub(crate) fn write_bytes(c: &mut Caller<HostState>, out: i32, cap: i32, b: &[u8]) -> i32 {
     let Some(mem) = mem_of(c) else { return 0 };
     let n = b.len().min(cap.max(0) as usize);
     if out < 0 || mem.write(&mut *c, out as usize, &b[..n]).is_err() {
@@ -396,10 +398,11 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<HostState>, String>
     });
     // capability state: 0 unsupported, 2 ready. Ready here: display, keypad,
     // storage (the card), USB gadget (usbmode); the rest has no driver yet.
+    // display, keypad, storage, USB gadget; the device ones from devapi
     def!("platform_i32", |_c: Caller<HostState>, cap: i32| -> i32 {
         match cap {
             1 | 2 | 6 | 12 => 2,
-            _ => 0,
+            _ => crate::devapi::platform(cap),
         }
     });
     def!("platform_str", |mut c: Caller<HostState>, which: i32, out: i32, cap: i32| -> i32 {
@@ -414,6 +417,8 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<HostState>, String>
         c.data_mut().toast = Some(if b.is_empty() { t } else { format!("{t}: {b}") });
         1
     });
+    // the phone's services and hardware (dev_*, http_*)
+    crate::devapi::link(&mut l)?;
     // everything else the module imports: a stub answering 0
     for imp in module.imports() {
         if imp.module() != "loom" {
@@ -477,7 +482,8 @@ impl App {
         let name = field(&man, "name").unwrap_or_else(|| id.clone());
         let prefs_path = format!("{data_dir}/{id}/prefs.txt");
         let mut app = App { store, inst, name, id: id.clone(), prefs_path };
-        app.store.data_mut().app_id = id;
+        app.store.data_mut().app_id = id.clone();
+        app.store.data_mut().dev.setup(&id, data_dir, &man);
         if let Ok(s) = std::fs::read_to_string(&app.prefs_path) {
             for l in s.lines() {
                 if let Some((k, v)) = l.split_once('=') {

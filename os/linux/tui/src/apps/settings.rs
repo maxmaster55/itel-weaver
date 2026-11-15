@@ -295,6 +295,7 @@ pub fn main_page() -> Page {
             it("Security", "phone lock, keylock", "", Kind::Open(|| Box::new(security()))),
             it("Battery", "saver, status", "", Kind::Open(|| Box::new(battery())))
                 .value(|cx| cx.batt.0.map_or(String::new(), |p| format!("{p}%"))),
+            it("Apps", "what apps may use: calls, SMS, mic, internet", "", Kind::Open(|| Box::new(super::appperms::AppPerms::new()))),
             it("USB", "network, files, keyboard, mouse", "", Kind::Open(|| Box::new(Usb::new()))).value(|cx| usb_name(&cx.prefs.usb).into()),
             it("About phone", "version, IMEI, storage", "", Kind::Open(|| Box::new(About::new()))),
             it("Hardware test", "vibration, lights, keys, screen", "", Kind::Open(|| Box::new(hardware()))),

@@ -12,6 +12,9 @@ path = "src/lib.rs"
 [dependencies]
 # the owner's SDK, vendored (no network needed to build)
 weaver-sdk = { package = "loom-app-sdk", path = "../../../../vendor/weaver-sdk" }
+# the phone's services and hardware: torch, sound + analysis, mic, calls, SMS,
+# contacts, FM, alarm, HTTP (os/linux/wapps/weaver-phone, host: wtui src/devapi)
+weaver-phone = { path = "../../weaver-phone" }
 
 # its own workspace: apps build for wasm32, the phone UI builds native
 [workspace]

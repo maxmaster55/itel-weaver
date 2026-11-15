@@ -1,0 +1,13 @@
+# weaver-phone: safe wrappers for the phone's services and hardware in a
+# WeaverOS app (torch, lights, vibration, sound + live analysis, microphone,
+# calls, SMS, network, contacts, call log, FM, alarm, notifications, HTTP).
+# The host side is wtui's src/devapi. no_std, no allocator, wasm32 only at
+# run time (it compiles anywhere so tests and docs build on a PC).
+[package]
+name = "weaver-phone"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+path = "src/lib.rs"

@@ -201,6 +201,8 @@ impl Run {
             eprintln!("wapp {}: {e}", self.app.id);
             self.error = Some(e);
         }
+        // a stopped app leaves nothing on (torch, mic, sound, lights)
+        self.app.state().dev.shutdown();
     }
 }
 
@@ -214,6 +216,9 @@ impl Screen for Run {
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
         if self.error.is_some() {
             return (String::new(), String::new(), "Close".into());
+        }
+        if self.app.state_ref().dev.ask.is_some() {
+            return ("Allow".into(), "Allow".into(), "Deny".into());
         }
         let s = &self.app.state_ref().soft;
         let r = if s.2.is_empty() { "Back".to_string() } else { s.2.clone() };
@@ -236,6 +241,15 @@ impl Screen for Run {
         if long {
             return Nav::Stay;
         }
+        // the permission question takes the keys until it is answered
+        if self.app.state_ref().dev.ask.is_some() {
+            match k {
+                Key::Ok | Key::SoftL => self.app.state().dev.answer(true),
+                Key::SoftR => self.app.state().dev.answer(false),
+                _ => {}
+            }
+            return Nav::Stay;
+        }
         match self.app.key(wasm::code(k)) {
             Ok(used) => {
                 if let Some(t) = self.app.state().toast.take() {
@@ -250,6 +264,15 @@ impl Screen for Run {
         }
         Nav::Stay
     }
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        if self.error.is_some() {
+            return Nav::Stay;
+        }
+        self.app.state().dev.tick(cx)
+    }
+    fn event(&mut self, e: &crate::modem::Event, _cx: &mut Cx) {
+        self.app.state().dev.event(e);
+    }
     fn advance(&mut self, _dt: f64) -> bool {
         // apps animate on their own clock (loom_render's t_ms): keep frames coming
         self.error.is_none()
@@ -261,6 +284,7 @@ impl Screen for Run {
             st.signal = if cx.st.registered() { cx.st.bars() as i32 * 25 } else { -1 };
             st.oper = cx.st.oper.clone();
             st.modem = format!("{} {}", if cx.st.registered() { "registered" } else { "searching" }, cx.st.radio());
+            st.dev.frame(cx);
             let ms = self.start.elapsed().as_millis() as i32;
             if let Err(e) = self.app.render(ms) {
                 self.fail(e);
@@ -276,5 +300,6 @@ impl Screen for Run {
         }
         g.fill(0, 0, W, BODY_H, t.ground);
         self.app.draw(g, t);
+        self.app.state_ref().dev.draw_prompt(g, t, &self.app.name);
     }
 }

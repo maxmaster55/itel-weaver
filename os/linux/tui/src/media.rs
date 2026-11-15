@@ -831,6 +831,7 @@ fn play_file(path: &Path, gen: u32, host: bool) -> End {
         if let Err(e) = sink.as_mut().unwrap().write(&out) {
             return End::Failed(e);
         }
+        crate::devapi::dsp::tap_play(&out); // app audio analysis (off unless an app asks)
         sent += done as u64;
         POS_MS.store(offset_ms + sent * 1000 / RATE as u64, Ordering::Relaxed);
         if done < PERIOD {

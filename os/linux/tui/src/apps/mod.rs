@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod appearance;
+pub mod appperms;
 pub mod allapps;
 pub mod call;
 pub mod calllog;

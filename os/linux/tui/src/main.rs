@@ -23,6 +23,7 @@ mod apps;
 mod gfx;
 mod mascot;
 mod wasm;
+mod devapi;
 mod input;
 mod modem;
 mod net;

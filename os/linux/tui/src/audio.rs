@@ -485,6 +485,7 @@ fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool)
                 break;
             }
             failed.store(false, Ordering::Relaxed);
+            crate::devapi::dsp::tap_play_bytes(&buf); // app audio analysis (off unless an app asks)
         }
     }
 }

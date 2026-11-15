@@ -11,4 +11,9 @@ name = "wapp-template"
 version = "0.1.0"
 dependencies = [
  "loom-app-sdk",
+ "weaver-phone",
 ]
+
+[[package]]
+name = "weaver-phone"
+version = "0.1.0"
