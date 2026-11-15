@@ -34,6 +34,7 @@ mod t9;
 mod theme;
 mod ui;
 mod rtc;
+mod wifi;
 
 use app::{ClockState, Cx, Kind, Nav, Screen};
 use gfx::{Canvas, Rect, H, W};
@@ -247,6 +248,12 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     if let Some(s) = pct.filter(|_| show_pct) {
         x -= gfx::tw(r11, &s) + 3;
         g.tx(r11, x, base, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_dim });
+    }
+    // Wi-Fi joined: its bars, in the accent colour, before the mobile ones
+    let wf = if cx.host { wifi::Status::default() } else { wifi::bar_status() };
+    if wf.connected() {
+        x -= 18;
+        ui::sigbars(g, x, 3, wf.bars().max(1), t.accent, gfx::mix(t.bar_ink, t.bar, 70));
     }
     if cx.st.up {
         if show_radio {
@@ -466,6 +473,7 @@ fn main() {
     // the RTC keeps local time across power-offs: the clock is right from the first frame
     if !host {
         rtc::load();
+        wifi::boot();
     }
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
     let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into(), Some(cx.modem.clone()), host);

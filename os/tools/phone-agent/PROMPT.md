@@ -198,6 +198,8 @@ feature with its import, SDK function, permission and devlink/MCP name is
 | `alarm` | `alarm::set(h, m)/off()/timer(secs)` (the phone's own Clock alarm/timer) | no |
 | `notify` | `weaver_phone::notify(title, body)` (notification list) | no |
 | `awake` | `keep_awake(true)` (screen stays on while the app is open) | no |
+| `wifi` | `wifi::state/rssi/info/scan/results/connect` | **yes** |
+| `bluetooth` | `bt::*` (reserved: every call returns `NONE` for now) | **yes** |
 
 No permission: `net::signal/dbm/registered/data_on/sim_ready/roaming/operator/radio/registration`,
 `battery::percent/charging/drain_ma`, `time::hour/minute/second/day/month/year/weekday/unix`,
@@ -291,8 +293,39 @@ When it closes or crashes the phone turns off the torch, vibration, the
 app's sound and the music it started, the mic and FM, and restores the
 screen and keypad lights. Nothing of the app runs while it is closed; only
 an alarm or timer it set (they belong to the Clock) still rings. There are
-no motion/light/proximity sensors, no notification LED, no Wi-Fi or
-Bluetooth on this phone.
+no motion/light/proximity sensors and no notification LED. Bluetooth has no
+stack yet (`bt::*` return `NONE`).
+
+**Wi-Fi** (perm `wifi`, owner asked; `has(cap::WIFI)`). The owner turns
+Wi-Fi on and off in Settings > Network > Wi-Fi; an app cannot. `wifi::state()`:
+OFF 0, NOT_CONNECTED 1, SCANNING 2, JOINING 3, CONNECTED 4. `wifi::rssi()`
+is the dBm of the joined network. `wifi::info(&mut buf)` gives
+"ssid\nip\nbssid\nchannel\nrssi\n". `wifi::scan()` (6 a minute) starts a
+~3 s scan, and `wifi::results(&mut buf)` returns `BUSY` until it is done,
+then "rssi\tsecurity\tssid\n" lines, strongest first (security: open,
+wpa2, wpa, wep, other; only open and wpa2 can be joined, 2.4 GHz only).
+`wifi::connect(ssid, password)` (3 a minute) asks the phone to join a
+network from the last scan. Pass "" as the password for an open or already
+saved network; joining takes 5-15 s, so follow `state()`. The phone keeps
+only the derived key, never the password. When Wi-Fi is connected, HTTP
+goes over it before mobile data. Join only when the owner pressed a key
+that clearly says so.
+
+```rust
+use weaver_phone::{wifi, ASKING, BUSY};
+// manifest: "perms":["wifi"]
+let mut buf = [0u8; 1024];
+if wifi::scan() == ASKING { /* show "allow Wi-Fi?" and try later */ }
+// on a later frame:
+let n = wifi::results(&mut buf);
+if n > 0 {
+    let text = core::str::from_utf8(&buf[..n as usize]).unwrap_or("");
+    for line in text.lines() {
+        let mut f = line.split('\t');
+        let (_rssi, _sec, _ssid) = (f.next(), f.next(), f.next());
+    }
+} else if n == BUSY { /* still scanning */ }
+```
 
 ### Examples
 

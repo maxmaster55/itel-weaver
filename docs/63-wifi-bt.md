@@ -13,7 +13,8 @@ gets a `/bin/wcnd` link.
 | Chip up, GET_INFO, `WIFI_CMD_OPEN` (station, our MAC) | **seen on the phone** 2026-11-15: open answered status 0, first credit event `20 4 4` |
 | Scan, connect (open / WPA2-PSK CCMP), data path, DHCP, routes | written from the stock code; **not yet run** (the owner paused phone work) |
 | Crypto (SHA-1, PBKDF2 PMK, 802.11 PRF, AES key unwrap) | checked on the PC against the IEEE 802.11 / RFC 3394 test vectors |
-| wtui Settings > Wi-Fi, app API, SDK, PROMPT.md | see the sections below |
+| wtui Settings > Network > Wi-Fi (on/off, scan list, password typing, connect, disconnect, forget), status-bar bars, start at launch when left on | built (ARM), not run on the phone |
+| Apps: `dev_wifi_*` / `dev_bt_*` (perms `wifi`, `bluetooth`, owner asked), SDK `weaver_phone::{wifi, bt}`, PROMPT.md, docs/57 | built; the PROMPT.md example compiles |
 | Bluetooth HCI | not started (section 6) |
 
 ## 1. Where the stock code is
@@ -119,3 +120,26 @@ just-works pairing and a stored link key. A profile such as OBEX push or
 HID keyboard needs L2CAP (+ RFCOMM/OBEX or HID) on top: about 1500 lines
 of C. A2DP needs SBC encoding and the audio path, which is out of reach
 for now.
+
+## 7. wtui and apps
+
+- `os/linux/tui/src/wifi.rs` is the client: socket requests, the state file
+  for the status bar (read at most every 2 s), and `/sdcard/.weaveros/wcn/on`
+  (Wi-Fi left on, so `wifi::boot()` starts wcnd when wtui starts).
+- `apps/wifi.rs`: the Settings screen. Every socket call runs on a thread.
+- `devapi/wifi.rs`: imports for apps, platform caps 38 (Wi-Fi) and 39
+  (Bluetooth, always 0 for now).
+- Not wired yet: a devlink/MCP endpoint (`wifi status/scan/connect` over
+  devlink would be thin wrappers around `crate::wifi`).
+
+## 8. To test when the phone is free (in this order)
+
+1. `wcnd -v daemon; wcnd scan` shows networks (MGMT_FRAME type 4 parsing,
+   channel bits).
+2. `wcnd connect SSID` on an open network: CONNECT event, then
+   `ip addr show wlan0` and `ping -I wlan0`. This checks the data header
+   (offset 2, credits).
+3. `wcnd connect SSID PASSWORD` on WPA2: `/tmp/wcnd.log` should show
+   "eapol 1/4 -> 2/4" and "3/4 -> 4/4", then DHCP. A "bad MIC" on message
+   3 means a wrong password or a wrong PTK input order.
+4. Settings > Wi-Fi with the same steps; the status-bar bars.

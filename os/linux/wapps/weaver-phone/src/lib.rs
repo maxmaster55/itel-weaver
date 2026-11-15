@@ -2,7 +2,7 @@
 //!
 //! Declare what you use in the manifest: `"perms": ["torch", "audio", ...]`.
 //! An undeclared permission is refused (`DENIED`). The sensitive ones —
-//! `calls`, `sms`, `mic`, `net`, `contacts` — also need the owner's yes: the
+//! `calls`, `sms`, `mic`, `net`, `contacts`, `wifi`, `bluetooth` — also need the owner's yes: the
 //! first call returns `ASKING` while the phone shows an Allow/Deny question
 //! over the app; call again on a later frame. The answer is remembered and
 //! the owner can change it in Settings > Apps.
@@ -22,6 +22,8 @@
 //! | `alarm`    | [`alarm`]                                                |
 //! | `notify`   | [`notify`]                                               |
 //! | `awake`    | [`keep_awake`]                                           |
+//! | `wifi`     | [`wifi`]: state, scan, join a network (owner asked)      |
+//! | `bluetooth`| [`bt`]: reserved, every call is `NONE` for now           |
 //!
 //! Reading the signal/operator ([`net`]), the battery and the clock
 //! ([`battery`], [`time`]) needs no permission.
@@ -34,6 +36,9 @@
 //! is closed — except an alarm or timer it set ([`alarm`]), which belong to
 //! the phone.
 #![no_std]
+
+mod wifi_bt;
+pub use wifi_bt::{bt, wifi};
 
 /// Success values are >= 0. These are the failures every call can return.
 pub const ERR: i32 = -1;
@@ -188,6 +193,10 @@ pub mod cap {
     pub const HEADSET: i32 = 36;
     /// The camera: not in this build (no driver yet).
     pub const CAMERA: i32 = 37;
+    /// Wi-Fi (the wcnd service is installed; it may be switched off).
+    pub const WIFI: i32 = 38;
+    /// Bluetooth: not yet (no stack).
+    pub const BLUETOOTH: i32 = 39;
 }
 
 pub mod headset;

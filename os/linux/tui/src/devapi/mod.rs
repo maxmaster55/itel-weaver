@@ -26,6 +26,7 @@ pub mod headset;
 pub mod mic;
 pub mod perms;
 pub mod text;
+pub mod wifi;
 
 use crate::app::{Cx, Nav};
 use crate::modem::{Call, Req, Sms, Status};
@@ -635,6 +636,8 @@ pub fn platform(cap: i32) -> i32 {
         32 => false,                      // motion/light/proximity sensors: none
         36 => has(crate::headset::JACK),  // headset jack
         37 => false,                      // camera: not in this build (docs/64)
+        38 => has(crate::wifi::WCND),      // Wi-Fi (wcnd, docs/63)
+        39 => false,                      // Bluetooth: no stack yet
         _ => return 0,
     };
     if ok { 2 } else { 0 }
@@ -1298,5 +1301,6 @@ pub fn link(l: &mut Linker<HostState>) -> Result<(), String> {
     });
     headset::link(l)?;
     text::link(l)?;
-    Ok(())
+    // -------- Wi-Fi, Bluetooth (wifi.rs)
+    wifi::link(l)
 }

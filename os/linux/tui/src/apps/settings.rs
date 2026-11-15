@@ -435,7 +435,7 @@ fn network() -> Page {
                 }
                 cx.say("Modem restarting (about 30 s)");
             })))),
-            it("Wi-Fi", "", "", Kind::Info(|_| "no driver yet".into())),
+            it("Wi-Fi", "networks, password, status", "", Kind::Open(|| Box::new(super::wifi::Wifi::new()))).value(|_| super::wifi::state_text(&crate::wifi::bar_status())),
             it("Bluetooth", "", "", Kind::Info(|_| "no driver yet".into())),
         ],
     )

@@ -421,15 +421,18 @@ reference for app authors, with examples, is in
 | Notify | `dev_notify` | `cx.notifs` |
 | HTTP | `http_start/poll/status/read/error` (weaver-sdk names), `dev_http_read_at`, `dev_http_len` | `net::request` on a worker thread; body <= 64 KB, response <= 256 KB |
 | Headset | `dev_headset_i32(which)` (perm `audio`): 0 bits, 1 plugged, 2 button presses, 3 sound on the headset | `crate::headset` (sysfs `40600000.pmic/headset`, route `40020000.audio/route`; docs/64); devlink `GET /headset` |
-| Platform | `dev_has(cap)`, `platform_i32` 5 and 20-37 | real presence checks (no notification LED, no sensors; 36 headset jack, 37 camera = no) |
+| Wi-Fi | `dev_wifi_state/rssi/info/scan/results/connect` | `crate::wifi`: the `wcnd` socket `/run/wcnd.sock` (scan, connect on a thread) and its state file `/run/wcnd.state` (docs/63) |
+| Bluetooth | `dev_bt_state/scan/results/paired` | none yet: permission checked, then `NONE` |
+| Platform | `dev_has(cap)`, `platform_i32` 5 and 20-39 | real presence checks (no notification LED, no sensors; 36 headset jack, 37 camera = no, 38 Wi-Fi (wcnd installed), 39 Bluetooth = no) |
 | Permissions | `dev_perm`, `dev_perm_request`, `dev_keep_awake` | manifest `"perms"`; owner prompt over the app; `<data>/wapps/perms.txt`; Settings > Apps |
 
 Permissions: `torch`, `lights`, `vibrate`, `audio`, `fm`, `alarm`,
 `notify`, `awake` are granted by the manifest alone; `calls`, `sms`, `mic`,
-`net`, `contacts` also need the owner's yes, asked over the app the first
+`net`, `contacts`, `wifi`, `bluetooth` also need the owner's yes, asked over the app the first
 time (the call returns `ASKING` -3 meanwhile). Rate limits: 3 dials per
 10 min (20 s apart), 5 SMS per hour (10 s apart), data on/off 4 per 10 min,
-20 contact adds per hour, 10 notifications per 10 min. When the app screen
+20 contact adds per hour, 10 notifications per 10 min, 6 Wi-Fi scans and
+3 Wi-Fi joins a minute. When the app screen
 goes away (closed, crashed, replaced) `Dev::shutdown` turns the torch,
 vibration, app sound, music it started, mic and FM off and restores both
 lights. Nothing runs while an app is closed except an alarm/timer it set.

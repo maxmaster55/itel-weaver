@@ -57,6 +57,7 @@ network (192.168.7.2), always through `scripts/with-phone.sh`.
 | `wtui` | `tui/` | the phone interface: calls, messages, terminal with T9, apps |
 | `t9keys` | `rootfs/src/t9keys.c` | keypad typing on the plain Linux console |
 | `wsay` | `rootfs/src/wsay.c` | text to speech into a call (docs/59) |
+| `wcnd` | `rootfs/src/wcnd.c` | Wi-Fi daemon: TAP `wlan0`, scan/connect (open, WPA2-PSK), udhcpc, Wi-Fi-first routes; wtui Settings > Wi-Fi (docs/63) |
 | `wcnctl` | `rootfs/src/wcnctl.c` | Wi-Fi/BT/FM chip: `power cycle`, `probe`, `fm open/tune`, `bt reset`, `info`, `dump` |
 | `wota` | `rootfs/src/wota.c` | updates without USB: `wota write IMAGE SHA256` (only changed blocks), `verify`, `rawcheck`, `info` |
 | `gsmdspd` | `rootfs/src/gsmdspd.c` | GSM DSP and memory access from the PC (bring-up) |

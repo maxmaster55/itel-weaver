@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Every permission an app can declare, with what it unlocks (shown in the
 /// prompt and in Settings > Apps).
-pub const ALL: [(&str, &str); 13] = [
+pub const ALL: [(&str, &str); 15] = [
     ("torch", "turn the torch on and off"),
     ("lights", "change the screen and keypad lights"),
     ("vibrate", "vibrate the phone"),
@@ -22,10 +22,12 @@ pub const ALL: [(&str, &str); 13] = [
     ("alarm", "set the alarm and the timer"),
     ("notify", "post notifications"),
     ("awake", "keep the screen on"),
+    ("wifi", "see and join Wi-Fi networks"),
+    ("bluetooth", "see and use Bluetooth devices"),
 ];
 
 /// Need the owner's yes, not only the manifest.
-pub const SENSITIVE: [&str; 5] = ["calls", "sms", "mic", "net", "contacts"];
+pub const SENSITIVE: [&str; 7] = ["calls", "sms", "mic", "net", "contacts", "wifi", "bluetooth"];
 
 pub fn what(perm: &str) -> &'static str {
     ALL.iter().find(|(p, _)| *p == perm).map_or("do something", |(_, w)| w)

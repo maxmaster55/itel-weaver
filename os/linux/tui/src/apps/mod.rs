@@ -37,6 +37,7 @@ pub mod simtools;
 pub mod textview;
 pub mod units;
 pub mod worldclock;
+pub mod wifi;
 
 use crate::gfx::Canvas;
 use crate::input::{Ev, Key};
