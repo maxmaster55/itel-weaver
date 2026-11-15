@@ -37,8 +37,8 @@
 //! the phone.
 #![no_std]
 
-mod wifi_bt;
-pub use wifi_bt::{bt, wifi};
+pub mod bt;
+pub mod wifi;
 
 /// Success values are >= 0. These are the failures every call can return.
 pub const ERR: i32 = -1;

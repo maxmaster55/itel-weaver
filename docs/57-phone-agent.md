@@ -357,6 +357,8 @@ misses a surface fails the tests. `--write` regenerates this table:
 | logs: wtui's log, filtered by app | - | - | - | `GET /log` | `read_log`, `app_log` |
 | apps_and_screen: install, open and remove apps; keys; screenshots; home | - | - | - | `GET /`, `GET /apps`, `PUT /apps/NAME.wasm`, `PUT /run/NAME.wasm`, `POST /run/NAME`, `DELETE /apps/NAME.wasm`, `POST /keys`, `GET /screen`, `POST /home` | `phone_info`, `list_apps`, `push_app`, `run_app`, `delete_app`, `press_keys`, `screenshot`, `go_home` |
 | arabic: Arabic text: shaped, bidi-ordered drawing in every text call; the text field's Arabic keypad; right-to-left layout helpers | `dev_text_lang`, `dev_text_rtl`, `dev_text_fit` | `arabic::*` | - | - | - (drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)) |
+| wifi: Wi-Fi: state, signal, scan, join a network (wcnd, docs/63) | `dev_wifi_state`, `dev_wifi_rssi`, `dev_wifi_info`, `dev_wifi_scan`, `dev_wifi_results`, `dev_wifi_connect` | `wifi::*` | wifi | - | - (not wired yet: devsvc routes would be thin wrappers over crate::wifi (status, scan, connect); Wi-Fi itself is not yet tested on the phone (docs/63)) |
+| bluetooth: Bluetooth: reserved, no stack yet (every call NONE) | `dev_bt_state`, `dev_bt_scan`, `dev_bt_results`, `dev_bt_paired` | `bt::*` | bluetooth | - | - (no Bluetooth stack yet (docs/63 section 6)) |
 <!-- capabilities:end -->
 
 ## Making an app by hand

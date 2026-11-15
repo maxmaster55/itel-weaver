@@ -320,6 +320,28 @@
       "devlink": [],
       "mcp": [],
       "mcp_why": "drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)"
+    },
+    {
+      "id": "wifi",
+      "what": "Wi-Fi: state, signal, scan, join a network (wcnd, docs/63)",
+      "imports": ["dev_wifi_state", "dev_wifi_rssi", "dev_wifi_info", "dev_wifi_scan", "dev_wifi_results", "dev_wifi_connect"],
+      "sdk": ["wifi::state", "wifi::rssi", "wifi::info", "wifi::scan", "wifi::results", "wifi::connect"],
+      "perm": "wifi",
+      "prompt": ["wifi::state", "wifi::scan", "wifi::results", "wifi::connect"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "not wired yet: devsvc routes would be thin wrappers over crate::wifi (status, scan, connect); Wi-Fi itself is not yet tested on the phone (docs/63)"
+    },
+    {
+      "id": "bluetooth",
+      "what": "Bluetooth: reserved, no stack yet (every call NONE)",
+      "imports": ["dev_bt_state", "dev_bt_scan", "dev_bt_results", "dev_bt_paired"],
+      "sdk": ["bt::state", "bt::scan", "bt::results", "bt::paired"],
+      "perm": "bluetooth",
+      "prompt": ["bt::*"],
+      "devlink": [],
+      "mcp": [],
+      "mcp_why": "no Bluetooth stack yet (docs/63 section 6)"
     }
   ]
 }
