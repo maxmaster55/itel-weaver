@@ -91,11 +91,14 @@ struct Raw {
 }
 
 fn once(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> Result<Raw, String> {
+    let no_dns = || format!("{}: no DNS answer", u.host);
     let addr = match resolve_cached(&u.host) {
         Some(ip) => std::net::SocketAddr::new(ip, u.port),
-        // glibc's resolver needs NSS libraries the phone image does not
-        // have: on the phone this only names the cause, on a PC it may work
-        None => (u.host.as_str(), u.port).to_socket_addrs().map_err(|_| format!("{}: no DNS answer", u.host))?.next().ok_or_else(|| format!("{}: no DNS answer", u.host))?,
+        // glibc's resolver only on a PC: in the phone's static binary it
+        // asks the same servers again with its own timeouts (seen: 20 s
+        // more, then the same failure)
+        None if cfg!(target_arch = "arm") => return Err(no_dns()),
+        None => (u.host.as_str(), u.port).to_socket_addrs().map_err(|_| no_dns())?.next().ok_or_else(no_dns)?,
     };
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20)).map_err(|e| format!("{}: {e}", u.host))?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(45)));
