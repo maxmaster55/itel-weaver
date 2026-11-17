@@ -145,29 +145,90 @@ static uint32_t *app_thread(void) {
  * creation and never again (docs/16; host.c keeps its state pointer there). */
 #define TRIED_MARK 0x574f5346u   /* 'WOSF' */
 
-/* Dual boot by key (docs/43), only in builds with -DWOS_STOCK_KEY=<stock key
- * code>, e.g. 0x30 for the 0 key. The stock phone is the only system with
- * calls and SMS, so one key keeps it for this boot:
- *   - the hand-off waits until the kernel has run WOS_STOCK_KEY_WINDOW_MS;
- *   - a key-down of that key before then (the stock keypad task's signal,
- *     the path the hosted build reads its keys from) marks this boot
- *     "stay", and the launcher does nothing more until the next power-on.
- * Without the key the phone starts the embedded system as before, a few
- * seconds later. Without the define nothing here is compiled. */
+/* Dual boot (docs/43 route B, docs/66), only in builds with
+ * -DWOS_STOCK_KEY=<stock key code>, e.g. 0x30 for the 0 key. The image holds
+ * both systems: the stock phone (this UserImg, unchanged) and Linux (the
+ * blob). Which one runs is decided here, once per boot, after the kernel has
+ * run WOS_STOCK_KEY_WINDOW_MS:
+ *   - key WOS_STOCK_KEY held during the window: stock, this boot only;
+ *   - key WOS_LINUX_KEY (1) during the window: Linux, ignoring the choice file;
+ *   - otherwise the choice file E:\.weaveros\boot-stock on the SD card (Linux
+ *     Settings > Operating system writes it): present = stock;
+ *   - no card, or no file: Linux.
+ * While stock runs, dialling WOS_LINUX_CODE (*#932837#, "WEAVER") deletes the
+ * choice file and restarts the phone, so it comes back in Linux.
+ * State lives in T_P_APP's entry-parameter word (the blob has no writable
+ * data): TRIED_MARK, FORCE_MARK, or STAY_BASE | progress through the code.
+ * Without the define nothing here is compiled. */
 #ifdef WOS_STOCK_KEY
 #ifndef WOS_STOCK_KEY_WINDOW_MS
 #define WOS_STOCK_KEY_WINDOW_MS 8000u
 #endif
-#define STAY_MARK 0x574f5354u    /* 'WOST' */
+#define WOS_LINUX_KEY   0x31u        /* the 1 key */
+#define CARD_WAIT_MS    20000u       /* give stock this long to mount the card */
+#define STAY_BASE       0x53544b00u  /* 'STK' + code progress in the low byte */
+#define FORCE_MARK      0x574f534cu  /* 'WOSL': Linux, choice file ignored */
+#define IS_STAY(w)      (((w) & 0xffffff00u) == STAY_BASE)
+
+static const uint8_t linux_code[] = { '*', '#', '9', '3', '2', '8', '3', '7', '#' };
+/* NUL-terminated UTF-16, the stock file system's names (stock mounts the SD
+ * card as E:). */
+static const uint16_t choice_file[] = { 'E', ':', '\\', '.', 'w', 'e', 'a', 'v', 'e', 'r', 'o', 's',
+                                        '\\', 'b', 'o', 'o', 't', '-', 's', 't', 'o', 'c', 'k', 0 };
+static const uint16_t card_root[] = { 'E', ':', '\\', '*', 0 };
+
+static uint32_t tick(void) { return ((uint32_t (*)(void))FW_SCI_GET_TICK)(); }
+
+static int choice_file_present(void) {
+    uint32_t h = ((uint32_t (*)(const uint16_t *, uint32_t, uint32_t, uint32_t))FW_SFS_CREATE_FILE)(
+        choice_file, FW_SFS_MODE_READ_EXISTING, 0, 0);
+    if (!h) return 0;
+    ((uint32_t (*)(uint32_t))FW_SFS_CLOSE_FILE)(h);
+    return 1;
+}
+
+/* The card is mounted when its root can be listed (an empty card lists
+ * nothing and counts as not ready; it then times out to Linux, which is
+ * right: no choice file). find_data is 0x22c bytes, on T_P_APP's stack. */
+static int card_ready(void) {
+    uint32_t fd[0x22c / 4];
+    for (uint32_t i = 0; i < sizeof fd / 4; i++) fd[i] = 0;
+    uint32_t h = ((uint32_t (*)(const uint16_t *, void *))FW_SFS_FIND_FIRST)(card_root, fd);
+    if (!h) return 0;
+    ((uint32_t (*)(uint32_t))FW_SFS_FIND_CLOSE)(h);
+    return 1;
+}
+
+static int key_down(const uint8_t *sig, uint32_t *key) {
+    if ((uintptr_t)sig & 3u) return 0;
+    if (*(const uint16_t *)sig != FW_SIG_KEY_DOWN ||
+        *(const uint32_t *)(sig + 12) != FW_SIG_SENDER_KEYPAD)
+        return 0;
+    *key = *(const uint32_t *)(sig + 16);
+    return 1;
+}
 
 void *wos_entry_ext_signal(void **signal) {
     uint32_t *th = app_thread();
-    if (th && signal && *signal && th[FW_THREAD_PARAM_WORD] != TRIED_MARK) {
-        const uint8_t *sig = (const uint8_t *)*signal;
-        if (!((uintptr_t)sig & 3u) && *(const uint16_t *)sig == FW_SIG_KEY_DOWN &&
-            *(const uint32_t *)(sig + 12) == FW_SIG_SENDER_KEYPAD &&
-            *(const uint32_t *)(sig + 16) == (uint32_t)(WOS_STOCK_KEY))
-            th[FW_THREAD_PARAM_WORD] = STAY_MARK;
+    uint32_t key;
+    if (!th || !signal || !*signal || !key_down((const uint8_t *)*signal, &key))
+        return STOCK_DISPATCH(signal);
+    uint32_t w = th[FW_THREAD_PARAM_WORD];
+    if (IS_STAY(w)) {
+        /* stock is running: follow the code; a wrong key restarts it (and
+         * may itself be the code's first key) */
+        uint32_t n = w & 0xffu;
+        if (n >= sizeof linux_code) n = 0;
+        if (key != linux_code[n]) n = 0;
+        if (key == linux_code[n]) n++;
+        if (n == sizeof linux_code) {
+            ((uint32_t (*)(const uint16_t *, void *))FW_SFS_DELETE_FILE)(choice_file, 0);
+            ((void (*)(void))FW_POWER_RESET)();   /* noreturn */
+        }
+        th[FW_THREAD_PARAM_WORD] = STAY_BASE | n;
+    } else if (w != TRIED_MARK && w != FORCE_MARK) {
+        if (key == (uint32_t)(WOS_STOCK_KEY)) th[FW_THREAD_PARAM_WORD] = STAY_BASE;
+        else if (key == WOS_LINUX_KEY) th[FW_THREAD_PARAM_WORD] = FORCE_MARK;
     }
     return STOCK_DISPATCH(signal);
 }
@@ -179,9 +240,16 @@ int wos_entry_mmi_update(int argument) {
     if (!th || th[FW_THREAD_PARAM_WORD] == TRIED_MARK)
         return STOCK_UPDATE(argument);
 #ifdef WOS_STOCK_KEY
-    if (th[FW_THREAD_PARAM_WORD] == STAY_MARK ||
-        ((uint32_t (*)(void))FW_SCI_GET_TICK)() < WOS_STOCK_KEY_WINDOW_MS)
+    if (IS_STAY(th[FW_THREAD_PARAM_WORD]) || tick() < WOS_STOCK_KEY_WINDOW_MS)
         return STOCK_UPDATE(argument);
+    if (th[FW_THREAD_PARAM_WORD] != FORCE_MARK) {
+        if (choice_file_present()) {
+            th[FW_THREAD_PARAM_WORD] = STAY_BASE;   /* stock, chosen in Linux */
+            return STOCK_UPDATE(argument);
+        }
+        if (!card_ready() && tick() < CARD_WAIT_MS)
+            return STOCK_UPDATE(argument);          /* card not mounted yet: ask again */
+    }
 #endif
     uint32_t size = (uint32_t)(wos_ram_image_end - wos_ram_image);
     uint32_t code = (uint32_t)(wos_handoff_code_end - wos_handoff_code);

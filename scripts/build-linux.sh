@@ -218,7 +218,7 @@ mkdir -p "$out/ram"
 cp "$out/linux-ram.bin" "$out/ram/weaveros-ram.bin"
 eabi gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 eabi gcc -c -mcpu=cortex-a7 -I "$out/ram" os/userimg/src/launch_img.s -o "$out/launch_img.o"
-eabi gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
+eabi gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -Os -ffreestanding -fno-builtin \
     -mno-unaligned-access -Wall -Wextra -Werror ${FW_CFLAGS:-} "${launch_cflags[@]}" \
     os/userimg/src/launch.c -o "$out/launch.o"
 eabi ld -T os/userimg/userimg.ld "$out/entry.o" "$out/launch.o" "$out/launch_img.o" -o "$out/launcher.elf"

@@ -20,6 +20,7 @@ pub mod menu;
 pub mod music;
 pub mod msgs;
 pub mod notifs;
+pub mod ossel;
 pub mod power;
 pub mod settings;
 pub mod term;
