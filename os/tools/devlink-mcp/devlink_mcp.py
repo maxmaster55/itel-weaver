@@ -329,6 +329,26 @@ def t_shell(a):
     return jcall("POST", "/shell", {"cmd": a["cmd"], "timeout": t}, timeout=t + 15)
 
 
+def t_agent_chats(a):
+    return jcall("GET", "/agent")
+
+
+def t_agent_ask(a):
+    return jcall("POST", "/agent/ask", {"text": a["text"]})
+
+
+def t_agent_retry(a):
+    return jcall("POST", "/agent/retry", {"id": a["id"]})
+
+
+def t_agent_delete(a):
+    if a.get("all"):
+        return jcall("POST", "/agent/delete", {"all": True})
+    if not a.get("id"):
+        return txt("id (from agent_chats) or all=true", True)
+    return jcall("POST", "/agent/delete", {"id": a["id"]})
+
+
 KEYS_DOC = (
     "Key letters: 0-9 digits, * #, o=OK, u/d/l/r=arrows, [=left soft key, "
     "]=right soft key, g=green/call, e=red/end (home). A capital letter is a "
@@ -484,6 +504,38 @@ TOOLS = [
         {"cmd": S, "timeout": {"type": "integer", "description": "seconds, 1..120, default 20"}},
         ["cmd"],
         t_shell,
+    ),
+    (
+        "agent_chats",
+        "The phone's Agent chats (requests for apps sent to the cloud agent as GitHub issues): state (sending, waiting, building, "
+        "done, failed, declined), the phone's reason in words (why) and the raw network/GitHub error (raw), the agent's answer, "
+        "the installed app, the issue link, and whether a delete closes that issue.",
+        {},
+        [],
+        t_agent_chats,
+    ),
+    (
+        "agent_ask",
+        "Ask the cloud agent for an app from the phone, as the owner would on the Agent screen (opens a GitHub issue labelled "
+        "phone-agent; the phone keeps it until GitHub confirms, retrying while data is down). Only when the user asked for it.",
+        {"text": S},
+        ["text"],
+        t_agent_ask,
+    ),
+    (
+        "agent_retry",
+        "Retry an Agent chat: send a failed request again (same id, so no second issue), try a waiting send now, or fetch an app "
+        "that did not install.",
+        {"id": S},
+        ["id"],
+        t_agent_retry,
+    ),
+    (
+        "agent_delete",
+        "Delete one Agent chat (id) or all of them (all=true) from the phone; the GitHub issue each one opened is closed too.",
+        {"id": S, "all": B},
+        [],
+        t_agent_delete,
     ),
 ]
 BY_NAME = {t[0]: t for t in TOOLS}

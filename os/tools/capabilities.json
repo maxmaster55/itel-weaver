@@ -309,6 +309,17 @@
       "mcp_why": null
     },
     {
+      "id": "agent_chats",
+      "what": "the Agent screen's chats (app requests to the cloud agent): list with state and reason, ask, retry, delete one or all (closes the GitHub issue the phone opened); not for apps: they would spend the owner's GitHub token",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": [],
+      "devlink": ["GET /agent", "POST /agent/ask", "POST /agent/retry", "POST /agent/delete"],
+      "mcp": ["agent_chats", "agent_ask", "agent_retry", "agent_delete"],
+      "mcp_why": null
+    },
+    {
       "id": "logs",
       "what": "wtui's log, filtered by app",
       "imports": [],

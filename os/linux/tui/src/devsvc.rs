@@ -339,6 +339,16 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
         "GET /files/read" => file_read(ctx, &a),
         "PUT /files" => file_write(ctx, &a, body),
         "POST /shell" => shell(ctx, &a, body),
+        // the Agent's chats (apps/agent/link.rs)
+        "GET /agent" | "POST /agent/ask" | "POST /agent/retry" | "POST /agent/delete" => {
+            if route.starts_with("POST") {
+                audit(&ctx.data, &format!("{route} {}", Value::Object(a.clone())));
+            }
+            match crate::apps::agent::link::route(&ctx.data, ctx.host, &route, &a) {
+                Ok(v) => ok(v),
+                Err((code, e)) => err(code, e),
+            }
+        }
         _ => return None,
     };
     Some(r)

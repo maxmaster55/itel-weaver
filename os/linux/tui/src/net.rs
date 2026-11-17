@@ -91,9 +91,11 @@ struct Raw {
 }
 
 fn once(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> Result<Raw, String> {
-    let addr = match resolve(&u.host) {
+    let addr = match resolve_cached(&u.host) {
         Some(ip) => std::net::SocketAddr::new(ip, u.port),
-        None => (u.host.as_str(), u.port).to_socket_addrs().map_err(|e| format!("{}: {e}", u.host))?.next().ok_or_else(|| format!("{}: no address", u.host))?,
+        // glibc's resolver needs NSS libraries the phone image does not
+        // have: on the phone this only names the cause, on a PC it may work
+        None => (u.host.as_str(), u.port).to_socket_addrs().map_err(|_| format!("{}: no DNS answer", u.host))?.next().ok_or_else(|| format!("{}: no DNS answer", u.host))?,
     };
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20)).map_err(|e| format!("{}: {e}", u.host))?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(45)));
@@ -124,6 +126,42 @@ fn once(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> Resul
         }
     }
     parse_resp(&raw)
+}
+
+/// `resolve`, remembered for ten minutes. When a lookup fails (a lost UDP
+/// answer on EDGE, the minute after a cell reselection) the last address
+/// seen is used: GitHub's addresses change far less often than DNS drops.
+fn resolve_cached(host: &str) -> Option<std::net::IpAddr> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CACHE: Mutex<Option<HashMap<String, (std::net::IpAddr, Instant)>>> = Mutex::new(None);
+    let known = CACHE.lock().ok().and_then(|c| c.as_ref()?.get(host).copied());
+    if let Some((ip, at)) = known {
+        if at.elapsed() < Duration::from_secs(600) {
+            return Some(ip);
+        }
+    }
+    match resolve(host) {
+        Some(ip) => {
+            if let Ok(mut c) = CACHE.lock() {
+                c.get_or_insert_with(HashMap::new).insert(host.to_string(), (ip, Instant::now()));
+            }
+            Some(ip)
+        }
+        None => known.map(|(ip, _)| ip),
+    }
+}
+
+/// Is there a default route (mobile data, Wi-Fi or the USB link)? Without
+/// one every request fails at once, so callers can say "no data" instead.
+pub fn data_route() -> bool {
+    let Ok(s) = std::fs::read_to_string("/proc/net/route") else { return true };
+    s.lines().skip(1).any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        // destination 0.0.0.0 with RTF_UP
+        f.len() > 3 && f[1] == "00000000" && u32::from_str_radix(f[3], 16).is_ok_and(|fl| fl & 1 != 0)
+    })
 }
 
 /// The host's IPv4 address: an IP literal, /etc/hosts, or an A query to the

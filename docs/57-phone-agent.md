@@ -127,14 +127,55 @@ at boot.
 
 Home > **Agent**. Type with the keypad (multi-tap; `#` or OK changes
 abc/ABC/123, right soft key deletes, hold to clear). **Send** (left soft
-key or green). The list shows each request: `sending`, `sent` (waiting for
-the agent), `working` (the agent's progress note), `ready` (the app was
-fetched to `/sdcard/apps`; OK opens it; the Apps screen lists it too) or
-`failed` (with the reason). **Check** polls now; otherwise it polls every
-`poll_s` seconds (20) while the screen is open, and when it opens. On a
-request that is not ready, OK shows the full text, the agent's message and
-the session or issue link. Requests are kept in
-`/sdcard/.weaveros/agent/requests.tsv`.
+key or green). The list shows each chat: an icon (typed, voice, app), what
+was asked (or what the agent understood), a status chip, when it was made
+and the latest word in a line:
+
+| chip | means |
+| --- | --- |
+| `sending` (blue) | going out now: "Uploading voice · 104 KB", "Asking the agent" |
+| `sending` (amber) | not sent yet, kept on the phone: "No data connection · again in 0:25" |
+| `waiting` | GitHub has it; nothing from the agent yet |
+| `building` | the agent's progress note |
+| `done` | the app is in `/sdcard/apps` (the Apps screen lists it too) |
+| `failed` | the phone could not send it, or the app did not install, with the reason |
+| `declined` | the agent answered that it can't build it, and why |
+
+**OK** opens the chat: the request as a bubble on the right, the agent's
+answer (what it understood, in English and Arabic, then its message) next
+to the mascot, the phone's note when sending is stuck or failed (the reason
+in words, what the network said under it, what to do), the app card (OK
+opens it) and the issue number. **Options** (left soft key): Retry / Try
+now, Play the recording, Delete this chat, Delete all chats.
+
+**Reliability** (2026-11-18). A request stays in `requests.tsv` as
+`sending` until GitHub confirms it, and the agent worker (one thread for
+the whole run of wtui, `apps/agent/store.rs`) keeps trying while the
+network is out: 5 s, 15 s, 30 s, 1, 2, then every 5 min (longer when GitHub
+asks to slow down), and at once when mobile data comes back. Errors that
+won't pass by themselves (token refused, repo not found, the app does not
+load) stop at `failed`; Retry sends the same request id again. A retry
+first asks GitHub for a labelled issue with that `request-id:`, and the
+voice branch is only uploaded when it is not there yet, so a lost answer
+never makes a second issue or a second upload. Leaving the screen no longer
+loses anything: replies arrive in the background (every 90 s for 3 h after
+the last change; every `poll_s` while the screen is open) and post a
+notification. A broken app download keeps the chat `building` and tries
+again. DNS answers are cached for 10 min, and the last address is used when
+a lookup fails (EDGE loses UDP answers, mostly in the minute after a cell
+reselection).
+
+**Deleting** a chat removes it and its recording from the phone and closes
+its GitHub issue (`completed` when the app was delivered, else `not
+planned`), only for an issue of the repo in agent.conf, which this phone
+opened with the owner's token; routine-mode chats are only removed
+locally. The confirm says which issue closes. Closes wait in
+`agent/closes.txt` while the network is out. Voice branches stay.
+
+devlink has the same: `GET /agent`, `POST /agent/ask {text}`,
+`POST /agent/retry {id}`, `POST /agent/delete {id | all:true}`; MCP tools
+`agent_chats`, `agent_ask`, `agent_retry`, `agent_delete`. Apps do not get
+these (they would spend the owner's GitHub token).
 
 ## Voice requests
 
@@ -164,13 +205,11 @@ up to 45 s. **OK** (or green) stops and **Cancel** drops the take. Then
    Egyptian Arabic: transcribe it first". The issue title is
    `Phone: voice request (N s)`.
 
-While uploading, the request row says `uploading voice, N KB`, then `voice
-up (N KB, T s)`. When the agent's `status.json` has `understood_en`, the row
-shows it in quotes, and the request view starts with **"I understood: ..."**.
-wtui has no Arabic glyphs or shaping (its atlases are Latin Lexend), so the
-Arabic reading and the raw transcript are only in `status.json` and on the
-issue. TODO: a small Noto Sans Arabic atlas with presentation-form shaping
-and RTL.
+While uploading, the chat's line says `Uploading voice · N KB`, then
+`Asking the agent`. When the agent's `status.json` has `understood_en`, the
+chat is titled with it, and the chat view starts with **"I understood"**,
+the English and the Arabic reading (`understood_ar`, shaped and
+right-aligned). The raw transcript is in `status.json` and on the issue.
 
 **In the cloud session** (PROMPT.md, "Voice requests"): `git fetch --depth 1
 origin <voice-branch>` and `git show FETCH_HEAD:voice.wav` (or `gh api
@@ -193,8 +232,10 @@ Measured (2026-11-15):
 - **Phone UI** (on the phone): green, listening card with meter and
   mascot, OK, review card (Send/Play/Drop), Send. The request row shows
   `uploading voice, 141 KB` for an 18 s take. A failed voice request keeps
-  its packed audio, and the left soft key becomes **Retry**, which sends it
-  again under a new id.
+  its packed audio, and the left soft key becomes **Retry**. (Until
+  2026-11-18 Retry sent it under a new id each time: the card held five
+  copies of one 107 KB take from five Retry presses in four minutes, all
+  failed at DNS. Now it is the same id and the same file.)
 - **Upload** (the same Rust code, `voice::tests::upload_live`, from the PC):
   143 KB in 6.6 s, then `git fetch --depth 1` plus `git show` in a fresh
   repo gave back the identical file in 4 s. The `gh api ... contents` raw
@@ -356,6 +397,7 @@ misses a surface fails the tests. `--write` regenerates this table:
 | files: list, read and write files on the SD card (apps: their own folder through weaver-sdk fs) | - | - | - | `GET /files`, `GET /files/read`, `PUT /files` | `files_list`, `file_read`, `file_write` |
 | settings: wtui settings and the look (theme, accent); apps keep their own prefs through weaver-sdk prefs | - | - | - | `GET /settings`, `POST /settings` | `settings_get`, `settings_set` |
 | shell: the Linux shell, only when the owner turned it on (Settings > Developer), logged | - | - | - | `POST /shell` | `shell` |
+| agent_chats: the Agent screen's chats (app requests to the cloud agent): list with state and reason, ask, retry, delete one or all (closes the GitHub issue the phone opened); not for apps: they would spend the owner's GitHub token | - | - | - | `GET /agent`, `POST /agent/ask`, `POST /agent/retry`, `POST /agent/delete` | `agent_chats`, `agent_ask`, `agent_retry`, `agent_delete` |
 | logs: wtui's log, filtered by app | - | - | - | `GET /log` | `read_log`, `app_log` |
 | apps_and_screen: install, open and remove apps; keys; screenshots; home | - | - | - | `GET /`, `GET /apps`, `PUT /apps/NAME.wasm`, `PUT /run/NAME.wasm`, `POST /run/NAME`, `DELETE /apps/NAME.wasm`, `POST /keys`, `GET /screen`, `POST /home` | `phone_info`, `list_apps`, `push_app`, `run_app`, `delete_app`, `press_keys`, `screenshot`, `go_home` |
 | arabic: Arabic text: shaped, bidi-ordered drawing in every text call; the text field's Arabic keypad; right-to-left layout helpers | `dev_text_lang`, `dev_text_rtl`, `dev_text_fit` | `arabic::*` | - | - | - (drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)) |

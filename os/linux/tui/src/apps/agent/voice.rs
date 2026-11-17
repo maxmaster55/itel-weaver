@@ -9,8 +9,9 @@
 //! (which switches to the reply branch) never sees the audio.
 
 use super::super::recorder::{AlsaMic, MicBackend, MIC_DEVICE};
+use super::fail::{self, Fail};
 use super::Conf;
-use crate::net::{self, json_q, json_str};
+use crate::net::{json_q, json_str};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -220,20 +221,24 @@ fn b64(d: &[u8]) -> String {
     o
 }
 
-fn post(c: &Conf, what: &str, path: &str, body: &str) -> Result<String, String> {
-    let mut h = c.gh();
-    h.push(("Content-Type", "application/json".into()));
-    h.push(("Accept", "application/vnd.github+json".into()));
-    let r = net::request("POST", &format!("{}/repos/{}/{path}", c.github_api, c.repo), &h, body.as_bytes())?;
-    if r.code != 201 {
-        let hint = if r.code == 403 || r.code == 404 { " (the token needs Contents: write)" } else { "" };
-        return Err(format!("{what}: HTTP {} {}{hint}", r.code, json_str(&r.text(), "message").unwrap_or_default()));
+fn post(c: &Conf, what: &str, path: &str, body: &str) -> Result<String, Fail> {
+    let r = super::remote::call("POST", &c.api(path), &c.gh_json(), body.as_bytes())?;
+    if r.code == 422 && path == "git/refs" && r.text().contains("already exists") {
+        // a previous try made the branch: same id, same take
+        return Ok(String::new());
     }
-    json_str(&r.text(), "sha").ok_or_else(|| format!("{what}: no sha in the answer"))
+    if r.code != 201 {
+        let mut f = fail::http(what, r.code, &r.text());
+        if r.code == 403 || r.code == 404 {
+            f.why = "The token can't upload voice (Contents: write)".into();
+        }
+        return Err(f);
+    }
+    json_str(&r.text(), "sha").ok_or_else(|| Fail::local("GitHub answered without a sha"))
 }
 
 /// Put `wav` on the orphan branch `claude/phone-voice-<id>` as `voice.wav`.
-pub fn upload(c: &Conf, id: &str, wav: &[u8]) -> Result<String, String> {
+pub fn upload(c: &Conf, id: &str, wav: &[u8]) -> Result<String, Fail> {
     let blob = post(c, "voice blob", "git/blobs", &format!("{{\"content\":\"{}\",\"encoding\":\"base64\"}}", b64(wav)))?;
     let tree = post(c, "voice tree", "git/trees", &format!("{{\"tree\":[{{\"path\":\"{FILE}\",\"mode\":\"100644\",\"type\":\"blob\",\"sha\":\"{blob}\"}}]}}"))?;
     let msg = format!("phone voice request {id}");
@@ -243,38 +248,83 @@ pub fn upload(c: &Conf, id: &str, wav: &[u8]) -> Result<String, String> {
     Ok(b)
 }
 
+/// Decode an IMA ADPCM WAV made by [`adpcm_wav`] back to 16-bit samples
+/// (the music engine plays PCM WAV only), trimmed to the fact chunk's length.
+pub fn decode(wav: &[u8]) -> Vec<i16> {
+    let Some(data) = wav.windows(4).position(|w| w == b"data").map(|p| p + 8) else { return Vec::new() };
+    let fact = wav.windows(4).position(|w| w == b"fact").and_then(|p| wav.get(p + 8..p + 12)).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut out = Vec::new();
+    for blk in wav.get(data..).unwrap_or(&[]).chunks(BLOCK).filter(|b| b.len() > 4) {
+        let mut pred = i16::from_le_bytes([blk[0], blk[1]]) as i32;
+        let mut idx = (blk[2] as i32).clamp(0, 88);
+        out.push(pred as i16);
+        for &byte in &blk[4..] {
+            for n in [byte & 15, byte >> 4] {
+                let step = STEPS[idx as usize];
+                let mut vp = step >> 3;
+                if n & 4 != 0 {
+                    vp += step;
+                }
+                if n & 2 != 0 {
+                    vp += step >> 1;
+                }
+                if n & 1 != 0 {
+                    vp += step >> 2;
+                }
+                pred = if n & 8 != 0 { pred - vp } else { pred + vp }.clamp(-32768, 32767);
+                idx = (idx + INDEX[(n & 7) as usize]).clamp(0, 88);
+                out.push(pred as i16);
+            }
+        }
+    }
+    if let Some(n) = fact {
+        out.truncate(n);
+    }
+    out
+}
+
+/// A 16-bit mono PCM WAV of `pcm`.
+fn pcm_wav(pcm: &[i16], rate: u32) -> Vec<u8> {
+    let n = pcm.len() as u32 * 2;
+    let mut o = Vec::with_capacity(44 + n as usize);
+    o.extend_from_slice(b"RIFF");
+    o.extend_from_slice(&(36 + n).to_le_bytes());
+    o.extend_from_slice(b"WAVEfmt ");
+    o.extend_from_slice(&16u32.to_le_bytes());
+    o.extend_from_slice(&[1, 0, 1, 0]);
+    o.extend_from_slice(&rate.to_le_bytes());
+    o.extend_from_slice(&(rate * 2).to_le_bytes());
+    o.extend_from_slice(&[2, 0, 16, 0]);
+    o.extend_from_slice(b"data");
+    o.extend_from_slice(&n.to_le_bytes());
+    for s in pcm {
+        o.extend_from_slice(&s.to_le_bytes());
+    }
+    o
+}
+
+/// A packed take as a PCM WAV at `out`, to play it.
+pub fn playable(packed: &Path, out: &Path) -> Result<(), String> {
+    let b = std::fs::read(packed).map_err(|e| format!("recording: {e}"))?;
+    let pcm = decode(&b);
+    if pcm.is_empty() {
+        return Err("the recording is empty".into());
+    }
+    std::fs::write(out, pcm_wav(&pcm, RATE)).map_err(|e| format!("recording: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A reference IMA decoder, to check the encoder round-trips.
-    fn decode(wav: &[u8]) -> Vec<i16> {
-        let data = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
-        let mut out = Vec::new();
-        for blk in wav[data..].chunks(BLOCK) {
-            let mut pred = i16::from_le_bytes([blk[0], blk[1]]) as i32;
-            let mut idx = blk[2] as i32;
-            out.push(pred as i16);
-            for &byte in &blk[4..] {
-                for n in [byte & 15, byte >> 4] {
-                    let step = STEPS[idx as usize];
-                    let mut vp = step >> 3;
-                    if n & 4 != 0 {
-                        vp += step;
-                    }
-                    if n & 2 != 0 {
-                        vp += step >> 1;
-                    }
-                    if n & 1 != 0 {
-                        vp += step >> 2;
-                    }
-                    pred = if n & 8 != 0 { pred - vp } else { pred + vp }.clamp(-32768, 32767);
-                    idx = (idx + INDEX[(n & 7) as usize]).clamp(0, 88);
-                    out.push(pred as i16);
-                }
-            }
-        }
-        out
+    #[test]
+    fn pcm_wav_reads_back() {
+        let s: Vec<i16> = (0..100).map(|i| i * 3 - 150).collect();
+        let d = std::env::temp_dir().join("wtui-pcm-test.wav");
+        std::fs::write(&d, pcm_wav(&s, RATE)).unwrap();
+        assert_eq!(read_pcm(&d).unwrap(), s);
+        // the packed take decodes to its own length
+        assert_eq!(decode(&adpcm_wav(&s, RATE)).len(), s.len());
     }
 
     #[test]

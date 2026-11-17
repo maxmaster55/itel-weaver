@@ -832,9 +832,9 @@ fn main() {
                 cx.mascot.react(mascot::Ev::Alarm);
             }
             mood_prev.alarm = cx.clock.ringing != 0;
-            if sh.stack.last().is_some_and(|s| s.title() != "Agent") {
-                cx.mascot.agent_busy = false;
-            }
+            // the Agent's chats move on in the background (apps/agent/store.rs)
+            let agent_on_top = sh.stack.last().is_some_and(|s| s.title() == "Agent" || s.title() == "Chat");
+            apps::agent::background(&mut cx, agent_on_top);
             // the ambient face when no reaction runs
             let (hh, _, _) = local_hm();
             let idle = cx.last_key.elapsed().as_secs();
