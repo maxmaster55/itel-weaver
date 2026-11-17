@@ -8,6 +8,7 @@ use crate::input::{Ev, Key};
 use crate::modem::{Event, Req, Sms};
 use crate::t9::Mode;
 use crate::ui::{self, List, BODY_H};
+use std::time::{Duration, Instant};
 
 struct Thread {
     num: String,
@@ -196,7 +197,8 @@ pub struct Chat {
     msgs: Vec<Sms>,
     field: Field,
     scroll: i32,
-    sending: bool,
+    /// until when a message being sent may take (its parts, 60 s each, and the queue)
+    sending: Option<Instant>,
     drafted: bool,
 }
 
@@ -205,7 +207,7 @@ const MAX_SMS: usize = 459;
 
 impl Chat {
     pub fn new(num: String) -> Self {
-        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, MAX_SMS), scroll: 0, sending: false, drafted: false }
+        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, MAX_SMS), scroll: 0, sending: None, drafted: false }
     }
 }
 
@@ -263,25 +265,33 @@ impl Screen for Chat {
                 self.msgs = all.iter().filter(|m| contacts::same(&m.num, &self.num)).cloned().collect();
                 self.scroll = 0;
             }
-            Event::SmsSent(ok, err) => {
-                self.sending = false;
+            // a failure is said by main.rs (also when this screen is not on top)
+            Event::SmsSent(ok, _) => {
+                self.sending = None;
                 if *ok {
                     cx.mascot.react(crate::mascot::Ev::SmsSent);
                     cx.say("Sent");
                     cx.modem.send(Req::SmsList);
-                } else {
-                    cx.say(format!("Not sent: {err}"));
                 }
             }
             _ => {}
         }
     }
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        // no answer from the modem in time: say so, and let the next one go
+        if self.sending.is_some_and(|t| Instant::now() >= t) {
+            self.sending = None;
+            cx.say("Message not sent: no answer from the modem");
+        }
+        Nav::Stay
+    }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         match e {
             Ev::Press(Key::SoftR) if self.field.s.is_empty() => return Nav::Pop,
             Ev::Press(Key::SoftL) if self.field.s.is_empty() => return Nav::Push(Box::new(super::call::CallScreen::new(Some(self.num.clone())))),
-            Ev::Press(Key::SoftL) | Ev::Press(Key::Call) if !self.sending && !self.field.s.trim().is_empty() => {
-                self.sending = true;
+            Ev::Press(Key::SoftL) | Ev::Press(Key::Call) if self.sending.is_none() && !self.field.s.trim().is_empty() => {
+                let parts = crate::smspdu::count(&self.field.s).2 as u64;
+                self.sending = Some(Instant::now() + Duration::from_secs(60 * parts.max(1) + 60));
                 let text = std::mem::take(&mut self.field.s);
                 set_draft(cx, &self.num, "");
                 self.msgs.push(Sms { idx: 0, mine: true, num: self.num.clone(), date: String::new(), text: text.clone() });
@@ -317,7 +327,13 @@ impl Screen for Chat {
         // the left in the card colour, mine on the right in the accent
         let maxw = W * 3 / 4 - 16;
         let area_h = BODY_H - 44;
-        let mut items: Vec<(bool, Vec<String>, String, bool)> = self.msgs.iter().map(|m| (m.mine, ui::wrap_px(&R13, &m.text, maxw), short_date(&m.date), crate::gfx::rtl(&m.text))).collect();
+        // a message of mine without a date has not gone out (yet)
+        let when = |m: &Sms| match (m.mine && m.date.is_empty(), self.sending.is_some()) {
+            (true, true) => "sending\u{2026}".to_string(),
+            (true, false) => "not sent".to_string(),
+            _ => short_date(&m.date),
+        };
+        let mut items: Vec<(bool, Vec<String>, String, bool)> = self.msgs.iter().map(|m| (m.mine, ui::wrap_px(&R13, &m.text, maxw), when(m), crate::gfx::rtl(&m.text))).collect();
         items.reverse();
         let mut y = area_h + self.scroll * 10;
         let old = g.clip_local(0, 0, W, area_h + 2);

@@ -103,13 +103,23 @@ pub enum Req {
     /// poll the call list every second (during calls)
     Fast(bool),
 }
+impl Req {
+    /// Call control: runs before anything else waiting (Worker::urgent).
+    fn is_call(&self) -> bool {
+        const CALL_AT: [&str; 5] = ["AT+CHLD", "AT+VTS", "AT+SSAM", "AT+CMUT", "AT+CLVL"];
+        match self {
+            Req::Answer | Req::Hangup | Req::Dial(_) | Req::Fast(_) => true,
+            Req::Raw(_, c, _) => CALL_AT.iter().any(|p| c.starts_with(p)),
+            _ => false,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Shared {
     pub status: Status,
     pub calls: Vec<Call>,
     pub events: Vec<Event>,
-    pub busy: bool,
 }
 
 #[derive(Clone)]
@@ -125,9 +135,10 @@ impl Modem {
         let s2 = sh.clone();
         std::thread::spawn(move || {
             if fake {
-                Fake::default().run(s2, rx)
+                Fake::default().run(s2, rx, data)
             } else {
-                Worker { sh: s2, rx, conn: None, buf: Vec::new(), fast: false, mref: 0, store: data.join("sms.txt") }.run()
+                let addr = std::env::var("WTUI_AT").unwrap_or_else(|_| "127.0.0.1:4750".into());
+                Worker::new(s2, rx, addr, data.join("sms.txt")).run()
             }
         });
         Modem { sh, tx }
@@ -159,11 +170,40 @@ fn quoted(s: &str, n: usize) -> Option<&str> {
     s.split('"').nth(2 * n + 1)
 }
 
+/// An AT+CLCC answer; None when a line is not a call (the answer belongs to
+/// another command). A number in UCS-2 hex (AT+CSCS="UCS2" is on while the
+/// SIM phonebook is read) is decoded.
+fn parse_clcc(lines: &[String]) -> Option<Vec<Call>> {
+    lines
+        .iter()
+        .map(|l| {
+            let v = l.strip_prefix("+CLCC:")?;
+            let f: Vec<&str> = v.split(',').map(|s| s.trim()).collect();
+            let mut num = quoted(v, 0).unwrap_or("").to_string();
+            let ucs2 = num.len() >= 8 && num.len() % 4 == 0 && num.bytes().all(|b| b.is_ascii_hexdigit()) && (0..num.len()).step_by(4).all(|i| &num[i..i + 2] == "00");
+            if ucs2 {
+                num = sim_name(&num);
+            }
+            Some(Call { idx: f.first()?.parse().ok()?, incoming: f.get(1)? == &"1", stat: f.get(2)?.parse().ok()?, num })
+        })
+        .collect()
+}
+
 struct Worker {
     sh: Arc<Mutex<Shared>>,
     rx: Receiver<Req>,
+    /// the AT server (mocord's, 127.0.0.1:4750; WTUI_AT overrides for tests)
+    addr: String,
     conn: Option<TcpStream>,
     buf: Vec<u8>,
+    /// requests taken from `rx`, not run yet (call control jumps the queue)
+    pending: std::collections::VecDeque<Req>,
+    /// answers still owed for commands we stopped waiting for, and since when
+    stale: u32,
+    stale_at: Instant,
+    /// inside a call-control request: no more jumping the queue
+    nested: bool,
+    last_calls: Instant,
     fast: bool,
     /// concatenated-SMS reference
     mref: u8,
@@ -224,14 +264,23 @@ fn store_add(p: &std::path::Path, have: &[Sms], add: &[Sms]) -> std::io::Result<
 }
 
 const FINAL: [&str; 6] = ["OK", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER", "NO DIALTONE"];
+/// mocord stops waiting for an answer after 60 s (serve_entry)
+const STALE_FORGET: Duration = Duration::from_secs(70);
 
 impl Worker {
+    fn new(sh: Arc<Mutex<Shared>>, rx: Receiver<Req>, addr: String, store: std::path::PathBuf) -> Worker {
+        let long_ago = Instant::now() - Duration::from_secs(60);
+        Worker { sh, rx, addr, conn: None, buf: Vec::new(), pending: Default::default(), stale: 0, stale_at: long_ago, nested: false, last_calls: long_ago, fast: false, mref: 0, store }
+    }
     fn connect(&mut self) -> bool {
         if self.conn.is_none() {
-            if let Ok(c) = TcpStream::connect_timeout(&"127.0.0.1:4750".parse().unwrap(), Duration::from_millis(500)) {
+            let a = self.addr.parse().ok();
+            if let Some(Ok(c)) = a.map(|a| TcpStream::connect_timeout(&a, Duration::from_millis(500))) {
                 let _ = c.set_nodelay(true);
                 self.conn = Some(c);
                 self.buf.clear();
+                // a new connection owes us nothing
+                self.stale = 0;
             }
         }
         self.conn.is_some()
@@ -271,18 +320,79 @@ impl Worker {
         if l.starts_with("+CMTI") {
             self.sh.lock().unwrap().events.push(Event::NewSms);
         }
-        if l.starts_with("RING") || l.starts_with("+CRING") || l.starts_with("+CLIP") {
+        if l.starts_with("RING") || l.starts_with("+CRING") || l.starts_with("+CLIP") || l == "NO CARRIER" {
             self.fast = true;
         }
     }
+    /// A line that ends an answer. Call results (NO CARRIER, BUSY ...) end
+    /// only a dial, an answer or a hold/swap: the modem also sends NO
+    /// CARRIER on its own when the other side hangs up, and taking that for
+    /// the end of, say, an AT+CLCC would hand its real answer to the next
+    /// command.
+    fn is_final(cmd: &str, l: &str) -> bool {
+        if l == "OK" || l.starts_with("CONNECT") || l == "ERROR" || l.starts_with("+CME ERROR") || l.starts_with("+CMS ERROR") {
+            return true;
+        }
+        let call = cmd.starts_with("ATD") || cmd.starts_with("ATA") || cmd.starts_with("AT+CHLD");
+        call && FINAL.contains(&l)
+    }
+    /// Lines that came while no command of ours was waiting: unsolicited
+    /// ones, or the late answers of commands we gave up on (dropped).
+    fn drain_idle(&mut self) {
+        if self.stale > 0 && self.stale_at.elapsed() > STALE_FORGET {
+            // mocord gives up on a command after 60 s; nothing more comes
+            self.stale = 0;
+        }
+        while let Some(l) = self.line() {
+            if self.stale > 0 && Self::is_final("", &l) {
+                self.stale -= 1;
+                continue;
+            }
+            self.urc(&l);
+        }
+    }
+    /// Call control first: an answer, a hang-up or a dial waiting in the
+    /// queue runs before the next command of a long job (SMS list, SIM
+    /// phonebook, status refresh), and the call list stays fresh while a
+    /// call is on.
+    fn urgent(&mut self) {
+        if self.nested {
+            return;
+        }
+        self.nested = true;
+        loop {
+            self.pull();
+            if let Some(i) = self.pending.iter().position(Req::is_call) {
+                let r = self.pending.remove(i).unwrap();
+                self.handle(r);
+                continue;
+            }
+            if self.fast && self.last_calls.elapsed() >= Duration::from_millis(900) {
+                self.poll_calls();
+                continue;
+            }
+            break;
+        }
+        self.nested = false;
+    }
+    fn pull(&mut self) {
+        while let Ok(r) = self.rx.try_recv() {
+            self.pending.push_back(r);
+        }
+    }
     /// One command; Ok(lines) on OK, Err(final line) otherwise.
+    ///
+    /// mocord runs one command at a time for all its clients and sends each
+    /// answer to the client that asked, in order, so an answer that comes
+    /// after we stopped waiting (timeout) would be taken for the next
+    /// command's, and the one after for the one after. Those are counted
+    /// (`stale`) and dropped.
     fn at(&mut self, cmd: &str, timeout_ms: u64, prompt_text: Option<&str>) -> Result<Vec<String>, String> {
+        self.urgent();
         if !self.connect() {
             return Err("modem not running".into());
         }
-        while let Some(l) = self.line() {
-            self.urc(&l.clone());
-        }
+        self.drain_idle();
         let ok = self.conn.as_mut().map(|c| c.write_all(format!("{cmd}\r\n").as_bytes()).is_ok()).unwrap_or(false);
         if !ok {
             self.conn = None;
@@ -297,28 +407,43 @@ impl Worker {
                     continue;
                 }
                 if l == "> " {
-                    if let (Some(t), false) = (prompt_text, sent_text) {
+                    if let (Some(t), false, 0) = (prompt_text, sent_text, self.stale) {
                         sent_text = true;
+                        // the text ends with Ctrl-Z; mocord passes on whole lines only
                         if let Some(c) = self.conn.as_mut() {
-                            let _ = c.write_all(format!("{t}\x1a").as_bytes());
+                            let _ = c.write_all(format!("{t}\x1a\r\n").as_bytes());
                         }
                     }
                     continue;
                 }
-                if l == "OK" || l.starts_with("CONNECT") {
-                    return Ok(out);
+                if l.starts_with("RING") || l.starts_with("+CMTI") || l.starts_with("+CRING") || l.starts_with("+CLIP") {
+                    self.urc(&l);
+                    continue;
                 }
-                if FINAL.contains(&l.as_str()) || l.starts_with("+CME ERROR") || l.starts_with("+CMS ERROR") {
+                if Self::is_final(cmd, &l) {
+                    if self.stale > 0 {
+                        // the end of an answer we gave up on: what came so far was its
+                        self.stale -= 1;
+                        out.clear();
+                        continue;
+                    }
+                    if l == "OK" || l.starts_with("CONNECT") {
+                        return Ok(out);
+                    }
                     return Err(l);
                 }
-                if l.starts_with("RING") || l.starts_with("+CMTI") || l.starts_with("+CRING") {
-                    self.urc(&l);
+                if FINAL.contains(&l.as_str()) {
+                    self.urc(&l); // NO CARRIER and the like, on their own
                     continue;
                 }
                 out.push(l);
             }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                if self.stale == 0 {
+                    self.stale_at = Instant::now();
+                }
+                self.stale += 1;
                 return Err("timeout".into());
             }
             if self.conn.is_none() {
@@ -389,18 +514,39 @@ impl Worker {
             }
         }
     }
+    /// The call list (AT+CLCC). Kept as it was when the answer is not a
+    /// call list (an answer meant for another command); cleared when the
+    /// modem is gone (a restarted modem has no calls). A list that empties
+    /// is asked again before it counts: a call screen must not close while
+    /// the phone still rings.
     fn poll_calls(&mut self) {
-        let Ok(lines) = self.at("AT+CLCC", 3000, None) else { return };
-        let calls: Vec<Call> = lines
-            .iter()
-            .filter_map(|l| l.strip_prefix("+CLCC:"))
-            .filter_map(|v| {
-                let f: Vec<&str> = v.split(',').map(|s| s.trim()).collect();
-                Some(Call { idx: f.first()?.parse().ok()?, incoming: f.get(1)? == &"1", stat: f.get(2)?.parse().ok()?, num: quoted(v, 0).unwrap_or("").into() })
-            })
-            .collect();
+        self.last_calls = Instant::now();
+        let calls = match self.clcc() {
+            Ok(c) => c,
+            Err(e) => {
+                if self.conn.is_none() && e != "timeout" {
+                    self.fast = false;
+                    self.sh.lock().unwrap().calls.clear();
+                }
+                return;
+            }
+        };
+        let had = !self.sh.lock().unwrap().calls.is_empty();
+        let calls = if calls.is_empty() && had {
+            match self.clcc() {
+                Ok(c) => c,
+                Err(_) => return,
+            }
+        } else {
+            calls
+        };
+        self.last_calls = Instant::now();
         self.fast = !calls.is_empty();
         self.sh.lock().unwrap().calls = calls;
+    }
+    fn clcc(&mut self) -> Result<Vec<Call>, String> {
+        let lines = self.at("AT+CLCC", 3000, None)?;
+        parse_clcc(&lines).ok_or_else(|| "not a call list".to_string())
     }
     /// All messages, oldest first. Messages on the SIM move to the phone's
     /// store (<data>/sms.txt) and are then deleted from the SIM, so the SIM
@@ -516,39 +662,56 @@ impl Worker {
 
     fn run(mut self) {
         let mut last_status = Instant::now() - Duration::from_secs(60);
-        let mut last_calls = Instant::now() - Duration::from_secs(60);
         loop {
-            // requests first: what the person asked for goes before polling
-            while let Ok(r) = self.rx.try_recv() {
+            // call control and the call list first, then what the person
+            // asked for, then polling
+            self.urgent();
+            if let Some(r) = self.pending.pop_front() {
                 self.handle(r);
+                continue;
             }
-            if self.fast && last_calls.elapsed() >= Duration::from_millis(900) {
-                last_calls = Instant::now();
+            // incoming calls also without a RING we saw (it may go to another client)
+            if self.last_calls.elapsed() >= Duration::from_secs(2) {
                 self.poll_calls();
             }
             let every = if self.sh.lock().unwrap().status.up { 6 } else { 3 };
             if last_status.elapsed() >= Duration::from_secs(every) {
                 last_status = Instant::now();
                 self.refresh();
-                if !self.fast {
-                    self.poll_calls(); // incoming calls without a RING we saw
-                }
             }
             // unsolicited lines, and wait a little for requests
             if self.conn.is_some() {
                 self.fill(Duration::from_millis(60));
-                while let Some(l) = self.line() {
-                    self.urc(&l);
-                }
+                self.drain_idle();
             }
             if let Ok(r) = self.rx.recv_timeout(Duration::from_millis(100)) {
-                self.handle(r);
+                self.pending.push_back(r);
             }
         }
     }
 
+    /// Answer the ringing call. ATA once more when the first try failed
+    /// and the call still rings; the person is told when it did not work.
+    fn answer(&mut self) {
+        let mut why = String::new();
+        for _ in 0..2 {
+            match self.at("ATA", 10000, None) {
+                Ok(_) => {
+                    self.poll_calls();
+                    return;
+                }
+                Err(e) => why = e,
+            }
+            self.poll_calls();
+            let calls = self.sh.lock().unwrap().calls.clone();
+            if !calls.iter().any(|c| c.stat == 4 || c.stat == 5) || calls.iter().any(|c| c.stat == 0) {
+                return; // answered after all, or gone
+            }
+        }
+        self.push(Event::Done(0, false, format!("Could not answer: {why}")));
+    }
+
     fn handle(&mut self, r: Req) {
-        self.sh.lock().unwrap().busy = true;
         match r {
             Req::Raw(id, cmd, ms) => {
                 let r = self.at(&cmd, ms, None);
@@ -571,15 +734,14 @@ impl Worker {
                 self.poll_calls();
                 self.fast = true;
             }
-            Req::Answer => {
-                let _ = self.at("ATA", 10000, None);
-                self.poll_calls();
-            }
+            Req::Answer => self.answer(),
             Req::Hangup => {
                 let _ = self.at("ATH", 5000, None);
                 self.poll_calls();
             }
             Req::SmsList => {
+                // one read serves every request queued meanwhile
+                self.pending.retain(|r| !matches!(r, Req::SmsList));
                 let l = self.sms_list();
                 self.push(Event::Sms(l.unwrap_or_default()));
             }
@@ -589,7 +751,6 @@ impl Worker {
             }
             Req::Fast(f) => self.fast = f,
         }
-        self.sh.lock().unwrap().busy = false;
     }
 }
 
@@ -602,7 +763,7 @@ struct Fake {
     sent: Vec<Sms>,
 }
 impl Fake {
-    fn run(mut self, sh: Arc<Mutex<Shared>>, rx: Receiver<Req>) {
+    fn run(mut self, sh: Arc<Mutex<Shared>>, rx: Receiver<Req>, data: std::path::PathBuf) {
         {
             let mut s = sh.lock().unwrap();
             s.status = Status { up: true, csq: Some(24), oper: "Vodafone EG".into(), act: Some(3), creg: Some(1), cgreg: Some(1), cgatt: Some(true), sim: Some(true), apn: "internet.vodafone.net".into() };
@@ -662,11 +823,15 @@ impl Fake {
                         s.events.push(Event::Sms(l));
                     }
                     Req::SmsSend(num, text) => {
-                        self.sent.push(Sms { idx: 10 + self.sent.len() as u32, mine: true, num, date: String::new(), text });
+                        self.sent.push(Sms { idx: 10 + self.sent.len() as u32, mine: true, num, date: crate::clock_str("%y/%m/%d,%H:%M:%S"), text });
                         s.events.push(Event::SmsSent(true, String::new()));
                     }
                     Req::Fast(_) => {}
                 }
+            }
+            // `touch <data>/fake-ring`: a call comes in (PC tests: asleep, locked, in an app)
+            if std::fs::remove_file(data.join("fake-ring")).is_ok() {
+                self.call = Some((Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now()));
             }
             if let Some((c, at)) = &mut self.call {
                 if c.stat == 2 && at.elapsed() > Duration::from_secs(2) {
@@ -696,5 +861,120 @@ mod tests {
         assert!(!l[0].mine && l[1].mine);
         assert_eq!((l[0].idx, l[1].idx), (1, 2));
         let _ = std::fs::remove_file(&p);
+    }
+
+    /// A stand-in for mocord's AT server: one client, commands answered in
+    /// order, each after its delay. `script` maps a command prefix to
+    /// (delay ms, answer); each entry is used once, unknown commands answer
+    /// OK. Returns the address and the lines received.
+    fn server(script: Vec<(&'static str, u64, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let log2 = log.clone();
+        std::thread::spawn(move || {
+            let Ok((c, _)) = l.accept() else { return };
+            let mut w = c.try_clone().unwrap();
+            let mut r = BufReader::new(c);
+            let mut used = vec![false; script.len()];
+            let mut line = String::new();
+            while r.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+                let cmd = line.trim_end_matches(['\r', '\n']).to_string();
+                line.clear();
+                log2.lock().unwrap().push(cmd.clone());
+                let k = script.iter().enumerate().position(|(i, s)| !used[i] && cmd.starts_with(s.0));
+                let (ms, ans) = match k {
+                    Some(i) => {
+                        used[i] = true;
+                        (script[i].1, script[i].2)
+                    }
+                    None => (0, "OK"),
+                };
+                std::thread::sleep(Duration::from_millis(ms));
+                let _ = w.write_all(format!("\r\n{}\r\n", ans.replace('\n', "\r\n")).as_bytes());
+            }
+        });
+        (addr, log)
+    }
+    fn worker(addr: String) -> (Worker, Sender<Req>) {
+        let (tx, rx) = channel();
+        let store = std::env::temp_dir().join(format!("wtui-test-{}-{}.txt", std::process::id(), addr.replace(':', "_")));
+        (Worker::new(Arc::new(Mutex::new(Shared::default())), rx, addr, store), tx)
+    }
+    const RINGING: &str = "+CLCC: 1,1,4,0,0,\"+201001234567\",145\nOK";
+
+    #[test]
+    fn late_answer_is_not_taken_for_the_next_command() {
+        let (a, _) = server(vec![("AT+CSQ", 400, "+CSQ: 20,0\nOK"), ("AT+COPS?", 0, "+COPS: 0,0,\"X\",3\nOK"), ("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        assert_eq!(w.at("AT+CSQ", 100, None), Err("timeout".into()));
+        assert_eq!(w.at("AT+COPS?", 3000, None).unwrap(), vec!["+COPS: 0,0,\"X\",3".to_string()]);
+        assert_eq!(w.clcc().unwrap().len(), 1);
+        assert_eq!(w.stale, 0);
+    }
+
+    #[test]
+    fn no_carrier_on_its_own_does_not_end_a_command() {
+        let (a, _) = server(vec![("AT+CLCC", 50, "NO CARRIER\r\n\r\n+CLCC: 1,1,0,0,0,\"+2010\",145\nOK"), ("ATA", 0, "NO CARRIER")]);
+        let (mut w, _tx) = worker(a);
+        assert_eq!(w.clcc().unwrap()[0].stat, 0);
+        assert!(w.fast);
+        // for a dial or an answer it is the result
+        assert_eq!(w.at("ATA", 1000, None), Err("NO CARRIER".into()));
+    }
+
+    #[test]
+    fn answer_goes_before_a_long_job() {
+        let (a, log) = server(vec![]);
+        let (mut w, tx) = worker(a);
+        tx.send(Req::SmsList).unwrap();
+        tx.send(Req::Answer).unwrap();
+        w.pull();
+        let first = w.pending.pop_front().unwrap();
+        w.handle(first); // the SMS read: the answer goes before its first command
+        let l = log.lock().unwrap().clone();
+        assert_eq!(l.first().map(String::as_str), Some("ATA"), "{l:?}");
+        assert!(l.iter().any(|c| c == "AT+CMGF=0"), "{l:?}");
+    }
+
+    #[test]
+    fn call_list_survives_a_wrong_or_empty_answer() {
+        let (a, _) = server(vec![("AT+CLCC", 0, "+CSQ: 9,0\nOK"), ("AT+CLCC", 0, "OK"), ("AT+CLCC", 0, RINGING), ("AT+CLCC", 0, "OK"), ("AT+CLCC", 0, "OK")]);
+        let (mut w, _tx) = worker(a);
+        let ring = Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() };
+        w.sh.lock().unwrap().calls = vec![ring.clone()];
+        w.poll_calls(); // an answer meant for AT+CSQ: kept
+        assert_eq!(w.sh.lock().unwrap().calls, vec![ring.clone()]);
+        w.poll_calls(); // empty, asked again: still ringing
+        assert_eq!(w.sh.lock().unwrap().calls, vec![ring]);
+        w.poll_calls(); // empty twice: gone
+        assert!(w.sh.lock().unwrap().calls.is_empty());
+    }
+
+    #[test]
+    fn no_modem_no_calls() {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+        let (mut w, _tx) = worker(free);
+        w.sh.lock().unwrap().calls = vec![Call { idx: 1, incoming: true, stat: 4, num: String::new() }];
+        w.poll_calls();
+        assert!(w.sh.lock().unwrap().calls.is_empty());
+    }
+
+    #[test]
+    fn sms_text_goes_out_as_a_line() {
+        let (a, log) = server(vec![("AT+CMGS=", 0, "> "), ("0011", 0, "+CMGS: 7\nOK")]);
+        let (mut w, _tx) = worker(a);
+        assert!(w.at("AT+CMGS=22", 2000, Some("0011000C91")).is_ok());
+        assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("0011000C91\x1a"));
+    }
+
+    #[test]
+    fn ucs2_numbers_in_the_call_list() {
+        let c = parse_clcc(&["+CLCC: 1,1,4,0,0,\"002B00320030\",145".into()]).unwrap();
+        assert_eq!(c[0].num, "+20");
+        let c = parse_clcc(&["+CLCC: 1,1,4,0,0,\"0020102991499612\",129".into()]).unwrap();
+        assert_eq!(c[0].num, "0020102991499612");
+        assert!(parse_clcc(&["+CSQ: 1,0".into()]).is_none());
     }
 }

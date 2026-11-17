@@ -62,7 +62,12 @@ pub struct CallScreen {
     /// the volume gauge shows for a moment after a change
     vol_at: Option<Instant>,
     ssam_id: u32,
+    /// answer pressed, the modem not connected yet (shown as "answering…")
+    answering: Option<Instant>,
 }
+
+/// how long "answering…" shows before the screen offers answering again
+const ANSWER_WAIT_MS: u128 = 15_000;
 
 /// pause between the two readings of a message
 const SAY_GAP_MS: u64 = 1200;
@@ -96,6 +101,17 @@ impl CallScreen {
             menu: None,
             vol_at: None,
             ssam_id: 0,
+            answering: None,
+        }
+    }
+    /// Answer the ringing call; a second press while it connects does not
+    /// queue another ATA.
+    fn answer(&mut self, cx: &mut Cx) {
+        self.hush(cx);
+        cx.vibrate(false);
+        if self.answering.is_none() {
+            self.answering = Some(Instant::now());
+            cx.modem.send(Req::Answer);
         }
     }
     /// Call the owner to tell them something: shows `text` and says it
@@ -296,15 +312,9 @@ impl Screen for CallScreen {
         let up = cx.calls.iter().any(|c| c.stat == 0 || c.stat == 1);
         match e {
             // ---- the only call is ringing
-            Ev::Press(Key::Call) | Ev::Press(Key::Ok) if ringing => {
-                self.hush(cx);
-                cx.modem.send(Req::Answer)
-            }
+            Ev::Press(Key::Call) | Ev::Press(Key::Ok) if ringing => self.answer(cx),
             // "any key answers": digits, * and # too
-            Ev::Press(Key::Digit(_) | Key::Star | Key::Hash | Key::Up | Key::Down) if ringing && cx.prefs.any_key => {
-                self.hush(cx);
-                cx.modem.send(Req::Answer)
-            }
+            Ev::Press(Key::Digit(_) | Key::Star | Key::Hash | Key::Up | Key::Down) if ringing && cx.prefs.any_key => self.answer(cx),
             Ev::Press(Key::SoftL) if ringing => {
                 cx.modem.send(Req::Hangup);
                 self.finish(cx, "rejected");
@@ -468,8 +478,13 @@ impl Screen for CallScreen {
                     self.connected_at = Some(Instant::now());
                     self.ssam_id = incall::on_connect();
                 }
+                if c.stat != 4 || self.answering.is_some_and(|t| t.elapsed().as_millis() > ANSWER_WAIT_MS) {
+                    // connected, or the modem did not take it: Answer works again
+                    // (the modem side says why, see modem::Worker::answer)
+                    self.answering = None;
+                }
                 // ring while it rings (the tone plays once; start it again after a pause)
-                if c.stat == 4 && !self.hushed && !cx.prefs.silent {
+                if c.stat == 4 && !self.hushed && self.answering.is_none() && !cx.prefs.silent {
                     let now = Instant::now();
                     if self.ring_at.map_or(true, |t| now >= t) {
                         let s = crate::sound::Sound { kind: crate::sound::SoundKind::Ringtone, tone: cx.prefs.ring_tone, volume: 0 };
@@ -480,7 +495,7 @@ impl Screen for CallScreen {
                     self.hush(cx);
                 }
                 // buzz while it rings
-                if c.stat == 4 && cx.prefs.vib_ring && !cx.prefs.silent && !self.hushed {
+                if c.stat == 4 && cx.prefs.vib_ring && !cx.prefs.silent && !self.hushed && self.answering.is_none() {
                     cx.vibrate(self.started.elapsed().as_millis() % 1500 < 700);
                 } else {
                     cx.vibrate(false);
@@ -524,7 +539,7 @@ impl Screen for CallScreen {
             (_, Some(1)) => ("on hold".into(), t.warn),
             (_, Some(2)) => ("calling\u{2026}".into(), t.accent),
             (_, Some(3)) => ("ringing\u{2026}".into(), t.accent),
-            (_, Some(4)) | (_, Some(5)) => ("incoming call".into(), t.accent),
+            (_, Some(4)) | (_, Some(5)) => (if self.answering.is_some() { "answering\u{2026}" } else { "incoming call" }.into(), t.accent),
             _ => ("connecting\u{2026}".into(), t.dim),
         };
         // a known caller as a big avatar, else the mascot; soft rings go out

@@ -559,6 +559,10 @@ fn main() {
             if let modem::Event::Done(0, false, t) = &e {
                 cx.say(t.clone());
             }
+            // said here, not by the screen that sent it: it may be gone by now
+            if let modem::Event::SmsSent(false, t) = &e {
+                cx.say(format!("Message not sent: {t}"));
+            }
             devsvc::on_event(&e);
             sh.top().event(&e, &mut cx);
         }
@@ -624,7 +628,11 @@ fn main() {
         media::call_pause(!cx.calls.is_empty());
         // an incoming call takes the screen
         if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && !sh.has(Kind::Call) {
-            cx.locked = false;
+            // Light on now, also when the lock screen turned it off without
+            // sleeping, and no key swallowed: the first press answers. A
+            // lock stays underneath and is back after the call.
+            wake(&mut cx, &mut lcd);
+            swallow = false;
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
         }
