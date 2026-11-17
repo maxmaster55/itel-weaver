@@ -37,7 +37,7 @@ pub fn switch_to_stock(cx: &mut Cx) -> Result<(), String> {
         return Err("No SD card: the choice is kept on the card".into());
     }
     std::fs::write(CHOICE_FILE, b"stock\n").map_err(|e| format!("Not switched: {e}"))?;
-    super::spawn("sync; sleep 1; reboot");
+    super::power::restart();
     Ok(())
 }
 

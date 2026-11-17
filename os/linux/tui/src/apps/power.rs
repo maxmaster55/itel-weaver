@@ -1,4 +1,5 @@
 //! Power: lock, restart, power off. Restart and power off ask for OK twice.
+//! Holding the red key opens this page from any screen but a call.
 
 use super::arrow;
 use crate::app::{Cx, Nav, Screen};
@@ -17,6 +18,20 @@ impl Power {
         list.n = 3;
         Power { list, armed: None }
     }
+}
+
+/// PID 1 is the init script (rootfs/init), which ignores the signals plain
+/// `reboot`/`poweroff` send it, so both go straight to the kernel (-f) after
+/// the modem service has stopped (a radio left mid-session is what makes the
+/// GSM DSP assert on the next start) and the card is synced.
+const SHUTDOWN: &str = "sync; sh /sdcard/.weaveros/mocord/phoned stop >/dev/null 2>&1; sync; sleep 1";
+
+pub fn restart() {
+    super::spawn(&format!("{SHUTDOWN}; reboot -f"));
+}
+
+pub fn power_off() {
+    super::spawn(&format!("{SHUTDOWN}; poweroff -f"));
 }
 
 const ROWS: [(&str, &str); 3] = [("Lock", "keys off until * then OK"), ("Restart", "reboot the phone"), ("Power off", "shut down")];
@@ -51,7 +66,11 @@ impl Screen for Power {
                     return Nav::Stay;
                 }
                 cx.say(if i == 1 { "Restarting..." } else { "Powering off..." });
-                super::spawn(&format!("sync; {}", if i == 1 { "reboot" } else { "poweroff" }));
+                if i == 1 {
+                    restart();
+                } else {
+                    power_off();
+                }
                 Nav::Stay
             }
             _ => Nav::Stay,

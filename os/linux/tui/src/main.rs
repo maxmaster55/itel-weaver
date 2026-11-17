@@ -662,9 +662,11 @@ fn main() {
                     continue;
                 }
             }
+            // hold red: the power menu, as on any phone (not in a call)
             if let Ev::Long(Key::End) = e {
-                if !matches!(kind, Kind::Call | Kind::Home | Kind::Lock) {
-                    sh.apply(Nav::Home, &mut cx);
+                // over the lock screen too: the lock stays underneath (Back returns to it)
+                if kind != Kind::Call && sh.top().title() != "Power" {
+                    sh.apply(Nav::Push(Box::new(apps::power::Power::new())), &mut cx);
                     continue;
                 }
             }
