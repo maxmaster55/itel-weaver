@@ -310,10 +310,11 @@ impl Screen for CallScreen {
         }
     }
     fn event(&mut self, e: &Event, _cx: &mut Cx) {
-        if let Event::Done(id, true, txt) = e {
-            if *id == self.ssam_id {
-                incall::answer(txt);
-            }
+        match e {
+            Event::Done(id, true, txt) if *id == self.ssam_id => incall::answer(txt),
+            // the answer failed (modem::Worker::answer): Answer works again at once
+            Event::Done(0, false, _) => self.answering = None,
+            _ => {}
         }
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
