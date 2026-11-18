@@ -15,9 +15,26 @@ ordinary modem.
 
 ```
 phoned start | stop | restart | status | log
-phoned data on | data off
+phoned data on | data off | data reconnect
 phoned run            # foreground supervisor (what init starts)
 ```
+
+## Mobile data watcher
+
+Every 10 s phoned checks the data link: an address, `+CGATT: 1`, `+CGREG`
+1 or 5, `+CGACT: 1,1`, and (when packets go out but none come in for 60 s) a
+ping. Only clear answers count: an AT command that gets no answer (the
+channel is busy) is not a loss. A loss confirmed over two checks is fixed
+cheaply first, `phoned data reconnect`: re-attach if detached, close and
+re-activate context 1, set up `mdm0` again (seconds, the modem keeps
+running). That is retried after 30 s, 1, 2, 5 and then every 10 min. A full
+mocord restart (20-90 s with no modem, so calls are missed) comes only after
+data has been gone for 10 min, at most 3 times an hour with gaps of 10, 20,
+40, then 60 min, and never while stock holds a call (`atc '!calls'`) or
+`AT+CLCC` lists one or does not answer. Losing data for a while is better
+than missing a call. Limits can be set in modem.conf (`LOST_RESTART_AFTER`,
+`RST_MAX`, `RST_GAP0`, `OK_RESET`). Every loss, reconnect and restart is
+logged in `/sdcard/.weaveros/log/phoned.log`.
 
 ## Files on the card
 

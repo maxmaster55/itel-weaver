@@ -9,7 +9,7 @@
 #   - mobile data:  network interface mdm0 with address, default route and DNS
 #   - battery:      charging (stock charge manager: CC/CV 4.2 V, temperature cut-off)
 #
-#   phoned start | stop | restart | status | data on | data off | log
+#   phoned start | stop | restart | status | data on | data off | data reconnect | log
 #   phoned run         (foreground supervisor; what init starts)
 #
 # Settings: /sdcard/.weaveros/modem.conf (shell syntax), for example
@@ -193,10 +193,91 @@ data_down() {
     at 'AT+CGATT=0' >/dev/null
 }
 
+# ---- the data watcher (run) ----
+# Calls come first. A full modem restart leaves 20-90 s without a modem, and a
+# call arriving then is lost (the caller hears "unreachable"); on 2026-11-16
+# the old watcher restarted mocord 92 times in a day (70 between 18:00 and
+# 24:00 local, every 2 min for hours): each "GPRS detached" went straight to a
+# restart, and the fresh modem lost GPRS again a minute or two later (most
+# likely reselection between cells 8BF6 and 8C76, seen 2026-11-15; the old
+# check also took an unanswered AT+CGATT? for a detach). Now: re-attach and
+# re-activate the context first (seconds, no restart), restart only after data
+# has been gone for 10 min, at most RST_MAX times an hour with growing gaps,
+# and never while a call is ringing, being dialled or on, or when that is
+# unknown. Limits can be set in modem.conf.
+LOST_RESTART_AFTER=${LOST_RESTART_AFTER:-600}	# s of lost data (cheap fixes failing) before a restart may help
+RST_MAX=${RST_MAX:-3}	# modem restarts for data per rolling hour
+RST_GAP0=${RST_GAP0:-600}	# s between data restarts, doubled each time up to 3600
+OK_RESET=${OK_RESET:-1800}	# s of working data that forget earlier restarts
+
+word() {	# a stock word, decimal; nothing if mocord did not answer
+    v=$(at "!get:$1" | sed -n 's/.*= \(0x[0-9a-f]*\).*/\1/p')
+    [ -n "$v" ] && echo $((v))
+}
+calls_now() {	# calls stock's MN holds (any state); nothing from an older mocord
+    at '!calls' | sed -n 's/^! calls: \([0-9]*\).*/\1/p'
+}
+# true only when stock says there is no call: MN's table and AT+CLCC agree.
+# No answer, or an older mocord without !calls and no CLCC answer, counts as a call.
+no_call() {
+    c=$(calls_now); [ -n "$c" ] && [ "$c" != 0 ] && return 1
+    l=$(at 'AT+CLCC') || return 1
+    ! echo "$l" | grep -q '^+CLCC'
+}
+
+# Why data is lost: sets lostwhy ("" = fine, "?" = the modem did not answer,
+# which is not counted as a loss: the AT channel can be busy for a while).
+data_check() {
+    lostwhy="?"
+    a=$(word $NETIF) || return
+    [ -n "$a" ] || return
+    [ "$a" = 0 ] && { lostwhy="no address"; return; }
+    g=$(at 'AT+CGATT?') || return
+    case $g in
+    *'CGATT: 0'*) lostwhy="GPRS detached"; return ;;
+    *'CGATT: 1'*) ;;
+    *) return ;;
+    esac
+    r=$(at 'AT+CGREG?') || return
+    s=$(echo "$r" | sed -n 's/^+CGREG: [0-9],\([0-9]\).*/\1/p' | tail -1)
+    case $s in
+    1|5) ;;
+    '') return ;;
+    *) lostwhy="not GPRS-registered (CGREG stat $s)"; return ;;
+    esac
+    # attached with an address but the context is down: after a detach and
+    # re-attach stock keeps the old address and +CGACT: 1,0 (seen 2026-11-18)
+    c=$(at 'AT+CGACT?') || return
+    echo "$c" | grep -q '^+CGACT: *1,1' || { lostwhy="context 1 not active"; return; }
+    # packets out and none in can be just unanswered DNS queries (2026-11-18: an
+    # app's 19 DNS queries): only a failed ping proves the link is dead
+    if [ $quiet -ge 6 ] && [ $((tx - tx0)) -ge 5 ]; then
+        if ping -c 1 -W 8 -I mdm0 8.8.8.8 >/dev/null 2>&1 || ping -c 1 -W 8 -I mdm0 1.1.1.1 >/dev/null 2>&1; then
+            quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+        else
+            lostwhy="no downlink for $((quiet * 10)) s ($((tx - tx0)) packets sent, ping failed)"; return
+        fi
+    fi
+    lostwhy=""
+}
+
+# The cheap fix: attach again if detached, close context 1 if stock still has
+# it open, drop the stale address so data_up activates it again, configure
+# mdm0. No modem restart.
+reconnect() {
+    at 'AT+CGATT?' | grep -q 'CGATT: 1' || attach || return 1
+    at 'AT+CGACT?' | grep -q '^+CGACT: *1,1' && atc -q -t 30 'AT+CGACT=0,1' >/dev/null 2>&1
+    at "!set:$NETIF:0" >/dev/null
+    data_up
+}
+
 # supervisor: start, bring the service to "ready", restart mocord if it dies
 run() {
     echo $$ > "$PIDF"
-    fails=0; RESTARTS=0; last_restart=0
+    fails=0; RESTARTS=0
+    rst_times=""	# uptimes of data restarts in the last hour
+    rst_streak=0	# data restarts since data last worked for OK_RESET s
+    last_rst=-100000
     plog "phoned started"
     while :; do
         [ -e /tmp/phoned.started ] && RESTARTS=$((RESTARTS + 1))
@@ -228,41 +309,88 @@ run() {
                 else say "data failed"; fi
             fi
         fi
-        # watch: mocord alive, data still there. Lost = no address, GPRS detached
-        # (CGATT 0) or not GPRS-registered (2026-11-15: a cell reselection left
-        # CGREG 2,0 with the old address still set), or no downlink for 60 s while
-        # packets go out. Confirmed over two checks, then one re-attach; GMM can sit
-        # in its attach back-off for good (2026-11-14: CGATT 0 for 15 min) and a
-        # fresh mocord attaches at once, so after that the modem restarts (not in a
-        # call, at most every 2 min).
+        # watch: mocord alive, data still there (data_check). A loss is confirmed
+        # over two checks 10 s apart, then fixed cheaply (reconnect) with growing
+        # gaps; the modem restarts only as a last resort (see LOST_RESTART_AFTER).
         bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+        lost_at=0; tries=0; next_try=0; ok_since=$(cut -d. -f1 /proc/uptime)
+        mute=0; noans=0; held=""
         while pidof mocord >/dev/null; do
             sleep 10
+            now=$(cut -d. -f1 /proc/uptime)
+            # mocord alive but not even answering live commands for 3 min: hung,
+            # no calls possible either, so restart it
+            if [ -z "$(word $NETIF)" ]; then
+                mute=$((mute + 1))
+                if [ $mute -ge 18 ]; then
+                    say "mocord not answering for 3 min, restarting it"; plog "mocord not answering for 3 min, restarting it"
+                    killall mocord; break
+                fi
+                continue
+            fi
+            mute=0
             [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ] || continue
             registered || { bad=0; continue; }
+            # in a call GPRS is suspended (no downlink): don't judge data then
+            c=$(calls_now)
+            if [ -n "$c" ] && [ "$c" != 0 ]; then
+                bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx); continue
+            fi
             rx=$(netstat_of rx); tx=$(netstat_of tx)
             if [ "$rx" != "$rx0" ]; then rx0=$rx; tx0=$tx; quiet=0; else quiet=$((quiet + 1)); fi
-            lostwhy=""
-            if [ "$(val $NETIF)" = 0 ]; then lostwhy="no address"
-            elif ! at 'AT+CGATT?' | grep -q 'CGATT: 1'; then lostwhy="GPRS detached"
-            elif ! at 'AT+CGREG?' | grep -q 'CGREG: [0-9],[15]'; then lostwhy="not GPRS-registered"
-            elif [ $quiet -ge 6 ] && [ $((tx - tx0)) -ge 5 ]; then
-                lostwhy="no downlink for $((quiet * 10)) s ($((tx - tx0)) packets sent)"
+            data_check
+            if [ "$lostwhy" = "?" ]; then
+                noans=$((noans + 1))
+                [ $noans = 6 ] && plog "data check: no AT answer for 60 s (channel busy?), not counted"
+                continue
             fi
-            [ -z "$lostwhy" ] && { bad=0; continue; }
-            bad=$((bad + 1)); [ $bad -lt 2 ] && continue
-            bad=0; say "data lost: $lostwhy, reconnecting"; plog "data lost: $lostwhy"
-            if [ "$lostwhy" != "no address" ] || ! { attach && data_up; }; then
-                now=$(cut -d. -f1 /proc/uptime)
-                if at 'AT+CLCC' | grep -q '^+CLCC'; then
-                    say "data: in a call, modem restart deferred"
-                elif [ $((now - last_restart)) -ge 120 ]; then
-                    say "data: restarting the modem"; plog "data: restarting the modem"
-                    last_restart=$now; killall mocord
+            noans=0
+            if [ -z "$lostwhy" ]; then
+                if [ $lost_at != 0 ]; then
+                    plog "data back after $((now - lost_at)) s ($tries reconnects)"
+                    lost_at=0; tries=0; ok_since=$now
                 fi
-            else
-                quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+                bad=0; held=""
+                [ $rst_streak -gt 0 ] && [ $((now - ok_since)) -ge $OK_RESET ] && rst_streak=0
+                continue
             fi
+            bad=$((bad + 1)); [ $bad -lt 2 ] && continue
+            if [ $lost_at = 0 ]; then
+                lost_at=$now; tries=0; next_try=$now
+                say "data lost: $lostwhy"; plog "data lost: $lostwhy"
+            fi
+            [ $now -lt $next_try ] && continue
+            # cheap fix first: gaps 0, 30 s, 1, 2, 5 min, then every 10 min
+            if no_call; then
+                tries=$((tries + 1))
+                if reconnect; then
+                    say "data: reconnected (try $tries)"; plog "data: reconnected without a restart (try $tries, lost: $lostwhy)"
+                    bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+                    next_try=$((now + 30))
+                    continue
+                fi
+                say "data: reconnect $tries failed ($lostwhy)"; plog "data: reconnect $tries failed ($lostwhy)"
+            fi
+            case $tries in 0|1) gap=30 ;; 2) gap=60 ;; 3) gap=120 ;; 4) gap=300 ;; *) gap=600 ;; esac
+            next_try=$((now + gap))
+            # last resort: a full modem restart, within the budget and never in a call
+            [ $((now - lost_at)) -ge $LOST_RESTART_AFTER ] || continue
+            kept=""; for t in $rst_times; do [ $((now - t)) -lt 3600 ] && kept="$kept $t"; done; rst_times=$kept
+            n=$(echo $rst_times | wc -w)
+            g=$RST_GAP0; k=0; while [ $k -lt $rst_streak ] && [ $g -lt 3600 ]; do g=$((g * 2)); k=$((k + 1)); done
+            [ $g -gt 3600 ] && g=3600
+            if [ $n -ge $RST_MAX ] || [ $((now - last_rst)) -lt $g ]; then
+                [ "$held" = budget ] || plog "data: restart held back ($n in the last hour, gap ${g} s); data stays off"
+                held=budget; continue
+            fi
+            if ! no_call; then
+                [ "$held" = call ] || { say "data: in a call (or unknown), modem restart deferred"; plog "data: in a call (or unknown), modem restart deferred"; }
+                held=call; continue
+            fi
+            held=""
+            rst_times="$rst_times $now"; rst_streak=$((rst_streak + 1)); last_rst=$now
+            say "data: restarting the modem"; plog "data: restarting the modem (lost $((now - lost_at)) s: $lostwhy; $tries reconnects failed; restart $((n + 1)) this hour)"
+            killall mocord
         done
         why="mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"
         say "$why"; plog "$why"
@@ -292,8 +420,9 @@ status)
 data)
     case ${2:-} in
     on) rm -f /tmp/phoned.nodata; attach && data_up && echo "data on" ;;
+    reconnect) reconnect && echo "data reconnected" ;;	# what the watcher tries first
     off) touch /tmp/phoned.nodata; data_down; echo "data off" ;;
-    *) echo "phoned data on|off"; exit 2 ;;
+    *) echo "phoned data on|off|reconnect"; exit 2 ;;
     esac ;;
 log) tail -${2:-20} "$LOG" ;;
 *) sed -n 2,22p "$0"; exit 2 ;;
