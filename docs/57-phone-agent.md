@@ -147,6 +147,11 @@ and the latest word in a line:
 | `failed` | the phone could not send it, or the app did not install, with the reason |
 | `declined` | the agent answered that it can't build it, and why |
 
+The Terminal asks the same backend for **one shell command** (green on an
+empty line; docs/70): such a chat starts with `Shell command:`, shows a
+terminal icon, and ends `done` with the command as its message (status
+`command` on the reply branch, PROMPT.md "Shell command requests").
+
 **OK** opens the chat: the request as a bubble on the right, the agent's
 answer (what it understood, in English and Arabic, then its message) next
 to the mascot, the phone's note when sending is stuck or failed (the reason

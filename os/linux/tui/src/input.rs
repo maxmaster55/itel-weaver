@@ -59,13 +59,13 @@ fn key_of(code: u16) -> Option<Key> {
 }
 
 /// Test letters (as in wtui --host): 0-9 * # o u d l r [ ] g e; capitals
-/// are long presses of the same key (E = hold red, Z = hold 0).
+/// are long presses of the same key (E = hold red, Z = hold 0, X = hold *).
 pub fn key_of_letter(c: char) -> Option<(Key, bool)> {
     let long = c.is_ascii_uppercase();
     let k = match c.to_ascii_lowercase() {
         d @ '0'..='9' => Key::Digit(d as u8 - b'0'),
         'z' => Key::Digit(0),
-        '*' => Key::Star,
+        '*' | 'x' => Key::Star,
         '#' => Key::Hash,
         'o' => Key::Ok,
         'u' => Key::Up,

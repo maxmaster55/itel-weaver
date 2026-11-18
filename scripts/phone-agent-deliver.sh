@@ -9,6 +9,10 @@
 #   STATE done     build os/linux/wapps/src/APP, put APP.wasm next to the status,
 #                  commit the app source too:  phone-agent-deliver.sh ID done stopwatch "Stopwatch: OK start/stop, # lap"
 #   STATE failed   phone-agent-deliver.sh ID failed "Could not ... because ..."
+#   STATE command  the answer to a Terminal "Shell command:" request: MESSAGE is
+#                  one shell command; the phone puts it on the command line (it
+#                  never runs it by itself):
+#                  phone-agent-deliver.sh ID command "du -a /sdcard | sort -n | tail -n 5"
 #
 # MESSAGE is shown on the phone (keep it under ~200 characters, plain text).
 # Voice requests: phone-agent/ID/heard.json (transcript, understood_ar,
@@ -18,8 +22,8 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-id=${1:?usage: phone-agent-deliver.sh ID working|done|failed [APP] MESSAGE}
-state=${2:?state: working, done or failed}
+id=${1:?usage: phone-agent-deliver.sh ID working|done|failed|command [APP] MESSAGE}
+state=${2:?state: working, done, failed or command}
 [[ $id =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "bad request id: $id"; exit 1; }
 app=""
 if [ "$state" = done ]; then
@@ -28,7 +32,8 @@ if [ "$state" = done ]; then
 else
     msg=${3:-}
 fi
-case $state in working | done | failed) ;; *) echo "state: working, done or failed"; exit 1 ;; esac
+case $state in working | done | failed | command) ;; *) echo "state: working, done, failed or command"; exit 1 ;; esac
+if [ "$state" = command ] && [ -z "$msg" ]; then echo "command needs the command"; exit 1; fi
 branch=claude/phone-agent-$id
 out=phone-agent/$id
 

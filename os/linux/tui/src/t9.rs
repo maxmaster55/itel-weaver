@@ -189,6 +189,11 @@ pub fn key_of(c: char) -> u8 {
     1 // everything else (symbols) lives on 1 for prediction
 }
 
+/// The keys typed fit the start of `w` (one key per letter).
+pub fn fits(w: &str, seq: &[u8]) -> bool {
+    w.chars().count() >= seq.len() && w.chars().zip(seq).all(|(c, &k)| key_of(c) == k)
+}
+
 /// Commands and words a phone shell often needs, before any history.
 const BUILTIN: &[&str] = &[
     "ls", "cd", "cat", "ps", "top", "free", "df", "du", "dmesg", "mount", "umount", "ip", "ping", "echo", "grep", "head", "tail",
@@ -196,7 +201,7 @@ const BUILTIN: &[&str] = &[
     "poweroff", "sync", "clear", "exit", "wget", "nc", "telnet", "find", "wc", "sort", "uniq", "sed", "awk", "tr", "env", "export",
     "which", "uname", "hostname", "ifconfig", "route", "netstat", "watch", "sleep", "true", "false", "test", "sh", "phoned", "atc",
     "gsmdspd", "mocord", "status", "start", "stop", "restart", "data", "on", "off", "log", "run", "-l", "-la", "-a", "-h", "-n", "-f",
-    "-r", "-rf", "-c", "-i", "-q", "-t", "/sdcard", "/tmp", "/proc", "/sys", "/dev", "/bin", "/etc", "/sdcard/.weaveros", "addr",
+    "-r", "-rf", "-c", "-i", "-q", "-t", "/sdcard", "/", "./", "../", "/tmp", "/proc", "/sys", "/dev", "/bin", "/etc", "/sdcard/.weaveros", "addr",
     "link", "show", "dev", "mdm0", "usb0", "AT+CSQ", "AT+CREG?", "AT+COPS?", "AT+CGATT?", "8.8.8.8", "1.1.1.1", "--help", "|", "&&",
     ">", "2>&1", "&", "/proc/meminfo", "/proc/cpuinfo", "cpuinfo", "meminfo", "interrupts", "power_supply", "battery", "capacity",
 ];
@@ -241,7 +246,7 @@ impl Dict {
         let mut m: Vec<(&str, u32, bool)> = self
             .words
             .iter()
-            .filter(|(w, _)| w.chars().count() >= seq.len() && w.chars().zip(seq).all(|(c, &k)| key_of(c) == k))
+            .filter(|(w, _)| fits(w, seq))
             .map(|(w, s)| (w.as_str(), *s, w.chars().count() == seq.len()))
             .collect();
         // whole words first, then the most used, then the shortest
@@ -275,8 +280,9 @@ mod tests {
         // history wins over the built-in order
         d.add("pkill", 500);
         assert_eq!(d.candidates(&[7], 1)[0], "pkill");
-        // /sdcard starts with key 1
+        // /sdcard starts with key 1, and a bare 1 offers the root first
         assert!(d.candidates(&[1, 7, 3], 5).iter().any(|w| w == "/sdcard"));
+        assert_eq!(d.candidates(&[1], 1)[0], "/");
     }
     #[test]
     fn multitap_cycles_and_holds() {

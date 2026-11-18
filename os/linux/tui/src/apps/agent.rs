@@ -29,7 +29,7 @@ mod ideas;
 pub mod link;
 mod remote;
 pub mod store;
-mod voice;
+pub mod voice;
 
 pub use remote::Conf;
 use store::{Event, Req, St};
@@ -54,7 +54,9 @@ pub fn apps_dir_for(data: &Path, host: bool) -> PathBuf {
 /// Every frame from the main loop: start the store once, try waiting sends
 /// as soon as mobile data is back, and when the Agent screen is not on top,
 /// tell the owner about replies with a notification.
-pub fn background(cx: &mut Cx, on_top: bool) {
+/// `top` is the title of the screen on top: the Terminal takes its own
+/// command answers.
+pub fn background(cx: &mut Cx, top: &str) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     static DATA: AtomicU8 = AtomicU8::new(0);
     if !STARTED.swap(true, Ordering::Relaxed) {
@@ -68,7 +70,7 @@ pub fn background(cx: &mut Cx, on_top: bool) {
     if DATA.swap(data, Ordering::Relaxed) == 1 && data == 2 {
         store::nudge();
     }
-    if on_top {
+    if top == "Agent" || top == "Chat" {
         return;
     }
     cx.mascot.agent_busy = false;
@@ -76,6 +78,8 @@ pub fn background(cx: &mut Cx, on_top: bool) {
         let (title, body) = match e {
             Event::Sent => continue,
             Event::Ready(app) => ("Agent: app ready".to_string(), format!("{app} is in Apps")),
+            Event::Command(_) if top == "Terminal" => continue,
+            Event::Command(cmd) => ("Agent: command ready".to_string(), format!("{cmd} (Terminal > Quick)")),
             Event::Failed(why) => ("Agent: not done".to_string(), why),
             Event::Declined(msg) => ("Agent can't build it".to_string(), msg),
         };
@@ -96,6 +100,10 @@ fn react(cx: &mut Cx) {
                 cx.mascot.react(M::AgentReady);
                 cx.say(format!("App ready: {app}"));
             }
+            Event::Command(_) => {
+                cx.mascot.react(M::AgentReady);
+                cx.say("Command ready for the Terminal");
+            }
             Event::Failed(why) => {
                 cx.mascot.react(M::AgentFailed);
                 cx.say(why);
@@ -112,7 +120,7 @@ fn react(cx: &mut Cx) {
 
 /// The status chip's colour: in flight in the accent, waiting on the
 /// network in amber, done green, failed red.
-fn chip_color(t: &Theme, r: &Req) -> Rgb {
+pub fn chip_color(t: &Theme, r: &Req) -> Rgb {
     match r.st {
         St::Sending if r.waiting() => t.warn,
         St::Sending => t.accent,
@@ -579,8 +587,16 @@ impl Screen for Agent {
 /// One chat in the list: an icon, what was asked, its chip; then when and
 /// the latest word from the phone or the agent.
 fn row(g: &mut Canvas, t: &Theme, r: &Req, y: i32, sel: bool, clock24: bool) {
-    use crate::gfx::assets::{ICON_APPS, ICON_MESSAGE, ICON_MIC, M13, R11};
-    let icon: &[u8] = if r.st == St::Done { &ICON_APPS } else if r.voice > 0.0 { &ICON_MIC } else { &ICON_MESSAGE };
+    use crate::gfx::assets::{ICON_APPS, ICON_MESSAGE, ICON_MIC, ICON_TERMINAL, M13, R11};
+    let icon: &[u8] = if r.text.starts_with(store::COMMAND) {
+        &ICON_TERMINAL
+    } else if r.st == St::Done {
+        &ICON_APPS
+    } else if r.voice > 0.0 {
+        &ICON_MIC
+    } else {
+        &ICON_MESSAGE
+    };
     let ic = chip_color(t, r);
     g.disc(ui::CX0 + 7, y + 20, 11, mix(ic, if sel { t.card } else { t.ground }, 40));
     g.icon(ui::CX0 - 1, y + 12, icon, ic);
@@ -602,6 +618,23 @@ fn row(g: &mut Canvas, t: &Theme, r: &Req, y: i32, sel: bool, clock24: bool) {
         _ => t.dim,
     };
     g.tx_fit_dir(&R11, x + tw + 2, y + 32, &line, ui::CX1 - x - tw - 2, lc);
+}
+
+/// A voice meter `mw` wide from `mx`: one bar per level sample (newest at the right,
+/// scrolling in), centred on `my`, at most `hmax` tall; a flat line before
+/// the first sample.
+pub fn meter(g: &mut Canvas, t: &Theme, mx: i32, mw: i32, my: i32, hmax: i32, lv: &[u8], c: Rgb) {
+    let n = (mw / 4) as usize;
+    let skip = lv.len().saturating_sub(n);
+    for (i, &l) in lv.iter().skip(skip).enumerate() {
+        let x = mx + mw - (lv.len() - skip - i) as i32 * 4;
+        // a gentle curve so quiet speech still shows
+        let h = ((l as f64 / 100.0).sqrt() * hmax as f64) as i32 + 2;
+        g.rr(x, my - h / 2, 3, h, 1, c, 255);
+    }
+    if lv.is_empty() {
+        g.fill(mx, my, mw, 1, t.dim);
+    }
 }
 
 impl Agent {
@@ -636,19 +669,7 @@ impl Agent {
         } else {
             g.tx_right(&R11, ui::CX1, fy + 20, if self.playing { "playing" } else { "OK plays" }, t.dim);
         }
-        // the meter: one bar per frame sample, centred on a line
-        let (mx, mw, my) = (ui::CX0, ui::CX1 - ui::CX0, fy + 42);
-        let n = (mw / 4) as usize;
-        let skip = lv.len().saturating_sub(n);
-        for (i, &l) in lv.iter().skip(skip).enumerate() {
-            let x = mx + mw - (lv.len() - skip - i) as i32 * 4;
-            // a gentle curve so quiet speech still shows
-            let h = ((l as f64 / 100.0).sqrt() * 28.0) as i32 + 2;
-            g.rr(x, my - h / 2, 3, h, 1, if live { c } else { mix(c, t.panel, 60) }, 255);
-        }
-        if lv.is_empty() {
-            g.fill(mx, my, mw, 1, t.dim);
-        }
+        meter(g, t, ui::CX0, ui::CX1 - ui::CX0, fy + 42, 28, lv, if live { c } else { mix(c, t.panel, 60) });
     }
 
     fn draw_field(&mut self, g: &mut Canvas, cx: &Cx, fy: i32, fh: i32) {

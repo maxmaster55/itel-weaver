@@ -862,8 +862,8 @@ fn main() {
             }
             mood_prev.alarm = cx.clock.ringing != 0;
             // the Agent's chats move on in the background (apps/agent/store.rs)
-            let agent_on_top = sh.stack.last().is_some_and(|s| s.title() == "Agent" || s.title() == "Chat");
-            apps::agent::background(&mut cx, agent_on_top);
+            let top = sh.stack.last().map(|s| s.title()).unwrap_or_default();
+            apps::agent::background(&mut cx, &top);
             // the ambient face when no reaction runs
             let (hh, _, _) = local_hm();
             let idle = cx.last_key.elapsed().as_secs();
