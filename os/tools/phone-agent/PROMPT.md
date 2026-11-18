@@ -448,7 +448,7 @@ usually cannot; then skip this section.
 
 | Tool | For | Example (`run` cmd) |
 | --- | --- | --- |
-| `busybox-full` | every busybox applet (the card is FAT: no links; in a shell the missing applets are aliases, elsewhere write `busybox-full NAME`) | `busybox-full tree /sdcard` |
+| `busybox-full` | every busybox applet (the card is FAT: no links; in a shell the missing applets are aliases, elsewhere write `busybox-full NAME`) | `busybox-full hexdump -C /sdcard/a.bin` |
 | `jq` | read, filter and build JSON | `jq -r .name /sdcard/data.json` |
 | `sqlite3` | SQL databases for apps and notes | `sqlite3 /sdcard/notes.db "select count(*) from notes"` |
 | `curl` | HTTPS requests (TLS, CA bundle in `tools/etc`) | `curl -s https://wttr.in/Cairo?format=3` |
@@ -461,7 +461,7 @@ usually cannot; then skip this section.
 | `bc` | calculator with decimals | `echo "scale=4; 22/7" \| bc` |
 | `sox` | convert, trim, mix and play audio | `sox rec.wav -r 22050 small.wav trim 0 30` |
 | `lame` | WAV to MP3 | `lame -V5 rec.wav rec.mp3` |
-| `zip`, `unzip`, `xz` | archives | `unzip -l /sdcard/a.zip` |
+| `unzip`, `xz` | read zip files, xz compression (zip itself did not build: use `tar czf`) | `unzip -l /sdcard/a.zip` |
 
 Examples: "Convert my latest recording to MP3" is
 `run {"cmd": "lame -V5 Recordings/latest.wav Recordings/latest.mp3"}`;

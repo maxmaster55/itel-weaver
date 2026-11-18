@@ -34,7 +34,7 @@
       "examples": [
         { "title": "Space left on SD card", "request": "How much space is left on my SD card?" },
         { "title": "Biggest files", "request": "List the 10 biggest files on my SD card." },
-        { "title": "Zip my notes", "request": "Zip the Notes folder on my SD card into one file called notes.zip." }
+        { "title": "Pack my notes", "request": "Pack the Notes folder on my SD card into one file called notes.tar.gz." }
       ]
     },
     {

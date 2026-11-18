@@ -17,9 +17,9 @@ LINKS=/mnt/data/agent-scratch/tools-build
 BIN=$OUT/bin
 mkdir -p "$BIN" "$LINKS"
 PKGS=pkgsCross.armv7l-hf-multiplatform.pkgsStatic
-bu=$(nix build --inputs-from . "nixpkgs#pkgsCross.armv7l-hf-multiplatform.buildPackages.binutils" --no-link --print-out-paths 2>/dev/null | head -1)
-STRIP=$(ls "$bu"/bin/*-strip 2>/dev/null | head -1)
+STRIP=$(for o in $(nix build --inputs-from . "nixpkgs#pkgsCross.armv7l-hf-multiplatform.buildPackages.binutils" --no-link --print-out-paths 2>/dev/null); do ls "$o"/bin/*-strip 2>/dev/null; done | head -1)
 
+# zip (3.0) is left out: its musl build stops with "uzoff_t not same size as zoff_t"
 # nixpkgs attribute : binaries to install (src or src=installed-name, comma separated)
 TOOLS=(
   "busybox:busybox=busybox-full"
@@ -37,7 +37,6 @@ TOOLS=(
   "bc:bc"
   "sox:sox"
   "lame:lame"
-  "zip:zip"
   "unzip:unzip"
   "xz:xz"
 )
@@ -57,6 +56,9 @@ for t in "${TOOLS[@]}"; do
     [ -n "$STRIP" ] && "$STRIP" "$BIN/$dst" 2>/dev/null
     echo "ok $dst $(stat -c %s "$BIN/$dst")"
   done
+  if [ "$attr" = file ]; then # file's magic database
+    mkdir -p "$OUT/etc" && cp -L "$LINKS/file/share/misc/magic.mgc" "$OUT/etc/magic.mgc"
+  fi
   if [ "$attr" = curl ]; then # curl's TLS trust store
     ca=$(nix build --inputs-from . nixpkgs#cacert --no-link --print-out-paths | head -1)
     mkdir -p "$OUT/etc" && cp -L "$ca/etc/ssl/certs/ca-bundle.crt" "$OUT/etc/ca-bundle.crt"

@@ -378,7 +378,7 @@ program and arguments (`cmd` as a line with quotes, or `argv` as an array);
 there is no shell, so no pipes, redirects, globbing or `;`. Default 20 s,
 at most 120 s (the process group is killed), 64 KB per stream, working
 directory `/sdcard`. Allowed: the card tools (jq sqlite3 curl socat rsync
-strace file bc sox lame zip unzip xz) and a list of busybox applets
+strace file bc sox lame unzip xz) and a list of busybox applets
 (`devrun.rs`: `APPLETS`). Refused, with a 403 and a line in `devlink.log`,
 for any program and also when named as an argument of another:
 
@@ -399,7 +399,7 @@ interpreters are not on it. Anything bigger goes through `/shell`.
 
 | Tool | For | Example (`run` cmd) |
 | --- | --- | --- |
-| `busybox-full` | every busybox applet (the card is FAT: no links; in a shell the missing applets are aliases, elsewhere write `busybox-full NAME`) | `busybox-full tree /sdcard` |
+| `busybox-full` | every busybox applet (the card is FAT: no links; in a shell the missing applets are aliases, elsewhere write `busybox-full NAME`) | `busybox-full hexdump -C /sdcard/a.bin` |
 | `jq` | read, filter and build JSON | `jq -r .name /sdcard/data.json` |
 | `sqlite3` | SQL databases for apps and notes | `sqlite3 /sdcard/notes.db "select count(*) from notes"` |
 | `curl` | HTTPS requests (TLS, CA bundle in `tools/etc`) | `curl -s https://wttr.in/Cairo?format=3` |
@@ -412,7 +412,7 @@ interpreters are not on it. Anything bigger goes through `/shell`.
 | `bc` | calculator with decimals | `echo "scale=4; 22/7" \| bc` |
 | `sox` | convert, trim, mix and play audio | `sox rec.wav -r 22050 small.wav trim 0 30` |
 | `lame` | WAV to MP3 | `lame -V5 rec.wav rec.mp3` |
-| `zip`, `unzip`, `xz` | archives | `unzip -l /sdcard/a.zip` |
+| `unzip`, `xz` | read zip files, xz compression (zip itself did not build: use `tar czf`) | `unzip -l /sdcard/a.zip` |
 
 `lua`, `nano`, `tmux` and `htop` need a terminal or are interpreters, so
 they work in the Terminal app, serial and telnet only. Example requests a

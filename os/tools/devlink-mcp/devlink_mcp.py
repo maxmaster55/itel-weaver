@@ -551,7 +551,7 @@ TOOLS = [
     (
         "run",
         "Run ONE allowed tool on the phone (no shell: no pipes, redirects or globbing) and return exit code, stdout, stderr "
-        "(64 KB max each). Tools: jq, sqlite3, curl (TLS), socat, rsync, strace, file, bc, sox, lame, zip, unzip, xz, plus busybox "
+        "(64 KB max each). Tools: jq, sqlite3, curl (TLS), socat, rsync, strace, file, bc, sox, lame, unzip, xz, plus busybox "
         "applets (ls cat grep sed sort find cp tar df free ps ...); run_list shows what is installed. Never reachable: /dev/mtd*, "
         "flash, mocord, phoned, reboot/poweroff, interpreters (sh, awk, lua). Works only when the owner turned on Settings > "
         "Developer > Agent: run tools (off by default). Example: cmd \"sox rec.wav rec.mp3\" (cwd is /sdcard).",

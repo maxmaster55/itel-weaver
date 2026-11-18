@@ -35,7 +35,7 @@ pub const OUT_MAX: usize = 64 << 10;
 const TOOLS_BIN: &str = "/sdcard/.weaveros/tools/bin";
 
 /// Static tools on the card (scripts/build-tools.sh).
-pub const TOOLS: &[&str] = &["jq", "sqlite3", "curl", "socat", "rsync", "strace", "file", "bc", "sox", "lame", "zip", "unzip", "xz"];
+pub const TOOLS: &[&str] = &["jq", "sqlite3", "curl", "socat", "rsync", "strace", "file", "bc", "sox", "lame", "unzip", "xz"];
 
 /// Busybox applets: reading, text, files, archives, system facts, network.
 pub const APPLETS: &[&str] = &[
@@ -200,6 +200,18 @@ pub fn exec(mut cmd: Command, secs: u64, cap: usize) -> std::io::Result<Out> {
     Ok(Out { status, timed_out, ms: t0.elapsed().as_millis() as u64, cut: stdout.len() >= cap || stderr.len() >= cap, stdout, stderr })
 }
 
+/// Variables for the tools' data files on the card (CA bundle, magic database).
+fn data_env() -> Vec<(&'static str, String)> {
+    let etc = "/sdcard/.weaveros/tools/etc";
+    let mut v = Vec::new();
+    for (k, f) in [("SSL_CERT_FILE", "ca-bundle.crt"), ("CURL_CA_BUNDLE", "ca-bundle.crt"), ("MAGIC", "magic.mgc")] {
+        if Path::new(&format!("{etc}/{f}")).exists() {
+            v.push((k, format!("{etc}/{f}")));
+        }
+    }
+    v
+}
+
 /// Put the card tools on PATH (after the image's own dirs) and their CA bundle
 /// in the environment of wtui, so the Terminal app, `/shell` and wasm-started
 /// children see them. Also lets login shells (serial) find them without a new
@@ -210,10 +222,8 @@ pub fn tools_env() {
     if !path.split(':').any(|p| p == TOOLS_BIN) {
         std::env::set_var("PATH", format!("{path}:{TOOLS_BIN}"));
     }
-    let ca = "/sdcard/.weaveros/tools/etc/ca-bundle.crt";
-    if Path::new(ca).exists() {
-        std::env::set_var("SSL_CERT_FILE", ca);
-        std::env::set_var("CURL_CA_BUNDLE", ca);
+    for (k, v) in data_env() {
+        std::env::set_var(k, v);
     }
     let _ = std::os::unix::fs::symlink("/sdcard/.weaveros/tools/env", "/root/.profile");
 }
@@ -232,10 +242,7 @@ fn command(prog: &str, args: &[String]) -> Command {
     }
     c.args(args).current_dir("/sdcard");
     c.env("PATH", format!("/sbin:/bin:/usr/sbin:/usr/bin:{TOOLS_BIN}")).env("HOME", "/root").env("TERM", "dumb");
-    let ca = "/sdcard/.weaveros/tools/etc/ca-bundle.crt";
-    if Path::new(ca).exists() {
-        c.env("SSL_CERT_FILE", ca).env("CURL_CA_BUNDLE", ca);
-    }
+    c.envs(data_env());
     c
 }
 
