@@ -12,13 +12,14 @@ Tools: apps and screen (phone_info, list_apps, push_app, run_app,
 delete_app, press_keys, screenshot, read_log, go_home) and the phone's
 services (device, battery, network, calls, SMS, contacts, call log,
 notifications, audio, torch/lights/vibration, clock/alarm/timer, files on
-the card, app logs, settings, and an opt-in Linux shell). The list of
+the card, app logs, settings, an opt-in Linux shell, and `run` for the
+command-line tools on the card). The list of
 features and their names on every surface (app import, SDK, PROMPT.md, this
 server) is os/tools/capabilities.json. See docs/57-phone-agent.md.
 
 What changes something is logged on the phone (<data>/devlink.log). The
 owner limits agents in Settings > Developer: calls & SMS, writing files
-(both on by default) and the Linux shell (off by default).
+(both on by default), the Linux shell and run tools (off by default).
 """
 
 import base64
@@ -349,6 +350,16 @@ def t_agent_delete(a):
     return jcall("POST", "/agent/delete", {"id": a["id"]})
 
 
+def t_run(a):
+    t = int(a.get("timeout", 20))
+    body = {"argv": a["argv"]} if a.get("argv") else {"cmd": a["cmd"]}
+    return jcall("POST", "/run", {**body, "timeout": t}, timeout=t + 15)
+
+
+def t_run_list(a):
+    return jcall("GET", "/run/list")
+
+
 KEYS_DOC = (
     "Key letters: 0-9 digits, * #, o=OK, u/d/l/r=arrows, [=left soft key, "
     "]=right soft key, g=green/call, e=red/end (home). A capital letter is a "
@@ -537,6 +548,24 @@ TOOLS = [
         [],
         t_agent_delete,
     ),
+    (
+        "run",
+        "Run ONE allowed tool on the phone (no shell: no pipes, redirects or globbing) and return exit code, stdout, stderr "
+        "(64 KB max each). Tools: jq, sqlite3, curl (TLS), socat, rsync, strace, file, bc, sox, lame, zip, unzip, xz, plus busybox "
+        "applets (ls cat grep sed sort find cp tar df free ps ...); run_list shows what is installed. Never reachable: /dev/mtd*, "
+        "flash, mocord, phoned, reboot/poweroff, interpreters (sh, awk, lua). Works only when the owner turned on Settings > "
+        "Developer > Agent: run tools (off by default). Example: cmd \"sox rec.wav rec.mp3\" (cwd is /sdcard).",
+        {"cmd": S, "argv": {"type": "array", "items": S, "description": "alternative to cmd: program and arguments"}, "timeout": {"type": "integer", "description": "seconds, 1..120, default 20"}},
+        [],
+        t_run,
+    ),
+    (
+        "run_list",
+        "List the tools `run` may start, which of them are installed on the card, and whether the owner enabled it.",
+        {},
+        [],
+        t_run_list,
+    ),
 ]
 BY_NAME = {t[0]: t for t in TOOLS}
 
@@ -557,7 +586,7 @@ def handle(msg):
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "devlink", "version": "2.0"},
             "instructions": "Drive a WeaverOS phone over devlink: push wasm apps, press keys, take screenshots, and use the "
-            "phone's services (calls, SMS, contacts, notifications, audio, lights, clock, files, settings, shell). Calls and "
+            "phone's services (calls, SMS, contacts, notifications, audio, lights, clock, files, settings, shell, run). Calls and "
             "SMS cost the owner money: only when asked. " + KEYS_DOC,
         }
     if m == "ping":

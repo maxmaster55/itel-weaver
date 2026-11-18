@@ -15,6 +15,7 @@ mod smspdu;
 mod notif;
 mod devlink;
 mod devsvc;
+mod devrun;
 mod usbbanner;
 mod audio;
 mod pcm;
@@ -388,6 +389,7 @@ fn run_external(argv: &[String], input: &Input, lcd: &mut Lcd, cx: &mut Cx) {
 }
 
 fn main() {
+    devrun::tools_env();
     let args: Vec<String> = std::env::args().collect();
     // `wtui play FILE.wav|.mp3 [VOL 0..8]`: play one file and exit (scripts,
     // hardware tests). The device must be free (wtui closes it 2 s after its

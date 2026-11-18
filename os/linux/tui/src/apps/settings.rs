@@ -340,6 +340,7 @@ fn developer() -> Page {
             it("Agent: calls & SMS", "dial, answer, send texts", "dev_comms", Kind::Toggle(|p| p.dev_comms, |p, v| p.dev_comms = v)),
             it("Agent: files", "write files on the card", "dev_files", Kind::Toggle(|p| p.dev_files, |p, v| p.dev_files = v)),
             it("Agent: Linux shell", "run commands; $ in the bar", "dev_shell", Kind::Toggle(|p| p.dev_shell, |p, v| p.dev_shell = v)).then(fx_shell),
+            it("Agent: run tools", "run listed tools only", "dev_run", Kind::Toggle(|p| p.dev_run, |p, v| p.dev_run = v)),
             it("Shell log", "commands agents ran", "", Kind::Act(|cx| {
                 let p = cx.path("devlink-shell.log");
                 if p.exists() {
