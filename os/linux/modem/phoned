@@ -276,7 +276,11 @@ data_sim() { [ "$DATASIM" = 2 ] && sim2_ready && echo 2 || echo 1; }
 data_on() {
     if [ "$(data_sim)" = 2 ]; then
         data_down; data_up2 && return 0
-        say "data on SIM 2 failed, back to SIM 1"; at '!datasim:0' >/dev/null
+        say "data on SIM 2 failed, back to SIM 1"
+    fi
+    # data back on SIM 1: SIM 2 detached, mdm0's uplink to SIM 1
+    if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then
+        at2 'AT+CGATT=0' >/dev/null; at '!datasim:0' >/dev/null
     fi
     attach && data_up
 }
