@@ -1235,6 +1235,8 @@ static unsigned secb_next, secb_n, secb_back;
 static unsigned sim_coal_us, sim_services;	/* MOCORD_SIMCOAL, see sim_coal_check */
 static unsigned adxw_ms, adxw_calls, adxw_full, adxw_waited_max, adxw_last_out = 99;
 static uint64_t adxw_out_t, adxw_stuck_max;
+static unsigned adxd_max, adxd_n;	/* MOCORD_ADXDROP, see h_adxwait */
+static int ltelock;			/* MOCORD_LTELOCK, see lte_lock */
 
 static int fwd_fd = -1;			/* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
@@ -1416,6 +1418,66 @@ void tx_dump_threads(void)
 	fflush(stdout);
 }
 
+/*
+ * MOCORD_LTELOCK=1 (docs/55 2026-11-18), acted on by "!ltelock" (lte-test.sh,
+ * right before the stack power-on). The 10..20 ms T_P_ATC blocks of r48..r51
+ * (0 us CPU, 5..6 voluntary sleeps, no counted fault, pc at the push of a
+ * user-image function with a large frame) are SD-card reads on a fault: a
+ * retried fault is not counted while a signal is pending, and the I/O wait
+ * is not interruptible. Two kinds of page can be on the card then:
+ * - user-image code (lte-test.sh runs with MOCORD_LOCK=core, so the pages
+ *   touched at start-up stay evictable and LTE's memory use pushes them out;
+ *   the hot set of MOCORD_UPAGES skips them, they were resident at !upmark);
+ * - thread stacks in stock's pools: zram fills up (measured 32 MB of 32 MB
+ *   used) and then pages go to /sdcard/.weaveros/swap.
+ * So: lock the user image on fault from now on (pages resident now are locked
+ * at once, so the start-up set survives), and fault in and lock every stock
+ * thread's stack (threads created later are locked on their first run).
+ * If MemAvailable ends below 4 MB the user-image lock is undone.
+ */
+static unsigned ltelock_stacks, ltelock_kb;
+
+static void lte_lock_stack(uint32_t thread)
+{
+	const uint32_t *w = (const uint32_t *)(uintptr_t)thread;
+	uint32_t lo = w[3] & ~(PG - 1), hi = (w[4] + PG) & ~(PG - 1);	/* stack start, end */
+
+	if (lo < DATA_LO || hi > 0x84900000u || hi <= lo || hi - lo > 0x40000u)
+		return;
+	if (!mlock((void *)(uintptr_t)lo, hi - lo)) {
+		ltelock_stacks++;
+		ltelock_kb += (hi - lo) / 1024;
+	}
+}
+
+static const char *lte_lock(void)
+{
+	uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head;
+	long before = mem_available_kb(), after;
+	int user = 0;
+
+	if (!ltelock)
+		return "off (MOCORD_LTELOCK=1)";
+	if (user_len && !syscall(SYS_mlock2, 0x88000000u, user_len, 1 /* MLOCK_ONFAULT */))
+		user = 1;
+	for (unsigned count = 0; t && count < 300; count++) {
+		lte_lock_stack(t);
+		t = ((const uint32_t *)(uintptr_t)t)[42];
+		if (t == head)
+			break;
+	}
+	ltelock = 2;	/* from now on: new threads too (tx_load) */
+	after = mem_available_kb();
+	if (user && after >= 0 && after < 4096) {
+		munlock((void *)0x88000000u, user_len);
+		user = 0;
+	}
+	printf("  ltelock: user image %s, %u thread stacks locked (%u kB), MemAvailable %ld -> %ld kB\n",
+	       user ? "locked on fault" : "NOT locked", ltelock_stacks, ltelock_kb, before,
+	       mem_available_kb());
+	return user ? "on" : "stacks only (memory)";
+}
+
 static const char *tx_name(uint32_t thread)
 {
 	uint32_t p = *(uint32_t *)(uintptr_t)(thread + 0x28);
@@ -1449,6 +1511,8 @@ static void tx_load(ucontext_t *uc)
 		memcpy(c->regspace, uc->uc_regspace, sizeof(c->regspace));
 		c->virq = 0;
 		c->live = 1;
+		if (ltelock == 2)
+			lte_lock_stack(next);
 	}
 	if (next)
 		(*(volatile uint32_t *)(uintptr_t)(next + 4))++;	/* run count */
@@ -1558,8 +1622,8 @@ static void tx_irq_report(void)
 	if (sim_coal_us)
 		printf(" SIM lines serviced %u times (coalesced, %u us);", sim_services, sim_coal_us);
 	if (adxw_calls)
-		printf(" adx cmds %u, full %u, longest wait %u ms, out stuck max %llu ms;", adxw_calls,
-		       adxw_full, adxw_waited_max, (unsigned long long)(adxw_stuck_max / 1000));
+		printf(" adx cmds %u, full %u, dropped %u, longest wait %u ms, out stuck max %llu ms;", adxw_calls,
+		       adxw_full, adxd_n, adxw_waited_max, (unsigned long long)(adxw_stuck_max / 1000));
 	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
 }
 
@@ -2623,6 +2687,14 @@ static void serve_cmd(char *s, int who)
 		virq_off = 0;
 		deliver_pending();
 		snprintf(out, sizeof(out), "! upmark %s\r\n", upages_mark ? "taken" : "failed");
+	} else if (n == 1 && !strcmp(f[0], "ltelock")) {	/* MOCORD_LTELOCK, docs/55 */
+		const char *r;
+
+		virq_off = 1;
+		r = lte_lock();
+		virq_off = 0;
+		deliver_pending();
+		snprintf(out, sizeof(out), "! ltelock %s\r\n", r);
 	} else if (n == 1 && !strcmp(f[0], "upages")) {
 		virq_off = 1;
 		upages_save();
@@ -3377,9 +3449,23 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
  * replacement logs each call (time, in, out) and, when the region is full,
  * waits for the DSP in 1 ms stock sleeps (other stock threads run) for up to
  * MS (default 0 = measure only), then returns the slot as stock does or falls
- * through to stock's assert. */
+ * through to stock's assert.
+ *
+ * MOCORD_ADXDROP=N (LTE flow control, docs/55 2026-11-18): in steady state the
+ * DSP has taken the previous command before LGRANT asks for the next slot
+ * (0 pending). After a mocord stand-still LGRANT works off the backlog of
+ * subframe indications in one burst, 5..6 commands within 1 ms, for subframes
+ * that are already gone; the region overflows. With N set, a command asked for
+ * while N or more are still pending is dropped: the allocator hands out a
+ * scratch buffer and the commit (0x812C89AE / 0x812C8A0C, replaced by
+ * h_adx_commit) neither advances usInIndex nor rings the DSP. The DSP then
+ * sees what it saw during the stand-still itself: no new command for that
+ * subframe. N is 1..5 (2 if unparsable). */
 static uint8_t adxw_orig[12];
 static struct { uint32_t t, thread; uint16_t in, out; } adxw_hist[16];
+static uint32_t adxd_buf[448 / 4];	/* where a dropped command is written */
+static uint32_t adxd_thread[4];		/* threads whose next commit is dropped */
+static uint8_t adxc_orig[2][12];	/* the two commit functions' entries */
 
 static void adxw_hist_print(void)
 {
@@ -3449,6 +3535,19 @@ static uint32_t h_adxwait(void)
 	adxw_calls++;
 	if (adxw_calls == 30)
 		adxw_dump();	/* a healthy moment, to compare */
+	if (adxd_max && in < 6 && out < 6 && (in + 6 - out) % 6 >= adxd_max) {
+		uint32_t cur = TX_CUR;
+
+		for (int k = 0; k < 4; k++)
+			if (!adxd_thread[k] || adxd_thread[k] == cur) {
+				adxd_thread[k] = cur;
+				adxd_n++;
+				if (adxd_n <= 20 || adxd_n % 1000 == 0)
+					adxw_note(in, out, " dropped (backlog)");
+				return (uint32_t)(uintptr_t)adxd_buf;
+			}
+		/* no free entry (cannot happen with one producer): stock's way */
+	}
 	adxw_note(in, out, (in + 1) % 6 == out ? " FULL" : ".");
 	if (in < 6 && out < 6 && (in + 1) % 6 == out) {
 		adxw_full++;
@@ -3472,6 +3571,63 @@ static uint32_t h_adxwait(void)
 		return ((uint32_t (*)(void))0x812C8953u)();
 	}
 	return 440 * in + 61792;
+}
+
+/* stock's two commits 0x812C89AE (L1 command, msg 33) and 0x812C8A0C (msg 256),
+ * identical apart from the assert line: slot descriptor {12, 440, 440 * in}
+ * at header + 4 + 8 * in, in = (in + 1) % 6, ring mailbox core 3. A commit of
+ * a dropped command (MOCORD_ADXDROP) does nothing. */
+#define ADX_LOADING (*(volatile uint8_t *)0x81C8E494u)	/* IsDspLoadingCode */
+
+static uint32_t adx_commit(int which)
+{
+	static const uint32_t at[2] = { 0x812C89AEu, 0x812C8A0Cu };
+	volatile uint16_t *h = (volatile uint16_t *)(uintptr_t)*(volatile uint32_t *)0x81C8E4B4u;
+	uint32_t cur = TX_CUR, in = h[0];
+
+	for (int k = 0; k < 4; k++)
+		if (adxd_thread[k] == cur && cur) {
+			adxd_thread[k] = 0;
+			return 0;
+		}
+	if (ADX_LOADING == 1 || in >= 6) {
+		/* stock's assert path ("sending interrupt to DSP ... when DSP is
+		 * loading"): put the original back and let it report */
+		fflush(stdout);
+		memcpy((void *)(uintptr_t)at[which], adxc_orig[which], 12);
+		__builtin___clear_cache((char *)(uintptr_t)at[which], (char *)(uintptr_t)at[which] + 12);
+		return ((uint32_t (*)(void))(at[which] | 1))();
+	}
+	h[2 + 4 * in] = 12;
+	h[2 + 4 * in + 1] = 440;
+	*(volatile uint32_t *)(h + 2 + 4 * in + 2) = 440 * in;
+	__sync_synchronize();	/* descriptor before the index the DSP polls */
+	h[0] = (in + 1) % 6;
+	((uint32_t (*)(uint32_t, uint32_t))0x812BA3F5u)(0, 3);
+	return 0;
+}
+
+static uint32_t h_adx_commit0(void) { return adx_commit(0); }
+static uint32_t h_adx_commit1(void) { return adx_commit(1); }
+
+/* the allocator hook (adxwait, also for MOCORD_ADXDROP) and, with dropping on,
+ * the commit hooks; each installed once */
+static void adx_install(int drop)
+{
+	static int alloc_on, commit_on;
+
+	if (!alloc_on) {
+		memcpy(adxw_orig, (void *)(uintptr_t)0x812C8952u, 12);
+		hook(0x812C8952u, h_adxwait);
+		alloc_on = 1;
+	}
+	if (drop && !commit_on) {
+		memcpy(adxc_orig[0], (void *)(uintptr_t)0x812C89AEu, 12);
+		memcpy(adxc_orig[1], (void *)(uintptr_t)0x812C8A0Cu, 12);
+		hook(0x812C89AEu, h_adx_commit0);
+		hook(0x812C8A0Cu, h_adx_commit1);
+		commit_on = 1;
+	}
 }
 
 /* engine signalled: copy finished outputs back (all busy slots: the engine
@@ -3779,8 +3935,7 @@ static void run(char *cmd)
 		}
 	} else if ((n == 1 || n == 2) && !strcmp(f[0], "adxwait")) {	/* LTE cmd region */
 		adxw_ms = n == 2 ? (unsigned)num(f[1]) : 0;
-		memcpy(adxw_orig, (void *)(uintptr_t)0x812C8952u, 12);
-		hook(0x812C8952u, h_adxwait);
+		adx_install(0);
 		printf("  adxwait on: wait up to %u ms when the LTE command region is full\n", adxw_ms);
 	} else if (n == 2 && !strcmp(f[0], "spy")) {	/* spy:ADDR  log calls, run them unchanged */
 		uint32_t at = num(f[1]) & ~1u;
@@ -4006,8 +4161,20 @@ int main(int argc, char **argv)
 		sec_poll = 1;
 		printf("LTE security engine (line 54) polled (MOCORD_SECPOLL)\n");
 	}
+	if (getenv("MOCORD_LTELOCK") && strcmp(getenv("MOCORD_LTELOCK"), "0")) {
+		ltelock = 1;
+		printf("LTE memory lock armed: \"!ltelock\" locks the user image and thread stacks (MOCORD_LTELOCK)\n");
+	}
 	setup(fake);
 	lock_memory();
+	if (getenv("MOCORD_ADXDROP") && strcmp(getenv("MOCORD_ADXDROP"), "0")) {
+		adxd_max = (unsigned)atoi(getenv("MOCORD_ADXDROP"));
+		if (adxd_max < 1 || adxd_max > 5)
+			adxd_max = 2;
+		adx_install(1);
+		printf("LTE command flow control: a command is dropped while %u or more are pending (MOCORD_ADXDROP)\n",
+		       adxd_max);
+	}
 	for (; i < argc; i++)
 		run(argv[i]);
 	return 0;

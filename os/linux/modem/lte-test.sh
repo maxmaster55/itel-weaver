@@ -33,6 +33,9 @@ sleep 5
 [ -n "$LTE_MODE" ] && echo "mode: $(at "AT+SPTESTMODEM=$LTE_MODE" 'AT+SPTESTMODEM?' | tr '\n' ' ')"
 # MOCORD_UPAGES: pages that come in from here on are the hot set (mocord !upmark)
 [ -n "$MOCORD_UPAGES" ] && at '!upmark' >/dev/null
+# MOCORD_LTELOCK=1: lock the user image (on fault) and the stock thread stacks now, so no
+# SD-card read (evicted code, swap file) stops the stack once the LTE DSP runs (docs/55)
+[ -n "$MOCORD_LTELOCK" ] && echo "ltelock: $(at '!ltelock' | tr -d '\r')"
 at '!call:0x8150B3EE:0' >/dev/null
 t=0
 while [ $t -lt $secs ] && pidof mocord >/dev/null; do

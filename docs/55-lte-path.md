@@ -849,3 +849,111 @@ Estimate: 1..2 sessions to name the access, uncertain; no data over LTE until th
 - Phone hygiene: `phone-lte-test.sh` restarts phoned right after the LTE run, without a power cycle. phoned then loops on
   GSM DSP asserts (`dspintisr.c 0x24b`, `0x1c20`). A test round must end with the power-off recipe and then the phoned
   start (scratch cycle.sh now does both; runs.sh uses `NOPHONED=1` before LTE runs).
+
+### 2026-11-18 (offline, no phone use): the T_P_ATC block is an SD-card read on a fault; MOCORD_LTELOCK and MOCORD_ADXDROP
+
+No phone runs were made in this session: the owner was using the phone. Everything below comes from the r48..r51 logs
+(/mnt/data/agent-scratch/lte/), the user image (user.bin = /mnt/data/agent-scratch/ida-user2/user-analysis.elf), the
+stock kernel image, and one read-only look at the phone's memory state (made before the no-phone order).
+
+**What T_P_ATC blocks on.** The cause is a page fault that waits for the SD card. It is not a mocord semaphore and not a
+priority inversion. Evidence:
+- The "ends at pc" value is the thread's pc when the next switch signal is handled (`tx_save`). Both stopping pcs are the
+  first instruction of a user-image function with a large stack frame:
+  - 0x88bd9c28: `push.w {r4-r9,lr}; sub sp,#0x14c`.
+  - 0x88bee42e (an earlier, shorter T_P_ATC block in r48/r49): `push.w {r4-r10,lr}; sub.w sp,sp,#0x9e0`.
+  A function entry is where a fault happens, either on the instruction fetch of a code page or on the first store to a
+  stack page.
+- In these turns the CPU time is 0 us, with 5..6 voluntary sleeps and no printf, usleep, emulated I/O or interrupt. So the
+  process slept in the kernel inside one instruction. getrusage counted 0 faults. That fits a fault that waits on a
+  locked or in-flight folio and then returns VM_FAULT_RETRY while a signal is pending (mocord's switch signal). The
+  kernel does not count such a fault (`mm_account_fault` returns early on RETRY), and the folio-lock or I/O wait cannot be
+  interrupted. That is also why "no page faults" in r48..r51 misled the r51 notes.
+- The ms before it: T_P_ATC (prio 224, runs in the gaps of each subframe) raised the process's major-fault count
+  936 -> 939 -> 940 in r51 (rtev `majflt`) just before the 19.5 ms block. It was reading pages from the card.
+- The pages it can fault on:
+  1. **User-image code.** lte-test.sh runs with `MOCORD_LOCK=core`, so user-image pages touched at start-up can be
+     evicted. The MOCORD_UPAGES hot set leaves them out on purpose, because they were resident at `!upmark`.
+     The hot set did not grow in r48/r49 (36 -> 36) although the same pc stalled. So the stalling page was resident
+     at the mark, was evicted later, and was read back.
+  2. **Thread stacks in stock's pools** (anonymous, pageable). The phone, read-only, 2026-11-18 03:57, GSM only, up
+     4 h 53 min: `/dev/zram0 32764 of 32764 kB used` and `/sdcard/.weaveros/swap 768 kB used`, mocord VmSwap 21 MB,
+     MemAvailable 8 MB. When zram is full, pool pages go to the swap file on the card. A swap-in then takes milliseconds,
+     not the microseconds that the lock_memory comment assumes.
+  In a fresh LTE run zram has room again (phoned's mocord is gone), so (1) is the likely one for r48..r51 (I). (2) is a
+  real risk in long runs and in phoned's GSM mode.
+- Why a prio-224 thread stops LGRANT (prio 11): mocord runs every stock thread on one Linux thread, so a fault in any
+  of them stops all of them. Stock's RTOS had the code in NOR/RAM and no fault could block this way.
+
+**Fix 1: `MOCORD_LTELOCK=1`** (mocord env plus the new live command `!ltelock`; lte-test.sh sends it after `!upmark`,
+just before the stack power-on). It does three things:
+- `mlock2(user image, MLOCK_ONFAULT)`. Pages resident now are locked at once, so the start-up set can no longer be
+  evicted, and every page touched later stays.
+- `mlock` of every stock thread's stack (TX_THREAD +12/+16), which faults in from swap now and locks. Threads that first
+  run later are locked in `tx_load`.
+- If MemAvailable ends below 4 MB, the user-image lock is undone (this also drops the UPAGES hot-set locks), and the
+  stacks stay locked. The log line is `ltelock: user image ..., N thread stacks locked (K kB), MemAvailable A -> B kB`.
+
+**Fix 2, ADX flow control: `MOCORD_ADXDROP=N`** (N 1..5; 2 if unparsable). It replaces stock's slot allocator
+0x812C8952 (the adxwait hook) and both commits, 0x812C89AE and 0x812C8A0C. The C copies of the commits match the
+disassembly: descriptor {12, 440, 440*in} at header+4+8*in, then a barrier, `in = (in+1)%6`, and mailbox core 3
+through 0x812BA3F4(0,3). The loading assert path goes back to stock.
+- In steady state 0 commands are pending when LGRANT asks for a slot (r44: 60 of 63 sampled calls).
+- After a stand-still, LGRANT used to burst 5..6 commands for subframes that had already passed. With N set, a command
+  requested while N or more are pending is written to a scratch buffer, and its commit neither advances usInIndex nor
+  rings the DSP.
+- The DSP sees what it saw during the stand-still anyway: no command for that subframe. The region therefore never
+  overflows from the ARM side. The drop count is in the interrupt summary (`dropped N`), and the first 20 drops are
+  logged.
+- Waiting instead of dropping is known to be wrong: r28 (adxwait:50) made the DSP assert.
+- Whether the DSP tolerates a missing command in connected mode is not known (U). That is the first thing to check on the
+  phone.
+- Not done: raising ADX above LGRANT is the opposite of what r9 needed (`prio:LGRANT+Task:11` stays). A sleep that a
+  real-time kernel would serve faster does not apply here, because the block is not a sleep.
+
+Both switches are off unless set, and LTE stays off by default (phoned is unchanged). The test build is
+/mnt/data/agent-scratch/lte6/bin/mocord (cross-built from this commit). It passed the qemu `txinit txtest` smoke test
+with and without the flags. That does not exercise the hooks: the drop and lock paths are untested on hardware.
+
+**Test plan for the next phone session.** Run it only when the owner is not using the phone and has said yes. Use at most
+3 runs, all through `scripts/with-phone.sh`.
+0. Before the first run:
+   - Check `cat /proc/swaps; grep MemAvail /proc/meminfo`.
+   - Make sure no call is active (phone-lte-test.sh checks this too).
+   - Install the test binary as its own file, never over /bin or /sdcard/.weaveros/mocord:
+     `/sdcard/.weaveros/lte/t6/mocord.new` -> `sync` -> `mv -f` to `/sdcard/.weaveros/lte/t6/mocord`.
+     It must be named `mocord` because lte-test.sh uses `pidof mocord`.
+   - The LTE DSP must be fresh. If any LTE run has happened since the last real power-off, the DSP may stay silent; then
+     the power-off recipe (cycle.sh, `poweroff -f`) is needed first, with the owner's OK.
+1. **t1, the lock alone, measuring only:**
+   `LTE_ENV="MOCORD_LTELOCK=1 MOCORD_SIMCOAL=1000 MOCORD_UPAGES=/sdcard/.weaveros/lte/upages.bin LTE_QUIET=30 LTE_MODE=21,254 MOCORD=/sdcard/.weaveros/lte/t6/mocord MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_RTPROF=1" scripts/with-phone.sh scripts/phone-lte-test.sh t1 90 prio:LGRANT+Task:11 secbounce adxwait`
+   - Expect the `ltelock:` line with MemAvailable after >= 4 MB, and no `long run T_P_ATC` near 15 s.
+   - Success means it lives past 20 s, the attach completes, and `+CEREG: ...,1`.
+   - If it dies, check whether `long run` events still show 0 us CPU (then some other page is on the card) or CPU time
+     (a different cause).
+2. **t2, add flow control and data, 120 s:** the same as t1 plus `MOCORD_ADXDROP=2 LTE_DATA=1`.
+   - Expect `full 0` and a small `dropped` count, `+CEREG 1`, then `data: mdm0 <ip>` and a ping line.
+   - A DSP assert ("dsp assert ... reason 0") right after drops means the DSP does not accept missed commands. Then
+     ADXDROP is wrong, and t3 is ADXDROP=4 to see whether a shallower drop helps.
+3. **t3:** only if t1 or t2 leaves an open question, per the above.
+After each run phone-lte-test.sh restarts phoned. **Then check:**
+- `atc -q -t 5 AT+CREG?` gives `2,1`/`1`;
+- `ip -4 addr show mdm0` has an address;
+- `pidof mocord` returns the installed one, not t6.
+If phoned loops on GSM DSP asserts (`dspintisr.c 0x24b`, `0x1c20`), GSM needs the power-off recipe (`poweroff -f`; USB
+powers it back on; never `reboot -f`). Stop and ask the owner before that. Remove `/sdcard/.weaveros/lte/t6` after the
+session if the build is not kept.
+
+**Calls over LTE.** These need VoLTE: IMS on its own PDN (SIP/RTP, the IMS APN, IMS registration with ISIM/USIM AKA)
+and operator provisioning for this device. Stock logs `LTE_ADX:pk_volte swith:0x0` (VoLTE switched off), and mocord
+provides no IMS stack. Without VoLTE, a call on an LTE-camped phone needs CSFB (a combined EPS/IMSI attach, then a
+fallback to GSM for the call) or simply GSM. GSM stays: phoned's default remains GSM-only (`AT+SPTESTMODEM=10,254`). The
+LTE test mode is LTE+GSM (21,254), which r15 showed falling back to GSM registration.
+
+**Honest estimate before LTE data works.**
+- If LTELOCK removes the T_P_ATC block, the known remaining blocker is the rarer system-wide 8..52 ms stall (r45..r47,
+  cause U). ADXDROP may let the DSP survive it, if the DSP tolerates missed commands (U).
+- After that comes the data path: per-job SEC status for PDCP data (secbounce copies every busy slot back, which is
+  only right for in-order single jobs) and the mdm0 bridge on the LTE bearer.
+- 2..4 phone sessions, with real uncertainty at each step. Every failing run risks a GSM assert loop that needs a power
+  cycle.
