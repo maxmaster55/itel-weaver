@@ -36,6 +36,9 @@ gif = { version = "0.13", default-features = false, features = ["std"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
 lewton = "0.10"
+# audiobook speed without a pitch change (src/media.rs): a pure-Rust port of
+# Sonic, the speech speed-up Android and ExoPlayer use; no dependencies
+libsonic = "0.1"
 
 [build-dependencies]
 # rasterises the Lexend Deca faces into atlases at build time (no TTF at run time)

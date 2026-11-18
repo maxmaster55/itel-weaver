@@ -27,10 +27,12 @@ impl Power {
 const SHUTDOWN: &str = "sync; sh /sdcard/.weaveros/mocord/phoned stop >/dev/null 2>&1; sync; sleep 1";
 
 pub fn restart() {
+    crate::media::save_now(); // an audiobook's place
     super::spawn(&format!("{SHUTDOWN}; reboot -f"));
 }
 
 pub fn power_off() {
+    crate::media::save_now();
     super::spawn(&format!("{SHUTDOWN}; poweroff -f"));
 }
 
