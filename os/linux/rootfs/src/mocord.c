@@ -2707,8 +2707,14 @@ static void serve_cmd(char *s, int who)
 	} else if (n == 3 && !strcmp(f[0], "set")) {
 		uint32_t a = num(f[1]);
 
-		*(volatile uint32_t *)(uintptr_t)a = num(f[2]);
-		snprintf(out, sizeof(out), "! [%#x] := %#x\r\n", a, num(f[2]));
+		if (a < 0x80000000u) {
+			/* stock's RAM is 0x80000000 up; lower means a caller
+			 * computed it from a failed !get (0) */
+			snprintf(out, sizeof(out), "! refused: %#x is below stock RAM\r\n", a);
+		} else {
+			*(volatile uint32_t *)(uintptr_t)a = num(f[2]);
+			snprintf(out, sizeof(out), "! [%#x] := %#x\r\n", a, num(f[2]));
+		}
 	} else {
 		snprintf(out, sizeof(out), "! bad command\r\n");
 	}

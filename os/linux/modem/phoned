@@ -195,7 +195,10 @@ attach() {
         f=$(val $APP_FLAGS); at "!set:$APP_FLAGS:$(hex $((f & ~0x10000)))" >/dev/null
     fi
     p=$(val 0x81C3B374); w=$(val $((p + 12)))
-    g=$(val 0x81C49E40); x=$(val 0x81C3B4C8); f=$(val $((g + 2224)))
+    g=$(val 0x81C49E40); x=$(val 0x81C3B4C8)
+    # an unanswered !get reads as 0: never !set at small offsets from 0
+    [ "$p" != 0 ] && [ "$g" != 0 ] && [ "$x" != 0 ] || return 1
+    f=$(val $((g + 2224)))
     at "!set:$(hex $((p + 12))):$(hex $(( (w & ~0xff) | 1 )))" "!set:$(hex $((x + 164))):1" \
        "!set:$(hex $((g + 2224))):$(hex $((f | 0x100)))" "!set:$(hex $((g + 2148))):1" \
        "!set:$(hex $((g + 2164))):1" '!call:0x8150A118:0:0' >/dev/null
