@@ -203,10 +203,10 @@ impl Screen for Chat {
         }
     }
     fn advance(&mut self, dt: f64) -> bool {
-        let open = self.r.as_ref().is_some_and(|r| r.st.open() || r.st == St::Sending);
+        // an open or sending request is shown by the idle redraw (4 a second)
         match &mut self.ov {
-            Ov::Menu(l, _) => l.advance(dt) | open,
-            _ => open,
+            Ov::Menu(l, _) => l.advance(dt),
+            _ => false,
         }
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {

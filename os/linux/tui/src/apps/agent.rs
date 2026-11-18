@@ -236,16 +236,23 @@ impl Agent {
     }
     /// Stop listening; keep the take for review unless it is too short.
     fn stop_listening(&mut self, cx: &mut Cx) {
-        let Some(r) = self.rec.take() else { return };
+        if self.end_rec() == Some(false) {
+            cx.say("Too short; press green and speak");
+        }
+    }
+    /// Stop the capture and keep the take: Some(false) when it was too
+    /// short (dropped), None when nothing recorded.
+    fn end_rec(&mut self) -> Option<bool> {
+        let r = self.rec.take()?;
         self.levels = r.levels.clone();
         let path = r.path.clone();
         let secs = r.stop();
         if secs < 0.8 {
             let _ = std::fs::remove_file(&path);
-            cx.say("Too short; press green and speak");
-            return;
+            return Some(false);
         }
         self.take = Some((path, secs));
+        Some(true)
     }
     fn stop_playing(&mut self) {
         if self.playing {
@@ -325,13 +332,8 @@ impl Screen for Agent {
             self.stop_listening(cx);
             cx.say(e);
         }
-        if let Some(r) = &self.rec {
-            if r.secs() >= voice::MAX_S {
-                self.stop_listening(cx);
-                cx.say(format!("{} s is the most; Send, Play or Drop", voice::MAX_S));
-            } else {
-                cx.mascot.react(crate::mascot::Ev::Listening);
-            }
+        if self.rec.is_some() {
+            cx.mascot.react(crate::mascot::Ev::Listening);
         }
         if self.playing && !crate::media::status().active {
             self.playing = false;
@@ -414,13 +416,23 @@ impl Screen for Agent {
         Nav::Stay
     }
     fn advance(&mut self, dt: f64) -> bool {
+        // the cap and a capture that ended by itself (a call came) hold also
+        // while another screen (call, lock) is on top: advance runs for all
+        if let Some(r) = &mut self.rec {
+            let why = r.failed().or_else(|| (r.secs() >= voice::MAX_S).then(|| format!("{} s is the most; Send, Play or Drop", voice::MAX_S)));
+            if let Some(why) = why {
+                self.end_rec();
+                self.rec_err = Some(why); // said by tick
+            }
+        }
         let full = self.rec.is_some() || self.take.is_some() || !self.field.s.is_empty();
         self.fh.set_target(if full { FH_FULL } else { FH_EMPTY });
         if ui::calm() {
             self.fh.snap(self.fh.target());
         }
-        let busy = self.reqs.iter().any(|r| r.st == St::Sending);
-        self.list.advance(dt) | self.fh.advance(dt) | self.rec.is_some() | self.playing | busy
+        // a request in flight is no animation: the idle redraw (4 a second)
+        // shows its progress, so a pending reply does not keep 30 fps all night
+        self.list.advance(dt) | self.fh.advance(dt) | self.rec.is_some() | self.playing
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;

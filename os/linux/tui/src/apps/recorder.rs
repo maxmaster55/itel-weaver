@@ -49,6 +49,27 @@ pub struct AlsaMic {
     last: std::sync::Arc<MicShared>,
 }
 
+/// Captures running now, and a count that [`stop_for_call`] bumps: a capture
+/// started before the bump ends at its next period.
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static CALL_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A call is coming: end every capture (Agent take, Recorder) before the
+/// call screen sets up the codec, and wait up to 300 ms for them to close
+/// the PCM. Their owners see "Recording stopped: a call came" and keep what
+/// they have. Returns at once when nothing records.
+pub fn stop_for_call() {
+    use std::sync::atomic::Ordering;
+    if LIVE.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    CALL_GEN.fetch_add(1, Ordering::AcqRel);
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while LIVE.load(Ordering::Acquire) > 0 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[derive(Default)]
 struct MicShared {
     stop: std::sync::atomic::AtomicBool,
@@ -86,8 +107,12 @@ impl AlsaMic {
         use std::sync::atomic::Ordering;
         let mut buf = vec![0u8; frames as usize * 2];
         let mut len: u32 = 0;
+        let gen = CALL_GEN.load(Ordering::Acquire);
         let res = (|| {
             while !sh.stop.load(Ordering::Relaxed) {
+                if CALL_GEN.load(Ordering::Acquire) != gen {
+                    return Err(std::io::Error::other("a call came"));
+                }
                 let n = match pcm.read(&mut buf) {
                     Ok(n) => n & !1,
                     // overrun: prepare again and go on
@@ -134,7 +159,10 @@ impl MicBackend for AlsaMic {
         let h = std::thread::Builder::new()
             .name("mic".into())
             .spawn(move || {
-                if let Err(e) = Self::record(pcm, wav, rate, frames, &t) {
+                LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let r = Self::record(pcm, wav, rate, frames, &t); // closes the PCM
+                LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                if let Err(e) = r {
                     *t.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("Recording stopped: {e}"));
                 }
             })

@@ -647,6 +647,8 @@ fn main() {
             // lock stays underneath and is back after the call.
             wake(&mut cx, &mut lcd);
             swallow = false;
+            // a voice take or a memo stops first: the call needs the codec
+            apps::recorder::stop_for_call();
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
         }
@@ -890,7 +892,9 @@ fn main() {
         }
 
         ui::set_calm(cx.prefs.is_calm());
-        if cx.asleep && !moving {
+        // nothing draws while the screen is off (every wake clears `asleep`
+        // first): a screen that animates under it would keep 30 fps all night
+        if cx.asleep {
             animating = false;
             continue;
         }

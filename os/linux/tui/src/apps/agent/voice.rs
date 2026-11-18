@@ -64,6 +64,10 @@ impl Rec {
         }
         Ok(())
     }
+    /// Why the capture stopped by itself, if it did (a call came, busy mic).
+    pub fn failed(&mut self) -> Option<String> {
+        self.mic.failed()
+    }
     /// Stop and return the take's length in seconds (0.0 when empty).
     pub fn stop(mut self) -> f64 {
         self.mic.stop();
