@@ -15,9 +15,14 @@ pub const H: i32 = 320;
 /// 0xRRGGBB
 pub type Rgb = u32;
 
+/// The nearest RGB565 colour. Rounding, not truncating: truncation drops
+/// red and blue up to a whole 5-bit step but green only half as far, so
+/// light neutrals turned pink (Rune light's ground, #f0f1f4, showed as a
+/// magenta-tinted #f7f3f7).
 #[inline]
 pub fn c565(c: Rgb) -> u16 {
-    (((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x1f)) as u16
+    let ch = |v: u32, max: u32| ((v & 0xff) * max + 127) / 255;
+    ((ch(c >> 16, 31) << 11) | (ch(c >> 8, 63) << 5) | ch(c, 31)) as u16
 }
 #[inline]
 fn rgb_of(p: u16) -> (u32, u32, u32) {
