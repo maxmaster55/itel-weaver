@@ -1,0 +1,27 @@
+# A WeaverOS phone app (wasm32-unknown-unknown, weaver-sdk). Copy this folder
+# (scripts/wapp-new.sh NAME does it), then build with scripts/wapp-build.sh NAME.
+[package]
+name = "wapp-flashctl"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# the owner's SDK, vendored (no network needed to build)
+weaver-sdk = { package = "loom-app-sdk", path = "../../../../vendor/weaver-sdk" }
+# the phone's services and hardware: torch, sound + analysis, mic, calls, SMS,
+# contacts, FM, alarm, HTTP (os/linux/wapps/weaver-phone, host: wtui src/devapi)
+weaver-phone = { path = "../../weaver-phone" }
+
+# its own workspace: apps build for wasm32, the phone UI builds native
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
