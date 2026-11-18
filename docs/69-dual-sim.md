@@ -130,5 +130,20 @@ On the phone (`/sdcard/.weaveros/mocord/`):
 cp mocord.bak-predual mocord; cp phoned.bak-predual phoned; ./phoned restart
 ```
 
-wtui: `/sdcard/.weaveros/bin/wtui.bak-dualsim` is the wtui that ran before
-the dual-SIM test (see the report for which one is installed now).
+Backups made 2026-11-18: `mocord.bak-predual` (md5 e4b6d200, the 12cf2d0 +
+09c92fb build) and `phoned.bak-predual` (md5 eeeee02c, c6a2c83's phoned).
+Installed: mocord md5 7c0413ba (`/mnt/data/agent-scratch/dualsim/mocord.dual`),
+phoned from this branch.
+
+wtui was only tested briefly (Settings > SIM cards showed "SIM 2 state: no
+card", SIM 1 kept working) and the previous wtui was put back. The dual-SIM
+wtui build is on the card as `bin/wtui.bak-tools2` (md5 73b409bb).
+
+## 6. Lesson
+
+Copying two 6 MB files to the card while the modem ran (00:48 UTC) came with
+a GSM DSP assert 0x1c20 (mocord stalled behind the card writes; phoned
+restarted the modem) and, with another agent writing at the same time on a
+card left dirty, the card went read-only (FAT error). Install large files in
+one lock, as X.new, `sync`, `mv -f X.new X`, `sync`, and avoid copying big
+backups (`mv` instead of `cp`).
