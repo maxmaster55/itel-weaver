@@ -199,6 +199,8 @@ pub struct Chat {
     scroll: i32,
     /// until when a message being sent may take (its parts, 60 s each, and the queue)
     sending: Option<Instant>,
+    /// "ask each time": the text waiting for the SIM choice (docs/69)
+    ask: Option<String>,
     drafted: bool,
 }
 
@@ -207,7 +209,7 @@ const MAX_SMS: usize = 459;
 
 impl Chat {
     pub fn new(num: String) -> Self {
-        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, MAX_SMS), scroll: 0, sending: None, drafted: false }
+        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, MAX_SMS), scroll: 0, sending: None, ask: None, drafted: false }
     }
 }
 
@@ -278,6 +280,20 @@ impl Screen for Chat {
         }
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
+        // back from the SIM choice: send on the SIM picked, or keep the text
+        if let Some(text) = self.ask.take() {
+            match super::simcards::take_pick() {
+                Some(sim) => {
+                    cx.modem.send(Req::SmsSendOn(sim, self.num.clone(), text));
+                    cx.say("Sending...");
+                }
+                None => {
+                    self.sending = None;
+                    self.msgs.pop();
+                    self.field.s = text;
+                }
+            }
+        }
         // no answer from the modem in time: say so, and let the next one go
         if self.sending.is_some_and(|t| Instant::now() >= t) {
             self.sending = None;
@@ -295,7 +311,12 @@ impl Screen for Chat {
                 let text = std::mem::take(&mut self.field.s);
                 set_draft(cx, &self.num, "");
                 self.msgs.push(Sms { idx: 0, mine: true, num: self.num.clone(), date: String::new(), text: text.clone() });
-                cx.modem.send(Req::SmsSend(self.num.clone(), text));
+                if super::simcards::must_ask(cx, cx.prefs.sim_sms) {
+                    // "ask each time": sent from tick once a SIM is picked
+                    self.ask = Some(text);
+                    return Nav::Push(super::simcards::pick_page("Send with"));
+                }
+                cx.modem.send(Req::SmsSendOn(super::simcards::default_sim(cx, cx.prefs.sim_sms), self.num.clone(), text));
                 cx.say("Sending...");
                 return Nav::Stay;
             }

@@ -19,6 +19,14 @@ phoned data on | data off | data reconnect
 phoned run            # foreground supervisor (what init starts)
 ```
 
+## Dual SIM
+
+A client picks its SIM with the live command `!sim:N` (0 = SIM 1, 1 = SIM 2;
+each connection starts on SIM 1): `atc '!sim:1' 'AT+CPIN?' 'AT+CREG?'`.
+phoned starts SIM 2 after SIM 1 has data (`SIM2=1` in modem.conf, `phoned
+sim2 [on]`), and `DATASIM=2` puts mobile data on SIM 2 when it is ready.
+Details, the stock addresses and limits: docs/69-dual-sim.md.
+
 ## Mobile data watcher
 
 Every 10 s phoned checks the data link: an address, `+CGATT: 1`, `+CGREG`

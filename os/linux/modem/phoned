@@ -10,12 +10,15 @@
 #   - battery:      charging (stock charge manager: CC/CV 4.2 V, temperature cut-off)
 #
 #   phoned start | stop | restart | status | data on | data off | data reconnect | log
+#   phoned sim2 [on]   SIM 2 state (off, absent, pin, ready ...); "on" starts it now
 #   phoned run         (foreground supervisor; what init starts)
 #
 # Settings: /sdcard/.weaveros/modem.conf (shell syntax), for example
 #   APN=internet.vodafone.net
 #   DATA=1           bring mobile data up after registration (0 = no)
 #   AUDIO=1          stock audio init (needed for call audio)
+#   SIM2=1           start SIM 2 too (dual standby; nothing happens without a card)
+#   DATASIM=1        SIM that carries mobile data (1 or 2; 2 only when SIM 2 is ready)
 # Everything lives on the card: $M (mocord's directory: code/user/NV images,
 # hooks.txt, the mocord and atc binaries) and the GSM DSP firmware $FW.
 D=/sdcard/.weaveros
@@ -26,7 +29,7 @@ STATE=/tmp/phoned.state		# what the service is doing, one word + detail
 PIDF=/tmp/phoned.pid
 LOG=/tmp/phoned.log
 PATH=$M:$PATH
-APN=internet.vodafone.net DATA=1 AUDIO=1
+APN=internet.vodafone.net DATA=1 AUDIO=1 SIM2=1 DATASIM=1
 STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
 [ -f "$CONF" ] && . "$CONF"
 
@@ -44,6 +47,14 @@ state() { echo "$*" > "$STATE"; say "state: $*"; }
 # freeze-watchdog reset (docs/55); the last marker before the next boot names the step
 mark() { [ "${RESTARTS:-0}" -gt 0 ] && { plog "restart $RESTARTS: $*"; sync; }; return 0; }
 at() { atc -q -t "${T:-10}" "$@" 2>/dev/null; }
+# SIM 2 (docs/69-dual-sim.md): mocord sends a client's commands to the SIM it
+# chose with !sim:N (0 = SIM 1, 1 = SIM 2); a new connection starts on SIM 1
+# (an older mocord answers "! bad command" and would send them to SIM 1: refused)
+at2() {
+    o=$(atc -q -t "${T:-10}" '!sim:1' "$@" 2>/dev/null)
+    case $o in *'! sim: 1'*) echo "$o" | grep -v '^! sim:' ;; *) return 1 ;; esac
+}
+SIM2STATE=/tmp/phoned.sim2	# off | absent | pin | puk | ready | searching ...
 val() {	# value of a stock word, decimal; 0 if unreadable
     v=$(at "!get:$1" | sed -n 's/.*= \(0x[0-9a-f]*\).*/\1/p')
     echo $(( ${v:-0} ))
@@ -54,6 +65,7 @@ ip4() { v=$1; echo "$(( v & 255 )).$(( v >> 8 & 255 )).$(( v >> 16 & 255 )).$(( 
 
 # stock addresses (docs/18, research notes in agent-scratch)
 MNC_CTX=0x81C49948	# MNC context; +0x74 = "SIM start" flag for 0x80F19004
+MNC_CTX2=0x81C4994C	# the same for SIM 2 (dual_sys 1)
 APP_FLAGS=0x81C26A54	# byte 0x81C26A56 = "app present" (must be 0 for PS auth)
 NETIF=0x81E70BEC	# stock tcpip record of context 1: address, DNS1, DNS2
 
@@ -129,6 +141,44 @@ sim_files() {
 
 registered() { at 'AT+CREG?' | grep -q 'CREG: [0-9],[15]'; }
 
+# SIM 2, after SIM 1 is up (registered, data on). Stock's SIM driver for slot 2
+# (USIMDRV[1], vddsim1, interrupt line 13) powers the slot at 1.8 V then 3 V
+# and gives up after about 2 s when no card answers (seen 2026-11-18 with the
+# slot empty; SIM 1 kept working). Only with a card that answers does the
+# protocol stack of SIM 2 power on (network search on SIM 2, dual standby).
+sim2_on() {
+    [ "$SIM2" = 1 ] || { echo off > "$SIM2STATE"; return 0; }
+    p=$(val $MNC_CTX2)
+    [ "$p" != 0 ] || { echo "no stack" > "$SIM2STATE"; return 1; }
+    echo starting > "$SIM2STATE"
+    at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:1:0' >/dev/null
+    # a card answers within seconds; with none, +CPIN? stays "SIM busy" (CME 14)
+    for _ in $(seq 1 8); do
+        sleep 3
+        c=$(at2 'AT+CPIN?')
+        case $c in *READY*|*'SIM P'*|*'ERROR: 10'*) break ;; esac
+    done
+    case $c in
+    *READY*) ;;
+    *'SIM PIN'*) echo pin > "$SIM2STATE"; say "SIM 2 needs its PIN"; return 0 ;;
+    *'SIM PUK'*) echo puk > "$SIM2STATE"; say "SIM 2 is PUK-locked"; return 0 ;;
+    *) echo absent > "$SIM2STATE"; say "SIM 2: no card answers (${c:-no answer})"; return 0 ;;
+    esac
+    at '!call:0x8150B3EE:1' >/dev/null		# SIM 2's protocol stack power-on
+    echo searching > "$SIM2STATE"; say "SIM 2 ready, searching"
+    for _ in $(seq 1 30); do
+        sleep 3
+        at2 'AT+CREG?' | grep -q 'CREG: [0-9],[15]' && break
+    done
+    at '!call:0x8101CFEE:1' >/dev/null		# SIM 2's SMS/phonebook file init
+    if at2 'AT+CREG?' | grep -q 'CREG: [0-9],[15]'; then
+        echo ready > "$SIM2STATE"; say "SIM 2 registered: $(at2 'AT+COPS?' | sed -n 's/.*"\(.*\)".*/\1/p')"
+    else
+        echo "ready, not registered" > "$SIM2STATE"; say "SIM 2 not registered yet"
+    fi
+}
+sim2_ready() { case $(cat "$SIM2STATE" 2>/dev/null) in ready*) return 0 ;; esac; return 1; }
+
 # GPRS attach with the local gates forced open (scripts/phone-gprs-attach.sh
 # has the reasons for each)
 attach() {
@@ -191,6 +241,48 @@ data_down() {
     ip route del default dev mdm0 2>/dev/null
     ip addr flush dev mdm0 2>/dev/null
     at 'AT+CGATT=0' >/dev/null
+}
+
+# Mobile data on SIM 2 (DATASIM=2, only when SIM 2 is ready): standard AT on
+# SIM 2's channel, and mocord's mdm0 uplink moved to SIM 2 (!datasim:1).
+# Not tried on a real SIM 2 yet (docs/69). SIM 1 is detached first: one SIM
+# carries packet data at a time (dual standby, one radio).
+data_up2() {
+    at2 'AT+CGATT?' | grep -q 'CGATT: 1' || T=60 at2 'AT+CGATT=1' >/dev/null
+    at2 'AT+CGATT?' | grep -q 'CGATT: 1' || return 1
+    at2 "AT+CGDCONT=1,\"IP\",\"$APN\"" >/dev/null
+    at2 'AT+CGACT?' | grep -q '^+CGACT: *1,1' || T=60 at2 'AT+CGACT=1,1' >/dev/null
+    a=$(at2 'AT+CGPADDR=1' | sed -n 's/^+CGPADDR: *1, *"\{0,1\}\([0-9][0-9.]*\).*/\1/p')
+    case $a in ''|0.0.0.0) return 1 ;; esac
+    at '!datasim:1' >/dev/null
+    ip link set mdm0 up mtu 1400
+    ip addr flush dev mdm0 2>/dev/null
+    ip addr add "$a/32" dev mdm0
+    ip route replace default dev mdm0
+    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf
+    say "data up on SIM 2: $a"
+}
+data_check2() {
+    lostwhy="?"
+    g=$(at2 'AT+CGATT?') || return
+    case $g in *'CGATT: 0'*) lostwhy="SIM 2: GPRS detached"; return ;; *'CGATT: 1'*) ;; *) return ;; esac
+    c=$(at2 'AT+CGACT?') || return
+    echo "$c" | grep -q '^+CGACT: *1,1' || { lostwhy="SIM 2: context 1 not active"; return; }
+    lostwhy=""
+}
+# which SIM carries data now: 2 only when asked for and SIM 2 is ready
+data_sim() { [ "$DATASIM" = 2 ] && sim2_ready && echo 2 || echo 1; }
+# data on the chosen SIM; SIM 1 when SIM 2 fails
+data_on() {
+    if [ "$(data_sim)" = 2 ]; then
+        data_down; data_up2 && return 0
+        say "data on SIM 2 failed, back to SIM 1"
+    fi
+    # data back on SIM 1: SIM 2 detached, mdm0's uplink to SIM 1
+    if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then
+        at2 'AT+CGATT=0' >/dev/null; at '!datasim:0' >/dev/null
+    fi
+    attach && data_up
 }
 
 # ---- the data watcher (run) ----
@@ -265,6 +357,7 @@ data_check() {
 # it open, drop the stale address so data_up activates it again, configure
 # mdm0. No modem restart.
 reconnect() {
+    [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ] && { data_up2; return; }
     at 'AT+CGATT?' | grep -q 'CGATT: 1' || attach || return 1
     at 'AT+CGACT?' | grep -q '^+CGACT: *1,1' && atc -q -t 30 'AT+CGACT=0,1' >/dev/null 2>&1
     at "!set:$NETIF:0" >/dev/null
@@ -308,6 +401,12 @@ run() {
                 if attach && data_up; then state "ready: data $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
                 else say "data failed"; fi
             fi
+            # SIM 2 only after SIM 1 has data: its start must not delay SIM 1
+            mark "SIM 2"
+            sim2_on
+            if [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ] && [ "$(data_sim)" = 2 ]; then
+                data_on && state "ready: data on SIM 2 $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
+            fi
         fi
         # watch: mocord alive, data still there (data_check). A loss is confirmed
         # over two checks 10 s apart, then fixed cheaply (reconnect) with growing
@@ -338,7 +437,7 @@ run() {
             fi
             rx=$(netstat_of rx); tx=$(netstat_of tx)
             if [ "$rx" != "$rx0" ]; then rx0=$rx; tx0=$tx; quiet=0; else quiet=$((quiet + 1)); fi
-            data_check
+            if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then data_check2; else data_check; fi
             if [ "$lostwhy" = "?" ]; then
                 noans=$((noans + 1))
                 [ $noans = 6 ] && plog "data check: no AT answer for 60 s (channel busy?), not counted"
@@ -415,15 +514,24 @@ status)
     echo "service: $(cat "$STATE" 2>/dev/null || echo stopped)"
     if pidof mocord >/dev/null; then
         at 'AT+CPIN?' 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' 'AT+CGATT?' | grep '^+'
+        echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)"
+        sim2_ready && at2 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' | grep '^+' | sed 's/^/  SIM 2 /'
         ip -4 addr show mdm0 2>/dev/null | grep inet
     fi ;;
 data)
     case ${2:-} in
-    on) rm -f /tmp/phoned.nodata; attach && data_up && echo "data on" ;;
+    on) rm -f /tmp/phoned.nodata; data_on && echo "data on (SIM $(data_sim))" ;;
     reconnect) reconnect && echo "data reconnected" ;;	# what the watcher tries first
     off) touch /tmp/phoned.nodata; data_down; echo "data off" ;;
     *) echo "phoned data on|off|reconnect"; exit 2 ;;
     esac ;;
+sim2)
+    case ${2:-} in
+    on) SIM2=1; sim2_on ;;
+    '') ;;
+    *) echo "phoned sim2 [on]"; exit 2 ;;
+    esac
+    echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)" ;;
 log) tail -${2:-20} "$LOG" ;;
 *) sed -n 2,22p "$0"; exit 2 ;;
 esac

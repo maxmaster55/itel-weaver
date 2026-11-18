@@ -64,6 +64,10 @@ pub struct CallScreen {
     ssam_id: u32,
     /// answer pressed, the modem not connected yet (shown as "answering…")
     answering: Option<Instant>,
+    /// the SIM an outgoing call goes out on; None until known (docs/69)
+    sim: Option<u8>,
+    /// "ask each time": the SIM choice is open
+    picking: bool,
 }
 
 /// how long "answering…" shows before the screen offers answering again
@@ -102,7 +106,22 @@ impl CallScreen {
             vol_at: None,
             ssam_id: 0,
             answering: None,
+            sim: None,
+            picking: false,
         }
+    }
+    /// Dial on the default SIM, or ask first ("ask each time" with two SIMs:
+    /// the choice page opens from `tick`).
+    fn dial(&mut self, cx: &mut Cx, n: String) {
+        let pref = cx.prefs.sim_call;
+        if self.sim.is_none() && super::simcards::must_ask(cx, pref) {
+            self.picking = true;
+            return;
+        }
+        let sim = *self.sim.get_or_insert_with(|| super::simcards::default_sim(cx, pref));
+        self.started = Instant::now();
+        cx.modem.send(Req::Fast(true));
+        cx.modem.send(Req::DialOn(sim, n));
     }
     /// Answer the ringing call; a second press while it connects does not
     /// queue another ATA.
@@ -280,8 +299,8 @@ impl Screen for CallScreen {
     fn enter(&mut self, cx: &mut Cx) {
         if let (Some(n), false) = (&self.dial, self.sent) {
             self.sent = true;
-            cx.modem.send(Req::Fast(true));
-            cx.modem.send(Req::Dial(n.clone()));
+            let n = n.clone();
+            self.dial(cx, n);
         }
         if self.dial.is_none() {
             self.incoming = true;
@@ -382,6 +401,24 @@ impl Screen for CallScreen {
         Nav::Stay
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
+        // "ask each time": open the SIM choice, then dial on the SIM picked
+        // (Back there cancels the call)
+        if self.picking {
+            if self.sim.is_none() {
+                self.sim = Some(u8::MAX);
+                return Nav::Push(super::simcards::pick_page("Call with"));
+            }
+            self.picking = false;
+            match super::simcards::take_pick() {
+                Some(s) => {
+                    self.sim = Some(s);
+                    if let Some(n) = self.dial.clone() {
+                        self.dial(cx, n);
+                    }
+                }
+                None => return Nav::Pop,
+            }
+        }
         if let Some((at, _)) = &self.ended {
             return if at.elapsed().as_millis() > 1800 { Nav::Pop } else { Nav::Stay };
         }
@@ -512,8 +549,7 @@ impl Screen for CallScreen {
                         self.seen = false;
                         self.started = Instant::now();
                         cx.say(format!("Busy: redial {}/3", self.redials));
-                        cx.modem.send(Req::Fast(true));
-                        cx.modem.send(Req::Dial(n));
+                        self.dial(cx, n);
                         return Nav::Stay;
                     }
                 }
@@ -542,6 +578,9 @@ impl Screen for CallScreen {
             (_, Some(4)) | (_, Some(5)) => (if self.answering.is_some() { "answering\u{2026}" } else { "incoming call" }.into(), t.accent),
             _ => ("connecting\u{2026}".into(), t.dim),
         };
+        // two SIMs in use: which one, in the state pill
+        let tag = super::simcards::tag(cx, c.map(|c| c.sim).or(self.sim.filter(|&s| s < 2)).unwrap_or(0));
+        let state = if tag.is_empty() || self.ended.is_some() { state } else { format!("{state} \u{b7} {tag}") };
         // a known caller as a big avatar, else the mascot; soft rings go out
         // while it is not connected
         let (mx, my, ms) = (W / 2, 50, 72);

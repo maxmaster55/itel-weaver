@@ -1063,6 +1063,20 @@ static int cli[NCLI] = { -1, -1, -1, -1 };
 #include "mocord_at.h"
 static struct at_route atr = AT_ROUTE_INIT;	/* the AT command in flight */
 
+/* Dual SIM (docs/69-dual-sim.md): stock's AT task runs in MUX mode here, and
+ * every command goes to the SIM in ATC's "current SIM" word (dual_sys 0 or 1;
+ * the link-to-SIM function 0x88B3D912 returns it for any link). Each client
+ * picks its SIM with !sim:N (default 0) and the word is set before each of
+ * its lines goes to stock. Unsolicited lines carry no SIM: clients ask both. */
+#define ATC_CUR_SIM	0x81C37898u
+#define NSIM		2
+static uint8_t cli_sim[NCLI];
+
+static void at_select_sim(unsigned sim)
+{
+	*(volatile uint32_t *)(uintptr_t)ATC_CUR_SIM = sim < NSIM ? sim : 0;
+}
+
 static void cli_send(int i, const void *p, size_t len)
 {
 	if (i >= 0 && i < NCLI && cli[i] >= 0 && write(cli[i], p, len) < 0 && errno != EAGAIN) {
@@ -1202,6 +1216,7 @@ static uint32_t h_irq_disable(uint32_t irq);
 
 static int tun_fd = -1;			/* data bridge (tun:CID), below */
 static uint32_t tun_cid = 1;
+static uint32_t tun_sim;		/* SIM (dual_sys) that carries mobile data: !datasim:N */
 static unsigned long tun_up, tun_down, tun_down_dropped;
 volatile int in_hook;			/* used by hook_common (assembly) */
 uint32_t hook_caller_sp;		/* the hooked function's caller: sp at entry - 16 */
@@ -2319,6 +2334,7 @@ static void later_entry(uint32_t arg)
 			virq_off = 0;
 			deliver_pending();
 			strcat(later[i].at, "\r");
+			at_select_sim(0);
 			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(
 				AT_LINK, strlen(later[i].at), later[i].at);
 			continue;
@@ -2585,6 +2601,8 @@ static unsigned mn_calls_in_use(void)
  *                         while an AT command is in flight (phoned's watchdog)
  *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
  *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
+ *   !sim[:N]              this client's AT commands go to SIM N (0, 1)
+ *   !datasim[:N]          mobile data (mdm0 uplink) on SIM N
  *   !say:FILE[:REPEAT[:GAPMS[:A:B]]]  play 8 kHz S16 mono PCM to the far end
  *                         of the call (docs/59); !say:stop, !say:status
  * The result goes to the log and back to that client as "! ..." text.
@@ -2674,6 +2692,14 @@ static void serve_cmd(char *s, int who)
 		r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(fn | 1))(
 			a[0], a[1], a[2], a[3]);
 		snprintf(out, sizeof(out), "! %#x returned %#x\r\n", fn, r);
+	} else if ((n == 1 || n == 2) && !strcmp(f[0], "sim")) {
+		if (n == 2 && num(f[1]) < NSIM)
+			cli_sim[who] = num(f[1]);
+		snprintf(out, sizeof(out), "! sim: %u\r\n", cli_sim[who]);
+	} else if ((n == 1 || n == 2) && !strcmp(f[0], "datasim")) {
+		if (n == 2 && num(f[1]) < NSIM)
+			tun_sim = num(f[1]);
+		snprintf(out, sizeof(out), "! datasim: %u\r\n", tun_sim);
 	} else if (n == 2 && !strcmp(f[0], "get")) {
 		uint32_t a = num(f[1]);
 
@@ -2748,6 +2774,7 @@ static void serve_entry(uint32_t arg)
 				close(fd);	/* full */
 			} else {
 				cli[i] = fd;
+				cli_sim[i] = 0;
 				len[i] = 0;
 				ready[i] = 0;
 			}
@@ -2812,6 +2839,7 @@ static void serve_entry(uint32_t arg)
 			at_route_send(&atr, i, serve_ms());
 			virq_off = 0;
 			deliver_pending();
+			at_select_sim(cli_sim[i]);
 			at_to_stock(line[i], len[i]);
 			ready[i] = 0;
 			len[i] = 0;
@@ -2829,6 +2857,7 @@ static void serve_entry(uint32_t arg)
 
 			line[i][len[i]++] = '\r';
 			line[i][len[i]] = 0;
+			at_select_sim(cli_sim[i]);
 			at_to_stock(line[i], len[i]);
 			ready[i] = 0;
 			len[i] = 0;
@@ -2977,7 +3006,7 @@ static void tun_entry(uint32_t arg)
 
 		if (n > 0) {
 			tun_up++;
-			((uint32_t (*)(uint32_t, void *, uint32_t, uint32_t))DSM_UPLINK)(0, pkt, n, tun_cid);
+			((uint32_t (*)(uint32_t, void *, uint32_t, uint32_t))DSM_UPLINK)(tun_sim, pkt, n, tun_cid);
 			continue;
 		}
 		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(10);

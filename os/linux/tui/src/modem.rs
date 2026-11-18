@@ -2,6 +2,13 @@
 //! server, see os/linux/modem). The interface never waits for the modem: it
 //! reads the latest snapshot and sends requests; answers come back as events.
 //! `--fake` replaces the server with canned answers for PC tests.
+//!
+//! Dual SIM (docs/69-dual-sim.md): mocord sends a client's commands to the
+//! SIM it picked with `!sim:N` (0 = SIM 1, 1 = SIM 2). The worker keeps one
+//! connection and switches it before each command whose SIM differs. SIM 1's
+//! state is `Shared::status`, SIM 2's `Shared::status2` (polled only while
+//! SIM 2 is on in Settings). Unsolicited lines (RING, +CMTI) carry no SIM, so
+//! the call list and the messages are read from both SIMs.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -63,6 +70,8 @@ pub fn reg_name(r: Option<u8>) -> &'static str {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
+    /// 0 = SIM 1, 1 = SIM 2
+    pub sim: u8,
     pub idx: u8,
     pub incoming: bool,
     /// 0 active 1 held 2 dialling 3 alerting 4 incoming 5 waiting
@@ -92,25 +101,60 @@ pub enum Event {
 }
 
 pub enum Req {
+    /// an AT command for SIM 1 (call control: for the SIM of the call)
     Raw(u32, String, u64),
+    /// an AT command for SIM n (0 = SIM 1, 1 = SIM 2)
+    RawOn(u8, u32, String, u64),
     /// read every SIM phonebook entry
     SimBook,
-    Dial(String),
+    /// dial on SIM n (the interface picks it: apps/simcards.rs)
+    DialOn(u8, String),
     Answer,
     Hangup,
     SmsList,
     SmsSend(String, String),
+    SmsSendOn(u8, String, String),
     /// poll the call list every second (during calls)
     Fast(bool),
+}
+/// AT commands that control a call (they go to the SIM of the call)
+fn is_call_at(c: &str) -> bool {
+    const CALL_AT: [&str; 5] = ["AT+CHLD", "AT+VTS", "AT+SSAM", "AT+CMUT", "AT+CLVL"];
+    CALL_AT.iter().any(|p| c.starts_with(p))
 }
 impl Req {
     /// Call control: runs before anything else waiting (Worker::urgent).
     fn is_call(&self) -> bool {
-        const CALL_AT: [&str; 5] = ["AT+CHLD", "AT+VTS", "AT+SSAM", "AT+CMUT", "AT+CLVL"];
         match self {
-            Req::Answer | Req::Hangup | Req::Dial(_) | Req::Fast(_) => true,
-            Req::Raw(_, c, _) => CALL_AT.iter().any(|p| c.starts_with(p)),
+            Req::Answer | Req::Hangup | Req::DialOn(..) | Req::Fast(_) => true,
+            Req::Raw(_, c, _) | Req::RawOn(_, _, c, _) => is_call_at(c),
             _ => false,
+        }
+    }
+}
+
+/// Which SIMs are used for what (Settings > SIM cards), set by the interface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimUse {
+    /// SIM 2 on: polled, its calls and messages read
+    pub sim2: bool,
+    /// default SIM for messages sent without one (devlink, quick replies):
+    /// 0 SIM 1, 1 SIM 2, 2 ask each time (= SIM 1 here)
+    pub sms: u8,
+}
+impl Default for SimUse {
+    fn default() -> Self {
+        SimUse { sim2: true, sms: 0 }
+    }
+}
+impl SimUse {
+    /// The SIM a request without one goes to: SIM 2 only when it is the
+    /// default and ready ("ask" here means SIM 1: the interface asks first).
+    pub fn pick(&self, pref: u8, s2: &Status) -> u8 {
+        if pref == 1 && self.sim2 && s2.sim == Some(true) {
+            1
+        } else {
+            0
         }
     }
 }
@@ -118,6 +162,9 @@ impl Req {
 #[derive(Default)]
 pub struct Shared {
     pub status: Status,
+    /// SIM 2 (default: never seen, `up` false)
+    pub status2: Status,
+    pub sims: SimUse,
     pub calls: Vec<Call>,
     pub events: Vec<Event>,
 }
@@ -148,6 +195,14 @@ impl Modem {
     }
     pub fn status(&self) -> Status {
         self.sh.lock().unwrap().status.clone()
+    }
+    /// SIM 2's state; `sim == Some(true)` when a card is there and ready.
+    pub fn status2(&self) -> Status {
+        self.sh.lock().unwrap().status2.clone()
+    }
+    /// Settings > SIM cards changed (or at start)
+    pub fn set_sims(&self, u: SimUse) {
+        self.sh.lock().unwrap().sims = u;
     }
     pub fn calls(&self) -> Vec<Call> {
         self.sh.lock().unwrap().calls.clone()
@@ -184,7 +239,7 @@ fn parse_clcc(lines: &[String]) -> Option<Vec<Call>> {
             if ucs2 {
                 num = sim_name(&num);
             }
-            Some(Call { idx: f.first()?.parse().ok()?, incoming: f.get(1)? == &"1", stat: f.get(2)?.parse().ok()?, num })
+            Some(Call { sim: 0, idx: f.first()?.parse().ok()?, incoming: f.get(1)? == &"1", stat: f.get(2)?.parse().ok()?, num })
         })
         .collect()
 }
@@ -209,6 +264,11 @@ struct Worker {
     mref: u8,
     /// the phone's own message store (see sms_list)
     store: std::path::PathBuf,
+    /// the SIM this connection sends to now (mocord: !sim:N), and the one
+    /// the command being run is for
+    cur: u8,
+    want: u8,
+    last_status2: Instant,
 }
 
 /// The phone's message store: one message per line, oldest first,
@@ -270,7 +330,7 @@ const STALE_FORGET: Duration = Duration::from_secs(70);
 impl Worker {
     fn new(sh: Arc<Mutex<Shared>>, rx: Receiver<Req>, addr: String, store: std::path::PathBuf) -> Worker {
         let long_ago = Instant::now() - Duration::from_secs(60);
-        Worker { sh, rx, addr, conn: None, buf: Vec::new(), pending: Default::default(), stale: 0, stale_at: long_ago, nested: false, last_calls: long_ago, fast: false, mref: 0, store }
+        Worker { sh, rx, addr, conn: None, buf: Vec::new(), pending: Default::default(), stale: 0, stale_at: long_ago, nested: false, last_calls: long_ago, fast: false, mref: 0, store, cur: 0, want: 0, last_status2: long_ago }
     }
     fn connect(&mut self) -> bool {
         if self.conn.is_none() {
@@ -279,8 +339,9 @@ impl Worker {
                 let _ = c.set_nodelay(true);
                 self.conn = Some(c);
                 self.buf.clear();
-                // a new connection owes us nothing
+                // a new connection owes us nothing, and starts on SIM 1
                 self.stale = 0;
+                self.cur = 0;
             }
         }
         self.conn.is_some()
@@ -360,6 +421,7 @@ impl Worker {
             return;
         }
         self.nested = true;
+        let want = self.want;
         loop {
             self.pull();
             if let Some(i) = self.pending.iter().position(Req::is_call) {
@@ -373,7 +435,61 @@ impl Worker {
             }
             break;
         }
+        self.want = want;
         self.nested = false;
+    }
+    /// Point the connection at `sim` (mocord's `!sim:N`, answered at once
+    /// with "! sim: N"). Lines that come meanwhile are unsolicited or late.
+    fn select(&mut self, sim: u8) -> bool {
+        if self.cur == sim {
+            return true;
+        }
+        let ok = self.conn.as_mut().map(|c| c.write_all(format!("!sim:{sim}\r\n").as_bytes()).is_ok()).unwrap_or(false);
+        if !ok {
+            self.conn = None;
+            return false;
+        }
+        let want = format!("! sim: {sim}");
+        let end = Instant::now() + Duration::from_millis(2000);
+        loop {
+            while let Some(l) = self.line() {
+                if l == want {
+                    self.cur = sim;
+                    return true;
+                }
+                if l.starts_with("! ") {
+                    return false; // an older mocord: "! bad command"
+                }
+                if self.stale > 0 && Self::is_final("", &l) {
+                    self.stale -= 1;
+                } else if !l.is_empty() {
+                    self.urc(&l);
+                }
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.conn.is_none() {
+                return false;
+            }
+            self.fill(left);
+        }
+    }
+    /// Run `f` with its commands going to `sim`.
+    fn on<T>(&mut self, sim: u8, f: impl FnOnce(&mut Self) -> T) -> T {
+        let was = std::mem::replace(&mut self.want, sim);
+        let r = f(self);
+        self.want = was;
+        r
+    }
+    fn sim2_ready(&self) -> bool {
+        let s = self.sh.lock().unwrap();
+        s.sims.sim2 && s.status2.sim == Some(true)
+    }
+    /// The SIM that call control (answer, hold, DTMF) is for: the ringing
+    /// call's when `ringing`, else the active one's, else the held one's, else SIM 1.
+    fn call_sim(&self, ringing: bool) -> u8 {
+        let s = self.sh.lock().unwrap();
+        let pick = |st: &[u8]| s.calls.iter().find(|c| st.contains(&c.stat)).map(|c| c.sim);
+        if ringing { pick(&[4, 5]) } else { None }.or_else(|| pick(&[0, 2, 3])).or_else(|| pick(&[1])).unwrap_or(0)
     }
     fn pull(&mut self) {
         while let Ok(r) = self.rx.try_recv() {
@@ -388,11 +504,15 @@ impl Worker {
     /// command's, and the one after for the one after. Those are counted
     /// (`stale`) and dropped.
     fn at(&mut self, cmd: &str, timeout_ms: u64, prompt_text: Option<&str>) -> Result<Vec<String>, String> {
+        let sim = self.want;
         self.urgent();
         if !self.connect() {
             return Err("modem not running".into());
         }
         self.drain_idle();
+        if !self.select(sim) {
+            return Err(if self.conn.is_some() { "this modem has one SIM channel".into() } else { "modem closed".into() });
+        }
         let ok = self.conn.as_mut().map(|c| c.write_all(format!("{cmd}\r\n").as_bytes()).is_ok()).unwrap_or(false);
         if !ok {
             self.conn = None;
@@ -454,6 +574,42 @@ impl Worker {
     }
     fn first(&mut self, cmd: &str, pfx: &str) -> Option<String> {
         self.at(cmd, 3000, None).ok()?.into_iter().find(|l| l.starts_with(pfx)).map(|l| l[pfx.len()..].trim().to_string())
+    }
+
+    /// SIM 2's state: whether a card answers, then its network. Every 12 s,
+    /// only while SIM 2 is on in Settings.
+    fn refresh2(&mut self) {
+        if !self.sh.lock().unwrap().sims.sim2 {
+            self.sh.lock().unwrap().status2 = Status::default();
+            return;
+        }
+        if self.last_status2.elapsed() < Duration::from_secs(12) {
+            return;
+        }
+        self.last_status2 = Instant::now();
+        let s = self.on(1, |w| {
+            let mut s = Status { up: w.connect(), ..Default::default() };
+            if !s.up {
+                return s;
+            }
+            // no card: "+CME ERROR: 10" (not inserted) or 14 (the slot never answered)
+            s.sim = match w.at("AT+CPIN?", 3000, None) {
+                Ok(l) => Some(l.iter().any(|l| l.contains("READY"))),
+                Err(e) if e.starts_with("+CME ERROR") => Some(false),
+                Err(_) => None,
+            };
+            if s.sim == Some(true) {
+                s.csq = w.first("AT+CSQ", "+CSQ:").and_then(|v| v.split(',').next()?.trim().parse().ok());
+                if let Some(v) = w.first("AT+COPS?", "+COPS:") {
+                    s.oper = quoted(&v, 0).unwrap_or("").to_string();
+                    s.act = v.rsplit(',').next().filter(|t| !t.contains('"')).and_then(|t| t.trim().parse().ok());
+                }
+                s.creg = w.first("AT+CREG?", "+CREG:").and_then(|v| v.split(',').nth(1)?.trim().parse().ok());
+            }
+            s.up = w.conn.is_some();
+            s
+        });
+        self.sh.lock().unwrap().status2 = s;
     }
 
     fn refresh(&mut self) {
@@ -544,9 +700,19 @@ impl Worker {
         self.fast = !calls.is_empty();
         self.sh.lock().unwrap().calls = calls;
     }
+    /// The calls of both SIMs (SIM 2 only when it is ready).
     fn clcc(&mut self) -> Result<Vec<Call>, String> {
-        let lines = self.at("AT+CLCC", 3000, None)?;
-        parse_clcc(&lines).ok_or_else(|| "not a call list".to_string())
+        let mut all = self.clcc_on(0)?;
+        if self.sim2_ready() {
+            all.extend(self.clcc_on(1)?);
+        }
+        Ok(all)
+    }
+    fn clcc_on(&mut self, sim: u8) -> Result<Vec<Call>, String> {
+        let lines = self.on(sim, |w| w.at("AT+CLCC", 3000, None))?;
+        let mut c = parse_clcc(&lines).ok_or_else(|| "not a call list".to_string())?;
+        c.iter_mut().for_each(|c| c.sim = sim);
+        Ok(c)
     }
     /// All messages, oldest first. Messages on the SIM move to the phone's
     /// store (<data>/sms.txt) and are then deleted from the SIM, so the SIM
@@ -678,6 +844,7 @@ impl Worker {
             if last_status.elapsed() >= Duration::from_secs(every) {
                 last_status = Instant::now();
                 self.refresh();
+                self.refresh2();
             }
             // unsolicited lines, and wait a little for requests
             if self.conn.is_some() {
@@ -695,7 +862,8 @@ impl Worker {
     fn answer(&mut self) {
         let mut why = String::new();
         for _ in 0..2 {
-            match self.at("ATA", 10000, None) {
+            let sim = self.call_sim(true);
+            match self.on(sim, |w| w.at("ATA", 10000, None)) {
                 Ok(_) => {
                     self.poll_calls();
                     return;
@@ -714,7 +882,11 @@ impl Worker {
     fn handle(&mut self, r: Req) {
         match r {
             Req::Raw(id, cmd, ms) => {
-                let r = self.at(&cmd, ms, None);
+                let sim = if is_call_at(&cmd) { self.call_sim(false) } else { 0 };
+                self.handle(Req::RawOn(sim, id, cmd, ms));
+            }
+            Req::RawOn(sim, id, cmd, ms) => {
+                let r = self.on(sim, |w| w.at(&cmd, ms, None));
                 let (ok, t) = match r {
                     Ok(l) => (true, l.join("\n")),
                     Err(e) => (false, e),
@@ -725,9 +897,9 @@ impl Worker {
                 let r = self.sim_book();
                 self.push(Event::SimBook(r));
             }
-            Req::Dial(n) => {
+            Req::DialOn(sim, n) => {
                 self.fast = true;
-                let r = self.at(&format!("ATD{n};"), 20000, None);
+                let r = self.on(sim, |w| w.at(&format!("ATD{n};"), 20000, None));
                 if let Err(e) = r {
                     self.push(Event::Done(0, false, format!("dial: {e}")));
                 }
@@ -736,17 +908,37 @@ impl Worker {
             }
             Req::Answer => self.answer(),
             Req::Hangup => {
-                let _ = self.at("ATH", 5000, None);
+                // ATH on every SIM with a call (one can ring while the other talks)
+                let mut sims: Vec<u8> = self.sh.lock().unwrap().calls.iter().map(|c| c.sim).collect();
+                sims.sort();
+                sims.dedup();
+                if sims.is_empty() {
+                    sims.push(0);
+                }
+                for sim in sims {
+                    let _ = self.on(sim, |w| w.at("ATH", 5000, None));
+                }
                 self.poll_calls();
             }
             Req::SmsList => {
                 // one read serves every request queued meanwhile
                 self.pending.retain(|r| !matches!(r, Req::SmsList));
-                let l = self.sms_list();
+                // SIM 2's messages move to the phone's store first; the list is the store
+                if self.sim2_ready() {
+                    let _ = self.on(1, |w| w.sms_list());
+                }
+                let l = self.on(0, |w| w.sms_list());
                 self.push(Event::Sms(l.unwrap_or_default()));
             }
             Req::SmsSend(num, text) => {
-                let r = self.sms_send(&num, &text);
+                let sim = {
+                    let s = self.sh.lock().unwrap();
+                    s.sims.pick(s.sims.sms, &s.status2)
+                };
+                self.handle(Req::SmsSendOn(sim, num, text));
+            }
+            Req::SmsSendOn(sim, num, text) => {
+                let r = self.on(sim, |w| w.sms_send(&num, &text));
                 self.push(Event::SmsSent(r.is_ok(), r.err().unwrap_or_default()));
             }
             Req::Fast(f) => self.fast = f,
@@ -767,6 +959,10 @@ impl Fake {
         {
             let mut s = sh.lock().unwrap();
             s.status = Status { up: true, csq: Some(24), oper: "Vodafone EG".into(), act: Some(3), creg: Some(1), cgreg: Some(1), cgatt: Some(true), sim: Some(true), apn: "internet.vodafone.net".into() };
+            // WTUI_FAKE_SIM2=1: a second SIM, ready (PC tests of the dual-SIM screens)
+            if std::env::var("WTUI_FAKE_SIM2").is_ok_and(|v| v == "1") {
+                s.status2 = Status { up: true, csq: Some(14), oper: "Orange EG".into(), act: Some(0), creg: Some(1), sim: Some(true), ..Default::default() };
+            }
         }
         let inbox = vec![
             Sms { idx: 1, mine: false, num: "+201001234567".into(), date: "26/11/14,13:58".into(), text: "Are you coming tonight?".into() },
@@ -800,14 +996,15 @@ impl Fake {
                     }
                     Req::Raw(id, c, _) if c == "AT+SSAM?" => s.events.push(Event::Done(id, true, "+SSAM: 0".into())),
                     Req::Raw(id, c, _) => s.events.push(Event::Done(id, true, format!("(fake) {c}"))),
-                    Req::Dial(n) if n == "0001" => {
-                        self.call = Some((Call { idx: 1, incoming: false, stat: 0, num: "+201001234567".into() }, Instant::now()));
-                        self.second = Some(Call { idx: 2, incoming: true, stat: 5, num: "0225551234".into() });
+                    Req::DialOn(_, n) if n == "0001" => {
+                        self.call = Some((Call { sim: 0, idx: 1, incoming: false, stat: 0, num: "+201001234567".into() }, Instant::now()));
+                        self.second = Some(Call { sim: 1, idx: 2, incoming: true, stat: 5, num: "0225551234".into() });
                     }
                     Req::SimBook => s.events.push(Event::SimBook(Ok(vec![("Sim Person".into(), "+201000000001".into()), ("Another".into(), "0100000002".into())]))),
                     // dialling 0000 fakes an incoming call (screenshots of the ringing screen)
-                    Req::Dial(n) if n == "0000" => self.call = Some((Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now())),
-                    Req::Dial(n) => self.call = Some((Call { idx: 1, incoming: false, stat: 2, num: n }, Instant::now())),
+                    Req::DialOn(_, n) if n == "0000" => self.call = Some((Call { sim: 0, idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now())),
+                    Req::DialOn(sim, n) => self.call = Some((Call { sim, idx: 1, incoming: false, stat: 2, num: n }, Instant::now())),
+                    Req::RawOn(_, id, c, _) => s.events.push(Event::Done(id, true, format!("(fake) {c}"))),
                     Req::Answer => {
                         if let Some((c, _)) = &mut self.call {
                             c.stat = 0;
@@ -822,7 +1019,7 @@ impl Fake {
                         l.extend(self.sent.iter().cloned());
                         s.events.push(Event::Sms(l));
                     }
-                    Req::SmsSend(num, text) => {
+                    Req::SmsSend(num, text) | Req::SmsSendOn(_, num, text) => {
                         self.sent.push(Sms { idx: 10 + self.sent.len() as u32, mine: true, num, date: crate::clock_str("%y/%m/%d,%H:%M:%S"), text });
                         s.events.push(Event::SmsSent(true, String::new()));
                     }
@@ -831,7 +1028,7 @@ impl Fake {
             }
             // `touch <data>/fake-ring`: a call comes in (PC tests: asleep, locked, in an app)
             if std::fs::remove_file(data.join("fake-ring")).is_ok() {
-                self.call = Some((Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now()));
+                self.call = Some((Call { sim: 0, idx: 1, incoming: true, stat: 4, num: "+201001234567".into() }, Instant::now()));
             }
             if let Some((c, at)) = &mut self.call {
                 if c.stat == 2 && at.elapsed() > Duration::from_secs(2) {
@@ -942,7 +1139,7 @@ mod tests {
     fn call_list_survives_a_wrong_or_empty_answer() {
         let (a, _) = server(vec![("AT+CLCC", 0, "+CSQ: 9,0\nOK"), ("AT+CLCC", 0, "OK"), ("AT+CLCC", 0, RINGING), ("AT+CLCC", 0, "OK"), ("AT+CLCC", 0, "OK")]);
         let (mut w, _tx) = worker(a);
-        let ring = Call { idx: 1, incoming: true, stat: 4, num: "+201001234567".into() };
+        let ring = Call { sim: 0, idx: 1, incoming: true, stat: 4, num: "+201001234567".into() };
         w.sh.lock().unwrap().calls = vec![ring.clone()];
         w.poll_calls(); // an answer meant for AT+CSQ: kept
         assert_eq!(w.sh.lock().unwrap().calls, vec![ring.clone()]);
@@ -956,7 +1153,7 @@ mod tests {
     fn no_modem_no_calls() {
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
         let (mut w, _tx) = worker(free);
-        w.sh.lock().unwrap().calls = vec![Call { idx: 1, incoming: true, stat: 4, num: String::new() }];
+        w.sh.lock().unwrap().calls = vec![Call { sim: 0, idx: 1, incoming: true, stat: 4, num: String::new() }];
         w.poll_calls();
         assert!(w.sh.lock().unwrap().calls.is_empty());
     }
@@ -967,6 +1164,63 @@ mod tests {
         let (mut w, _tx) = worker(a);
         assert!(w.at("AT+CMGS=22", 2000, Some("0011000C91")).is_ok());
         assert_eq!(log.lock().unwrap().last().map(String::as_str), Some("0011000C91\x1a"));
+    }
+
+    fn ready2(w: &Worker) {
+        let mut s = w.sh.lock().unwrap();
+        s.sims = SimUse { sim2: true, sms: 1 };
+        s.status2.sim = Some(true);
+    }
+
+    #[test]
+    fn calls_of_both_sims_carry_their_sim() {
+        let (a, log) = server(vec![("AT+CLCC", 0, "OK"), ("!sim:1", 0, "! sim: 1"), ("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        ready2(&w);
+        let c = w.clcc().unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].sim, 1);
+        assert_eq!(log.lock().unwrap().clone(), vec!["AT+CLCC", "!sim:1", "AT+CLCC"]);
+        // answering goes to the ringing SIM, without switching again
+        w.sh.lock().unwrap().calls = c;
+        w.answer();
+        assert_eq!(log.lock().unwrap()[3], "ATA");
+    }
+
+    #[test]
+    fn default_sim_and_back() {
+        let (a, log) = server(vec![("!sim:1", 0, "! sim: 1"), ("!sim:0", 0, "! sim: 0"), ("!sim:1", 0, "! sim: 1"), ("!sim:0", 0, "! sim: 0")]);
+        let (mut w, _tx) = worker(a);
+        ready2(&w);
+        w.handle(Req::SmsSend("123".into(), "hi".into()));
+        // a plain command goes to SIM 1 again
+        w.handle(Req::Raw(1, "AT+CSQ".into(), 1000));
+        let l = log.lock().unwrap().clone();
+        // the SIM each command went to: the last !sim before it
+        let sim_of = |cmd: &str| {
+            let i = l.iter().position(|c| c == cmd).unwrap();
+            l[..i].iter().rev().find(|c| c.starts_with("!sim:")).cloned().unwrap_or("!sim:0".into())
+        };
+        assert_eq!(sim_of("AT+CMGF=0"), "!sim:1", "{l:?}");
+        assert_eq!(sim_of("AT+CSQ"), "!sim:0", "{l:?}");
+    }
+
+    #[test]
+    fn an_old_mocord_does_not_get_sim2_commands() {
+        let (a, log) = server(vec![("!sim:1", 0, "! bad command")]);
+        let (mut w, _tx) = worker(a);
+        assert!(w.on(1, |w| w.at("ATD123;", 1000, None)).is_err());
+        assert!(!log.lock().unwrap().iter().any(|c| c.starts_with("ATD")));
+    }
+
+    #[test]
+    fn sim2_off_is_never_asked() {
+        let (a, log) = server(vec![]);
+        let (mut w, _tx) = worker(a);
+        w.sh.lock().unwrap().sims.sim2 = false;
+        w.refresh2();
+        w.handle(Req::SmsSend("1".into(), "x".into()));
+        assert!(!log.lock().unwrap().iter().any(|c| c.starts_with('!')));
     }
 
     #[test]

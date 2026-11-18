@@ -41,11 +41,11 @@ pub struct Item {
     value: Option<fn(&Cx) -> String>,
 }
 
-fn it(label: &'static str, sub: &'static str, key: &'static str, kind: Kind) -> Item {
+pub(super) fn it(label: &'static str, sub: &'static str, key: &'static str, kind: Kind) -> Item {
     Item { label, sub, kind, key, then: None, gate: None, value: None }
 }
 impl Item {
-    fn then(mut self, f: fn(&mut Cx)) -> Self {
+    pub(super) fn then(mut self, f: fn(&mut Cx)) -> Self {
         self.then = Some(f);
         self
     }
@@ -53,7 +53,7 @@ impl Item {
         self.gate = Some(f);
         self
     }
-    fn value(mut self, f: fn(&Cx) -> String) -> Self {
+    pub(super) fn value(mut self, f: fn(&Cx) -> String) -> Self {
         self.value = Some(f);
         self
     }
@@ -441,6 +441,7 @@ fn network() -> Page {
         "Network",
         vec![
             it("Airplane mode", "radio off", "airplane", Kind::Toggle(|p| p.airplane, |p, v| p.airplane = v)).then(fx_airplane),
+            it("SIM cards", "names, SIM 2, which SIM for what", "", Kind::Open(|| Box::new(super::simcards::page()))).value(super::simcards::summary),
             it("Mobile data", "", "data", Kind::Toggle(|p| p.data, |p, v| p.data = v)).then(fx_data).gate(radio_off),
             it("Data roaming", "data outside your country", "roaming", Kind::Toggle(|p| p.roaming, |p, v| p.roaming = v)).gate(data_off),
             it("Access point (APN)", "", "", Kind::Open(|| Box::new(Apn::new()))).value(|cx| cx.modem_conf_get("APN").unwrap_or_else(|| "default".into())),
