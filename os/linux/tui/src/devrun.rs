@@ -15,6 +15,14 @@
 //! another program. Programs that write may not touch /proc, /sys, /etc,
 //! the system directories or /sdcard/.weaveros; `..` is refused everywhere.
 //!
+//! Also refused: `find -delete`, `tar -C` outside /sdcard, `rm` of /sdcard
+//! itself, curl/wget aimed at this phone (loopback, 192.168.7.2, ports 4750
+//! and 4760, `--connect-to`, `--resolve`), sqlite3 `-init`/`-cmd` (it always
+//! runs with `-safe`). Writing programs may name only /sdcard (not
+//! /sdcard/.weaveros); relative paths mean /sdcard (the child's directory).
+//! The child runs with a 64 MB address space, 64 MB file size and nice 19,
+//! and only one `/run` runs at a time (a second gets 429).
+//!
 //! Time limit 20 s (1..=120 via `timeout`), output cap 64 KB per stream.
 //! Nothing stays running: one child per request, its process group killed
 //! on timeout.
@@ -35,7 +43,7 @@ pub const OUT_MAX: usize = 64 << 10;
 const TOOLS_BIN: &str = "/sdcard/.weaveros/tools/bin";
 
 /// Static tools on the card (scripts/build-tools.sh).
-pub const TOOLS: &[&str] = &["jq", "sqlite3", "curl", "socat", "rsync", "strace", "file", "bc", "sox", "lame", "unzip", "xz"];
+pub const TOOLS: &[&str] = &["jq", "sqlite3", "curl", "rsync", "file", "bc", "sox", "lame", "unzip", "xz"];
 
 /// Busybox applets: reading, text, files, archives, system facts, network.
 pub const APPLETS: &[&str] = &[
@@ -137,13 +145,12 @@ pub fn check(argv: &[String]) -> Result<(), String> {
     }
     let has = |w: &[&str]| argv.iter().skip(1).any(|a| w.iter().any(|x| a == x || a.starts_with(&format!("{x}="))));
     let bad = match prog.as_str() {
-        "find" => has(&["-exec", "-execdir", "-ok", "-okdir"]),
+        "find" => has(&["-exec", "-execdir", "-ok", "-okdir", "-delete"]),
         "tar" => has(&["--to-command", "--use-compress-program", "--checkpoint-action", "--rsh-command", "-I"]),
         "rsync" => argv.iter().skip(1).any(|a| a.starts_with("-e") || a.contains("rsh") || a.contains("rsync-path") || a.contains("::") || a.contains('@')),
-        "socat" => argv.iter().skip(1).any(|a| ["exec", "system", "pty", "shell"].iter().any(|w| a.to_lowercase().contains(w))),
-        "sqlite3" => argv.iter().skip(1).any(|a| a.trim_start().starts_with('.') || a.to_lowercase().contains("load_extension")),
-        "strace" => has(&["-p", "-P", "--attach", "--inject", "--fault", "-e"]) || argv.iter().skip(1).any(|a| a.starts_with("-e") || a.starts_with("-p")),
-        "wget" | "curl" => has(&["-K", "--config", "--proxy-cmd", "-P"]),
+        // -init and -cmd run SQL or dot-commands before -safe could judge them
+        "sqlite3" => has(&["-init", "--init", "-cmd", "--cmd"]) || argv.iter().skip(1).any(|a| a.trim_start().starts_with('.') || a.to_lowercase().contains("load_extension")),
+        "wget" | "curl" => has(&["-K", "--config", "--proxy-cmd", "-P", "--connect-to", "--resolve"]) || argv.iter().skip(1).any(|a| local_target(a)),
         "sed" | "unzip" | "zip" | "xz" | "gzip" | "ls" | "top" => false,
         "ip" | "ifconfig" => argv.iter().skip(1).any(|a| ["add", "del", "set", "flush", "up", "down", "route", "link", "netns", "addr", "replace"].contains(&a.as_str())),
         _ => false,
@@ -151,7 +158,79 @@ pub fn check(argv: &[String]) -> Result<(), String> {
     if bad {
         return Err(format!("refused: that {prog} option can run other programs or change the system"));
     }
+    if !reader {
+        for c in path_args(argv) {
+            let r = resolve(&c);
+            if !DEV_OK.contains(&r.as_str()) && !sd_ok(&r) {
+                return Err(format!("refused: {prog} writes, and {c} is outside /sdcard (or inside /sdcard/.weaveros)"));
+            }
+            if prog == "rm" && r == "/sdcard" {
+                return Err("refused: rm of /sdcard itself".into());
+            }
+        }
+        if prog == "tar" {
+            // -Cdir, -C dir, --directory=dir, --directory dir
+            for (i, a) in argv.iter().enumerate().skip(1) {
+                let d = match a.as_str() {
+                    "-C" | "--directory" => argv.get(i + 1).map(String::as_str),
+                    _ => a.strip_prefix("--directory=").or_else(|| a.strip_prefix("-C")),
+                };
+                if d.is_some_and(|d| !sd_ok(&resolve(d))) {
+                    return Err("refused: tar -C must stay inside /sdcard (not /sdcard/.weaveros)".into());
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// Absolute form of a path argument: relative ones are under /sdcard (the
+/// child's directory); `.` and empty parts and trailing slashes are dropped
+/// (`..` never gets here, [`check`] refuses it).
+fn resolve(p: &str) -> String {
+    let abs = if p.starts_with('/') { p.to_string() } else { format!("/sdcard/{p}") };
+    let parts: Vec<&str> = abs.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+    format!("/{}", parts.join("/"))
+}
+
+/// A writing program may touch /sdcard, but not the card's own /sdcard/.weaveros.
+fn sd_ok(r: &str) -> bool {
+    let inside = |d: &str| r == d || r.strip_prefix(d).is_some_and(|x| x.starts_with('/'));
+    inside("/sdcard") && !inside("/sdcard/.weaveros")
+}
+
+/// The arguments that may be paths: the plain ones and the value of `--opt=value`
+/// (URLs and bare options are left out).
+fn path_args(argv: &[String]) -> Vec<String> {
+    argv.iter()
+        .skip(1)
+        .filter_map(|a| if a.starts_with('-') { a.split_once('=').map(|x| x.1) } else { Some(a.as_str()) })
+        .filter(|p| !p.is_empty() && !p.contains("://"))
+        .map(String::from)
+        .collect()
+}
+
+/// A curl or wget argument (or `--opt=value`) naming this phone: a loopback or
+/// the phone's own address, or the devlink and control ports (4750, 4760).
+fn local_target(arg: &str) -> bool {
+    let a = if arg.starts_with('-') { arg.split_once('=').map_or("", |x| x.1) } else { arg };
+    let a = a.rsplit_once("://").map_or(a, |x| x.1);
+    let auth = a.split(['/', '?', '#']).next().unwrap_or("");
+    let auth = auth.rsplit_once('@').map_or(auth, |x| x.1).to_lowercase();
+    let (host, port) = match auth.strip_prefix('[') {
+        Some(r) => r.split_once(']').map_or((r, ""), |(h, p)| (h, p.trim_start_matches(':'))),
+        None if auth.matches(':').count() > 1 => (auth.as_str(), ""), // bare IPv6
+        None => auth.rsplit_once(':').unwrap_or((auth.as_str(), "")),
+    };
+    let host = host.trim_end_matches('.');
+    let numeric = !host.is_empty() && (host.starts_with("0x") || host.bytes().all(|b| b.is_ascii_digit())); // 0, 2130706433, 0x7f000001
+    ["4750", "4760"].contains(&port)
+        || numeric
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.starts_with("127.")
+        || host == "0.0.0.0"
+        || ["::1", "0:0:0:0:0:0:0:1", "::", "192.168.7.2"].contains(&host)
 }
 
 /// What a finished child produced.
@@ -240,10 +319,63 @@ fn command(prog: &str, args: &[String]) -> Command {
         c = Command::new(if Path::new(&full).exists() { full } else { "/bin/busybox".into() });
         c.arg(prog);
     }
-    c.args(args).current_dir("/sdcard");
+    c.args(prepared(prog, args)).current_dir("/sdcard");
+    limit(&mut c);
     c.env("PATH", format!("/sbin:/bin:/usr/sbin:/usr/bin:{TOOLS_BIN}")).env("HOME", "/root").env("TERM", "dumb");
     c.envs(data_env());
     c
+}
+
+/// Arguments as run: sqlite3 always gets `-safe` (no dot-commands that run
+/// programs or touch files, no extensions), whatever the caller sent.
+fn prepared(prog: &str, args: &[String]) -> Vec<String> {
+    let mut v = Vec::new();
+    if prog == "sqlite3" {
+        v.push("-safe".to_string());
+    }
+    v.extend_from_slice(args);
+    v
+}
+
+/// Address space limit of a `/run` child. 64 MB: roomy for the static
+/// curl, sqlite3, sox and rsync on armv7, small for a runaway (xz at its
+/// default preset needs more; use `xz -3` or lower).
+const AS_MAX: libc::rlim_t = 64 << 20;
+/// Largest file a `/run` child may write.
+const FSIZE_MAX: libc::rlim_t = 64 << 20;
+
+/// Before exec in the child: memory and file size limits, lowest priority
+/// (only setrlimit and setpriority, both async-signal-safe).
+fn limit(c: &mut Command) {
+    unsafe {
+        c.pre_exec(|| {
+            for (res, max) in [(libc::RLIMIT_AS, AS_MAX), (libc::RLIMIT_FSIZE, FSIZE_MAX)] {
+                let l = libc::rlimit { rlim_cur: max, rlim_max: max };
+                if libc::setrlimit(res, &l) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            Ok(())
+        });
+    }
+}
+
+/// Only one `/run` at a time (the phone has little RAM and one CPU).
+static BUSY: AtomicBool = AtomicBool::new(false);
+
+struct Busy;
+
+impl Busy {
+    fn take() -> Option<Busy> {
+        BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Busy)
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
 }
 
 /// `GET /run/list`: what may run.
@@ -271,6 +403,9 @@ pub fn run(ctx: &Ctx, a: &Map<String, Value>, body: &[u8]) -> Answer {
         devsvc::audit(&ctx.data, &format!("run REFUSED: {line} ({why})"));
         return (403, json!({ "error": why }));
     }
+    let Some(_busy) = Busy::take() else {
+        return (429, json!({ "error": "busy: another run is in progress, try again when it ends" }));
+    };
     let secs = devsvc::a_i64(a, "timeout").unwrap_or(20).clamp(1, 120) as u64;
     let o = match exec(command(&argv[0], &argv[1..]), secs, OUT_MAX) {
         Ok(o) => o,
@@ -323,6 +458,50 @@ mod tests {
         ] {
             assert!(ck(s).is_err(), "{s} must be refused");
         }
+    }
+
+    #[test]
+    fn refuses_the_hardening_cases() {
+        for s in [
+            "strace ls", "socat - TCP:1.2.3.4:5", "sqlite3 -init x.sql a.db", "sqlite3 --cmd '.shell' a.db", "sqlite3 -cmd 'select 1' a.db",
+            "curl http://localhost/", "curl http://127.0.0.1:80/", "curl http://192.168.7.1:4750/x", "curl -s [::1]:80", "curl 0.0.0.0", "wget http://0/",
+            "curl http://192.168.7.2/", "curl --connect-to a:1:b:2 x", "curl --resolve a:80:127.0.0.1 x", "curl --url=http://localhost/",
+            "rm -r /sdcard", "rm -r .", "rm -r /sdcard/", "find /sdcard -delete", "tar -C /etc -xf a.tar", "tar -C/etc -xf a.tar",
+            "tar --directory=/var -xf a", "tar -C /sdcard/.weaveros -xf a", "touch /sdcard/.weaveros/x", "touch .weaveros/x", "cp a /var/b",
+        ] {
+            assert!(ck(s).is_err(), "{s} must be refused");
+        }
+        for s in ["curl https://example.com:8443/x", "tar -C /sdcard/Music -xf a.tar", "rm -r /sdcard/tmp", "cp a /dev/null", "rm a.txt"] {
+            assert!(ck(s).is_ok(), "{s}: {:?}", ck(s));
+        }
+    }
+
+    #[test]
+    fn relative_paths_are_under_sdcard() {
+        assert_eq!(resolve("a/./b//c/"), "/sdcard/a/b/c");
+        assert_eq!(resolve("/sdcard/"), "/sdcard");
+        assert_eq!(resolve("."), "/sdcard");
+        assert!(!sd_ok(&resolve("/sdcardx")) && sd_ok(&resolve("Music")));
+    }
+
+    #[test]
+    fn sqlite3_gets_safe_first() {
+        let a = prepared("sqlite3", &["a.db".into(), "select 1".into()]);
+        assert_eq!(a, ["-safe", "a.db", "select 1"]);
+        assert_eq!(prepared("jq", &[".".to_string()]).len(), 1);
+    }
+
+    #[test]
+    fn child_limits_apply_and_one_run_at_a_time() {
+        let mut c = Command::new("sh");
+        c.args(["-c", "ulimit -v"]);
+        limit(&mut c);
+        let o = exec(c, 5, 100).unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), (AS_MAX / 1024).to_string());
+        let g = Busy::take().expect("free");
+        assert!(Busy::take().is_none());
+        drop(g);
+        assert!(Busy::take().is_some());
     }
 
     #[test]
