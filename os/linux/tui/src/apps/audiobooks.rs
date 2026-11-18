@@ -15,7 +15,6 @@ use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{assets::*, Canvas, W};
 use crate::input::{Ev, Key};
 use crate::media::{self, Sleep};
-use crate::theme::Theme;
 use crate::ui::{self, List, BODY_H, CX0, CX1};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -222,18 +221,6 @@ fn scan(cx: &Cx) -> Vec<Book> {
         }
     }
     v
-}
-
-/// A segmented control (the Rune kit's `ui::segmented`, drawn here until
-/// that lands on this branch): labels in a track, the chosen one raised.
-fn segmented(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, labels: &[&str], sel: usize) {
-    let n = labels.len().max(1) as i32;
-    g.rr(x, y, w, h, ui::R_ROW, t.faint, 255);
-    let sw = (w - 4) / n;
-    g.rr(x + 2 + sel as i32 * sw, y + 2, sw, h - 4, ui::R_ROW - 2, t.accent, 255);
-    for (i, l) in labels.iter().enumerate() {
-        g.tx_center(&M11, x + 2 + i as i32 * sw + sw / 2, y + h / 2 + 4, l, if i == sel { t.on_accent } else { t.dim });
-    }
 }
 
 // ------------------------------------------------------------ library
@@ -544,7 +531,7 @@ impl Screen for Player {
             match self.mode {
                 Mode::Jump => {
                     let d = format!("{:0>4}", self.jump);
-                    g.tx_center(&SB44, W / 2, 110, &format!("{}:{}", &d[..2], &d[2..]), if self.jump.is_empty() { t.dim } else { t.ink });
+                    g.tx_center(&M52, W / 2, 110, &format!("{}:{}", &d[..2], &d[2..]), if self.jump.is_empty() { t.dim } else { t.ink });
                     g.tx_center(&R11, W / 2, 140, "type hours and minutes", t.dim);
                     g.tx_center(&R11, W / 2, 156, &format!("the book is {} long", dur(b.total() / 1000)), t.dim);
                 }
@@ -584,7 +571,7 @@ impl Screen for Player {
         // time: big elapsed, the total, a bar
         let total = self.b.total();
         ui::panel(g, t, 2, 80, W - 4, 74, "");
-        g.tx_center(&SB44, W / 2, 124, &dur(pos / 1000), t.ink);
+        g.tx_center(&M52, W / 2, 124, &dur(pos / 1000), t.ink);
         ui::gauge(g, t, CX0, 132, CX1 - CX0, 5, if total > 0 { pos as f64 / total as f64 } else { 0.0 }, t.accent);
         g.tx(&R11, CX0, 150, &self.b.left_label(pos), t.dim);
         g.tx_right(&R11, CX1, 150, &dur(total / 1000), t.dim);
@@ -592,7 +579,7 @@ impl Screen for Player {
         g.tx(&M11, CX0, 172, "SPEED", t.dim);
         g.tx_right(&R11, CX1, 172, "* slower  # faster", t.dim);
         let sel = SPEEDS.iter().position(|&v| v == self.b.st.speed).unwrap_or(1);
-        segmented(g, t, ui::GUTTER, 178, W - 2 * ui::GUTTER, 22, &SPEED_LABELS, sel);
+        ui::segmented(g, t, ui::GUTTER, 178, W - 2 * ui::GUTTER, 22, &SPEED_LABELS, sel as f64, sel);
         // sleep timer and keys
         ui::panel(g, t, 2, 208, W - 4, BODY_H - 212, "");
         let sl = match s.sleep_s {
