@@ -21,7 +21,7 @@ use crate::theme::Theme;
 use crate::ui::{self, List, BODY_H};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use weaver_motion::Spring;
+use crate::motion::{tok, Anim};
 
 mod chat;
 mod fail;
@@ -161,7 +161,7 @@ pub struct Agent {
     list: List,
     conf: Result<Conf, String>,
     /// the compose card's height, on a spring (short when empty)
-    fh: Spring,
+    fh: Anim,
     /// a voice take being recorded
     rec: Option<voice::Rec>,
     /// a finished take waiting to be sent, played or dropped: (PCM WAV, seconds)
@@ -185,7 +185,7 @@ impl Agent {
             gen: 0,
             list: List::new(),
             conf: Err(String::new()),
-            fh: Spring::resting(FH_EMPTY, ui::spring_ui()),
+            fh: Anim::px(FH_EMPTY, tok::SNAP),
             rec: None,
             take: None,
             playing: false,

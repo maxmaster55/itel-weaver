@@ -1,4 +1,4 @@
-//! Bakes the Lexend Deca faces (assets/fonts, SIL OFL 1.1) into 8-bit
+//! Bakes the Inter and Noto Sans Arabic faces (assets/fonts, SIL OFL 1.1) into 8-bit
 //! coverage atlases, the Lucide icons at 14 and 20 px, and the console
 //! fonts (the Linux console fonts in ../rootfs/src/wtui/font.h)
 //! and the Lucide icons this interface uses (from weaver-icons, as 8-bit
@@ -93,26 +93,29 @@ fn main() {
 }
 
 /// The type scale: (const name, file, px per em, characters, the Arabic
-/// face its missing characters come from).
+/// face its missing characters come from). Inter (Rune's sans; the files
+/// are cut by assets/fonts/subset-inter.py, with tabular figures).
 const FACES: &[(&str, &str, f32, &str, &str)] = &[
-    ("R11", "LexendDeca-Regular", 11.0, TEXT, "AR11"),
-    ("R13", "LexendDeca-Regular", 13.0, TEXT, "AR13"),
-    ("M11", "LexendDeca-Medium", 11.0, TEXT, "AR11"),
-    ("M13", "LexendDeca-Medium", 13.0, TEXT, "AR13"),
-    ("SB13", "LexendDeca-SemiBold", 13.0, TEXT, "ASB13"),
-    ("SB16", "LexendDeca-SemiBold", 16.0, TEXT, "ASB16"),
-    ("SB20", "LexendDeca-SemiBold", 20.0, TEXT, "ASB20"),
-    ("SB28", "LexendDeca-SemiBold", 28.0, TEXT, "ASB28"),
-    ("SB44", "LexendDeca-SemiBold", 44.0, DIGITS, ""),
-    ("L56", "LexendDeca-Light", 56.0, DIGITS, ""),
+    ("R11", "Inter-Regular", 11.0, TEXT, "AR11"),
+    ("R13", "Inter-Regular", 13.0, TEXT, "AR13"),
+    ("M11", "Inter-Medium", 11.0, TEXT, "AR11"),
+    ("M13", "Inter-Medium", 13.0, TEXT, "AR13"),
+    ("SB13", "Inter-SemiBold", 13.0, TEXT, "ASB13"),
+    ("SB16", "Inter-SemiBold", 16.0, TEXT, "ASB16"),
+    ("SB20", "Inter-SemiBold", 20.0, TEXT, "ASB20"),
+    // numbers being dialled and initials in avatars: an Arabic initial is
+    // drawn from the 20 px face (a 28 px Arabic atlas would be 76 KB)
+    ("SB28", "Inter-SemiBold", 28.0, BIG, "ASB20"),
+    // the home and lock clocks
+    ("M52", "Inter-Medium", 52.0, DIGITS, ""),
+    ("L60", "Inter-Light", 60.0, DIGITS, ""),
     // Noto Sans Arabic (src/arabic.rs shapes text to these presentation
-    // forms); a touch larger than Lexend so the letters read at 11 px
+    // forms); a touch larger than Inter so the letters read at 11 px
     ("AR11", "NotoSansArabic-Regular", 11.0 * AR_K, ARABIC, ""),
     ("AR13", "NotoSansArabic-Regular", 13.0 * AR_K, ARABIC, ""),
     ("ASB13", "NotoSansArabic-SemiBold", 13.0 * AR_K, ARABIC, ""),
     ("ASB16", "NotoSansArabic-SemiBold", 16.0 * AR_K, ARABIC, ""),
     ("ASB20", "NotoSansArabic-SemiBold", 20.0 * AR_K, ARABIC, ""),
-    ("ASB28", "NotoSansArabic-SemiBold", 28.0 * AR_K, ARABIC, ""),
 ];
 const AR_K: f32 = 1.15;
 /// The Arabic presentation forms B (letters, lam-alef), punctuation and
@@ -125,6 +128,7 @@ fn arabic_chars() -> String {
 const ARABIC: &str = "";
 const TEXT: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·•…°←→↑↓–—’“”‹›×✓";
 const DIGITS: &str = " 0123456789:.APM";
+const BIG: &str = " 0123456789+*#,;:.-()pwABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /// Each face: glyph table (char, advance in 1/4 px, x and y offsets from
 /// the pen on the baseline, size, offset) and one coverage array.

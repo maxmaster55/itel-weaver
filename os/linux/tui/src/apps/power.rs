@@ -3,7 +3,7 @@
 
 use super::arrow;
 use crate::app::{Cx, Nav, Screen};
-use crate::gfx::{assets::*, Canvas, W};
+use crate::gfx::{assets::*, mix, Canvas, W};
 use crate::input::{Ev, Key};
 use crate::ui::{self, List};
 
@@ -81,19 +81,34 @@ impl Screen for Power {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        ui::panel(g, t, 2, 6, W - 4, 3 * 30 + 12, "power");
+        g.tx(&SB20, ui::CX0, 26, "Power", t.ink);
+        g.tx_fit(&R11, ui::CX0, 43, "The modem stops safely first.", ui::CX1 - ui::CX0, t.dim);
         let armed = self.armed;
-        self.list.draw(g, t, ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, 3 * 30 - 4, 30, |g, i, y, sel| {
+        self.list.draw(g, t, ui::GUTTER, 54, W - 2 * ui::GUTTER, 3 * 40 + 6, 40, |g, i, y, sel| {
             let ic: &[u8] = if i == 0 { &ICON_LOCK } else { &ICON_POWER };
             let danger = i > 0 && armed == Some(i);
-            g.icon(14, y + 8, ic, if danger { t.danger } else if sel { t.accent } else { t.dim });
-            g.text(30, y + 5, ROWS[i].0, if danger { t.danger } else { t.ink });
-            g.text(30, y + 17, if danger { "press OK again" } else { ROWS[i].1 }, t.dim);
+            // the icon on a small square: the accent when focused, a red
+            // tint for power off
+            let (bg, fg) = if danger {
+                (t.danger, t.ground)
+            } else if sel {
+                (t.accent, t.on_accent)
+            } else if i == 2 {
+                (mix(t.danger, t.panel, 40), t.danger)
+            } else {
+                (t.card, t.ink)
+            };
+            g.rr(ui::CX0 - 2, y + 7, 26, 26, 8, bg, 255);
+            g.icon(ui::CX0 + 4, y + 13, ic, fg);
+            g.tx(if sel { &SB13 } else { &M13 }, ui::CX0 + 34, y + 18, ROWS[i].0, if danger { t.danger } else { t.ink });
+            g.tx(&R11, ui::CX0 + 34, y + 32, if danger { "press OK again" } else { ROWS[i].1 }, t.dim);
         });
-        ui::panel(g, t, 2, 116, W - 4, 44, "battery");
         let (p, ch) = cx.batt;
-        ui::gauge(g, t, 10, 130, 160, 8, p.unwrap_or(0) as f64 / 100.0, if ch { t.ok } else { t.accent });
-        g.text_right(ui::CX1, 130, &p.map_or("?".into(), |p| format!("{p}%")), t.ink);
-        g.text(ui::CX0, 144, if ch { "charging" } else { "on battery" }, t.dim);
+        let y = 196;
+        ui::section(g, t, ui::GUTTER, y, "Battery");
+        ui::surface(g, t, ui::GUTTER, y + 6, W - 2 * ui::GUTTER, 38, ui::R_CARD);
+        ui::gauge(g, t, ui::CX0, y + 17, 150, 6, p.unwrap_or(0) as f64 / 100.0, if ch { t.ok } else { t.accent });
+        g.tx_right(&M13, ui::CX1, y + 24, &p.map_or("?".into(), |p| format!("{p}%")), t.ink);
+        g.tx(&R11, ui::CX0, y + 37, if ch { "Charging" } else { "On battery" }, t.dim);
     }
 }

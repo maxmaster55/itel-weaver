@@ -551,17 +551,17 @@ impl Screen for CallScreen {
                 let p = ((self.pulse / 1.6) + k as f64 / 3.0) % 1.0;
                 let r = 34 + (p * 30.0) as i32;
                 let a = ((1.0 - p) * 170.0) as u32;
-                g.rr_ring(mx - r, my - r, 2 * r, 2 * r, r, 1.5, mix(t.accent, t.ground, a));
+                g.rr_ring(mx - r, my - r, 2 * r, 2 * r, r, 1.5, mix(if c.is_some_and(|c| c.stat >= 4) { t.ok } else { t.accent }, t.ground, a));
             }
         }
         match &self.name {
             Some(n) => {
-                // the contact's initial, big, on its tile colour
-                let h = n.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32)) as usize;
-                g.disc(mx, my, 30, t.tiles[h % 5]);
+                // the contact's initial, big, in the accent on a card disc
+                g.disc(mx, my, 31, t.edge);
+                g.disc(mx, my, 30, t.panel);
                 match n.chars().find(|c| c.is_alphabetic()) {
                     Some(c) => {
-                        g.tx_center(&SB28, mx, my + 10, &c.to_uppercase().collect::<String>(), t.ink);
+                        g.tx_center(&SB28, mx, my + 10, &c.to_uppercase().collect::<String>(), t.accent);
                     }
                     None => ui::avatar(g, t, mx - 30, my - 30, 60, n),
                 }
@@ -577,9 +577,10 @@ impl Screen for CallScreen {
             y += 8;
         }
         // the state as a pill
-        let sw = crate::gfx::tw(&M11, &state) + 20;
-        g.rr((W - sw) / 2, y + 2, sw, 18, 9, if self.ended.is_some() { t.panel } else { mix(col, t.ground, 60) }, 255);
-        g.tx_center(&M11, W / 2, y + 15, &state, col);
+        let sw = crate::gfx::tw(&M11, &state) + 28;
+        ui::surface(g, t, (W - sw) / 2, y + 2, sw, 19, 9);
+        g.disc((W - sw) / 2 + 11, y + 11, 3, col);
+        g.tx(&M11, (W - sw) / 2 + 19, y + 15, &state, t.dim);
 
         if let Some(n) = &self.note {
             // what the call says, in the mascot's bubble
@@ -635,7 +636,7 @@ impl Screen for CallScreen {
                 _ => "calling",
             };
             let cy = y + 60;
-            g.rr(ui::GUTTER, cy, W - 2 * ui::GUTTER, 34, ui::R_CARD, t.card, 255);
+            ui::surface(g, t, ui::GUTTER, cy, W - 2 * ui::GUTTER, 34, ui::R_CARD);
             ui::avatar(g, t, ui::GUTTER + 6, cy + 5, 24, &name);
             g.tx_fit(&M13, ui::GUTTER + 38, cy + 16, &name, W - 2 * ui::GUTTER - 48, t.ink);
             let hint = if o.stat >= 4 { "OK: answer, hold this one" } else { "green: swap, merge" };
@@ -643,16 +644,17 @@ impl Screen for CallScreen {
         }
 
         let by = BODY_H - 46;
+        let (bx, bw) = (ui::GUTTER, (W - 2 * ui::GUTTER - 8) / 2);
         if ringing {
             let shake = if ui::calm() { 0 } else { ((self.pulse * 20.0).sin() * 2.0) as i32 };
-            ui::action(g, t, W / 2 - 58, by, 24, t.danger, &ICON_PHONE_OFF, ui::ink_on(t.danger), "Reject");
-            ui::action(g, t, W / 2 + 58 + shake, by, 24, t.ok, &ICON_PHONE_IN, ui::ink_on(t.ok), "Answer");
+            ui::key_button(g, bx, by - 20, bw, 44, mix(t.danger, t.ground, 40), "Decline", t.danger, "red key", t.dim);
+            ui::key_button(g, bx + bw + 8 + shake, by - 20, bw, 44, t.ok, "Answer", ui::ink_on(t.ok), "green key or OK", ui::ink_on(t.ok));
         } else if self.second(&cx.calls).is_none() {
             let hint = if up { "\u{2191}\u{2193} volume \u{b7} green: hold \u{b7} 0-9 tones" } else { "0-9 send tones" };
             if !self.vol_at.is_some_and(|t| t.elapsed().as_millis() < 1500) {
                 g.tx_center(&R11, W / 2, by - 34, hint, t.dim);
             }
-            ui::action(g, t, W / 2, by, 24, t.danger, &ICON_PHONE_OFF, ui::ink_on(t.danger), "End");
+            ui::key_button(g, bx, by - 20, W - 2 * ui::GUTTER, 44, mix(t.danger, t.ground, 40), "End call", t.danger, "red key", t.dim);
         }
 
         // the open menu over everything
@@ -661,12 +663,13 @@ impl Screen for CallScreen {
             let title = if m == Menu::Reply { "reject with a message" } else { "call" };
             let h = 26 + items.len() as i32 * 24;
             let py = BODY_H - h - 6;
-            g.fill(ui::GUTTER - 2, py - 2, W - 2 * ui::GUTTER + 4, h + 4, t.ground);
-            ui::panel(g, t, ui::GUTTER, py, W - 2 * ui::GUTTER, h, title);
+            ui::scrim(g, t);
+            ui::raised(g, t, ui::GUTTER, py, W - 2 * ui::GUTTER, h);
+            ui::section(g, t, ui::GUTTER, py + 14, title);
             for (i, (l, _)) in items.iter().enumerate() {
                 let ry = py + 20 + i as i32 * 24;
                 if i == sel {
-                    g.rr(ui::GUTTER + 4, ry, W - 2 * ui::GUTTER - 8, 22, ui::R_ROW, t.card, 255);
+                    ui::focus_row(g, t, ui::GUTTER + 3, ry, W - 2 * ui::GUTTER - 6, 22);
                 }
                 g.tx(&M11, ui::CX0, ry + 15, &format!("{}", i + 1), t.dim);
                 g.tx_fit(&R13, ui::CX0 + 14, ry + 15, l, W - 2 * ui::CX0 - 14, if i == sel { t.ink } else { t.dim });

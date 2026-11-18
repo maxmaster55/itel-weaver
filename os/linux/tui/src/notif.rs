@@ -7,6 +7,7 @@
 use crate::gfx::{assets::*, mix, Canvas, W};
 use crate::theme::Theme;
 use crate::ui::STATUS_H;
+use crate::motion::{progress, tok};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -179,21 +180,17 @@ impl Banner {
         let s = at.elapsed().as_secs_f64();
         let drop = if crate::ui::calm() {
             if s > SHOW_S - 0.35 { 0.0 } else { 1.0 }
-        } else if s < 0.4 {
-            let k = s / 0.4;
-            1.0 - (1.0 - k).powi(3) + (k * std::f64::consts::PI).sin() * 0.1
         } else if s > SHOW_S - 0.35 {
-            ((SHOW_S - s) / 0.35).max(0.0)
+            1.0 - progress(tok::POP_EXIT, s - (SHOW_S - 0.35))
         } else {
-            1.0
+            progress(tok::POP, s)
         };
         let y = STATUS_H - BH + ((BH + 6) as f64 * drop) as i32;
         let (x, w) = (6, W - 12);
         let c = n.kind.color(t);
-        // a raised Soft card; the mascot reacts where the icon was
-        g.shadow(x, y, w, BH, 14, 0x000000, 120);
-        g.rr(x, y, w, BH, 14, t.card, 255);
-        g.rr(x + 6, y + 5, 30, 30, 15, mix(c, t.card, 50), 255);
+        // a raised card; the mascot reacts where the icon was
+        crate::ui::raised(g, t, x, y, w, BH);
+        g.rr(x + 6, y + 5, 30, 30, 15, mix(c, t.panel, 50), 255);
         face.draw(g, t, x + 3, y + 2, 36, false, crate::ui::calm());
         g.icon(x + 26, y + 22, n.kind.icon(), c);
         let tx = x + 44;
@@ -203,7 +200,7 @@ impl Banner {
         g.tx_fit(r11, tx, y + 31, &n.body, w - 54, t.dim);
         // time left: a thin bar that runs down along the bottom
         let left = (1.0 - (s / SHOW_S)).clamp(0.0, 1.0);
-        g.rr(x + 14, y + BH - 4, ((w - 28) as f64 * left) as i32, 2, 1, mix(c, t.card, 160), 255);
+        g.rr(x + 14, y + BH - 4, ((w - 28) as f64 * left) as i32, 2, 1, mix(c, t.panel, 160), 255);
     }
 }
 

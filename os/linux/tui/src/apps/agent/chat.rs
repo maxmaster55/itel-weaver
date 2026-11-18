@@ -247,10 +247,7 @@ fn conversation(g: &mut Canvas, cx: &Cx, r: &Req, mut y: i32) -> i32 {
     let bw = lines.iter().map(|l| crate::gfx::tw(&R13, l)).max().unwrap_or(0).max(if voice { crate::gfx::tw(&M11, &vline) + 20 } else { 0 }) + 20;
     let bh = lines.len() as i32 * LH + if voice { 20 } else { 0 } + 10;
     let x = W - ui::GUTTER - bw;
-    g.rr(x, y, bw, bh, 12, t.accent, 255);
-    for i in 0..5 {
-        g.fill(x + bw - 6 + i, y + bh - 5 + i, 5 - i, 1, t.accent);
-    }
+    ui::msg_bubble(g, t, x, y, bw, bh, true);
     let mut ty = y + 17;
     if voice {
         g.icon(x + 9, y + 6, &ICON_MIC, t.on_accent);
@@ -324,7 +321,7 @@ fn conversation(g: &mut Canvas, cx: &Cx, r: &Req, mut y: i32) -> i32 {
         use crate::gfx::assets::{ICON_APPS, SB13};
         let h = 46;
         ui::card(g, t, ui::GUTTER + 2, y + 2, W - 2 * ui::GUTTER - 4, h, true);
-        ui::tile(g, t, ui::CX0, y + 9, 32, r.app.len(), &ICON_APPS, false);
+        ui::tile(g, t, ui::CX0, y + 9, 32, &ICON_APPS, false);
         g.tx_fit(&SB13, ui::CX0 + 42, y + 22, &r.app, W - ui::CX0 - 70, t.ink);
         g.tx(&R11, ui::CX0 + 42, y + 37, "installed \u{b7} OK opens it", t.dim);
         y += h + 12;
@@ -389,21 +386,15 @@ fn label(a: Act, r: &Req) -> &'static str {
     }
 }
 
-/// A scrim over the chat, then a sheet from the bottom.
-fn scrim(g: &mut Canvas, t: &Theme) {
-    g.fill_a(0, 0, W, BODY_H, t.ground, 170);
-}
-
 fn sheet(g: &mut Canvas, t: &Theme, list: &mut List, acts: &[Act], r: &Req) {
     use crate::gfx::assets::{ICON_PLAY, ICON_SEND, ICON_TRASH, M11, M13};
-    scrim(g, t);
+    ui::scrim(g, t);
     let rh = 28;
-    let h = acts.len() as i32 * rh + 32;
+    let h = acts.len() as i32 * rh + 30;
     let y = BODY_H - h - ui::GUTTER;
-    g.shadow(ui::GUTTER, y, W - 2 * ui::GUTTER, h, ui::R_CARD, 0x000000, 90);
-    g.rr(ui::GUTTER, y, W - 2 * ui::GUTTER, h, ui::R_CARD, t.panel, 255);
+    ui::raised(g, t, ui::GUTTER, y, W - 2 * ui::GUTTER, h);
     g.tx(&M11, ui::CX0, y + 16, "Options", t.dim);
-    list.draw(g, t, ui::GUTTER + 4, y + 24, W - 2 * ui::GUTTER - 8, acts.len() as i32 * rh, rh, |g, i, ry, _| {
+    list.draw_plain(g, t, ui::GUTTER + 3, y + 23, W - 2 * ui::GUTTER - 6, acts.len() as i32 * rh, rh, |g, i, ry, _| {
         let a = acts[i];
         let (icon, c): (&[u8], _) = match a {
             Act::Retry => (&ICON_SEND, t.accent),
@@ -417,7 +408,7 @@ fn sheet(g: &mut Canvas, t: &Theme, list: &mut List, acts: &[Act], r: &Req) {
 
 fn confirm(g: &mut Canvas, t: &Theme, a: Act, r: &Req) {
     use crate::gfx::assets::{ICON_TRASH, R11, SB13};
-    scrim(g, t);
+    ui::scrim(g, t);
     let (q, what) = if a == Act::Delete {
         let s = match store::issue_to_close(r) {
             Some(n) => format!("It goes from this phone, and GitHub issue #{n}, which this phone opened, is closed."),
@@ -438,8 +429,7 @@ fn confirm(g: &mut Canvas, t: &Theme, a: Act, r: &Req) {
     let lines = ui::wrap_px(&R11, &what, w - 24);
     let h = 70 + lines.len() as i32 * 14;
     let (x, y) = (ui::GUTTER + 6, (BODY_H - h) / 2);
-    g.shadow(x, y, w, h, ui::R_CARD, 0x000000, 110);
-    g.rr(x, y, w, h, ui::R_CARD, t.panel, 255);
+    ui::raised(g, t, x, y, w, h);
     g.disc(W / 2, y + 22, 14, mix(t.danger, t.panel, 60));
     g.icon(W / 2 - 8, y + 14, &ICON_TRASH, t.danger);
     g.tx_center(&SB13, W / 2, y + 56, &q, t.ink);

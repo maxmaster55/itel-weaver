@@ -3,19 +3,18 @@
 use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{assets::*, mix, Canvas, W};
 use crate::input::{Ev, Key};
-use crate::ui;
-use weaver_motion::Spring;
+use crate::motion::{tok, Anim};
 
 const LED: &str = "/sys/class/leds/white:flash/brightness";
 
 pub struct Torch {
     on: bool,
-    glow: Spring,
+    glow: Anim,
 }
 
 impl Torch {
     pub fn new() -> Self {
-        Torch { on: false, glow: Spring::resting(0.0, ui::spring_soft()) }
+        Torch { on: false, glow: Anim::frac(0.0, tok::SETTLE) }
     }
     fn set(&mut self, cx: &Cx, on: bool) {
         self.on = on;
@@ -57,19 +56,17 @@ impl Screen for Torch {
         let a = self.glow.value().clamp(0.0, 1.2);
         let cx0 = W / 2;
         let cy = 110;
-        // light rays grow with the spring
-        for k in (1..6).rev() {
-            let r = (k * 14) as f64 * a;
-            let r = r as i32;
-            if r > 0 {
-                let c = mix(t.warn, t.ground, (60 - k * 10).max(0) as u32 * 255 / 60);
-                g.rfill(cx0 - r, cy - r, 2 * r, 2 * r, c);
+        // the glow: soft rings that grow with the spring
+        for k in (1..5).rev() {
+            let r = 34 + ((k * 12) as f64 * a) as i32;
+            if a > 0.01 {
+                g.disc(cx0, cy, r, mix(t.warn, t.ground, ((5 - k) * 18) as u32));
             }
         }
-        g.rfill(cx0 - 22, cy - 22, 44, 44, if self.on { t.warn } else { t.panel });
-        g.rbox(cx0 - 22, cy - 22, 44, 44, t.line);
-        g.icon(cx0 - 7, cy - 7, &ICON_TORCH, if self.on { t.ground } else { t.dim });
-        g.text_center(W / 2, 200, if self.on { "on" } else { "off" }, if self.on { t.warn } else { t.dim });
-        g.text_center(W / 2, 220, "OK switches the flash LED", t.dim);
+        g.disc(cx0, cy, 35, if self.on { t.warn } else { t.edge });
+        g.disc(cx0, cy, 34, if self.on { t.warn } else { t.panel });
+        g.icon(cx0 - 10, cy - 10, icon20(&ICON_TORCH), if self.on { t.ground } else { t.ink });
+        g.tx_center(&SB16, W / 2, 200, if self.on { "On" } else { "Off" }, if self.on { t.warn } else { t.ink });
+        g.tx_center(&R11, W / 2, 218, "OK switches the flash LED", t.dim);
     }
 }

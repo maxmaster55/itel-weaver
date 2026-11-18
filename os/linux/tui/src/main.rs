@@ -5,7 +5,7 @@
 //!        [--keys FIFO] [--data DIR] [--fake] [--host]
 //!
 //! Frames are drawn whole into a canvas and only the changed rows go to the
-//! LCD. Animations use weaver-motion springs and run at up to 60 frames a
+//! LCD. Animations use rune-motion springs and run at up to 30 frames a
 //! second while something moves; otherwise the loop sleeps until a key, the
 //! modem or the next quarter second.
 
@@ -29,6 +29,7 @@ mod wasm;
 mod devapi;
 mod input;
 mod modem;
+mod motion;
 mod incall;
 mod net;
 mod t9;
@@ -45,8 +46,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use ui::{spring_screen, BODY_H, BODY_Y, KEYBAR_H, STATUS_H};
-use weaver_motion::{Spring, SpringConfig};
+use motion::{tok, Anim};
+use ui::{BODY_H, BODY_Y, KEYBAR_H, STATUS_H};
 
 fn arg(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
@@ -103,9 +104,10 @@ impl Lcd {
     }
     fn show(&mut self, px: &[u16]) {
         let w = W as usize;
-        let rows: Vec<usize> = (0..H as usize).filter(|&y| px[y * w..(y + 1) * w] != self.last[y * w..(y + 1) * w]).collect();
-        let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else { return };
-        self.last.copy_from_slice(px);
+        let same = |y: usize| px[y * w..(y + 1) * w] == self.last[y * w..(y + 1) * w];
+        let Some(first) = (0..H as usize).find(|&y| !same(y)) else { return };
+        let last = (first..H as usize).rev().find(|&y| !same(y)).unwrap_or(first);
+        self.last[first * w..(last + 1) * w].copy_from_slice(&px[first * w..(last + 1) * w]);
         match &mut self.out {
             Out::Fb { f, map, len, stride, vsync } => {
                 // wait for the panel push in progress (kernels whose driver
@@ -148,10 +150,10 @@ struct Shell {
     stack: Vec<Box<dyn Screen>>,
     leaving: Option<Box<dyn Screen>>,
     /// 0 = transition just started, 1 = done
-    trans: Spring,
+    trans: Anim,
     pushing: bool,
     toast: Option<(String, Instant)>,
-    toast_y: Spring,
+    toast_y: Anim,
     keybar_cache: (String, String, String),
     usb: usbbanner::UsbBanner,
     banner: notif::Banner,
@@ -202,12 +204,9 @@ impl Shell {
                 }
             }
         }
-        if ui::calm() {
-            self.trans.snap(1.0);
-        } else {
-            self.trans.snap(0.0);
-        }
-        self.trans.set_target(1.0);
+        // a page comes in on GLIDE and leaves on its shorter exit (Rune's rule)
+        self.trans.snap(0.0);
+        self.trans.glide(1.0, if self.pushing { tok::GLIDE } else { tok::GLIDE_EXIT });
     }
     fn has(&self, k: Kind) -> bool {
         self.stack.iter().any(|s| s.kind() == k)
@@ -218,7 +217,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let t = &cx.t;
     let (r11, m11, sb13) = (&gfx::assets::R11, &gfx::assets::M11, &gfx::assets::SB13);
     g.fill(0, 0, W, STATUS_H, t.bar);
-    let base = 12;
+    let base = 13;
     // right first (signal, radio, battery, clock), so the title knows its
     // room; when the title needs it, the radio word and then the battery
     // percentage give way
@@ -229,7 +228,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let pct = cx.batt.0.filter(|_| cx.prefs.batt_pct).map(|p| format!("{p}%"));
     let radio = if cx.st.up { cx.st.radio() } else { "no modem" };
     let base_w = gfx::tw(m11, &tm) + 6 + 24 + 18;
-    let pct_w = pct.as_ref().map_or(0, |s| gfx::tw(r11, s) + 3);
+    let pct_w = pct.as_ref().map_or(0, |s| gfx::tw(m11, s) + 3);
     let radio_w = gfx::tw(r11, radio) + 5;
     let room = |w: i32| W - w >= need;
     let (show_radio, show_pct) = if room(base_w + pct_w + radio_w) {
@@ -245,16 +244,16 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let mut bt = *t;
     bt.ink = t.bar_ink;
     bt.dim = t.bar_dim;
-    ui::battery(g, &bt, x, 4, cx.batt.0, cx.batt.1);
+    ui::battery(g, &bt, x, 5, cx.batt.0, cx.batt.1);
     if let Some(s) = pct.filter(|_| show_pct) {
-        x -= gfx::tw(r11, &s) + 3;
-        g.tx(r11, x, base, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_dim });
+        x -= gfx::tw(m11, &s) + 3;
+        g.tx(m11, x, base, &s, if cx.batt.1 && t.bar == t.ground { t.ok } else { t.bar_ink });
     }
     // Wi-Fi joined: its bars, in the accent colour, before the mobile ones
     let wf = if cx.host { wifi::Status::default() } else { wifi::bar_status() };
     if wf.connected() {
         x -= 18;
-        ui::sigbars(g, x, 3, wf.bars().max(1), t.accent, gfx::mix(t.bar_ink, t.bar, 70));
+        ui::sigbars(g, x, 4, wf.bars().max(1), t.accent, gfx::mix(t.bar_ink, t.bar, 70));
     }
     if cx.st.up {
         if show_radio {
@@ -262,7 +261,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
             g.tx(r11, x, base, radio, t.bar_dim);
         }
         x -= 18;
-        ui::sigbars(g, x, 3, cx.st.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
+        ui::sigbars(g, x, 4, cx.st.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
     } else if show_radio {
         x -= radio_w + 1;
         g.tx(r11, x, base, radio, t.bar_dim);
@@ -279,14 +278,14 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let mut x = 6;
     if face {
         let old = g.clip_local(0, 0, W, STATUS_H);
-        cx.mascot.draw(g, t, 0, -2, 20, false, ui::calm());
+        cx.mascot.draw(g, t, 0, -1, 20, false, ui::calm());
         g.restore_clip(old);
         x = 21;
     }
     x += g.tx_fit(sb13, x, base + 1, title, (right - x - extra - 6).clamp(20, 120), t.bar_ink) + 6;
     // music keeps playing under other screens: a note (dim when paused)
     if let Some(playing) = media::indicator() {
-        g.glyph(x, 3, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
+        g.glyph(x, 4, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
         x += 10;
     }
     // Settings > Developer > Agent: Linux shell is on: a $ (bright for 10 s after a command)
@@ -298,41 +297,43 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     // headset in: a small pair of headphones
     if hs {
         let c = t.bar_ink;
-        g.fill(x + 2, 3, 5, 1, c);
-        g.fill(x + 1, 4, 1, 1, c);
-        g.fill(x + 7, 4, 1, 1, c);
-        g.fill(x, 5, 1, 4, c);
-        g.fill(x + 8, 5, 1, 4, c);
-        g.fill(x, 8, 3, 4, c);
-        g.fill(x + 6, 8, 3, 4, c);
+        g.fill(x + 2, 4, 5, 1, c);
+        g.fill(x + 1, 5, 1, 1, c);
+        g.fill(x + 7, 5, 1, 1, c);
+        g.fill(x, 6, 1, 4, c);
+        g.fill(x + 8, 6, 1, 4, c);
+        g.fill(x, 9, 3, 4, c);
+        g.fill(x + 6, 9, 3, 4, c);
         x += 12;
     }
     // unread notifications: a dot with the count
     if n > 0 {
-        g.disc(x + 3, 8, 3, t.danger);
+        g.disc(x + 3, 9, 3, t.danger);
         if show_count {
             g.tx(m11, x + 9, base, &n.min(99).to_string(), t.bar_ink);
         }
     }
 }
 
-/// The soft-key bar: quiet labels left and right, the OK action as a pill.
+/// The soft-key bar (Rune's): a hairline over it, quiet labels left and
+/// right, the OK action as an accent button in the middle.
 fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
     let t = &cx.t;
     let m11 = &gfx::assets::M11;
     let y = H - KEYBAR_H;
     g.fill(0, y, W, KEYBAR_H, t.bar);
-    let base = y + 15;
+    g.hline(0, y, W, gfx::mix(t.bar_ink, t.bar, 20));
+    let base = y + 17;
     if !k.0.is_empty() {
-        g.tx_fit(m11, 8, base, &k.0, 70, t.bar_dim);
+        g.tx_fit(m11, 10, base, &k.0, 70, t.bar_dim);
     }
     if !k.1.is_empty() {
-        let w = (gfx::tw(m11, &k.1) + 24).max(56);
-        ui::pill(g, W / 2 - w / 2, y + 3, w, KEYBAR_H - 6, t.accent, &k.1, t.on_accent);
+        let w = (gfx::tw(m11, &k.1) + 28).max(60);
+        ui::button(g, W / 2 - w / 2, y + 4, w, KEYBAR_H - 7, 8, t.accent, &k.1, t.on_accent);
     }
     if !k.2.is_empty() {
         let w = gfx::tw(m11, &k.2).min(70);
-        g.tx_fit(m11, W - 8 - w, base, &k.2, 70, t.bar_dim);
+        g.tx_fit(m11, W - 10 - w, base, &k.2, 70, t.bar_dim);
     }
 }
 
@@ -486,10 +487,10 @@ fn main() {
     let mut sh = Shell {
         stack: vec![Box::new(apps::home::Home::new())],
         leaving: None,
-        trans: Spring::resting(1.0, spring_screen()),
+        trans: Anim::frac(1.0, tok::GLIDE),
         pushing: true,
         toast: None,
-        toast_y: Spring::resting(0.0, SpringConfig::from_duration_bounce(0.3, 0.15).unwrap()),
+        toast_y: Anim::frac(0.0, tok::POP),
         keybar_cache: Default::default(),
         usb: usbbanner::UsbBanner::new(host),
         banner: notif::Banner::new(),
@@ -508,6 +509,9 @@ fn main() {
     let mut batt_warned = false;
     let mut stats = (0u64, 0u64, 0u64, 0u64);
     let mut mood_prev = MoodPrev::default();
+    // theme changes glide in OKLab; `shown` is the theme the last frame used
+    let mut fade = theme::Fade::new(cx.t);
+    let mut shown = cx.t;
     cx.mascot.react(mascot::Ev::Boot);
     // how fast this phone draws each mascot finish (once per binary)
     mascot::start_bench(cx.data.clone());
@@ -758,6 +762,13 @@ fn main() {
         let dt = if animating { last.elapsed().as_secs_f64().min(2.0 * frame) } else { frame };
         last = Instant::now();
         let mut moving = sh.trans.advance(dt);
+        if cx.t != shown && cx.t != *fade.target() {
+            fade.retarget(&shown, cx.t);
+        }
+        let (now_t, fading) = fade.step(dt);
+        cx.t = now_t;
+        shown = now_t;
+        moving |= fading;
         for s in sh.stack.iter_mut() {
             moving |= s.advance(dt);
         }
@@ -767,10 +778,10 @@ fn main() {
         if let Some(t) = cx.toast.take() {
             cx.mascot.react(if mascot::is_error(&t) { mascot::Ev::Error } else { mascot::Ev::Toast });
             sh.toast = Some((t, Instant::now()));
-            sh.toast_y.set_target(1.0);
+            sh.toast_y.glide(1.0, tok::POP);
         }
         if sh.toast.as_ref().is_some_and(|t| t.1.elapsed() > Duration::from_millis(2600)) {
-            sh.toast_y.set_target(0.0);
+            sh.toast_y.glide(0.0, tok::POP_EXIT);
         }
         moving |= sh.toast_y.advance(dt);
         moving |= sh.usb.active();
@@ -893,7 +904,7 @@ fn main() {
             g.fill(0, 0, W, body.h, cx.t.ground);
             sh.stack[n - 1].draw(&mut g, &cx);
             g.reset();
-            g.vline(x - 1, BODY_Y, body.h, cx.t.line);
+            g.vline(x - 1, BODY_Y, body.h, cx.t.edge);
         } else if !sh.pushing && p < 0.999 && sh.leaving.is_some() {
             g.view(-slide(1.0 - p) / 4, BODY_Y, body);
             sh.stack[n - 1].draw(&mut g, &cx);
@@ -904,7 +915,7 @@ fn main() {
             g.fill(0, 0, W, body.h, cx.t.ground);
             sh.leaving.as_mut().unwrap().draw(&mut g, &cx);
             g.reset();
-            g.vline(x - 1, BODY_Y, body.h, cx.t.line);
+            g.vline(x - 1, BODY_Y, body.h, cx.t.edge);
         } else {
             g.view(0, BODY_Y, body);
             sh.stack[n - 1].draw(&mut g, &cx);

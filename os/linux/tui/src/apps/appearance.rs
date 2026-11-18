@@ -11,20 +11,22 @@ use crate::gfx::assets::{M11, M13, R11, SB16};
 use crate::gfx::{tw, Canvas, Rgb, W};
 use crate::input::{Ev, Key};
 use crate::mascot::{self, EYES, LOOKS};
-use crate::theme::{contrast, Conf, ACCENTS, BASES};
-use crate::ui::{self, spring_ui};
+use crate::motion::{tok, Anim};
+use crate::theme::{accent_rgb, auto_accent, contrast, Conf, ACCENTS, BASES};
+use crate::ui;
 use mascot_core::State;
-use weaver_motion::Spring;
 
 const ROWS: usize = 7;
-const ROW_Y: i32 = 76;
-const ROW_H: i32 = 28;
+const ROW_Y: i32 = 80;
+const ROW_H: i32 = 26;
 /// rows with ◄ ► choices
 const CHOICE: [bool; ROWS] = [true, true, false, true, true, true, false];
 
 pub struct Appearance {
     sel: usize,
-    hy: Spring,
+    hy: Anim,
+    /// the Mascot in accent switch's thumb
+    knob: Anim,
     started: bool,
     /// the Mood row: an index into State::ALL
     mood: usize,
@@ -32,7 +34,7 @@ pub struct Appearance {
 
 impl Appearance {
     pub fn new() -> Self {
-        Appearance { sel: 0, hy: Spring::resting(0.0, spring_ui()), started: false, mood: 0 }
+        Appearance { sel: 0, hy: Anim::px(0.0, tok::SNAP), knob: Anim::frac(0.0, tok::SNAP), started: false, mood: 0 }
     }
     /// accent slot: 0 = auto, 1.. = ACCENTS
     fn slot(c: &Conf) -> usize {
@@ -80,7 +82,7 @@ impl Appearance {
             _ => {
                 cx.set_look(|c| *c = Conf::default());
                 cx.mascot.react(mascot::Ev::LookReset);
-                cx.say("Look reset: Midnight sky");
+                cx.say("Look reset: Rune dark");
             }
         }
     }
@@ -133,20 +135,21 @@ impl Screen for Appearance {
         }
     }
     fn advance(&mut self, dt: f64) -> bool {
-        self.hy.advance(dt)
+        let a = self.hy.advance(dt);
+        self.knob.advance(dt) | a
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         let b = &BASES[cx.look.base_idx()];
 
         // ---- the preview: the mascot as chosen, the theme's numbers
-        g.rr(ui::GUTTER, 2, W - 2 * ui::GUTTER, 70, ui::R_CARD, t.panel, 255);
-        cx.mascot.draw(g, t, 10, 7, 64, true, ui::calm());
+        ui::surface(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, 70, ui::R_CARD);
+        cx.mascot.draw(g, t, 10, 5, 64, true, ui::calm());
         let x = 82;
         g.tx(&SB16, x, 24, b.name, t.ink);
         let acc = match cx.look.accent_idx() {
             Some(i) => ACCENTS[i].1.to_string(),
-            None => format!("auto \u{b7} {}", ACCENTS.iter().find(|a| a.0 == b.accent).map_or("", |a| a.1)),
+            None => format!("auto \u{b7} {}", ACCENTS[auto_accent(b)].1),
         };
         g.tx_fit(&M11, x, 39, &acc, W - x - 14, t.accent);
         let nums = format!("contrast {:.1} \u{b7} {:.1} \u{b7} {:.1}", contrast(t.ink, t.ground), contrast(t.dim, t.ground), contrast(t.accent, t.ground));
@@ -161,38 +164,49 @@ impl Screen for Appearance {
         g.tx_fit(&R11, x, 68, &line, W - x - 14, t.dim);
 
         // ---- the rows
+        // in one grouped card, hairlines between them, the focus gliding
+        let on = cx.look.mascot_follows;
+        let ty = ROW_Y + self.sel as i32 * ROW_H;
         if !self.started {
             self.started = true;
-            self.hy.snap((ROW_Y + self.sel as i32 * ROW_H) as f64);
-        }
-        let ty = ROW_Y + self.sel as i32 * ROW_H;
-        self.hy.set_target(ty as f64);
-        if ui::calm() {
             self.hy.snap(ty as f64);
+            self.knob.snap(on as u8 as f64);
         }
+        self.hy.set_target(ty as f64);
+        self.knob.set_target(on as u8 as f64);
         let hy = self.hy.value().round() as i32;
-        g.rr(ui::GUTTER, hy + 1, W - 2 * ui::GUTTER, ROW_H - 2, ui::R_ROW, t.card, 255);
-        g.rr_ring(ui::GUTTER - 1, hy, W - 2 * ui::GUTTER + 2, ROW_H, ui::R_ROW + 1, 1.5, t.accent);
+        let (cx0, cw) = (ui::GUTTER, W - 2 * ui::GUTTER);
+        ui::surface(g, t, cx0, ROW_Y - 3, cw, ROWS as i32 * ROW_H + 6, ui::R_CARD);
+        for i in 1..ROWS as i32 {
+            let sy = ROW_Y + i * ROW_H;
+            if sy < hy - 1 || sy > hy + ROW_H + 1 {
+                g.hline(cx0 + ui::PAD, sy, cw - 2 * ui::PAD, t.sep);
+            }
+        }
+        ui::focus_row(g, t, cx0 + 3, hy, cw - 6, ROW_H);
 
         let row = |g: &mut Canvas, i: usize, label: &str, value: &str| {
             let y = ROW_Y + i as i32 * ROW_H;
-            g.tx(&M13, ui::CX0, y + 18, label, t.ink);
+            g.tx(&M13, ui::CX0, y + 17, label, t.ink);
             let on = self.sel == i && CHOICE[i];
             let v = if on { format!("\u{2039} {value} \u{203a}") } else { value.to_string() };
-            g.tx_right(&M11, ui::CX1, y + 18, &v, if on { t.accent } else { t.dim });
+            g.tx_right(&M11, ui::CX1, y + 17, &v, if on { t.accent } else { t.dim });
         };
         row(g, 0, "Theme", b.name);
 
-        // accent swatches: auto, then the palette
+        // accent swatches: auto, then the palette, eight at a time around
+        // the chosen one
         let y = ROW_Y + ROW_H;
-        g.tx(&M13, ui::CX0, y + 18, "Accent", t.ink);
+        g.tx(&M13, ui::CX0, y + 17, "Accent", t.ink);
         let slot = Appearance::slot(&cx.look);
         let n = ACCENTS.len() + 1;
-        let step = (W - 92) / n as i32;
-        for i in 0..n {
-            let cxp = 76 + step / 2 + i as i32 * step;
-            let cy = y + 14;
-            let c: Rgb = if i == 0 { ACCENTS.iter().find(|a| a.0 == b.accent).map_or(t.accent, |a| a.2) } else { ACCENTS[i - 1].2 };
+        const SHOWN: usize = 8;
+        let first = slot.saturating_sub(SHOWN / 2 - 1).min(n - SHOWN);
+        let step = 16;
+        for i in first..first + SHOWN {
+            let cxp = ui::CX1 - 6 - (first + SHOWN - 1 - i) as i32 * step;
+            let cy = y + 13;
+            let c: Rgb = accent_rgb(if i == 0 { auto_accent(b) } else { i - 1 }, b.light);
             g.disc(cxp, cy, 5, c);
             if i == 0 {
                 g.tx_center(&M11, cxp, cy + 4, "A", ui::ink_on(c));
@@ -202,13 +216,10 @@ impl Screen for Appearance {
             }
         }
 
-        // mascot colour: a pill toggle
+        // mascot colour: a switch
         let y = ROW_Y + 2 * ROW_H;
-        g.tx(&M13, ui::CX0, y + 18, "Mascot in accent", t.ink);
-        let on = cx.look.mascot_follows;
-        let xx = ui::CX1 - 28;
-        g.rr(xx, y + 7, 28, 15, 7, if on { t.accent } else { t.faint }, 255);
-        g.disc(if on { xx + 20 } else { xx + 7 }, y + 14, 5, if on { t.on_accent } else { t.dim });
+        g.tx(&M13, ui::CX0, y + 17, "Mascot in accent", t.ink);
+        ui::switch(g, t, ui::CX1 - ui::SWITCH_W, y + 5, self.knob.value(), true);
 
         let fslot = cx.look.finish_slot();
         let fv = if fslot == 0 { format!("Auto ({fname})") } else { LOOKS[fslot as usize - 1].2.to_string() };
@@ -216,12 +227,12 @@ impl Screen for Appearance {
         row(g, 4, "Eyes", EYES[cx.look.eyes_idx() as usize].2);
         let mood = if cx.mascot.preview.is_some() { State::ALL[self.mood].name().to_string() } else { "try all 49".into() };
         row(g, 5, "Mood", &mood);
-        row(g, 6, "Reset look", "Midnight sky");
+        row(g, 6, "Reset look", BASES[0].name);
         let hidden = mascot::bench_us().map_or(0, |v| v.iter().filter(|&&u| u > mascot::MAX_US).count());
         if hidden > 0 && self.sel == 3 {
             let s = format!("{hidden} slower finish{} hidden (> {} at {} px)", if hidden == 1 { "" } else { "es" }, ms(mascot::MAX_US), mascot::BENCH_PX);
             let _ = tw(&R11, &s);
-            g.tx_center(&R11, W / 2, ROW_Y + ROW_H * ROWS as i32 + 1, &s, t.dim);
+            g.tx_center(&R11, W / 2, ROW_Y + ROW_H * ROWS as i32 + 14, &s, t.dim);
         }
     }
 }

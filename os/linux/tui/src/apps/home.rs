@@ -1,15 +1,15 @@
-//! Home (Soft): the mascot with a speech bubble, a big clock, the network
-//! as a chip and a dock of four pastel tiles whose focus ring glides on a
-//! spring. Up, down or the right soft key open the menu grid; digits start
-//! dialling; the green key opens the call log.
+//! Home (Rune): a big clock with the mascot beside it, the date, a grouped
+//! card of what is going on (network, messages or missed calls, the alarm)
+//! and a dock of four tiles whose focus ring glides on a spring. Up, down or
+//! the right soft key open the menu grid; digits start dialling; the green
+//! key opens the call log.
 
 use super::arrow;
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{assets::*, Canvas, W};
 use crate::input::{Ev, Key};
-use crate::ui::{self, spring_ui, BODY_H};
-use weaver_motion::Spring;
-
+use crate::motion::{tok, Anim};
+use crate::ui::{self, BODY_H};
 
 pub struct Item {
     pub name: &'static str,
@@ -54,18 +54,18 @@ pub fn open(i: usize) -> Box<dyn Screen> {
 
 pub struct Home {
     sel: usize,
-    hx: Spring,
+    hx: Anim,
     started: bool,
 }
 
 /// The dock: four big tiles (the rest are in the menu).
-const DOCK: [(&str, usize, usize); 4] = [("Phone", 0, 0), ("Messages", 1, 1), ("Agent", 12, 2), ("Menu", 99, 4)];
-const TILE: i32 = 46;
-const DOCK_Y: i32 = 172;
+const DOCK: [(&str, usize); 4] = [("Phone", 0), ("Messages", 1), ("Agent", 12), ("Menu", 99)];
+const TILE: i32 = 44;
+const DOCK_Y: i32 = BODY_H - TILE - 24;
 
 impl Home {
     pub fn new() -> Self {
-        Home { sel: 0, hx: Spring::resting(0.0, spring_ui()), started: false }
+        Home { sel: 0, hx: Anim::px(0.0, tok::SNAP), started: false }
     }
     fn tile_x(i: usize) -> i32 {
         let gap = (W - 4 * TILE) / 5;
@@ -147,81 +147,82 @@ impl Screen for Home {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        use crate::gfx::assets::{M11, R11, R13, SB13, SB44};
-        // the mascot and what it says
-        cx.mascot.draw(g, t, 2, 0, 84, true, ui::calm());
-        let (hello, line) = greeting(cx);
-        let bw = (crate::gfx::tw(&SB13, &hello).max(crate::gfx::tw(&R11, &line)) + 24).min(W - 98);
-        ui::bubble(g, t, 92, 20, bw, 40, 42);
-        g.tx_fit(&SB13, 104, 37, &hello, bw - 20, t.ink);
-        g.tx_fit(&R11, 104, 52, &line, bw - 20, t.dim);
-
-        // the clock, the date, the network as a chip
+        use crate::gfx::assets::{M11, M13, M52, R11, R13};
+        // the clock, the date, and the mascot beside them
         let (h, m, _) = crate::local_hm();
         let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
-        g.tx(&SB44, 12, 128, &format!("{h:02}:{m:02}"), t.ink);
-        g.tx(&R13, 14, 149, &crate::clock_str("%A, %d %B"), t.dim);
+        g.tx(&M52, ui::CX0 - 2, 50, &format!("{h:02}:{m:02}"), t.ink);
+        g.tx(&R13, ui::CX0, 72, &crate::clock_str("%A, %d %B"), t.dim);
+        cx.mascot.draw(g, t, W - ui::GUTTER - 62, 2, 60, true, ui::calm());
+
+        // what is going on, one row each: a dot, what, a value
         let net = if !cx.st.up {
-            "modem off".to_string()
+            "Modem off".to_string()
         } else if cx.st.registered() {
-            let o = if cx.st.oper.is_empty() { "network".to_string() } else { cx.st.oper.clone() };
-            format!("{o} {}", cx.st.radio())
+            let o = if cx.st.oper.is_empty() { "Network".to_string() } else { cx.st.oper.clone() };
+            format!("{o} \u{b7} {}", cx.st.radio())
         } else {
             crate::modem::reg_name(cx.st.creg).to_string()
         };
-        // one chip under the bubble: the network, and "data" when attached
-        let data = cx.st.cgatt == Some(true);
-        let dw = if data { crate::gfx::tw(&M11, "data") + 10 } else { 0 };
-        let nw = (crate::gfx::tw(&M11, &net) + 22 + dw).min(W - 100);
-        let nx = W - 8 - nw;
-        g.rr(nx, 66, nw, 18, 9, t.card, 255);
-        g.disc(nx + 10, 75, 3, if cx.st.registered() { t.ok } else { t.danger });
-        g.tx_fit(&M11, nx + 17, 79, &net, nw - 22 - dw, t.ink);
-        if data {
-            g.tx(&M11, nx + nw - dw - 2, 79, "data", t.ok);
+        let data = if cx.st.cgatt == Some(true) { "data" } else { "" };
+        let mut rows: Vec<(u32, String, String)> = vec![(if cx.st.registered() { t.ok } else { t.danger }, net, data.into())];
+        let (hello, line) = greeting(cx);
+        let news = cx.notifs.list.iter().any(|n| !n.read && matches!(n.kind, crate::notif::NKind::Sms | crate::notif::NKind::Missed));
+        if news || !cx.calls.is_empty() {
+            let who = cx.notifs.list.iter().rev().find(|n| !n.read).map_or(String::new(), |n| n.title.clone());
+            rows.push((t.accent, capital(&line), who));
+        }
+        if cx.clock.alarm_on {
+            rows.push((t.dim, "Alarm".into(), format!("{:02}:{:02}", cx.clock.alarm.0, cx.clock.alarm.1)));
+        }
+        if rows.len() == 1 {
+            rows.push((t.dim, hello, capital(&line)));
+        }
+        const RH: i32 = 28;
+        let (x0, w) = (ui::GUTTER, W - 2 * ui::GUTTER);
+        let y0 = 86;
+        ui::surface(g, t, x0, y0, w, rows.len() as i32 * RH, ui::R_CARD);
+        for (i, (dot, what, val)) in rows.iter().enumerate() {
+            let y = y0 + i as i32 * RH;
+            if i > 0 {
+                g.hline(x0 + ui::PAD, y, w - 2 * ui::PAD, t.sep);
+            }
+            g.disc(ui::CX0 + 3, y + RH / 2, 3, *dot);
+            let vw = if val.is_empty() { 0 } else { crate::gfx::tw(&R11, val).min(80) + 8 };
+            g.tx_fit(&M13, ui::CX0 + 12, y + 18, what, ui::CX1 - ui::CX0 - 12 - vw, t.ink);
+            if !val.is_empty() {
+                g.tx_fit(&R11, ui::CX1 - vw + 8, y + 18, val, vw - 8, if *val == "data" { t.ok } else { t.dim });
+            }
         }
 
         // the dock
+        let tx = Home::tile_x(self.sel) as f64;
         if !self.started {
             self.started = true;
-            self.hx.snap(Home::tile_x(self.sel) as f64);
-        }
-        let tx = Home::tile_x(self.sel) as f64;
-        self.hx.set_target(tx);
-        if ui::calm() {
             self.hx.snap(tx);
         }
-        let hx = self.hx.value().round() as i32;
-        g.rr_ring(hx - 4, DOCK_Y - 4, TILE + 8, TILE + 8, TILE / 3 + 4, 2.0, t.accent);
-        for (i, (name, item, hue)) in DOCK.iter().enumerate() {
+        self.hx.set_target(tx);
+        ui::tile_ring(g, t, self.hx.value().round() as i32, DOCK_Y, TILE);
+        for (i, (name, item)) in DOCK.iter().enumerate() {
             let x = Home::tile_x(i);
             let icon: &[u8] = if *item == 99 { &ICON_APPS } else { ITEMS[*item].icon };
-            ui::tile(g, t, x, DOCK_Y, TILE, *hue, icon, false);
-            g.tx_center(&M11, x + TILE / 2, DOCK_Y + TILE + 17, name, if i == self.sel { t.ink } else { t.dim });
-            // unread messages on the Messages tile
+            ui::tile(g, t, x, DOCK_Y, TILE, icon, i == self.sel);
+            g.tx_center(&M11, x + TILE / 2, DOCK_Y + TILE + 16, name, if i == self.sel { t.ink } else { t.dim });
+            // unread messages on the Messages tile, every alert on Menu
             let n = match *item {
                 1 => cx.notifs.list.iter().filter(|n| !n.read && n.kind == crate::notif::NKind::Sms).count(),
                 99 => cx.notifs.unread(),
                 _ => 0,
             };
             if n > 0 {
-                let s = n.min(99).to_string();
-                let bw = crate::gfx::tw(&M11, &s) + 10;
-                g.rr(x + TILE - bw / 2 - 2, DOCK_Y - 5, bw.max(16), 16, 8, t.accent, 255);
-                g.tx_center(&M11, x + TILE - 2 + (bw.max(16) - bw) / 2, DOCK_Y + 7, &s, t.on_accent);
+                ui::badge(g, t, x + TILE - 2, DOCK_Y + 2, n);
             }
         }
-        // a quiet line of what is set
-        let mut bits = Vec::new();
-        if cx.clock.alarm_on {
-            bits.push(format!("alarm {:02}:{:02}", cx.clock.alarm.0, cx.clock.alarm.1));
-        }
-        if cx.notifs.unread() > 0 {
-            bits.push(format!("{} alerts", cx.notifs.unread()));
-        }
-        if bits.is_empty() {
-            bits.push("0-9 dial \u{b7} up: all apps".into());
-        }
-        g.tx_center(&R11, W / 2, BODY_H - 10, &bits.join("  \u{b7}  "), t.dim);
     }
+}
+
+/// "all quiet" -> "All quiet"
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }

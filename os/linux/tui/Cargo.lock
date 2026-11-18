@@ -324,6 +324,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-motion"
+version = "0.1.0"
+source = "git+https://github.com/maxmaster55/rune?rev=10a39584cc1ff739477be52e333a742a024ac956#10a39584cc1ff739477be52e333a742a024ac956"
+
+[[package]]
 name = "rustls"
 version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -644,16 +649,6 @@ version = "0.1.0"
 source = "git+https://github.com/maxmaster55/weaver-icons?rev=841ef1aefe275b92144481496b0f34a0b985709b#841ef1aefe275b92144481496b0f34a0b985709b"
 
 [[package]]
-name = "weaver-layout"
-version = "0.1.0"
-source = "git+https://github.com/maxmaster55/weaver-layout?rev=ee31de115b774b94cbec8ed3c18f993c3fd4a5d6#ee31de115b774b94cbec8ed3c18f993c3fd4a5d6"
-
-[[package]]
-name = "weaver-motion"
-version = "0.1.0"
-source = "git+https://github.com/maxmaster55/weave-motion?rev=7c2bdf256fdd50215c74625e4e36cb95482b7ead#7c2bdf256fdd50215c74625e4e36cb95482b7ead"
-
-[[package]]
 name = "weaver-rt"
 version = "0.1.0"
 dependencies = [
@@ -778,14 +773,13 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "nanomp3",
  "png",
+ "rune-motion",
  "rustls",
  "serde",
  "serde_json",
  "wasmi",
  "weaver-color",
  "weaver-icons",
- "weaver-layout",
- "weaver-motion",
  "weaver-rt",
  "weaver-settings",
  "webpki-roots",
