@@ -222,6 +222,9 @@ struct Svc {
     /// deleted while their send was in flight: close the issue it makes
     gone: Vec<(String, bool)>,
     gen: u64,
+    /// false when requests.tsv could not be read nor set aside: never
+    /// written over this run (apps::read_state_file)
+    save_ok: bool,
     events: Vec<Event>,
     fg: Option<Instant>,
     worker: bool,
@@ -245,8 +248,12 @@ pub fn init(data: &Path, apps: &Path) {
     let (m, _) = SVC.get_or_init(|| {
         let reqs = load(data);
         let closes = load_closes(data);
-        sweep(data, &reqs);
-        let s = Svc { data: data.into(), apps: apps.into(), conf: Conf::load(data), reqs, closes, gone: Vec::new(), gen: 1, events: Vec::new(), fg: None, worker: false, started: Instant::now() };
+        let save_ok = reqs.is_some() || !data.join("agent/requests.tsv").exists();
+        if let Some(reqs) = &reqs {
+            sweep(data, reqs); // not by a list that could not be read
+        }
+        let reqs = reqs.unwrap_or_default();
+        let s = Svc { data: data.into(), apps: apps.into(), conf: Conf::load(data), reqs, closes, gone: Vec::new(), gen: 1, save_ok, events: Vec::new(), fg: None, worker: false, started: Instant::now() };
         (Mutex::new(s), Condvar::new())
     });
     let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
@@ -407,10 +414,16 @@ pub fn clear() -> usize {
 }
 
 impl Svc {
+    /// The chats changed: the files are made here and written by the saver
+    /// thread, so the screen (which takes this lock every frame) never
+    /// waits for the card.
     fn changed(&mut self) {
         self.gen += 1;
-        save(&self.data, &self.reqs);
-        save_closes(&self.data, &self.closes);
+        if self.save_ok {
+            let rows: String = self.reqs.iter().map(row).collect();
+            let closes: String = self.closes.iter().map(|x| format!("{} {}\n", x.n, if x.done { "done" } else { "open" })).collect();
+            persist(Files { data: self.data.clone(), rows, closes });
+        }
     }
     fn forget(&mut self, i: usize) -> Option<u64> {
         let r = self.reqs.remove(i);
@@ -502,7 +515,7 @@ fn worker() {
                     }
                     Err(f) => eprintln!("agent: issue #{} not closed: {}", x.n, f.raw),
                 }
-                save_closes(&s.data, &s.closes);
+                s.changed(); // written off the lock
             }
             Job::Poll(c, r) => {
                 let out = poll(&c, &r, &apps);
@@ -752,8 +765,9 @@ fn parse_row(l: &str) -> Option<Req> {
     Some(r)
 }
 
-fn load(data: &Path) -> Vec<Req> {
-    std::fs::read_to_string(data.join("agent/requests.tsv")).unwrap_or_default().lines().filter_map(parse_row).collect()
+/// The chats; None when the file is there but could not be read.
+fn load(data: &Path) -> Option<Vec<Req>> {
+    Some(super::super::read_state_file(&data.join("agent/requests.tsv"))?.lines().filter_map(parse_row).collect())
 }
 
 fn row(r: &Req) -> String {
@@ -774,18 +788,57 @@ fn row(r: &Req) -> String {
     )
 }
 
-fn save(data: &Path, reqs: &[Req]) {
-    let d = data.join("agent");
+/// What [`Svc::changed`] writes.
+struct Files {
+    data: PathBuf,
+    rows: String,
+    closes: String,
+}
+
+/// Hand the files to the saver thread (started on first use); the newest
+/// of several waiting is the one written. Written here if no thread starts.
+fn persist(f: Files) {
+    use std::sync::mpsc::{channel, Sender};
+    static SAVER: OnceLock<Option<Mutex<Sender<Files>>>> = OnceLock::new();
+    let tx = SAVER.get_or_init(|| {
+        let (tx, rx) = channel::<Files>();
+        let t = std::thread::Builder::new().name("agent-save".into()).stack_size(64 << 10).spawn(move || {
+            while let Ok(mut f) = rx.recv() {
+                while let Ok(n) = rx.try_recv() {
+                    f = n;
+                }
+                write_files(&f);
+            }
+        });
+        t.ok().map(|_| Mutex::new(tx))
+    });
+    match tx {
+        Some(tx) => {
+            if let Err(e) = tx.lock().unwrap_or_else(|e| e.into_inner()).send(f) {
+                write_files(&e.0);
+            }
+        }
+        None => write_files(&f),
+    }
+}
+
+fn write_files(f: &Files) {
+    let d = f.data.join("agent");
     let _ = std::fs::create_dir_all(&d);
-    let s: String = reqs.iter().map(row).collect();
     let tmp = d.join("requests.tsv.part");
-    if std::fs::write(&tmp, s).is_ok() {
+    if std::fs::write(&tmp, &f.rows).is_ok() {
         let _ = std::fs::rename(tmp, d.join("requests.tsv"));
+    }
+    let p = d.join("closes.txt");
+    if f.closes.is_empty() {
+        let _ = std::fs::remove_file(p);
+    } else {
+        let _ = std::fs::write(p, &f.closes);
     }
 }
 
 fn load_closes(data: &Path) -> Vec<Close> {
-    std::fs::read_to_string(data.join("agent/closes.txt"))
+    super::super::read_state_file(&data.join("agent/closes.txt"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| {
@@ -793,16 +846,6 @@ fn load_closes(data: &Path) -> Vec<Close> {
             Some(Close { n: n.parse().ok()?, done: d == "done", tries: 0, next: Instant::now() })
         })
         .collect()
-}
-
-fn save_closes(data: &Path, c: &[Close]) {
-    let p = data.join("agent/closes.txt");
-    if c.is_empty() {
-        let _ = std::fs::remove_file(p);
-        return;
-    }
-    let s: String = c.iter().map(|x| format!("{} {}\n", x.n, if x.done { "done" } else { "open" })).collect();
-    let _ = std::fs::write(p, s);
 }
 
 /// Remove recordings no chat refers to (older builds made a new copy on
@@ -823,6 +866,19 @@ fn sweep(data: &Path, reqs: &[Req]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_chats_are_kept_and_not_swept() {
+        let d = std::env::temp_dir().join(format!("wtui-agent-bad-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("agent/requests.tsv")).unwrap(); // a directory: read fails
+        assert!(load(&d).is_none());
+        assert!(d.join("agent/requests.tsv.bad").is_dir());
+        // a missing file is no chats, and bytes that are not UTF-8 still read
+        assert_eq!(load(&d).map(|v| v.len()), Some(0));
+        std::fs::write(d.join("agent/requests.tsv"), b"20261116-1\tdone\t\t\thi \xff\t\t\t\t0\t\t\t0\n").unwrap();
+        assert_eq!(load(&d).map(|v| v.len()), Some(1));
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn old_rows_read_honestly() {

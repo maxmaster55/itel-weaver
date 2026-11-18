@@ -517,7 +517,7 @@ static WAKE: Condvar = Condvar::new();
 static POS_MS: AtomicU64 = AtomicU64::new(0);
 static VOLUME: AtomicU32 = AtomicU32::new(6);
 static RNG: AtomicU32 = AtomicU32::new(0x2545_f491);
-/// Called with (file, position ms) for a book: every 10 s of playing, on
+/// Called with (file, position ms) for a book: every 60 s of playing, on
 /// pause, and when the file is left. Runs on its own short thread.
 static SAVE: Mutex<Option<fn(&Path, u64)>> = Mutex::new(None);
 
@@ -686,9 +686,13 @@ fn save(path: &Path, ms: u64) {
 
 /// Keep a book's position now, on this thread (before power off).
 pub fn save_now() {
-    let c = ctl();
-    if let (true, Some(p), Some(f)) = (c.book && c.active, c.queue.get(c.idx), *SAVE.lock().unwrap_or_else(|e| e.into_inner())) {
-        f(p, POS_MS.load(Ordering::Relaxed));
+    // the card write runs after the lock is let go: the interface takes it every frame
+    let job = {
+        let c = ctl();
+        if c.book && c.active { c.queue.get(c.idx).cloned() } else { None }
+    };
+    if let (Some(p), Some(f)) = (job, *SAVE.lock().unwrap_or_else(|e| e.into_inner())) {
+        f(&p, POS_MS.load(Ordering::Relaxed));
     }
 }
 
@@ -922,10 +926,14 @@ fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
                 fade = (left * 256 / 10_000).min(256) as i32;
             }
             if c.paused {
-                sink = None; // closes the device: the codec powers down
+                // close the device (the codec powers down; the rest of the
+                // buffer drains) without holding the lock the interface takes
+                drop(c);
+                sink = None;
                 if book {
                     save(path, ms);
                 }
+                c = ctl();
                 while c.paused && c.gen == gen && c.seek_to.is_none() {
                     c = WAKE.wait(c).unwrap_or_else(|e| e.into_inner());
                 }
@@ -992,7 +1000,8 @@ fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
         }
         ms = (at >> 16) * 1000 / rate;
         POS_MS.store(ms, Ordering::Relaxed);
-        if book && saved.elapsed() >= Duration::from_secs(10) {
+        // pause, stop, a part's end, a call (pause) and power-off save too
+        if book && saved.elapsed() >= Duration::from_secs(60) {
             saved = Instant::now();
             save(path, ms);
         }

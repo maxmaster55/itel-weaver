@@ -7,8 +7,9 @@
 //!
 //! What is remembered sits next to the book in `.position` (key=value:
 //! `pos` ms, `speed` percent, `played` unix time, one `mark` ms per
-//! bookmark). media.rs writes the position through `save` every 10 s and
-//! on pause, call, sleep, leaving and power off.
+//! bookmark). media.rs writes the position through `save` every 60 s and
+//! on pause, call, sleep, leaving and power off. A `.position` that cannot
+//! be read is kept as `.position.bad` and not written over.
 
 use super::{arrow, dur, kit};
 use crate::app::{Cx, Nav, Screen};
@@ -50,9 +51,11 @@ fn hms(s: &str) -> Option<u64> {
     s.split(':').try_fold(0u64, |a, p| Some(a * 60 + p.trim().parse::<u64>().ok()?)).map(|v| v * 1000)
 }
 
-fn read_state(dir: &Path) -> State {
+/// The book's state; None when `.position` is there but could not be read
+/// (then set aside as `.position.bad`, see apps::read_state_file).
+fn read_state(dir: &Path) -> Option<State> {
     let mut st = State { speed: 100, ..Default::default() };
-    for l in std::fs::read_to_string(dir.join(".position")).unwrap_or_default().lines() {
+    for l in super::read_state_file(&dir.join(".position"))?.lines() {
         let Some((k, v)) = l.split_once('=') else { continue };
         let v = v.trim().parse().unwrap_or(0);
         match k {
@@ -63,23 +66,47 @@ fn read_state(dir: &Path) -> State {
             _ => {}
         }
     }
-    st
+    Some(st)
 }
 
-/// Change a book's .position under the lock (written whole, then renamed).
+/// Change a book's .position under the lock. Written over in place (one
+/// small block on the card, no new file and rename each time); a file that
+/// could not be read is not written over.
 fn update(dir: &Path, f: impl FnOnce(&mut State)) -> State {
+    use std::io::Write;
     let _g = IO.lock().unwrap_or_else(|e| e.into_inner());
-    let mut st = read_state(dir);
+    let Some(mut st) = read_state(dir) else {
+        let mut st = State { speed: 100, ..Default::default() };
+        f(&mut st);
+        return st;
+    };
     f(&mut st);
     let mut s = format!("pos={}\nspeed={}\nplayed={}\n", st.pos, st.speed, st.played);
     for m in &st.marks {
         s += &format!("mark={m}\n");
     }
-    let tmp = dir.join(".position.new");
-    if std::fs::write(&tmp, s).is_ok() {
-        let _ = std::fs::rename(&tmp, dir.join(".position"));
+    if let Ok(mut fh) = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(dir.join(".position")) {
+        let _ = fh.write_all(s.as_bytes()).and_then(|_| fh.set_len(s.len() as u64));
     }
     st
+}
+
+/// A part's length in ms (media::cbr reads its header), kept per file and
+/// size: the save hook and the library ask for every part each time.
+fn part_ms(p: &Path) -> u64 {
+    use std::collections::HashMap;
+    static CACHE: Mutex<Option<HashMap<PathBuf, (u64, u64)>>> = Mutex::new(None);
+    let size = std::fs::metadata(p).map_or(0, |m| m.len());
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = c.get_or_insert_with(HashMap::new);
+    if let Some(&(sz, ms)) = c.get(p) {
+        if sz == size {
+            return ms;
+        }
+    }
+    let ms = media::cbr(p).map_or(0, |c| c.2);
+    c.insert(p.to_path_buf(), (size, ms));
+    ms
 }
 
 fn now_s() -> u64 {
@@ -107,9 +134,9 @@ impl Book {
             dir: dir.to_path_buf(),
             title: dir.file_name()?.to_string_lossy().into_owned(),
             author: String::new(),
-            parts: files.into_iter().map(|p| (media::cbr(&p).map_or(0, |c| c.2), p)).map(|(l, p)| (p, l)).collect(),
+            parts: files.into_iter().map(|p| (part_ms(&p), p)).map(|(l, p)| (p, l)).collect(),
             chapters: Vec::new(),
-            st: read_state(dir),
+            st: read_state(dir).unwrap_or(State { speed: 100, ..Default::default() }),
         };
         for l in std::fs::read_to_string(dir.join("info.txt")).unwrap_or_default().lines() {
             let l = l.trim();
@@ -645,8 +672,22 @@ mod tests {
             s.speed = 150;
             s.marks = vec![1, 2];
         });
-        let s = read_state(&d);
+        let s = read_state(&d).unwrap();
         assert_eq!((s.pos, s.speed, s.marks), (42, 150, vec![1, 2]));
+        // a shorter state written over a longer one leaves no tail
+        update(&d, |s| s.marks.clear());
+        assert_eq!(std::fs::read_to_string(d.join(".position")).unwrap(), "pos=42\nspeed=150\nplayed=0\n");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn unreadable_state_is_kept_not_overwritten() {
+        let d = std::env::temp_dir().join(format!("wtui-ab-bad-{}", std::process::id()));
+        std::fs::create_dir_all(d.join(".position")).unwrap(); // a directory: read fails
+        let st = update(&d, |s| s.pos = 7);
+        assert_eq!(st.pos, 7);
+        assert!(d.join(".position.bad").is_dir(), "set aside");
+        assert!(!d.join(".position").exists(), "not written over");
         std::fs::remove_dir_all(d).unwrap();
     }
 }

@@ -140,6 +140,24 @@ pub fn pending_row(g: &mut Canvas, t: &Theme, x: i32, top: i32, set: &[char], id
     }
 }
 
+/// Read an app's state file. A missing file is empty (Some("")); bytes that
+/// are not UTF-8 are read as well as they go. A file that cannot be read
+/// (card error) is renamed to `<name>.bad` and None returned: the caller must
+/// then neither clean up by it nor write over it from an empty state.
+pub fn read_state_file(p: &std::path::Path) -> Option<String> {
+    match std::fs::read(p) {
+        Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(e) => {
+            let mut bad = p.as_os_str().to_owned();
+            bad.push(".bad");
+            let kept = std::fs::rename(p, &bad).is_ok();
+            eprintln!("{}: {e}; {}", p.display(), if kept { "kept as .bad" } else { "left alone" });
+            None
+        }
+    }
+}
+
 /// Arrows from presses and repeats alike.
 pub fn arrow(e: Ev) -> Option<Key> {
     match e {
