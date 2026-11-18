@@ -1060,28 +1060,14 @@ static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
 #define AT_LINK		1		/* not an app channel: answers go out through MUX_Write */
 #define NCLI 4			/* AT clients on the serve socket (wtui, phoned, tools) */
 static int cli[NCLI] = { -1, -1, -1, -1 };
-static int at_owner = -1;	/* client whose AT command is in flight, -1 none */
-static char at_tail[64];	/* end of the answer so far, for the final result */
+#include "mocord_at.h"
+static struct at_route atr = AT_ROUTE_INIT;	/* the AT command in flight */
 
 static void cli_send(int i, const void *p, size_t len)
 {
 	if (i >= 0 && i < NCLI && cli[i] >= 0 && write(cli[i], p, len) < 0 && errno != EAGAIN) {
 		/* gone; serve_entry closes it on its next read */
 	}
-}
-
-/* final result code of an AT answer (or the SMS text prompt) */
-static int at_final(const char *t)
-{
-	static const char *const fin[] = { "\nOK\r", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER",
-					   "NO DIALTONE", "CONNECT", "\n> " };
-
-	if (!strncmp(t, "OK\r", 3) || !strncmp(t, "> ", 2))
-		return 1;
-	for (unsigned i = 0; i < sizeof(fin) / sizeof(fin[0]); i++)
-		if (strstr(t, fin[i]))
-			return 1;
-	return 0;
 }
 
 static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
@@ -1102,24 +1088,17 @@ static uint32_t h_mux_write(uint32_t data, uint32_t len, uint32_t link)
 	line[k] = 0;
 	printf("  AT< link %u: %s\n", link, line);
 	/* answers (link 1) go to the client that asked; unsolicited lines
-	 * (link 0: RING, ^CEND, +CMTI ...) and answers nobody waits for go to all */
-	if (link == AT_LINK && at_owner >= 0) {
-		size_t t = strlen(at_tail), n = len < sizeof(at_tail) - 1 ? len : sizeof(at_tail) - 1;
+	 * (link 0: RING, ^CEND, +CMTI ...) and answers nobody waits for go to all;
+	 * the rest of an answer whose client left is dropped (mocord_at.h) */
+	int to = link == AT_LINK ? at_route_answer(&atr, p, len) : AT_FREE;
 
-		cli_send(at_owner, p, len);
-		if (t + n >= sizeof(at_tail)) {
-			size_t keep = sizeof(at_tail) - 1 - n;
-
-			memmove(at_tail, at_tail + t - keep, keep);
-			t = keep;
-		}
-		memcpy(at_tail + t, p + len - n, n);
-		at_tail[t + n] = 0;
-		if (at_final(at_tail))
-			at_owner = -1;
-	} else {
+	if (to >= 0) {
+		cli_send(to, p, len);
+	} else if (to == AT_FREE) {
 		for (int i = 0; i < NCLI; i++)
 			cli_send(i, p, len);
+	} else {
+		printf("  AT: answer dropped, its client is gone\n");
 	}
 	return len;
 }
@@ -2578,8 +2557,32 @@ static void mt_alert_poll(void)
 	}
 }
 
+/* calls MN knows of (ringing, dialling, active, held), both SIMs. An idle
+ * entry has state 0 and 0x80 in its id byte (seen on the phone). */
+static unsigned mn_calls_in_use(void)
+{
+	unsigned n = 0;
+
+	for (uint32_t sim = 0; sim < 2; sim++) {
+		uint32_t calls = MN_CALLS(sim);
+
+		if (calls < 0x80000000u || calls >= 0x84000000u)
+			continue;
+		for (uint32_t i = 0; i < 7; i++) {
+			uint32_t e = calls + i * MN_CALL_SIZE;
+
+			if (*(volatile uint32_t *)(uintptr_t)(e + 16) &&
+			    *(volatile uint8_t *)(uintptr_t)(e + 33) == i)
+				n++;
+		}
+	}
+	return n;
+}
+
 /*
  * Live commands on the serve socket (a line starting with '!'):
+ *   !calls                number of calls MN holds (any state), answered even
+ *                         while an AT command is in flight (phoned's watchdog)
  *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
  *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
  *   !say:FILE[:REPEAT[:GAPMS[:A:B]]]  play 8 kHz S16 mono PCM to the far end
@@ -2594,7 +2597,9 @@ static void serve_cmd(char *s, int who)
 	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
 		f[n++] = t;
 	out[0] = 0;
-	if (n == 1 && !strcmp(f[0], "upmark")) {
+	if (n == 1 && !strcmp(f[0], "calls")) {
+		snprintf(out, sizeof(out), "! calls: %u\r\n", mn_calls_in_use());
+	} else if (n == 1 && !strcmp(f[0], "upmark")) {
 		virq_off = 1;
 		upages_mark_now();
 		virq_off = 0;
@@ -2702,17 +2707,33 @@ static long serve_ms(void)
  * Up to NCLI clients. Each line a client sends goes to stock's AT task; one
  * AT command is in flight at a time (stock has one AT channel here), the
  * answer goes back to the client that sent it, and other clients' lines wait
- * until its final result code (or 60 s). Unsolicited lines go to every client.
- * A stock thread polls the sockets: Linux calls must not block inside a stock
- * thread.
+ * until its final result code (or 60 s); after an SMS prompt the same
+ * client's next line is the text (mocord_at.h). Unsolicited lines go to every
+ * client. A stock thread polls the sockets: Linux calls must not block inside
+ * a stock thread.
  */
+static void at_to_stock(const char *s, size_t n)
+{
+	((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(AT_LINK, n, s);
+}
+
+/* stock waits for SMS text nobody will send: ESC cancels the input */
+static void at_cancel_text(const char *why)
+{
+	virq_off = 1;
+	printf("  AT: SMS text input cancelled (%s)\n", why);
+	fflush(stdout);
+	virq_off = 0;
+	deliver_pending();
+	at_to_stock("\x1b", 1);
+}
+
 static void serve_entry(uint32_t arg)
 {
 	static char line[NCLI][300];
 	static size_t len[NCLI];
 	static int ready[NCLI];		/* a complete AT line waits in line[i] */
-	static long sent_ms;
-	int rr = 0;
+	int rr = 0, esc, text;
 
 	(void)arg;
 	for (;;) {
@@ -2731,8 +2752,15 @@ static void serve_entry(uint32_t arg)
 				ready[i] = 0;
 			}
 		}
-		if (at_owner >= 0 && serve_ms() - sent_ms > 60000)
-			at_owner = -1;	/* no final result: don't block the others forever */
+		/* no final result: don't block the others forever. The route state is
+		 * shared with h_mux_write (a hook, run from stock's AT task): change it
+		 * with virtual interrupts off so no answer lands halfway. */
+		virq_off = 1;
+		esc = at_route_expire(&atr, serve_ms());
+		virq_off = 0;
+		deliver_pending();
+		if (esc)
+			at_cancel_text("no text within 60 s");
 		for (int i = 0; i < NCLI; i++) {
 			char c;
 			ssize_t k = 0;
@@ -2759,12 +2787,16 @@ static void serve_entry(uint32_t arg)
 				cli[i] = -1;
 				ready[i] = 0;
 				len[i] = 0;
-				if (at_owner == i)
-					at_owner = -1;
+				virq_off = 1;
+				esc = at_route_gone(&atr, i, serve_ms());
+				virq_off = 0;
+				deliver_pending();
+				if (esc)
+					at_cancel_text("client left at the prompt");
 			}
 		}
 		/* send one waiting AT line, clients in turn */
-		for (int j = 0; j < NCLI && at_owner < 0; j++) {
+		for (int j = 0; j < NCLI && at_route_free(&atr); j++) {
 			int i = (rr + j) % NCLI;
 
 			if (!ready[i])
@@ -2775,22 +2807,29 @@ static void serve_entry(uint32_t arg)
 			 * drop it so the answer is what the reader sees next */
 			if (i == pty_slot && pty_sl >= 0)
 				tcflush(pty_sl, TCIFLUSH);
-			at_owner = i;
-			at_tail[0] = 0;
-			sent_ms = serve_ms();
-			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(AT_LINK, len[i], line[i]);
+			/* owner first: stock may answer before ATC_RECEIVE returns */
+			virq_off = 1;
+			at_route_send(&atr, i, serve_ms());
+			virq_off = 0;
+			deliver_pending();
+			at_to_stock(line[i], len[i]);
 			ready[i] = 0;
 			len[i] = 0;
 			rr = i + 1;
 		}
 		/* a line typed after the SMS prompt belongs to the same command */
-		if (at_owner >= 0 && ready[at_owner] && strstr(at_tail, "> ")) {
-			int i = at_owner;
+		virq_off = 1;
+		text = at_route_wants_text(&atr) && ready[atr.owner] ? atr.owner : -1;
+		if (text >= 0)
+			at_route_text(&atr, serve_ms());
+		virq_off = 0;
+		deliver_pending();
+		if (text >= 0) {
+			int i = text;
 
 			line[i][len[i]++] = '\r';
 			line[i][len[i]] = 0;
-			at_tail[0] = 0;
-			((uint32_t (*)(uint32_t, uint32_t, const char *))ATC_RECEIVE)(AT_LINK, len[i], line[i]);
+			at_to_stock(line[i], len[i]);
 			ready[i] = 0;
 			len[i] = 0;
 		}
