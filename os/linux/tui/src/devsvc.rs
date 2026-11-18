@@ -60,6 +60,7 @@ pub fn sync(cx: &Cx) {
     SHELL.store(cx.prefs.dev_shell, Ordering::Relaxed);
     COMMS.store(cx.prefs.dev_comms, Ordering::Relaxed);
     FILES.store(cx.prefs.dev_files, Ordering::Relaxed);
+    crate::devrun::RUN.store(cx.prefs.dev_run, Ordering::Relaxed);
 }
 
 // ------------------------------------------------------------ modem events
@@ -160,14 +161,14 @@ fn urldec(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn a_str(a: &Map<String, Value>, k: &str) -> Option<String> {
+pub fn a_str(a: &Map<String, Value>, k: &str) -> Option<String> {
     match a.get(k)? {
         Value::String(s) => Some(s.clone()),
         Value::Null => None,
         v => Some(v.to_string()),
     }
 }
-fn a_i64(a: &Map<String, Value>, k: &str) -> Option<i64> {
+pub fn a_i64(a: &Map<String, Value>, k: &str) -> Option<i64> {
     match a.get(k)? {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
         Value::String(s) => s.trim().parse().ok(),
@@ -349,6 +350,8 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
                 Err((code, e)) => err(code, e),
             }
         }
+        "POST /run" => crate::devrun::run(ctx, &a, body),
+        "GET /run/list" => crate::devrun::list(),
         _ => return None,
     };
     Some(r)
@@ -822,54 +825,13 @@ fn shell(ctx: &Ctx, a: &Map<String, Value>, body: &[u8]) -> Answer {
     let secs = a_i64(a, "timeout").unwrap_or(20).clamp(1, 120) as u64;
     SHELL_LAST.store(now() as u64, Ordering::Relaxed);
     let logf = ctx.data.join("devlink-shell.log");
-    let t0 = Instant::now();
-    let child = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&cmd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        // its own process group: a timeout kills what it started too
-        .process_group(0)
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
+    let mut c = std::process::Command::new("/bin/sh");
+    c.arg("-c").arg(&cmd);
+    let o = match crate::devrun::exec(c, secs, SHELL_OUT_MAX) {
+        Ok(o) => o,
         Err(e) => return err(500, e.to_string()),
     };
-    let (mut so, mut se) = (child.stdout.take(), child.stderr.take());
-    let ro = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        if let Some(s) = so.as_mut() {
-            let _ = s.take(SHELL_OUT_MAX as u64).read_to_end(&mut b);
-            let _ = std::io::copy(s, &mut std::io::sink());
-        }
-        b
-    });
-    let re = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        if let Some(s) = se.as_mut() {
-            let _ = s.take(SHELL_OUT_MAX as u64).read_to_end(&mut b);
-            let _ = std::io::copy(s, &mut std::io::sink());
-        }
-        b
-    });
-    let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.code(),
-            Ok(None) if t0.elapsed() > Duration::from_secs(secs) => {
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let _ = child.kill();
-                timed_out = true;
-                break child.wait().ok().and_then(|s| s.code());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-            Err(_) => break None,
-        }
-    };
-    let out = ro.join().unwrap_or_default();
-    let er = re.join().unwrap_or_default();
-    let ms = t0.elapsed().as_millis() as u64;
+    let (status, timed_out, ms, out, er) = (o.status, o.timed_out, o.ms, o.stdout, o.stderr);
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&logf) {
         let _ = writeln!(f, "{} exit={status:?} {ms}ms{} $ {}", crate::clock_str("%Y-%m-%d %H:%M:%S"), if timed_out { " TIMEOUT" } else { "" }, cmd.replace('\n', "; "));
     }
@@ -903,7 +865,7 @@ fn b64(d: &[u8]) -> String {
 // ------------------------------------------------------------ main loop
 
 /// Settings devlink may not change: the owner's scopes and the lock PIN.
-const LOCKED: &[&str] = &["dev_shell", "dev_comms", "dev_files", "lock_pin"];
+const LOCKED: &[&str] = &["dev_shell", "dev_comms", "dev_files", "dev_run", "lock_pin"];
 
 /// A request that needs wtui's context. Runs on the main loop.
 pub fn main_req(cx: &mut Cx, route: &str, a: &Map<String, Value>) -> (Answer, Nav) {

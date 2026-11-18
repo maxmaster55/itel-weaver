@@ -1,5 +1,5 @@
 # /etc/profile
-export PATH=/sbin:/bin:/usr/sbin:/usr/bin HOME=/root TERM=linux
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/sdcard/.weaveros/tools/bin HOME=/root TERM=linux
 export PS1='it9220:\w# '
 clear
 cat /etc/motd

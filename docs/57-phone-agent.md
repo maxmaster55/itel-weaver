@@ -288,7 +288,7 @@ stdio MCP. Two groups of tools:
   `audio_status`, `audio_play`, `audio_stop`, `audio_tone`, `audio_volume`,
   `torch`, `lights`, `vibrate`, `clock_get`, `clock_set`, `alarm_set`,
   `timer_start`, `files_list`, `file_read`, `file_write`, `app_log`,
-  `settings_get`, `settings_set`, `shell`.
+  `settings_get`, `settings_set`, `shell`, `run`, `run_list`.
 
 Add to a project `.mcp.json` (example; the repo's own `.mcp.json` is the
 owner's and untracked):
@@ -343,16 +343,80 @@ within the same frame; the rest run on the request thread.
 | `GET /files?path`, `GET /files/read?path&offset&max`, `PUT /files?path&append` (body = content) | only under `/sdcard`; text or base64 | read 1 MB per call; write 4 MB, files scope, never into `/sdcard/.weaveros`, never the token |
 | `GET /log?app&lines` | wtui's log lines that mention the app | |
 | `GET /settings?key`, `POST /settings {key, value}` | every `settings.toml` key and the look (`theme`, `accent`, `mascot_follows_accent`) with their choices; side effects run as in Settings (brightness, data, airplane, time zone, call options) | the scopes and the lock PIN are read-only |
+| `POST /run {cmd or argv, timeout}`, `GET /run/list` | run ONE allowed tool (no shell line), exit code, stdout, stderr (64 KB each) | **off by default**: Settings > Developer > Agent: run tools; 1-120 s (20); see "Command-line tools" |
 | `POST /shell {cmd, timeout}` | `/bin/sh -c` as root; exit code, stdout, stderr (64 KB each) | **off by default**: Settings > Developer > Agent: Linux shell; 1-120 s |
 
 **Scopes (Settings > Developer).** The token is the owner's, so reading is
-open. Three switches say what an agent holding it may change: *Agent:
-calls & SMS* (on by default), *Agent: files* (writing; on) and *Agent:
-Linux shell* (off). While the shell is allowed the status bar shows a `$`
+open. Four switches say what an agent holding it may change: *Agent:
+calls & SMS* (on by default), *Agent: files* (writing; on), *Agent: run
+tools* (off) and *Agent: Linux shell* (off). While the shell is allowed the status bar shows a `$`
 (amber for 10 s after a command). Every command goes to
 `<data>/devlink-shell.log` and every change (dial, SMS, contact, file,
 setting, alarm, data) to `<data>/devlink.log`; both open from Settings >
 Developer. devlink cannot change the scopes or the lock PIN.
+
+### Command-line tools on the card
+
+The UserImg is full, so the tools are static armv7 (musl) binaries on the
+SD card in `/sdcard/.weaveros/tools/bin`, built by `scripts/build-tools.sh`
+(pinned nixpkgs, `pkgsCross.armv7l-hf-multiplatform.pkgsStatic`) and
+installed by `scripts/with-phone.sh scripts/phone-tools-push.sh`. Idle cost
+is zero: nothing runs in the background and nothing is loaded until a tool
+starts.
+
+**PATH.** wtui appends the tools directory (after the image's own dirs) to
+its own `PATH` at start (`devrun::tools_env`), so the Terminal app, `/shell`
+and anything wtui starts find them. It also links `/root/.profile` to
+`/sdcard/.weaveros/tools/env`, which login shells (the serial one) read; the
+file sets PATH, the CA bundle for curl, and aliases for the busybox applets
+the image lacks (FAT has no symlinks). In the next image, `os/linux/rootfs/init`
+and `profile` put the directory on PATH and set `ENV` to that file, so
+telnet and every interactive shell get the same. Until then, a telnet shell types `. /sdcard/.weaveros/tools/env`.
+
+**`run` (devlink `POST /run`, MCP `run` and `run_list`).** The request is a
+program and arguments (`cmd` as a line with quotes, or `argv` as an array);
+there is no shell, so no pipes, redirects, globbing or `;`. Default 20 s,
+at most 120 s (the process group is killed), 64 KB per stream, working
+directory `/sdcard`. Allowed: the card tools (jq sqlite3 curl socat rsync
+strace file bc sox lame unzip xz) and a list of busybox applets
+(`devrun.rs`: `APPLETS`). Refused, with a 403 and a line in `devlink.log`,
+for any program and also when named as an argument of another:
+
+- flash and raw memory: anything with `mtd`, `ubi`, `/dev/mem`, `kmem`,
+  `nandwrite`, `flash_`; every `/dev` path except null, zero, urandom,
+  random, stdin, stdout, stderr;
+- the radio side and power: `mocord`, `phoned`, `wota`, `reboot`,
+  `poweroff`, `halt`, `shutdown`;
+- programs that can run other programs: sh, awk, lua, env, xargs, timeout,
+  and options such as `find -exec`, `tar --to-command`, `rsync -e`, socat
+  `EXEC:`, sqlite3 `.shell`, `strace -p`;
+- programs that write may not name /proc, /sys, /etc, /bin, /sbin, /lib,
+  /usr, /root or `/sdcard/.weaveros`; `..` is refused everywhere.
+
+The rules are unit-tested (`cargo test devrun`). They are a filter on a
+list, not a sandbox: it is the list that keeps it safe, which is why
+interpreters are not on it. Anything bigger goes through `/shell`.
+
+| Tool | For | Example (`run` cmd) |
+| --- | --- | --- |
+| `busybox-full` | every busybox applet (the card is FAT: no links; in a shell the missing applets are aliases, elsewhere write `busybox-full NAME`) | `busybox-full hexdump -C /sdcard/a.bin` |
+| `jq` | read, filter and build JSON | `jq -r .name /sdcard/data.json` |
+| `sqlite3` | SQL databases for apps and notes | `sqlite3 /sdcard/notes.db "select count(*) from notes"` |
+| `curl` | HTTPS requests (TLS, CA bundle in `tools/etc`) | `curl -s https://wttr.in/Cairo?format=3` |
+| `socat` | relay between sockets, ports and files | `socat -T2 - TCP:192.168.7.1:80` |
+| `rsync` | copy a folder tree, local only (remote shells refused) | `rsync -a /sdcard/Music/ /sdcard/backup/` |
+| `lua` | tiny scripts (shell and terminal only; `run` refuses interpreters) | `lua -e "print(os.date())"` |
+| `nano`, `tmux`, `htop` | editor, sessions, process view (Terminal app or telnet; they need a terminal, so not `run`) | `htop` |
+| `strace` | see what a program does (`strace -c ls`; not `-p`, not under `run` beyond a fresh program) | `strace -c ls /sdcard` |
+| `file` | what kind of file is this | `file /sdcard/Recordings/*` |
+| `bc` | calculator with decimals | `echo "scale=4; 22/7" \| bc` |
+| `sox` | convert, trim, mix and play audio | `sox rec.wav -r 22050 small.wav trim 0 30` |
+| `lame` | WAV to MP3 | `lame -V5 rec.wav rec.mp3` |
+| `unzip`, `xz` | read zip files, xz compression (zip itself did not build: use `tar czf`) | `unzip -l /sdcard/a.zip` |
+
+`lua`, `nano`, `tmux` and `htop` need a terminal or are interpreters, so
+they work in the Terminal app, serial and telnet only. Example requests a
+phone user can send are in `os/tools/agent-examples.json`.
 
 ### One list of features for every surface
 
@@ -398,6 +462,7 @@ misses a surface fails the tests. `--write` regenerates this table:
 | settings: wtui settings and the look (theme, accent); apps keep their own prefs through weaver-sdk prefs | - | - | - | `GET /settings`, `POST /settings` | `settings_get`, `settings_set` |
 | shell: the Linux shell, only when the owner turned it on (Settings > Developer), logged | - | - | - | `POST /shell` | `shell` |
 | agent_chats: the Agent screen's chats (app requests to the cloud agent): list with state and reason, ask, retry, delete one or all (closes the GitHub issue the phone opened); not for apps: they would spend the owner's GitHub token | - | - | - | `GET /agent`, `POST /agent/ask`, `POST /agent/retry`, `POST /agent/delete` | `agent_chats`, `agent_ask`, `agent_retry`, `agent_delete` |
+| run: run one allowed command-line tool (jq, sqlite3, curl, sox, lame, ...) with a time limit; never flash, radio or power; gated by Settings > Developer > Agent: run tools | - | - | - | `POST /run`, `GET /run/list` | `run`, `run_list` |
 | logs: wtui's log, filtered by app | - | - | - | `GET /log` | `read_log`, `app_log` |
 | apps_and_screen: install, open and remove apps; keys; screenshots; home | - | - | - | `GET /`, `GET /apps`, `PUT /apps/NAME.wasm`, `PUT /run/NAME.wasm`, `POST /run/NAME`, `DELETE /apps/NAME.wasm`, `POST /keys`, `GET /screen`, `POST /home` | `phone_info`, `list_apps`, `push_app`, `run_app`, `delete_app`, `press_keys`, `screenshot`, `go_home` |
 | arabic: Arabic text: shaped, bidi-ordered drawing in every text call; the text field's Arabic keypad; right-to-left layout helpers | `dev_text_lang`, `dev_text_rtl`, `dev_text_fit` | `arabic::*` | - | - | - (drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)) |

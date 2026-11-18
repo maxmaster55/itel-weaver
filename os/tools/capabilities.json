@@ -320,6 +320,17 @@
       "mcp_why": null
     },
     {
+      "id": "run",
+      "what": "run one allowed command-line tool (jq, sqlite3, curl, sox, lame, ...) with a time limit; never flash, radio or power; gated by Settings > Developer > Agent: run tools",
+      "imports": [],
+      "sdk": [],
+      "perm": null,
+      "prompt": [],
+      "devlink": ["POST /run", "GET /run/list"],
+      "mcp": ["run", "run_list"],
+      "mcp_why": null
+    },
+    {
       "id": "logs",
       "what": "wtui's log, filtered by app",
       "imports": [],

@@ -434,6 +434,40 @@ usually cannot; then skip this section.
   phone's flash partitions, and never read raw addresses (`devmem` on
   0x40600000.., 0xE0.., 0xD15E..): it freezes the phone.
 
+- `run` / `run_list` start ONE command-line tool on the phone, no shell (no
+  pipes or redirects), 20 s by default and 120 s at most, with output cut at
+  64 KB, only when the owner turned on Settings > Developer > Agent: run
+  tools (off by default). The tools are static binaries on the SD card
+  (`/sdcard/.weaveros/tools/bin`; also in the Terminal app). The working
+  directory is `/sdcard`. Refused for every program: `/dev/mtd*` and any
+  other device node, flash, `mocord`, `phoned`, reboot / poweroff / halt,
+  and interpreters (sh, awk, lua, env, xargs). Programs that write may not
+  touch `/proc`, `/sys`, `/etc` or `/sdcard/.weaveros`. A wasm app cannot
+  run these tools; use them to prepare data or check a result, and read
+  `run_list` first (a tool may not be installed yet).
+
+| Tool | For | Example (`run` cmd) |
+| --- | --- | --- |
+| `busybox-full` | every busybox applet (the card is FAT: no links; in a shell the missing applets are aliases, elsewhere write `busybox-full NAME`) | `busybox-full hexdump -C /sdcard/a.bin` |
+| `jq` | read, filter and build JSON | `jq -r .name /sdcard/data.json` |
+| `sqlite3` | SQL databases for apps and notes | `sqlite3 /sdcard/notes.db "select count(*) from notes"` |
+| `curl` | HTTPS requests (TLS, CA bundle in `tools/etc`) | `curl -s https://wttr.in/Cairo?format=3` |
+| `socat` | relay between sockets, ports and files | `socat -T2 - TCP:192.168.7.1:80` |
+| `rsync` | copy a folder tree, local only (remote shells refused) | `rsync -a /sdcard/Music/ /sdcard/backup/` |
+| `lua` | tiny scripts (shell and terminal only; `run` refuses interpreters) | `lua -e "print(os.date())"` |
+| `nano`, `tmux`, `htop` | editor, sessions, process view (Terminal app or telnet; they need a terminal, so not `run`) | `htop` |
+| `strace` | see what a program does (`strace -c ls`; not `-p`, not under `run` beyond a fresh program) | `strace -c ls /sdcard` |
+| `file` | what kind of file is this | `file /sdcard/Recordings/*` |
+| `bc` | calculator with decimals | `echo "scale=4; 22/7" \| bc` |
+| `sox` | convert, trim, mix and play audio | `sox rec.wav -r 22050 small.wav trim 0 30` |
+| `lame` | WAV to MP3 | `lame -V5 rec.wav rec.mp3` |
+| `unzip`, `xz` | read zip files, xz compression (zip itself did not build: use `tar czf`) | `unzip -l /sdcard/a.zip` |
+
+Examples: "Convert my latest recording to MP3" is
+`run {"cmd": "lame -V5 Recordings/latest.wav Recordings/latest.mp3"}`;
+"How much space is left?" is `run {"cmd": "df -h /sdcard"}`. More example
+requests: `os/tools/agent-examples.json`.
+
 ## Style
 
 Dark background, one accent, clear soft key labels. Fit text to 38

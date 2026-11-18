@@ -100,6 +100,8 @@ pub struct Prefs {
     pub dev_comms: bool,
     pub dev_files: bool,
     pub dev_shell: bool,
+    /// POST /run: allowed tools only (devrun.rs)
+    pub dev_run: bool,
 }
 
 impl Default for Prefs {
@@ -138,6 +140,7 @@ impl Default for Prefs {
             dev_comms: true,
             dev_files: true,
             dev_shell: false,
+            dev_run: false,
         }
     }
 }

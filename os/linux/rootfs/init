@@ -1,6 +1,8 @@
 #!/bin/sh
 # WeaverOS Linux userland for the itel IT9220 (busybox, all in the initramfs).
-export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/sdcard/.weaveros/tools/bin
+# interactive shells (telnet, Terminal) read the card tools file: PATH, CA bundle, applet aliases
+export ENV=/sdcard/.weaveros/tools/env
 export HOME=/root TERM=linux
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
