@@ -121,13 +121,13 @@ impl Book {
                     let l = l.strip_prefix("chapters=").unwrap_or(l);
                     if let Some((t, name)) = l.split_once(' ') {
                         if let Some(ms) = hms(t).filter(|_| t.contains(':')) {
-                            b.chapters.push((ms, name.trim().into()));
+                            let i = b.chapters.partition_point(|c| c.0 <= ms);
+                            b.chapters.insert(i, (ms, name.trim().into()));
                         }
                     }
                 }
             }
         }
-        b.chapters.sort_by_key(|c| c.0);
         Some(b)
     }
     fn total(&self) -> u64 {
@@ -193,10 +193,19 @@ fn root(cx: &Cx) -> PathBuf {
     kit::card(cx).join("Audiobooks")
 }
 
-/// Every book, last played first.
+/// Every book, last played first, then by title. (Sorted by inserting:
+/// a slice sort for one more element type costs kilobytes of binary, and
+/// the same goes for chapters and bookmarks.)
 fn scan(cx: &Cx) -> Vec<Book> {
-    let mut v: Vec<Book> = std::fs::read_dir(root(cx)).map(|rd| rd.flatten().filter_map(|e| Book::load(&e.path())).collect()).unwrap_or_default();
-    v.sort_by(|a, b| b.st.played.cmp(&a.st.played).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    let mut v: Vec<Book> = Vec::new();
+    for e in std::fs::read_dir(root(cx)).into_iter().flatten().flatten() {
+        if let Some(b) = Book::load(&e.path()) {
+            let key = |x: &Book| (u64::MAX - x.st.played, x.title.to_lowercase());
+            let k = key(&b);
+            let i = v.partition_point(|x| key(x) <= k);
+            v.insert(i, b);
+        }
+    }
     v
 }
 
@@ -373,8 +382,8 @@ impl Player {
     fn add_mark(&mut self, cx: &mut Cx) {
         let p = self.b.pos();
         self.b.st = update(&self.b.dir, |st| {
-            st.marks.push(p);
-            st.marks.sort();
+            let i = st.marks.partition_point(|&m| m <= p);
+            st.marks.insert(i, p);
         });
         cx.say(format!("Bookmark at {}", dur(p / 1000)));
     }
