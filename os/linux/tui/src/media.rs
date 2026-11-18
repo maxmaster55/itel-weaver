@@ -644,10 +644,18 @@ pub fn play_book(parts: Vec<PathBuf>, idx: usize, at_ms: u64, speed: u32, host: 
     c.error = None;
     c.book = true;
     c.speed = speed;
+    clear_spent_sleep(&mut c);
     rebuild_order(&mut c);
     start_current(&mut c);
     c.seek_to = Some(at_ms);
     POS_MS.store(at_ms, Ordering::Relaxed);
+}
+
+/// A timed sleep that ran out while nothing played must not pause the next play.
+fn clear_spent_sleep(c: &mut Ctl) {
+    if matches!(c.sleep, Some(Sleep::At(t)) if t <= Instant::now()) {
+        c.sleep = None;
+    }
 }
 
 /// Jump to `ms` in the current file.
@@ -718,8 +726,13 @@ fn start_current(c: &mut Ctl) {
 
 pub fn toggle_pause() {
     let mut c = ctl();
-    if c.active {
+    // during a call nothing plays (the headset button must not start the
+    // book over the ring or the call); call_pause resumes it afterwards
+    if c.active && !c.paused_by_call {
         c.paused = !c.paused;
+        if !c.paused {
+            clear_spent_sleep(&mut c);
+        }
         c.paused_by_call = false;
         WAKE.notify_all();
     }
@@ -923,7 +936,7 @@ fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
                     c.paused = true;
                     c.sleep = None;
                 }
-                fade = (left * 256 / 10_000).min(256) as i32;
+                fade = (left.saturating_mul(256) / 10_000).min(256) as i32;
             }
             if c.paused {
                 // close the device (the codec powers down; the rest of the

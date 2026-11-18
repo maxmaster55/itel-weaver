@@ -651,6 +651,12 @@ fn main() {
             apps::recorder::stop_for_call();
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
+        } else if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && sh.top().kind() != Kind::Call && sh.top().title() == "Call with" {
+            // a call rang while "ask each time" waits for a SIM: drop the
+            // choice (its call screen then cancels the dial and closes) so
+            // the next turn opens the incoming call, ringing
+            wake(&mut cx, &mut lcd);
+            sh.apply(Nav::Pop, &mut cx);
         }
 
         // keys
