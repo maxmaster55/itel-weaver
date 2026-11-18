@@ -1430,11 +1430,15 @@ void tx_dump_threads(void)
  *   the hot set of MOCORD_UPAGES skips them, they were resident at !upmark);
  * - thread stacks in stock's pools: zram fills up (measured 32 MB of 32 MB
  *   used) and then pages go to /sdcard/.weaveros/swap.
- * So: lock the user image on fault from now on (pages resident now are locked
- * at once, so the start-up set survives), and fault in and lock every stock
- * thread's stack (threads created later are locked on their first run).
- * If MemAvailable ends below 4 MB the user-image lock is undone.
+ * So: fault in and lock every stock thread's stack (threads created later
+ * are locked on their first run), at most LTELOCK_STACK_KB in all; then lock
+ * the user image on fault (pages resident now are locked at once, so the
+ * start-up set survives), but only if MemAvailable leaves room for the whole
+ * image to end up locked plus a 4 MB reserve, since an on-fault lock has no
+ * cap of its own. Nothing is unlocked afterwards (that would also drop the
+ * MOCORD_UPAGES hot set).
  */
+#define LTELOCK_STACK_KB 8192u
 static unsigned ltelock_stacks, ltelock_kb;
 
 static void lte_lock_stack(uint32_t thread)
@@ -1442,7 +1446,8 @@ static void lte_lock_stack(uint32_t thread)
 	const uint32_t *w = (const uint32_t *)(uintptr_t)thread;
 	uint32_t lo = w[3] & ~(PG - 1), hi = (w[4] + PG) & ~(PG - 1);	/* stack start, end */
 
-	if (lo < DATA_LO || hi > 0x84900000u || hi <= lo || hi - lo > 0x40000u)
+	if (lo < DATA_LO || hi > 0x84900000u || hi <= lo || hi - lo > 0x40000u ||
+	    ltelock_kb + (hi - lo) / 1024 > LTELOCK_STACK_KB)
 		return;
 	if (!mlock((void *)(uintptr_t)lo, hi - lo)) {
 		ltelock_stacks++;
@@ -1458,8 +1463,6 @@ static const char *lte_lock(void)
 
 	if (!ltelock)
 		return "off (MOCORD_LTELOCK=1)";
-	if (user_len && !syscall(SYS_mlock2, 0x88000000u, user_len, 1 /* MLOCK_ONFAULT */))
-		user = 1;
 	for (unsigned count = 0; t && count < 300; count++) {
 		lte_lock_stack(t);
 		t = ((const uint32_t *)(uintptr_t)t)[42];
@@ -1468,14 +1471,13 @@ static const char *lte_lock(void)
 	}
 	ltelock = 2;	/* from now on: new threads too (tx_load) */
 	after = mem_available_kb();
-	if (user && after >= 0 && after < 4096) {
-		munlock((void *)0x88000000u, user_len);
-		user = 0;
-	}
+	if (user_len && after >= (long)(user_len / 1024) + 4096 &&
+	    !syscall(SYS_mlock2, 0x88000000u, user_len, 1 /* MLOCK_ONFAULT */))
+		user = 1;
 	printf("  ltelock: user image %s, %u thread stacks locked (%u kB), MemAvailable %ld -> %ld kB\n",
 	       user ? "locked on fault" : "NOT locked", ltelock_stacks, ltelock_kb, before,
 	       mem_available_kb());
-	return user ? "on" : "stacks only (memory)";
+	return user ? "on" : "stacks only (memory or mlock2 refused)";
 }
 
 static const char *tx_name(uint32_t thread)
@@ -3535,8 +3537,8 @@ static uint32_t h_adxwait(void)
 	adxw_calls++;
 	if (adxw_calls == 30)
 		adxw_dump();	/* a healthy moment, to compare */
-	if (adxd_max && in < 6 && out < 6 && (in + 6 - out) % 6 >= adxd_max) {
-		uint32_t cur = TX_CUR;
+	if (adxd_max && TX_CUR && in < 6 && out < 6 && (in + 6 - out) % 6 >= adxd_max) {
+		uint32_t cur = TX_CUR;	/* 0 would mark a free entry: never drop outside a thread */
 
 		for (int k = 0; k < 4; k++)
 			if (!adxd_thread[k] || adxd_thread[k] == cur) {
@@ -4169,8 +4171,10 @@ int main(int argc, char **argv)
 	lock_memory();
 	if (getenv("MOCORD_ADXDROP") && strcmp(getenv("MOCORD_ADXDROP"), "0")) {
 		adxd_max = (unsigned)atoi(getenv("MOCORD_ADXDROP"));
-		if (adxd_max < 1 || adxd_max > 5)
+		if (adxd_max < 1 || adxd_max > 5) {
+			printf("MOCORD_ADXDROP=%s is not 1..5: using 2\n", getenv("MOCORD_ADXDROP"));
 			adxd_max = 2;
+		}
 		adx_install(1);
 		printf("LTE command flow control: a command is dropped while %u or more are pending (MOCORD_ADXDROP)\n",
 		       adxd_max);

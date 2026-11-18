@@ -891,8 +891,10 @@ just before the stack power-on). It does three things:
   evicted, and every page touched later stays.
 - `mlock` of every stock thread's stack (TX_THREAD +12/+16), which faults in from swap now and locks. Threads that first
   run later are locked in `tx_load`.
-- If MemAvailable ends below 4 MB, the user-image lock is undone (this also drops the UPAGES hot-set locks), and the
-  stacks stay locked. The log line is `ltelock: user image ..., N thread stacks locked (K kB), MemAvailable A -> B kB`.
+- Stacks are locked first, at most 8 MB in all (threads created later count too). The user image is then locked on
+  fault only if MemAvailable leaves room for the whole image plus a 4 MB reserve; nothing is unlocked afterwards
+  (review of bef153d: the old "undo below 4 MB" measured the stacks, not the image, and also dropped the UPAGES hot set).
+  `MOCORD_ADXDROP` never drops outside a stock thread, and a value outside 1..5 is reported and replaced by 2. The log line is `ltelock: user image ..., N thread stacks locked (K kB), MemAvailable A -> B kB`.
 
 **Fix 2, ADX flow control: `MOCORD_ADXDROP=N`** (N 1..5; 2 if unparsable). It replaces stock's slot allocator
 0x812C8952 (the adxwait hook) and both commits, 0x812C89AE and 0x812C8A0C. The C copies of the commits match the
