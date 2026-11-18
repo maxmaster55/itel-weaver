@@ -18,6 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+/// A request from the Terminal for one shell command (not an app) starts
+/// with this; the agent answers with status `command` (PROMPT.md, "Shell
+/// command requests") and its message is the command.
+pub const COMMAND: &str = "Shell command:";
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum St {
     /// not confirmed by GitHub yet (sending now, or waiting to try again)
@@ -159,6 +164,10 @@ impl Req {
         }
         .replace('\n', " ")
     }
+    /// The agent's command, once it answered a shell command request.
+    pub fn command(&self) -> Option<&str> {
+        (self.text.starts_with(COMMAND) && self.st == St::Done).then_some(self.msg.as_str())
+    }
     /// Waiting for the network before the next try.
     pub fn waiting(&self) -> bool {
         self.st == St::Sending && !self.inflight && self.next.is_some()
@@ -202,6 +211,8 @@ pub fn now() -> u64 {
 pub enum Event {
     Sent,
     Ready(String),
+    /// a shell command for the Terminal
+    Command(String),
     Failed(String),
     Declined(String),
 }
@@ -660,6 +671,16 @@ fn polled(id: &str, out: Polled) {
                     r.st = St::Declined;
                     ev = Some(Event::Declined(r.msg.clone()));
                 }
+                ("command", _) if r.msg.is_empty() => {
+                    r.st = St::Declined;
+                    r.msg = "The agent sent no command".into();
+                    ev = Some(Event::Declined(r.msg.clone()));
+                }
+                ("command", _) => {
+                    r.st = St::Done;
+                    r.why.clear();
+                    ev = Some(Event::Command(r.msg.clone()));
+                }
                 (_, Some(Ok(name))) => {
                     r.st = St::Done;
                     r.app = name.clone();
@@ -917,5 +938,20 @@ mod tests {
         assert_eq!(r.line(), "Sent \u{b7} waiting for the agent");
         r.check_err = "Can't look up GitHub (DNS)".into();
         assert!(r.line().contains("(dns)"), "{}", r.line());
+    }
+
+    #[test]
+    fn a_command_answer_is_only_a_command_when_done() {
+        let mut r = Req::new("x".into(), format!("{COMMAND} biggest files"), 0.0);
+        r.msg = "du -a /sdcard | sort -n | tail".into();
+        r.st = St::Working;
+        assert_eq!(r.command(), None);
+        r.st = St::Done;
+        assert_eq!(r.command(), Some("du -a /sdcard | sort -n | tail"));
+        // an app request's message is never taken as a command
+        let mut a = Req::new("y".into(), "a stopwatch".into(), 0.0);
+        a.st = St::Done;
+        a.msg = "Stopwatch: OK starts".into();
+        assert_eq!(a.command(), None);
     }
 }

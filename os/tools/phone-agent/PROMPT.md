@@ -23,7 +23,37 @@ from the template, pushed with a short status to the reply branch. The phone
 polls `phone-agent/<request-id>/status.json` on that branch, downloads the
 `.wasm` and lists it to open. If the request is not an app (a question, or
 something the phone cannot do), answer with `failed` and a one-line reason;
-the phone shows it.
+the phone shows it. One exception: a request whose text starts with
+`Shell command:` wants one command, not an app (next section).
+
+## Shell command requests
+
+The owner is in the phone's Terminal and asked for **one shell command**
+(typed, or spoken: then the request has a `voice-branch:` line and the text
+is just `Shell command:` plus an optional note). Build nothing:
+
+1. A voice request: steps 1-5 of "Voice requests" below (get the audio,
+   transcribe, write heard.json), reading the transcript as a description
+   of a command.
+2. Write the command for the phone's shell: busybox `ash` (busybox applets
+   only: no bash-isms, GNU-only flags or `sudo`), running as root, with
+   the SD card at `/sdcard`. Also on PATH: the card tools
+   (`jq sqlite3 curl socat rsync lua nano tmux htop strace file bc sox
+   lame unzip xz`, scripts/build-tools.sh) and the phone's own programs
+   (`phoned status|data on|off`, `atc AT...`, `wota info`, `wcnctl info`;
+   see docs/57 and the scripts in os/linux). One line, under 200
+   characters; pipes and `&&` are fine. The output scrolls on a 39-column
+   screen, so cut it (`| tail -n 20`) when it could be long.
+3. `scripts/phone-agent-deliver.sh <request-id> command "<the command>"`.
+   The phone puts it on the command line for the owner to check and edit;
+   it never runs it by itself. Still prefer the safe form: nothing that
+   deletes, formats, flashes (`wota` writes, `dd` to /dev) or reboots
+   unless that is exactly what was asked.
+4. If no command can do it (or the audio is unclear), answer
+   `scripts/phone-agent-deliver.sh <request-id> failed "<why, one line>"`.
+
+No `working` message is needed for a typed request; it is answered in one
+step. On an issue, comment the command as for an app.
 
 ## Steps
 
