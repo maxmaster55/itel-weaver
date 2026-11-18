@@ -449,7 +449,17 @@ impl Screen for Player {
                         self.mode = Mode::Main;
                     }
                 }
-                (_, Ev::Press(Key::SoftR)) => self.mode = if self.mode == Mode::Menu || self.mode == Mode::Jump { Mode::Main } else { Mode::Menu },
+                (Mode::Menu | Mode::Jump, Ev::Press(Key::SoftR)) => self.mode = Mode::Main,
+                // back to the options, on the entry that was open
+                (m, Ev::Press(Key::SoftR)) => {
+                    let name = match m {
+                        Mode::Chapters => "Chapters",
+                        Mode::Marks => "Bookmarks",
+                        _ => "Sleep timer",
+                    };
+                    let i = self.menu.iter().position(|&x| x == name).unwrap_or(0);
+                    self.open(Mode::Menu, self.menu.len(), i);
+                }
                 (Mode::Marks, Ev::Press(Key::SoftL)) if sel < self.b.st.marks.len() => {
                     let m = self.b.st.marks[sel];
                     self.b.st = update(&self.b.dir, |st| st.marks.retain(|&x| x != m));
