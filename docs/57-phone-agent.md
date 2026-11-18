@@ -377,8 +377,8 @@ telnet and every interactive shell get the same. Until then, a telnet shell type
 program and arguments (`cmd` as a line with quotes, or `argv` as an array);
 there is no shell, so no pipes, redirects, globbing or `;`. Default 20 s,
 at most 120 s (the process group is killed), 64 KB per stream, working
-directory `/sdcard`. Allowed: the card tools (jq sqlite3 curl socat rsync
-strace file bc sox lame unzip xz) and a list of busybox applets
+directory `/sdcard`. Allowed: the card tools (jq sqlite3 curl rsync
+file bc sox lame unzip xz) and a list of busybox applets
 (`devrun.rs`: `APPLETS`). Refused, with a 403 and a line in `devlink.log`,
 for any program and also when named as an argument of another:
 
@@ -388,10 +388,17 @@ for any program and also when named as an argument of another:
 - the radio side and power: `mocord`, `phoned`, `wota`, `reboot`,
   `poweroff`, `halt`, `shutdown`;
 - programs that can run other programs: sh, awk, lua, env, xargs, timeout,
-  and options such as `find -exec`, `tar --to-command`, `rsync -e`, socat
-  `EXEC:`, sqlite3 `.shell`, `strace -p`;
+  and options such as `find -exec`, `tar --to-command`, `rsync -e`,
+  sqlite3 `.shell`, `-init` and `-cmd` (sqlite3 always runs with `-safe`),
+  `find -delete`;
+- curl and wget aimed at this phone: localhost, 127.x, ::1, 0.0.0.0,
+  192.168.7.2, ports 4750 and 4760, `--connect-to`, `--resolve`;
 - programs that write may not name /proc, /sys, /etc, /bin, /sbin, /lib,
-  /usr, /root or `/sdcard/.weaveros`; `..` is refused everywhere.
+  /usr, /root or `/sdcard/.weaveros`; they may name only /sdcard (relative
+  paths mean /sdcard), `tar -C` stays there too, `rm` of /sdcard itself is
+  refused; `..` is refused everywhere;
+- limits: 64 MB address space and 64 MB file size per child, nice 19, one
+  `/run` at a time (a second gets 429).
 
 The rules are unit-tested (`cargo test devrun`). They are a filter on a
 list, not a sandbox: it is the list that keeps it safe, which is why
@@ -403,11 +410,9 @@ interpreters are not on it. Anything bigger goes through `/shell`.
 | `jq` | read, filter and build JSON | `jq -r .name /sdcard/data.json` |
 | `sqlite3` | SQL databases for apps and notes | `sqlite3 /sdcard/notes.db "select count(*) from notes"` |
 | `curl` | HTTPS requests (TLS, CA bundle in `tools/etc`) | `curl -s https://wttr.in/Cairo?format=3` |
-| `socat` | relay between sockets, ports and files | `socat -T2 - TCP:192.168.7.1:80` |
 | `rsync` | copy a folder tree, local only (remote shells refused) | `rsync -a /sdcard/Music/ /sdcard/backup/` |
 | `lua` | tiny scripts (shell and terminal only; `run` refuses interpreters) | `lua -e "print(os.date())"` |
 | `nano`, `tmux`, `htop` | editor, sessions, process view (Terminal app or telnet; they need a terminal, so not `run`) | `htop` |
-| `strace` | see what a program does (`strace -c ls`; not `-p`, not under `run` beyond a fresh program) | `strace -c ls /sdcard` |
 | `file` | what kind of file is this | `file /sdcard/Recordings/*` |
 | `bc` | calculator with decimals | `echo "scale=4; 22/7" \| bc` |
 | `sox` | convert, trim, mix and play audio | `sox rec.wav -r 22050 small.wav trim 0 30` |
