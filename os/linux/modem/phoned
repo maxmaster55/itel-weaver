@@ -152,8 +152,12 @@ sim2_on() {
     [ "$p" != 0 ] || { echo "no stack" > "$SIM2STATE"; return 1; }
     echo starting > "$SIM2STATE"
     at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:1:0' >/dev/null
-    sleep 8
-    c=$(at2 'AT+CPIN?')
+    # a card answers within seconds; with none, +CPIN? stays "SIM busy" (CME 14)
+    for _ in $(seq 1 8); do
+        sleep 3
+        c=$(at2 'AT+CPIN?')
+        case $c in *READY*|*'SIM P'*|*'ERROR: 10'*) break ;; esac
+    done
     case $c in
     *READY*) ;;
     *'SIM PIN'*) echo pin > "$SIM2STATE"; say "SIM 2 needs its PIN"; return 0 ;;

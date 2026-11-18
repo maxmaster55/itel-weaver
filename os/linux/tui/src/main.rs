@@ -261,6 +261,11 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
             x -= radio_w;
             g.tx(r11, x, base, radio, t.bar_dim);
         }
+        // two SIMs: SIM 2's bars right of SIM 1's
+        if apps::simcards::sim2_ready(cx) {
+            x -= 18;
+            ui::sigbars(g, x, 3, cx.st2.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
+        }
         x -= 18;
         ui::sigbars(g, x, 3, cx.st.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
     } else if show_radio {
@@ -454,6 +459,7 @@ fn main() {
         cfg,
         modem: modem::Modem::start(fake, data.clone()),
         st: Default::default(),
+        st2: Default::default(),
         calls: Vec::new(),
         data,
         host,
@@ -472,6 +478,7 @@ fn main() {
     };
     cx.apply_tz();
     incall::init(&cx.modem, &cx.data);
+    cx.modem.set_sims(apps::simcards::sim_use(&cx.prefs));
     // the RTC keeps local time across power-offs: the clock is right from the first frame
     if !host {
         rtc::load();
@@ -535,6 +542,7 @@ fn main() {
 
         // modem snapshot and events
         cx.st = cx.modem.status();
+        cx.st2 = cx.modem.status2();
         cx.calls = cx.modem.calls();
         for e in cx.modem.events() {
             if let modem::Event::NewSms = e {

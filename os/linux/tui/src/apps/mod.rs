@@ -23,6 +23,7 @@ pub mod notifs;
 pub mod ossel;
 pub mod power;
 pub mod settings;
+pub mod simcards;
 pub mod term;
 pub mod torch;
 pub mod usbhid;

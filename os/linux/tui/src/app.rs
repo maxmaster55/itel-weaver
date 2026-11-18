@@ -100,6 +100,14 @@ pub struct Prefs {
     pub dev_comms: bool,
     pub dev_files: bool,
     pub dev_shell: bool,
+    /// Settings > SIM cards (apps/simcards.rs, docs/69): names, SIM 2 on,
+    /// default SIM for calls and messages (0 SIM 1, 1 SIM 2, 2 ask), data SIM (0, 1)
+    pub sim1_name: String,
+    pub sim2_name: String,
+    pub sim2: bool,
+    pub sim_call: u8,
+    pub sim_sms: u8,
+    pub sim_data: u8,
 }
 
 impl Default for Prefs {
@@ -138,6 +146,12 @@ impl Default for Prefs {
             dev_comms: true,
             dev_files: true,
             dev_shell: false,
+            sim1_name: String::new(),
+            sim2_name: String::new(),
+            sim2: true,
+            sim_call: 0,
+            sim_sms: 0,
+            sim_data: 0,
         }
     }
 }
@@ -184,6 +198,8 @@ pub struct Cx {
     pub cfg: weaver_settings::Settings<Prefs>,
     pub modem: Modem,
     pub st: Status,
+    /// SIM 2 (modem::Modem::status2)
+    pub st2: Status,
     pub calls: Vec<Call>,
     pub data: PathBuf,
     pub host: bool,
@@ -279,6 +295,7 @@ impl Cx {
             self.say(format!("Not saved: {e}"));
         }
         self.prefs = (*self.cfg.get()).clone();
+        self.modem.set_sims(crate::apps::simcards::sim_use(&self.prefs));
     }
     /// Backlight and keypad light from the settings.
     pub fn apply_display(&self) {
