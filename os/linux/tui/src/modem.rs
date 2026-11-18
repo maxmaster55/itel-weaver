@@ -394,8 +394,11 @@ impl Worker {
         if l == "OK" || l.starts_with("CONNECT") || l == "ERROR" || l.starts_with("+CME ERROR") || l.starts_with("+CMS ERROR") {
             return true;
         }
-        let call = cmd.starts_with("ATD") || cmd.starts_with("ATA") || cmd.starts_with("AT+CHLD");
-        call && FINAL.contains(&l)
+        Self::call_result_ends(cmd) && FINAL.contains(&l)
+    }
+    /// Commands a call result (NO CARRIER, BUSY ...) ends: dial, answer, hold/swap.
+    fn call_result_ends(cmd: &str) -> bool {
+        cmd.starts_with("ATD") || cmd.starts_with("ATA") || cmd.starts_with("AT+CHLD")
     }
     /// Lines that came while no command of ours was waiting: unsolicited
     /// ones, or the late answers of commands we gave up on (dropped).
@@ -422,6 +425,9 @@ impl Worker {
         }
         self.nested = true;
         let want = self.want;
+        // one call-list poll per turn: while the modem does not answer, a
+        // poll that times out must not starve the request that called us
+        let mut polled = false;
         loop {
             self.pull();
             if let Some(i) = self.pending.iter().position(Req::is_call) {
@@ -429,7 +435,8 @@ impl Worker {
                 self.handle(r);
                 continue;
             }
-            if self.fast && self.last_calls.elapsed() >= Duration::from_millis(900) {
+            if !polled && self.fast && self.last_calls.elapsed() >= Duration::from_millis(900) {
+                polled = true;
                 self.poll_calls();
                 continue;
             }
@@ -467,7 +474,14 @@ impl Worker {
                 }
             }
             let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() || self.conn.is_none() {
+            if left.is_zero() {
+                // mocord may still apply the switch later, and SIM 1's
+                // commands would then go to SIM 2: start a new connection
+                // (it starts on SIM 1)
+                self.conn = None;
+                return false;
+            }
+            if self.conn.is_none() {
                 return false;
             }
             self.fill(left);
@@ -521,6 +535,7 @@ impl Worker {
         let end = Instant::now() + Duration::from_millis(timeout_ms);
         let mut out = Vec::new();
         let mut sent_text = false;
+        let mut ate_stale = false;
         loop {
             while let Some(l) = self.line() {
                 if l.is_empty() || l == cmd {
@@ -544,6 +559,7 @@ impl Worker {
                     if self.stale > 0 {
                         // the end of an answer we gave up on: what came so far was its
                         self.stale -= 1;
+                        ate_stale = true;
                         out.clear();
                         continue;
                     }
@@ -560,10 +576,21 @@ impl Worker {
             }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                if self.stale == 0 {
-                    self.stale_at = Instant::now();
+                // The count of late answers is only right while each one
+                // still comes. It is wrong when this command timed out while
+                // one was still owed or after taking a final for one (mocord
+                // gave up after 60 s and never sent it: we just took our own
+                // answer for it), and a call command's late result (NO
+                // CARRIER, BUSY ...) looks like a hang-up. Then every later
+                // command would drop its own answer and time out. A new
+                // connection owes nothing; mocord drops the old answers.
+                if self.stale > 0 || ate_stale || Self::call_result_ends(cmd) {
+                    self.conn = None;
+                    self.stale = 0;
+                    return Err("timeout".into());
                 }
-                self.stale += 1;
+                self.stale_at = Instant::now();
+                self.stale = 1;
                 return Err("timeout".into());
             }
             if self.conn.is_none() {
@@ -577,13 +604,15 @@ impl Worker {
     }
 
     /// SIM 2's state: whether a card answers, then its network. Every 12 s,
-    /// only while SIM 2 is on in Settings.
+    /// only while SIM 2 is on in Settings; every 2 minutes while slot 2 is
+    /// empty (a card put in shows up within 2 minutes).
     fn refresh2(&mut self) {
         if !self.sh.lock().unwrap().sims.sim2 {
             self.sh.lock().unwrap().status2 = Status::default();
             return;
         }
-        if self.last_status2.elapsed() < Duration::from_secs(12) {
+        let every = if self.sh.lock().unwrap().status2.sim == Some(false) { 120 } else { 12 };
+        if self.last_status2.elapsed() < Duration::from_secs(every) {
             return;
         }
         self.last_status2 = Instant::now();
@@ -704,7 +733,10 @@ impl Worker {
     fn clcc(&mut self) -> Result<Vec<Call>, String> {
         let mut all = self.clcc_on(0)?;
         if self.sim2_ready() {
-            all.extend(self.clcc_on(1)?);
+            // SIM 2 failing must not hide SIM 1's calls
+            if let Ok(c) = self.clcc_on(1) {
+                all.extend(c);
+            }
         }
         Ok(all)
     }
@@ -1060,36 +1092,52 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
-    /// A stand-in for mocord's AT server: one client, commands answered in
-    /// order, each after its delay. `script` maps a command prefix to
-    /// (delay ms, answer); each entry is used once, unknown commands answer
-    /// OK. Returns the address and the lines received.
+    /// A stand-in for mocord's AT server: commands answered in order, each
+    /// after its delay. `script` maps a command prefix to (delay ms, answer);
+    /// each entry is used once, unknown commands answer OK, an empty answer
+    /// is never sent (mocord gave up). Each connection is served on its own;
+    /// a closed one's answers are lost, as in mocord. Returns the address
+    /// and the lines received (from every connection, `#N` marks the Nth
+    /// new one after the first).
     fn server(script: Vec<(&'static str, u64, &'static str)>) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let log = Arc::new(Mutex::new(Vec::new()));
         let log2 = log.clone();
+        let used = Arc::new(Mutex::new(vec![false; script.len()]));
+        let script = Arc::new(script);
         std::thread::spawn(move || {
-            let Ok((c, _)) = l.accept() else { return };
-            let mut w = c.try_clone().unwrap();
-            let mut r = BufReader::new(c);
-            let mut used = vec![false; script.len()];
-            let mut line = String::new();
-            while r.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
-                let cmd = line.trim_end_matches(['\r', '\n']).to_string();
-                line.clear();
-                log2.lock().unwrap().push(cmd.clone());
-                let k = script.iter().enumerate().position(|(i, s)| !used[i] && cmd.starts_with(s.0));
-                let (ms, ans) = match k {
-                    Some(i) => {
-                        used[i] = true;
-                        (script[i].1, script[i].2)
+            for (n, c) in l.incoming().enumerate() {
+                let Ok(c) = c else { return };
+                if n > 0 {
+                    log2.lock().unwrap().push(format!("#{n}"));
+                }
+                let (log2, used, script) = (log2.clone(), used.clone(), script.clone());
+                std::thread::spawn(move || {
+                    let mut w = c.try_clone().unwrap();
+                    let mut r = BufReader::new(c);
+                    let mut line = String::new();
+                    while r.read_line(&mut line).map(|n| n > 0).unwrap_or(false) {
+                        let cmd = line.trim_end_matches(['\r', '\n']).to_string();
+                        line.clear();
+                        log2.lock().unwrap().push(cmd.clone());
+                        let (ms, ans) = {
+                            let mut used = used.lock().unwrap();
+                            match script.iter().enumerate().position(|(i, s)| !used[i] && cmd.starts_with(s.0)) {
+                                Some(i) => {
+                                    used[i] = true;
+                                    (script[i].1, script[i].2)
+                                }
+                                None => (0, "OK"),
+                            }
+                        };
+                        std::thread::sleep(Duration::from_millis(ms));
+                        if !ans.is_empty() {
+                            let _ = w.write_all(format!("\r\n{}\r\n", ans.replace('\n', "\r\n")).as_bytes());
+                        }
                     }
-                    None => (0, "OK"),
-                };
-                std::thread::sleep(Duration::from_millis(ms));
-                let _ = w.write_all(format!("\r\n{}\r\n", ans.replace('\n', "\r\n")).as_bytes());
+                });
             }
         });
         (addr, log)
@@ -1109,6 +1157,53 @@ mod tests {
         assert_eq!(w.at("AT+COPS?", 3000, None).unwrap(), vec!["+COPS: 0,0,\"X\",3".to_string()]);
         assert_eq!(w.clcc().unwrap().len(), 1);
         assert_eq!(w.stale, 0);
+    }
+
+    #[test]
+    fn an_answer_that_never_comes_does_not_eat_every_later_one() {
+        // AT+CSQ is never answered (mocord gave up after 60 s), so the next
+        // command's own OK is taken for its late one and it times out too:
+        // the connection starts over, and the call list comes through again
+        let (a, log) = server(vec![("AT+CSQ", 0, ""), ("AT+COPS?", 0, "+COPS: 0,0,\"X\",3\nOK"), ("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        assert_eq!(w.at("AT+CSQ", 100, None), Err("timeout".into()));
+        assert!(w.conn.is_some());
+        assert_eq!(w.at("AT+COPS?", 200, None), Err("timeout".into()));
+        assert!(w.conn.is_none());
+        assert_eq!(w.stale, 0);
+        assert_eq!(w.clcc().unwrap().len(), 1);
+        assert_eq!(log.lock().unwrap().clone(), vec!["AT+CSQ", "AT+COPS?", "#1", "AT+CLCC"]);
+    }
+
+    #[test]
+    fn a_late_call_result_does_not_eat_the_next_answer() {
+        // ATA times out; its NO CARRIER comes late and is no OK
+        let (a, _) = server(vec![("ATA", 300, "NO CARRIER"), ("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        assert_eq!(w.at("ATA", 100, None), Err("timeout".into()));
+        assert!(w.conn.is_none());
+        assert_eq!(w.clcc().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_sim_switch_that_timed_out_starts_over_on_sim_1() {
+        let (a, log) = server(vec![("!sim:1", 2500, "! sim: 1"), ("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        assert!(w.on(1, |w| w.at("AT+CSQ", 1000, None)).is_err());
+        assert!(w.conn.is_none());
+        // SIM 1's command goes on a new connection, without a switch
+        let c = w.clcc_on(0).unwrap();
+        assert_eq!((c.len(), c[0].sim), (1, 0));
+        assert_eq!(log.lock().unwrap().clone(), vec!["!sim:1", "#1", "AT+CLCC"]);
+    }
+
+    #[test]
+    fn a_sim2_error_keeps_sim1_calls() {
+        let (a, _) = server(vec![("AT+CLCC", 0, RINGING), ("!sim:1", 0, "! sim: 1"), ("AT+CLCC", 0, "ERROR")]);
+        let (mut w, _tx) = worker(a);
+        ready2(&w);
+        let c = w.clcc().unwrap();
+        assert_eq!((c.len(), c[0].sim), (1, 0));
     }
 
     #[test]
