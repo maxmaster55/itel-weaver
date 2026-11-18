@@ -387,23 +387,16 @@ fn label(a: Act, r: &Req) -> &'static str {
 }
 
 fn sheet(g: &mut Canvas, t: &Theme, list: &mut List, acts: &[Act], r: &Req) {
-    use crate::gfx::assets::{ICON_PLAY, ICON_SEND, ICON_TRASH, M11, M13};
-    ui::scrim(g, t);
-    let rh = 28;
-    let h = acts.len() as i32 * rh + 30;
-    let y = BODY_H - h - ui::GUTTER;
-    ui::raised(g, t, ui::GUTTER, y, W - 2 * ui::GUTTER, h);
-    g.tx(&M11, ui::CX0, y + 16, "Options", t.dim);
-    list.draw_plain(g, t, ui::GUTTER + 3, y + 23, W - 2 * ui::GUTTER - 6, acts.len() as i32 * rh, rh, |g, i, ry, _| {
-        let a = acts[i];
-        let (icon, c): (&[u8], _) = match a {
-            Act::Retry => (&ICON_SEND, t.accent),
-            Act::Play => (&ICON_PLAY, t.ink),
-            Act::Delete | Act::Clear => (&ICON_TRASH, t.danger),
-        };
-        g.icon(ui::CX0, ry + 6, icon, c);
-        g.tx(&M13, ui::CX0 + 24, ry + 18, label(a, r), if matches!(a, Act::Delete | Act::Clear) { t.danger } else { t.ink });
-    });
+    use crate::gfx::assets::{ICON_PLAY, ICON_SEND, ICON_TRASH};
+    let rows: Vec<(&[u8], &str, _)> = acts
+        .iter()
+        .map(|&a| match a {
+            Act::Retry => (&ICON_SEND[..], label(a, r), t.accent),
+            Act::Play => (&ICON_PLAY[..], label(a, r), t.ink),
+            Act::Delete | Act::Clear => (&ICON_TRASH[..], label(a, r), t.danger),
+        })
+        .collect();
+    super::sheet(g, t, list, &rows);
 }
 
 fn confirm(g: &mut Canvas, t: &Theme, a: Act, r: &Req) {

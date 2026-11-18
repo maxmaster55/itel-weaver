@@ -127,7 +127,13 @@ at boot.
 
 Home > **Agent**. Type with the keypad (multi-tap; `#` or OK changes
 abc/ABC/123, right soft key deletes, hold to clear). **Send** (left soft
-key or green). The list shows each chat: an icon (typed, voice, app), what
+key or green). With the box empty, green starts listening and **Options**
+(left soft key) has Speak a request, Retry for the chat in focus, and
+**What I can do**: the 27 example requests of `os/tools/agent-examples.json`
+(baked into wtui, so it works offline) in grouped cards, 1-9 jumping to a
+group. OK copies an example into the request box to edit or send; it never
+sends by itself. With no chats yet, OK on the Agent screen opens the same
+page ("Ideas"). The list shows each chat: an icon (typed, voice, app), what
 was asked (or what the agent understood), a status chip, when it was made
 and the latest word in a line:
 

@@ -25,6 +25,7 @@ use crate::motion::{tok, Anim};
 
 mod chat;
 mod fail;
+mod ideas;
 pub mod link;
 mod remote;
 pub mod store;
@@ -152,7 +153,32 @@ fn when(r: &Req, clock24: bool) -> String {
     }
 }
 
+/// An options sheet over a screen: a raised card at the bottom, one row per
+/// (icon, label, colour). The Agent screen and a chat use it.
+fn sheet(g: &mut Canvas, t: &Theme, list: &mut List, rows: &[(&[u8], &str, Rgb)]) {
+    use crate::gfx::assets::{M11, M13};
+    ui::scrim(g, t);
+    let rh = 28;
+    let h = rows.len() as i32 * rh + 30;
+    let y = BODY_H - h - ui::GUTTER;
+    ui::raised(g, t, ui::GUTTER, y, W - 2 * ui::GUTTER, h);
+    g.tx(&M11, ui::CX0, y + 16, "Options", t.dim);
+    list.draw_plain(g, t, ui::GUTTER + 3, y + 23, W - 2 * ui::GUTTER - 6, rows.len() as i32 * rh, rh, |g, i, ry, _| {
+        let (icon, label, c) = rows[i];
+        g.icon(ui::CX0, ry + 6, icon, c);
+        g.tx(&M13, ui::CX0 + 24, ry + 18, label, if c == t.danger { c } else { t.ink });
+    });
+}
+
 // ---------------------------------------------------------------- screen
+
+/// The Agent screen's options.
+#[derive(Clone, Copy)]
+enum Opt {
+    Speak,
+    Retry,
+    Ideas,
+}
 
 pub struct Agent {
     field: Field,
@@ -172,6 +198,8 @@ pub struct Agent {
     levels: Vec<u8>,
     /// the capture stopped by itself (seen while drawing)
     rec_err: Option<String>,
+    /// the options sheet, when open
+    menu: Option<(List, Vec<Opt>)>,
 }
 
 const FH_EMPTY: f64 = 36.0;
@@ -191,6 +219,7 @@ impl Agent {
             playing: false,
             levels: Vec::new(),
             rec_err: None,
+            menu: None,
         }
     }
     /// Pick up the store's changes, keeping the selected chat selected.
@@ -286,6 +315,24 @@ impl Agent {
             Err(e) => cx.say(e),
         }
     }
+    fn open_menu(&mut self) {
+        let mut opts = vec![Opt::Speak];
+        if self.selected().is_some_and(|r| r.can_retry()) {
+            opts.push(Opt::Retry);
+        }
+        opts.push(Opt::Ideas);
+        let mut l = List::new();
+        l.n = opts.len();
+        self.menu = Some((l, opts));
+    }
+    fn opt(&mut self, o: Opt, cx: &mut Cx) -> Nav {
+        match o {
+            Opt::Speak => self.listen(cx),
+            Opt::Retry => self.retry(cx),
+            Opt::Ideas => return Nav::Push(Box::new(ideas::Ideas::new())),
+        }
+        Nav::Stay
+    }
     fn retry(&mut self, cx: &mut Cx) {
         let Some(id) = self.selected().map(|r| r.id.clone()) else { return };
         match store::retry(&id) {
@@ -300,6 +347,9 @@ impl Screen for Agent {
         "Agent".into()
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
+        if self.menu.is_some() {
+            return ("".into(), "Select".into(), "Close".into());
+        }
         if self.rec.is_some() {
             return ("".into(), "Stop".into(), "Cancel".into());
         }
@@ -309,15 +359,17 @@ impl Screen for Agent {
         if !self.field.s.is_empty() {
             return ("Send".into(), self.field.tap.label().into(), "Del".into());
         }
-        // voice is one key away: the left soft key (or green) starts listening
-        let left = match self.selected() {
-            Some(r) if r.can_retry() => r.retry_word(),
-            _ => "Speak",
-        };
-        let mid = if self.reqs.is_empty() { "" } else { "Open" };
-        (left.into(), mid.into(), "Back".into())
+        // voice is one key away on green; Speak, Retry and the ideas are
+        // also in Options
+        let mid = if self.reqs.is_empty() { "Ideas" } else { "Open" };
+        ("Options".into(), mid.into(), "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
+        // back from "What I can do": the example goes in the box, not out
+        if let Some(s) = ideas::take_pick() {
+            self.drop_take();
+            self.field.s = s;
+        }
         store::reload_conf(&cx.data, &apps_dir(cx));
         self.conf = store::conf();
         self.gen = 0;
@@ -342,6 +394,19 @@ impl Screen for Agent {
         Nav::Stay
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        if let Some((mut list, opts)) = self.menu.take() {
+            match e {
+                Ev::Press(Key::Ok) => return self.opt(opts[list.sel], cx),
+                Ev::Press(Key::SoftR) | Ev::Press(Key::SoftL) => {}
+                _ => {
+                    if let Some(k) = arrow(e) {
+                        list.key(k);
+                    }
+                    self.menu = Some((list, opts));
+                }
+            }
+            return Nav::Stay;
+        }
         let typing = !self.field.s.is_empty();
         // listening: OK, green or the left key stops, the right key cancels
         if self.rec.is_some() {
@@ -389,11 +454,11 @@ impl Screen for Agent {
                 self.submit(cx, None);
                 return Nav::Stay;
             }
-            Ev::Press(Key::SoftL) if self.selected().is_some_and(|r| r.can_retry()) => {
-                self.retry(cx);
+            Ev::Press(Key::SoftL) => {
+                self.open_menu();
                 return Nav::Stay;
             }
-            Ev::Press(Key::SoftL) | Ev::Press(Key::Call) => {
+            Ev::Press(Key::Call) => {
                 self.listen(cx);
                 return Nav::Stay;
             }
@@ -403,7 +468,7 @@ impl Screen for Agent {
                 return Nav::Stay;
             }
             Ev::Press(Key::Ok) => {
-                let Some(r) = self.selected() else { return Nav::Stay };
+                let Some(r) = self.selected() else { return Nav::Push(Box::new(ideas::Ideas::new())) };
                 return Nav::Push(Box::new(chat::Chat::new(r.id.clone())));
             }
             _ => {}
@@ -432,7 +497,8 @@ impl Screen for Agent {
         }
         // a request in flight is no animation: the idle redraw (4 a second)
         // shows its progress, so a pending reply does not keep 30 fps all night
-        self.list.advance(dt) | self.fh.advance(dt) | self.rec.is_some() | self.playing
+        let menu = self.menu.as_mut().is_some_and(|(l, _)| l.advance(dt));
+        self.list.advance(dt) | self.fh.advance(dt) | self.rec.is_some() | self.playing | menu
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
@@ -447,7 +513,7 @@ impl Screen for Agent {
             Ok(_) if !self.field.s.is_empty() => ("Tell me more\u{2026}".into(), "green or Send when ready".into()),
             Ok(_) if sending.is_some() => ("Sending\u{2026}".into(), sending.map(|r| r.line()).unwrap_or_default()),
             Ok(_) if self.reqs.iter().any(|r| r.st == St::Working) => ("On it\u{2026}".into(), "the agent is building".into()),
-            Ok(_) => ("What should I build?".into(), "type it, or press Speak".into()),
+            Ok(_) => ("What should I build?".into(), "type it, or green to speak".into()),
         };
         let bw = W - 64;
         ui::bubble(g, t, 58, 6, bw, 38, 24);
@@ -479,12 +545,34 @@ impl Screen for Agent {
             let (a, b) = if self.conf.is_err() { ("Put agent.conf in /sdcard/.weaveros", "see docs/57 for the keys") } else { ("No chats yet", "apps the agent builds land here") };
             g.tx_center(&M13, W / 2, top + 30, a, t.ink);
             g.tx_center(&R11, W / 2, top + 46, b, t.dim);
-            return;
+            // the way to the examples: "OK  Ideas for what to ask" (OK
+            // changes the letters while typing)
+            let hint = "Ideas for what to ask";
+            let kw = crate::gfx::tw(&crate::gfx::assets::SB13, "OK") + 12;
+            let x = (W - kw - 6 - crate::gfx::tw(&R11, hint)) / 2;
+            if self.field.s.is_empty() && self.rec.is_none() && self.take.is_none() {
+                ui::keycap(g, t, x, top + 66, "OK");
+                g.tx(&R11, x + kw + 6, top + 75, hint, t.dim);
+            }
+        } else {
+            let y0 = top + 2;
+            let reqs = &self.reqs;
+            let clock24 = cx.prefs.clock24;
+            self.list.draw(g, t, ui::GUTTER, y0, W - 2 * ui::GUTTER, BODY_H - y0 - 2, RH, |g, i, y, sel| row(g, t, &reqs[i], y, sel, clock24));
         }
-        let y0 = top + 2;
-        let reqs = &self.reqs;
-        let clock24 = cx.prefs.clock24;
-        self.list.draw(g, t, ui::GUTTER, y0, W - 2 * ui::GUTTER, BODY_H - y0 - 2, RH, |g, i, y, sel| row(g, t, &reqs[i], y, sel, clock24));
+        if let Some((list, opts)) = &mut self.menu {
+            use crate::gfx::assets::{ICON_AGENT, ICON_MIC, ICON_SEND};
+            let retry = self.reqs.get(self.list.sel).map_or("Retry", |r| r.retry_word());
+            let rows: Vec<(&[u8], &str, Rgb)> = opts
+                .iter()
+                .map(|o| match o {
+                    Opt::Speak => (&ICON_MIC[..], "Speak a request", t.ink),
+                    Opt::Retry => (&ICON_SEND[..], retry, t.accent),
+                    Opt::Ideas => (&ICON_AGENT[..], "What I can do", t.ink),
+                })
+                .collect();
+            sheet(g, t, list, &rows);
+        }
     }
 }
 

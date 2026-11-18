@@ -186,7 +186,8 @@ impl Screen for Page {
         self.list.draw(g, &t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 34, |g, i, y, sel| {
             let r = &rows[i];
             let off = r.gate.and_then(|f| f(cx)).is_some();
-            let ink = if off { t.faint } else { t.ink };
+            // a row that cannot be used now: faint, a step stronger on the focus
+            let ink = if !off { t.ink } else if sel { t.dim } else { t.faint };
             let lw = g.tx(m13, ui::CX0, y + 15, r.label, ink);
             if changed[i] {
                 g.disc(ui::CX0 + lw + 5, y + 10, 2, t.accent_soft);
@@ -196,23 +197,40 @@ impl Screen for Page {
                 _ => r.sub.into(),
             };
             let right = ui::CX1;
+            // a value written on the right: Choice and Info in M13, Open and
+            // Act in R11 left of the chevron
+            let text = match &r.kind {
+                Kind::Choice(get, _, names) => {
+                    let v = names[get(&cx.prefs).min(names.len() - 1)];
+                    Some((if sel { format!("\u{2039} {v} \u{203a}") } else { v.to_string() }, m13, if sel { t.accent } else { t.ink }, right))
+                }
+                Kind::Info(f) => Some((f(cx), m13, t.ink, right)),
+                Kind::Open(_) | Kind::Act(_) => r.value.map(|v| (v(cx), r11, t.dim, right - 10)),
+                _ => None,
+            };
             // room for the subtitle: what the value on the right leaves
             let rw = match &r.kind {
                 Kind::Toggle(..) => ui::SWITCH_W + 4,
-                Kind::Choice(..) | Kind::Info(_) => 0,
                 Kind::Level { .. } => 64,
-                Kind::Open(_) | Kind::Act(_) => 14 + r.value.map_or(0, |v| crate::gfx::tw(r11, &v(cx))),
+                _ => 0,
             };
+            let mut sub_w = right - rw - 8 - ui::CX0;
+            if let Some((v, f, c, x1)) = &text {
+                // the value never runs into the label; centred in the row
+                // when the subtitle has room beside it, else up on the
+                // label's line so the subtitle keeps the row's width
+                let room = x1 - (ui::CX0 + lw + 12);
+                let v = if crate::gfx::tw(f, v) > room { crate::gfx::fit(f, v, room) } else { v.clone() };
+                let vw = crate::gfx::tw(f, &v);
+                let beside = sub.is_empty() || crate::gfx::tw(r11, &sub) + 8 + vw <= x1 - ui::CX0;
+                g.tx_right(f, *x1, if beside { y + 21 } else { y + 15 }, &v, *c);
+                sub_w = if beside { x1 - vw - 8 - ui::CX0 } else { x1 - ui::CX0 };
+            }
             if !sub.is_empty() {
-                g.tx_fit(r11, ui::CX0, y + 28, &sub, right - rw - 22, t.dim);
+                g.tx_fit(r11, ui::CX0, y + 28, &sub, sub_w, t.dim);
             }
             match &r.kind {
                 Kind::Toggle(..) => ui::switch(g, &t, right - ui::SWITCH_W, y + 9, knobs[i].value(), !off),
-                Kind::Choice(get, _, names) => {
-                    let v = names[get(&cx.prefs).min(names.len() - 1)];
-                    let s = if sel { format!("\u{2039} {v} \u{203a}") } else { v.to_string() };
-                    g.tx_right(m13, right, y + 21, &s, if sel { t.accent } else { t.ink });
-                }
                 Kind::Level { get, min, max, fmt, .. } => {
                     let v = get(&cx.prefs);
                     let s = fmt(v);
@@ -220,14 +238,9 @@ impl Screen for Page {
                     ui::gauge(g, &t, right - 60, y + 21, 60, 4, (v - min) as f64 / (max - min).max(1) as f64, if off { t.faint } else { t.accent });
                 }
                 Kind::Open(_) | Kind::Act(_) => {
-                    if let Some(v) = r.value {
-                        g.tx_right(r11, right - 10, y + 21, &v(cx), t.dim);
-                    }
                     g.icon(right - 9, y + 10, &crate::gfx::assets::ICON_CHEVRON, if sel { t.accent } else { t.faint });
                 }
-                Kind::Info(f) => {
-                    g.tx_right(m13, right, y + 21, &f(cx), t.ink);
-                }
+                _ => {}
             }
         });
     }
