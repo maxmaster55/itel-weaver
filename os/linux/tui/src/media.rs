@@ -662,6 +662,10 @@ pub fn set_sleep(s: Option<Sleep>) {
     ctl().sleep = s;
 }
 
+pub fn sleep() -> Option<Sleep> {
+    ctl().sleep
+}
+
 /// The hook that keeps a book's position (see SAVE).
 pub fn on_save(f: fn(&Path, u64)) {
     *SAVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);

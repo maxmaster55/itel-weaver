@@ -160,15 +160,32 @@ impl Book {
     fn chapter_end(&self, i: usize) -> u64 {
         self.chapters.get(i + 1).map_or(self.total(), |c| c.0)
     }
-    /// Play (or move the playing book) from `ms`.
+    /// The sleep timer for the end of the chapter at `pos` (a position in
+    /// the part playing then).
+    fn eoc_sleep(&self, pos: u64) -> Option<Sleep> {
+        let c = self.chapter(pos)?;
+        let (p, _) = self.locate(pos);
+        let off: u64 = self.parts[..p].iter().map(|p| p.1).sum();
+        Some(Sleep::Pos((self.chapter_end(c) - off).min(self.parts[p].1)))
+    }
+    /// Play (or move the playing book) from `ms`. An end-of-chapter sleep
+    /// timer moves to the chapter jumped to.
     fn go(&mut self, ms: u64, cx: &Cx) {
         let ms = ms.min(self.total().saturating_sub(1000));
+        // off while moving, so the worker never sees the old end with the new place
+        let eoc = matches!(media::sleep(), Some(Sleep::Pos(_)));
+        if eoc {
+            media::set_sleep(None);
+        }
         let (i, at) = self.locate(ms);
         if media::status().file.as_ref() == Some(&self.parts[i].0) {
             media::seek_ms(at);
         } else {
             cx.snd.stop();
             media::play_book(self.parts.iter().map(|p| p.0.clone()).collect(), i, at, self.st.speed, cx.host);
+        }
+        if eoc {
+            media::set_sleep(self.eoc_sleep(ms));
         }
         self.st.pos = ms;
     }
@@ -368,11 +385,8 @@ impl Player {
         let s = match i {
             0 => None,
             5 => {
-                let pos = self.b.pos();
-                let Some(c) = self.b.chapter(pos) else { return cx.say("This book has no chapters") };
-                let (p, _) = self.b.locate(pos);
-                let off: u64 = self.b.parts[..p].iter().map(|p| p.1).sum();
-                Some(Sleep::Pos((self.b.chapter_end(c) - off).min(self.b.parts[p].1)))
+                let Some(s) = self.b.eoc_sleep(self.b.pos()) else { return cx.say("This book has no chapters") };
+                Some(s)
             }
             _ => Some(Sleep::At(std::time::Instant::now() + std::time::Duration::from_secs(min * 60))),
         };
