@@ -521,12 +521,12 @@ static RNG: AtomicU32 = AtomicU32::new(0x2545_f491);
 /// pause, and when the file is left. Runs on its own short thread.
 static SAVE: Mutex<Option<fn(&Path, u64)>> = Mutex::new(None);
 
-/// The sleep timer: pause at a time, or at a position (ms) in the current
-/// file (the end of a chapter); the sound fades over the last 10 s.
+/// The sleep timer: pause at a time, or at a position (file index in the
+/// queue, ms in it: the end of a chapter); the sound fades over the last 10 s.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sleep {
     At(Instant),
-    Pos(u64),
+    Pos(usize, u64),
 }
 
 fn ctl() -> MutexGuard<'static, Ctl> {
@@ -588,7 +588,13 @@ pub fn status() -> Status {
 fn sleep_left(c: &Ctl) -> Option<u64> {
     Some(match c.sleep? {
         Sleep::At(t) => t.saturating_duration_since(Instant::now()).as_millis() as u64,
-        Sleep::Pos(p) => p.saturating_sub(POS_MS.load(Ordering::Relaxed)) * 100 / c.speed.max(1) as u64,
+        // a later part: not yet; an earlier one (the end was past the end
+        // of its part): now
+        Sleep::Pos(i, p) => match c.idx.cmp(&i) {
+            std::cmp::Ordering::Less => u64::MAX,
+            std::cmp::Ordering::Equal => p.saturating_sub(POS_MS.load(Ordering::Relaxed)) * 100 / c.speed.max(1) as u64,
+            _ => 0,
+        },
     })
 }
 
@@ -840,18 +846,9 @@ fn worker() {
             }
             End::Finished => {
                 let pos = c.order.iter().position(|&i| i == c.idx).unwrap_or(0);
-                // a chapter's end that is the end of a part: the sleep
-                // timer stops at the start of the next part
-                let sleep = matches!(c.sleep, Some(Sleep::Pos(_)));
-                if c.book && sleep {
-                    c.sleep = None;
-                }
                 match if c.book { Repeat::Off } else { c.repeat } {
                     Repeat::One => start_current(&mut c),
-                    _ if pos + 1 < c.order.len() => {
-                        step(&mut c, 1);
-                        c.paused = c.book && sleep;
-                    }
+                    _ if pos + 1 < c.order.len() => step(&mut c, 1),
                     Repeat::All => step(&mut c, 1),
                     Repeat::Off => {
                         c.active = false;

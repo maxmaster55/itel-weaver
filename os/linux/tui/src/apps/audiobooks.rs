@@ -160,20 +160,18 @@ impl Book {
     fn chapter_end(&self, i: usize) -> u64 {
         self.chapters.get(i + 1).map_or(self.total(), |c| c.0)
     }
-    /// The sleep timer for the end of the chapter at `pos` (a position in
-    /// the part playing then).
+    /// The sleep timer for the end of the chapter at `pos` (it may end in
+    /// a later part).
     fn eoc_sleep(&self, pos: u64) -> Option<Sleep> {
-        let c = self.chapter(pos)?;
-        let (p, _) = self.locate(pos);
-        let off: u64 = self.parts[..p].iter().map(|p| p.1).sum();
-        Some(Sleep::Pos((self.chapter_end(c) - off).min(self.parts[p].1)))
+        let (i, ms) = self.locate(self.chapter_end(self.chapter(pos)?));
+        Some(Sleep::Pos(i, ms))
     }
     /// Play (or move the playing book) from `ms`. An end-of-chapter sleep
     /// timer moves to the chapter jumped to.
     fn go(&mut self, ms: u64, cx: &Cx) {
         let ms = ms.min(self.total().saturating_sub(1000));
         // off while moving, so the worker never sees the old end with the new place
-        let eoc = matches!(media::sleep(), Some(Sleep::Pos(_)));
+        let eoc = matches!(media::sleep(), Some(Sleep::Pos(..)));
         if eoc {
             media::set_sleep(None);
         }
@@ -598,6 +596,7 @@ impl Screen for Player {
         // sleep timer and keys
         ui::panel(g, t, 2, 208, W - 4, BODY_H - 212, "");
         let sl = match s.sleep_s {
+            Some(v) if live && v > 99 * 3600 => "Sleep at the chapter's end".into(), // in a later part
             Some(v) if live => format!("Sleep in {}", if v >= 60 { short(v) } else { format!("{v} s") }),
             _ => "Sleep off".into(),
         };
@@ -645,6 +644,9 @@ mod tests {
         assert_eq!(b.chapter_end(0), 15_000);
         assert_eq!(b.chapter_end(1), 30_000);
         assert_eq!(book(&[1], &[]).chapter(0), None);
+        // the first chapter ends 5 s into the second part
+        assert!(b.eoc_sleep(5_000) == Some(Sleep::Pos(1, 5_000)));
+        assert!(b.eoc_sleep(16_000) == Some(Sleep::Pos(1, 19_000)));
     }
 
     #[test]
