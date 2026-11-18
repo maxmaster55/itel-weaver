@@ -58,10 +58,10 @@ title, author, percent and time left (at the book's speed).
   overlap-add tuned for voice, no dependencies). It sits after the
   resampler, at 22.05 kHz mono, and is only created once the speed is not
   1x (and then kept until a seek, so nothing buffered is lost).
-- **Sleep timer:** `media::Sleep::At(Instant)` or `Sleep::Pos(ms in the
-  current part)` for end of chapter; the gain ramps down over the last 10 s
-  (at the current speed), then the book pauses (so it can be resumed). A
-  chapter end that is the end of a part pauses at the start of the next part.
+- **Sleep timer:** `media::Sleep::At(Instant)`, or `Sleep::Pos(part, ms)`
+  for the end of a chapter (which may lie in a later part; jumping to
+  another chapter moves it). The gain ramps down over the last 10 s (at the
+  current speed), then the book pauses, so it can be resumed.
 - **Position:** media.rs calls a save hook (`media::on_save`) with (part,
   ms) every 10 s of playing, on pause (including a call, the headset and the
   sleep timer), when the part is left or ends; Back and Power > Restart /
@@ -71,10 +71,23 @@ title, author, percent and time left (at the book's speed).
   under one lock. Opening a book resumes 5 s before the saved place (from the
   start if it had finished).
 
-## Measured
+## Measured on the phone (2026-11-18, Book1: 99.6 MB, 5:31:53, mono 22.05 kHz 40k CBR)
 
-See the commit message / report of 2026-11-18 for the CPU numbers on the
-phone at 1x and 2x and the binary size change.
+`/proc` ticks of wtui and its `media` thread while playing:
+
+| | media thread | whole wtui | system busy |
+|---|---|---|---|
+| 1.0x (no Sonic) | 1.2 % | 2-3 % | 9 % |
+| 2.0x (Sonic) | 4.6 % | 6 % | 13 % |
+| 1.0x after a 2x run (Sonic kept, passing through) | 1.6 % | 3 % | 9 % |
+
+- Jump to 4:30:00 in the 100 MB file: playing from 4:30:03 about 1 s after
+  OK (byte seek; nothing scanned). The library opens at once (only the
+  first 8 KB of each MP3 is read).
+- wtui RSS stayed at 3.7 MB while playing (no frame index).
+- Release binary: +57 KB raw, +23 KB xz (2,178,396 -> 2,201,768 B). That
+  is more than the ~1.4 KB the image has spare; wtui itself runs from the
+  card, so only a new UserImg needs the room. About 7 KB of it is libsonic.
 
 ## Not done
 
