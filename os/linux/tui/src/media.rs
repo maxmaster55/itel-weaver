@@ -8,6 +8,11 @@
 //! retried for a few seconds while the earcon player's linger closes it.
 //! Pausing closes the device, which powers the codec down.
 //!
+//! Audiobooks (`play_book`) use the same path: their MP3s are opened
+//! without the length scan and seeked by byte offset (constant bitrate),
+//! can be time-stretched with Sonic (speed without a pitch change), have a
+//! sleep timer that fades out, and report their position to a save hook.
+//!
 //! Nothing here touches the interface: screens read `status()` and call the
 //! control functions. With no PCM device (a PC) the host build paces the
 //! decoder in real time without sound, so the UI can be tried.
@@ -18,7 +23,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEVICE: &str = "/dev/snd/pcmC0D0p";
 const RATE: u32 = 22_050;
@@ -164,7 +169,8 @@ impl Sink {
 // ------------------------------------------------------------ decoders
 
 enum Dec {
-    Mp3(nanomp3::Reader<BufReader<File>, i16>, u8),
+    /// the reader, and for a book (start byte, bytes per second)
+    Mp3(nanomp3::Reader<BufReader<File>, i16>, Option<(u64, u64)>),
     Wav(WavReader),
     Ogg(Box<lewton::inside_ogg::OggStreamReader<BufReader<File>>>, Vec<i16>, usize),
 }
@@ -253,7 +259,25 @@ impl WavReader {
     }
 }
 
-fn open_dec(path: &Path) -> Result<(Dec, Info), String> {
+/// A constant-bitrate MP3's (first audio byte, bytes per second, length
+/// in ms) from its first frames, without reading the rest of the file.
+pub fn cbr(path: &Path) -> Option<(u64, u64, u64)> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut b = vec![0u8; 8192];
+    f.read_exact(&mut b[..10]).ok()?;
+    let mut start = nanomp3::id3v2_len(&b[..10]) as u64;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let n = f.read(&mut b).ok()?;
+    // the first frame may be a Xing/Info tag, written at another bitrate
+    let tag = |d: &[u8]| d[..d.len().min(64)].windows(4).any(|w| w == b"Xing" || w == b"Info");
+    let fr = nanomp3::frames(&b[..n]).find(|fr| fr.bitrate_kbps > 0 && !tag(fr.data))?;
+    start += fr.offset as u64;
+    let bps = fr.bitrate_kbps as u64 * 125;
+    Some((start, bps, len.saturating_sub(start) * 1000 / bps))
+}
+
+fn open_dec(path: &Path, book: bool) -> Result<(Dec, Info), String> {
     let f = File::open(path).map_err(|e| format!("Cannot open: {e}"))?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -268,10 +292,15 @@ fn open_dec(path: &Path) -> Result<(Dec, Info), String> {
             Ok((Dec::Ogg(Box::new(o), Vec::new(), 0), i))
         }
         _ => {
-            let r = nanomp3::Reader::<_, i16>::new(BufReader::new(f)).map_err(|e| format!("Bad mp3: {e:?}"))?;
+            // a book is hours long: no length scan (it reads the whole file
+            // and keeps a frame index of megabytes); length and seeks by bitrate
+            let cbr = if book { cbr(path) } else { None };
+            let opt = nanomp3::Options::default().skip_scan(cbr.is_some());
+            let r = nanomp3::Reader::<_, i16>::with_options(BufReader::new(f), opt).map_err(|e| format!("Bad mp3: {e:?}"))?;
             let ch = r.channels().map_or(2, |c| c as u8);
-            let i = Info { rate: r.sample_rate(), ch, total: r.total_samples() };
-            Ok((Dec::Mp3(r, ch), i))
+            let rate = r.sample_rate();
+            let total = cbr.map_or(r.total_samples(), |c| Some(c.2 * rate as u64 / 1000));
+            Ok((Dec::Mp3(r, cbr.map(|c| (c.0, c.1))), Info { rate, ch, total }))
         }
     }
 }
@@ -304,10 +333,12 @@ impl Dec {
             }
         }
     }
-    /// Seek to a frame (native rate); false if this format cannot.
-    fn seek(&mut self, frame: u64) -> bool {
+    /// Seek to `ms` (`rate`: the native rate); false if this format cannot.
+    fn seek(&mut self, ms: u64, rate: u32) -> bool {
+        let frame = ms * rate as u64 / 1000;
         match self {
-            Dec::Mp3(r, _) => r.seek(frame).is_ok(),
+            Dec::Mp3(r, Some((start, bps))) => r.seek_to_byte(*start + ms * *bps / 1000).is_ok(),
+            Dec::Mp3(r, None) => r.seek(frame).is_ok(),
             Dec::Wav(w) => {
                 let fb = w.ch as u64 * w.bits as u64 / 8;
                 let off = (frame * fb).min(w.len);
@@ -446,8 +477,13 @@ struct Ctl {
     paused_by_call: bool,
     shuffle: bool,
     repeat: Repeat,
-    seek_to: Option<u64>, // seconds
+    seek_to: Option<u64>, // ms
     host: bool,
+    /// an audiobook (play_book): parts in order, no repeat or shuffle
+    book: bool,
+    /// speed in percent (books; music plays at 100)
+    speed: u32,
+    sleep: Option<Sleep>,
     error: Option<String>,
     title: String,
     artist: String,
@@ -467,6 +503,9 @@ static CTL: Mutex<Ctl> = Mutex::new(Ctl {
     repeat: Repeat::Off,
     seek_to: None,
     host: false,
+    book: false,
+    speed: 100,
+    sleep: None,
     error: None,
     title: String::new(),
     artist: String::new(),
@@ -478,6 +517,17 @@ static WAKE: Condvar = Condvar::new();
 static POS_MS: AtomicU64 = AtomicU64::new(0);
 static VOLUME: AtomicU32 = AtomicU32::new(6);
 static RNG: AtomicU32 = AtomicU32::new(0x2545_f491);
+/// Called with (file, position ms) for a book: every 10 s of playing, on
+/// pause, and when the file is left. Runs on its own short thread.
+static SAVE: Mutex<Option<fn(&Path, u64)>> = Mutex::new(None);
+
+/// The sleep timer: pause at a time, or at a position (file index in the
+/// queue, ms in it: the end of a chapter); the sound fades over the last 10 s.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sleep {
+    At(Instant),
+    Pos(usize, u64),
+}
 
 fn ctl() -> MutexGuard<'static, Ctl> {
     CTL.lock().unwrap_or_else(|e| e.into_inner())
@@ -506,6 +556,11 @@ pub struct Status {
     pub index: usize,
     pub count: usize,
     pub error: Option<String>,
+    pub pos_ms: u64,
+    /// the file playing or paused
+    pub file: Option<PathBuf>,
+    /// seconds of play before the sleep timer pauses
+    pub sleep_s: Option<u64>,
 }
 
 pub fn status() -> Status {
@@ -523,7 +578,24 @@ pub fn status() -> Status {
         index: c.order.iter().position(|&i| i == c.idx).unwrap_or(0),
         count: c.queue.len(),
         error: c.error.clone(),
+        pos_ms: POS_MS.load(Ordering::Relaxed),
+        file: c.active.then(|| c.queue.get(c.idx).cloned()).flatten(),
+        sleep_s: sleep_left(&c).map(|ms| ms / 1000),
     }
+}
+
+/// ms of play left before the sleep timer pauses (at the current speed).
+fn sleep_left(c: &Ctl) -> Option<u64> {
+    Some(match c.sleep? {
+        Sleep::At(t) => t.saturating_duration_since(Instant::now()).as_millis() as u64,
+        // a later part: not yet; an earlier one (the end was past the end
+        // of its part): now
+        Sleep::Pos(i, p) => match c.idx.cmp(&i) {
+            std::cmp::Ordering::Less => u64::MAX,
+            std::cmp::Ordering::Equal => p.saturating_sub(POS_MS.load(Ordering::Relaxed)) * 100 / c.speed.max(1) as u64,
+            _ => 0,
+        },
+    })
 }
 
 /// For the status bar: Some(true) playing, Some(false) paused, None idle.
@@ -538,7 +610,7 @@ fn name_of(p: &Path) -> String {
 
 fn rebuild_order(c: &mut Ctl) {
     c.order = (0..c.queue.len()).collect();
-    if c.shuffle {
+    if c.shuffle && !c.book {
         for i in (1..c.order.len()).rev() {
             c.order.swap(i, rnd() as usize % (i + 1));
         }
@@ -556,8 +628,68 @@ pub fn play_list(queue: Vec<PathBuf>, idx: usize, host: bool) {
     c.idx = idx.min(c.queue.len().saturating_sub(1));
     c.host = host;
     c.error = None;
+    c.book = false;
+    c.speed = 100;
+    c.sleep = None;
     rebuild_order(&mut c);
     start_current(&mut c);
+}
+
+/// Play a book's parts from `parts[idx]` at `at_ms`, at `speed` percent.
+pub fn play_book(parts: Vec<PathBuf>, idx: usize, at_ms: u64, speed: u32, host: bool) {
+    let mut c = ctl();
+    c.queue = parts;
+    c.idx = idx.min(c.queue.len().saturating_sub(1));
+    c.host = host;
+    c.error = None;
+    c.book = true;
+    c.speed = speed;
+    rebuild_order(&mut c);
+    start_current(&mut c);
+    c.seek_to = Some(at_ms);
+    POS_MS.store(at_ms, Ordering::Relaxed);
+}
+
+/// Jump to `ms` in the current file.
+pub fn seek_ms(ms: u64) {
+    let mut c = ctl();
+    if c.active {
+        c.seek_to = Some(ms);
+        POS_MS.store(ms, Ordering::Relaxed);
+        WAKE.notify_all();
+    }
+}
+
+pub fn set_speed(pct: u32) {
+    ctl().speed = pct.clamp(50, 300);
+}
+
+pub fn set_sleep(s: Option<Sleep>) {
+    ctl().sleep = s;
+}
+
+pub fn sleep() -> Option<Sleep> {
+    ctl().sleep
+}
+
+/// The hook that keeps a book's position (see SAVE).
+pub fn on_save(f: fn(&Path, u64)) {
+    *SAVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+}
+
+fn save(path: &Path, ms: u64) {
+    if let Some(f) = *SAVE.lock().unwrap_or_else(|e| e.into_inner()) {
+        let p = path.to_path_buf();
+        let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || f(&p, ms));
+    }
+}
+
+/// Keep a book's position now, on this thread (before power off).
+pub fn save_now() {
+    let c = ctl();
+    if let (true, Some(p), Some(f)) = (c.book && c.active, c.queue.get(c.idx), *SAVE.lock().unwrap_or_else(|e| e.into_inner())) {
+        f(p, POS_MS.load(Ordering::Relaxed));
+    }
 }
 
 fn start_current(c: &mut Ctl) {
@@ -648,7 +780,7 @@ pub fn seek_by(secs: i64) {
     if c.total_s > 0 {
         to = to.min(c.total_s as i64 - 1).max(0);
     }
-    c.seek_to = Some(to as u64);
+    c.seek_to = Some(to as u64 * 1000);
     WAKE.notify_all();
 }
 
@@ -683,12 +815,12 @@ fn worker() {
     let mut last_gen = u32::MAX;
     loop {
         // wait for a track we have not played yet
-        let (path, gen, host) = {
+        let (path, gen, host, book) = {
             let mut c = ctl();
             while !(c.active && c.gen != last_gen) {
                 c = WAKE.wait(c).unwrap_or_else(|e| e.into_inner());
             }
-            (c.queue[c.idx].clone(), c.gen, c.host)
+            (c.queue[c.idx].clone(), c.gen, c.host, c.book)
         };
         last_gen = gen;
         let tags = read_tags(&path);
@@ -701,7 +833,7 @@ fn worker() {
                 c.artist = tags.artist.clone();
             }
         }
-        let end = play_file(&path, gen, host);
+        let end = play_file(&path, gen, host, book);
         let mut c = ctl();
         if c.gen != gen {
             continue; // someone chose another track meanwhile
@@ -714,7 +846,7 @@ fn worker() {
             }
             End::Finished => {
                 let pos = c.order.iter().position(|&i| i == c.idx).unwrap_or(0);
-                match c.repeat {
+                match if c.book { Repeat::Off } else { c.repeat } {
                     Repeat::One => start_current(&mut c),
                     _ if pos + 1 < c.order.len() => step(&mut c, 1),
                     Repeat::All => step(&mut c, 1),
@@ -733,8 +865,8 @@ fn gain(v: u32) -> i32 {
     (v as i32 * v as i32 * 256) / 100
 }
 
-fn play_file(path: &Path, gen: u32, host: bool) -> End {
-    let (mut dec, info) = match open_dec(path) {
+fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
+    let (mut dec, info) = match open_dec(path, book) {
         Ok(x) => x,
         Err(e) => return End::Failed(e),
     };
@@ -745,43 +877,62 @@ fn play_file(path: &Path, gen: u32, host: bool) -> End {
         }
     }
     let ch = info.ch.max(1) as usize;
+    let rate = info.rate.max(1) as u64;
     let mut sink: Option<Sink> = None;
     // resampler: position in source frames, fixed point 16.16
-    let step: u64 = ((info.rate as u64) << 16) / RATE as u64;
+    let step: u64 = (rate << 16) / RATE as u64;
     let mut src: Vec<i16> = Vec::new(); // mono source frames, one read ahead
     let mut base: u64 = 0; // source frame index of src[0]
     let mut at: u64 = 0; // 16.16 position in source frames
     let mut eof = false;
     let mut raw = vec![0i16; 2048 * ch];
-    let mut out = [0i16; PERIOD];
-    let mut sent: u64 = 0; // output frames
-    let mut offset_ms: u64 = 0;
+    let mut blk = [0i16; PERIOD];
+    // time-stretch (speed without a pitch change), made at the first speed
+    // other than 1x and kept until a seek so nothing buffered is lost
+    let mut sonic: Option<libsonic::SonicStream> = None;
+    let mut ms: u64 = 0; // where we are, for the save hook
+    let mut saved = Instant::now();
     loop {
         // controls
-        {
+        let (speed, fade) = {
             let mut c = ctl();
             if c.gen != gen {
+                if book {
+                    save(path, ms);
+                }
                 return End::Interrupted;
             }
             if let Some(s) = c.seek_to.take() {
-                if dec.seek(s * info.rate as u64) {
+                if dec.seek(s, info.rate) {
                     src.clear();
-                    base = s * info.rate as u64;
+                    base = s * rate / 1000;
                     at = base << 16;
                     eof = false;
-                    sent = 0;
-                    offset_ms = s * 1000;
-                    POS_MS.store(offset_ms, Ordering::Relaxed);
+                    sonic = None;
+                    ms = s;
+                    POS_MS.store(ms, Ordering::Relaxed);
                 }
+            }
+            let mut fade = 256;
+            if let Some(left) = sleep_left(&c) {
+                if left == 0 {
+                    c.paused = true;
+                    c.sleep = None;
+                }
+                fade = (left * 256 / 10_000).min(256) as i32;
             }
             if c.paused {
                 sink = None; // closes the device: the codec powers down
+                if book {
+                    save(path, ms);
+                }
                 while c.paused && c.gen == gen && c.seek_to.is_none() {
                     c = WAKE.wait(c).unwrap_or_else(|e| e.into_inner());
                 }
                 continue;
             }
-        }
+            (c.speed, fade)
+        };
         if sink.is_none() {
             // the earcon player must not hold the device
             match Sink::open(host) {
@@ -789,8 +940,7 @@ fn play_file(path: &Path, gen: u32, host: bool) -> End {
                 Err(e) => return End::Failed(e),
             }
         }
-        // fill one period
-        let g = gain(VOLUME.load(Ordering::Relaxed));
+        // fill one period at our rate
         let mut done = 0;
         while done < PERIOD {
             let idx = (at >> 16).saturating_sub(base) as usize;
@@ -815,27 +965,43 @@ fn play_file(path: &Path, gen: u32, host: bool) -> End {
             let frac = (at & 0xffff) as i32;
             let a = src[idx] as i32;
             let b = src.get(idx + 1).copied().unwrap_or(src[idx]) as i32;
-            let s = a + (((b - a) * frac) >> 16);
-            out[done] = ((s * g) >> 8).clamp(-32768, 32767) as i16;
+            blk[done] = (a + (((b - a) * frac) >> 16)) as i16;
             done += 1;
             at += step;
         }
-        if done == 0 {
+        let mut out: Vec<i16> = if speed == 100 && sonic.is_none() {
+            blk[..done].to_vec()
+        } else {
+            let s = sonic.get_or_insert_with(|| libsonic::SonicStream::new(RATE, 1).expect("rate"));
+            s.set_speed(speed as f32 / 100.0);
+            s.write_f32(&blk[..done].iter().map(|&v| v as f32 / 32768.0).collect::<Vec<_>>());
+            if done < PERIOD {
+                s.flush();
+            }
+            s.read_f32(usize::MAX).iter().map(|&v| (v * 32767.0) as i16).collect()
+        };
+        let g = gain(VOLUME.load(Ordering::Relaxed)) * fade;
+        for o in &mut out {
+            *o = ((*o as i32 * g) >> 16).clamp(-32768, 32767) as i16;
+        }
+        if !out.is_empty() {
+            if let Err(e) = sink.as_mut().unwrap().write(&out) {
+                return End::Failed(e);
+            }
+            crate::devapi::dsp::tap_play(&out); // app audio analysis (off unless an app asks)
+        }
+        ms = (at >> 16) * 1000 / rate;
+        POS_MS.store(ms, Ordering::Relaxed);
+        if book && saved.elapsed() >= Duration::from_secs(10) {
+            saved = Instant::now();
+            save(path, ms);
+        }
+        if done < PERIOD {
             // end of the track: let the buffer play out
             drop(sink);
-            return End::Finished;
-        }
-        for o in &mut out[done..] {
-            *o = 0;
-        }
-        if let Err(e) = sink.as_mut().unwrap().write(&out) {
-            return End::Failed(e);
-        }
-        crate::devapi::dsp::tap_play(&out); // app audio analysis (off unless an app asks)
-        sent += done as u64;
-        POS_MS.store(offset_ms + sent * 1000 / RATE as u64, Ordering::Relaxed);
-        if done < PERIOD {
-            drop(sink);
+            if book {
+                save(path, ms);
+            }
             return End::Finished;
         }
     }

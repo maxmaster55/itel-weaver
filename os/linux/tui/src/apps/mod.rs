@@ -4,6 +4,7 @@ pub mod agent;
 pub mod appearance;
 pub mod appperms;
 pub mod allapps;
+pub mod audiobooks;
 pub mod call;
 pub mod callset;
 pub mod calllog;
