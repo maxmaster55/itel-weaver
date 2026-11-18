@@ -1,1 +1,1 @@
-{"state": "working", "message": "Building Volume", "time": 1794978415}
+{"state": "done", "message": "Volume: Up/Down pick Music or Call, Left/Right change, 0-9 set music, OK beeps, Max = full.", "time": 1794978437, "app": "volume", "file": "phone-agent/20261118-065803-8c0a/volume.wasm"}
