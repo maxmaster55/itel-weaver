@@ -113,9 +113,6 @@ pub fn check(argv: &[String]) -> Result<(), String> {
     if prog.contains('/') {
         return Err("give the program name only (no path)".into());
     }
-    if !TOOLS.contains(&prog.as_str()) && !APPLETS.contains(&prog.as_str()) {
-        return Err(format!("{prog} is not on the run list (see GET /run/list)"));
-    }
     let reader = READERS.contains(&prog.as_str());
     for a in argv {
         let l = a.to_lowercase();
@@ -134,6 +131,9 @@ pub fn check(argv: &[String]) -> Result<(), String> {
                 return Err(format!("refused: {prog} writes, and {d} is not for it"));
             }
         }
+    }
+    if !TOOLS.contains(&prog.as_str()) && !APPLETS.contains(&prog.as_str()) {
+        return Err(format!("{prog} is not on the run list (see GET /run/list)"));
     }
     let has = |w: &[&str]| argv.iter().skip(1).any(|a| w.iter().any(|x| a == x || a.starts_with(&format!("{x}="))));
     let bad = match prog.as_str() {
