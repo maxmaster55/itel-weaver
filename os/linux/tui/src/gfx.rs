@@ -15,9 +15,14 @@ pub const H: i32 = 320;
 /// 0xRRGGBB
 pub type Rgb = u32;
 
+/// The nearest RGB565 colour. Rounding, not truncating: truncation drops
+/// red and blue up to a whole 5-bit step but green only half as far, so
+/// light neutrals turned pink (Rune light's ground, #f0f1f4, showed as a
+/// magenta-tinted #f7f3f7).
 #[inline]
 pub fn c565(c: Rgb) -> u16 {
-    (((c >> 8) & 0xf800) | ((c >> 5) & 0x07e0) | ((c >> 3) & 0x1f)) as u16
+    let ch = |v: u32, max: u32| ((v & 0xff) * max + 127) / 255;
+    ((ch(c >> 16, 31) << 11) | (ch(c >> 8, 63) << 5) | ch(c, 31)) as u16
 }
 #[inline]
 fn rgb_of(p: u16) -> (u32, u32, u32) {
@@ -25,6 +30,17 @@ fn rgb_of(p: u16) -> (u32, u32, u32) {
     let g = (p >> 5) as u32 & 63;
     let b = p as u32 & 31;
     ((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))
+}
+/// `src` over `dst` in RGB565 at alpha `a` (0..=255): the three channels
+/// spread into one word (green high, red and blue low) blend with one
+/// multiply, at 1/32 steps.
+#[inline]
+fn blend565(dst: u16, src: u16, a: u32) -> u16 {
+    let a = (a + 4) >> 3;
+    let d = (dst as u32 | (dst as u32) << 16) & 0x07e0_f81f;
+    let s = (src as u32 | (src as u32) << 16) & 0x07e0_f81f;
+    let r = (s.wrapping_sub(d).wrapping_mul(a) >> 5).wrapping_add(d) & 0x07e0_f81f;
+    (r | r >> 16) as u16
 }
 /// a over b, a in 0..=255
 pub fn mix(a: Rgb, b: Rgb, t: u32) -> Rgb {
@@ -190,12 +206,35 @@ impl Canvas {
         let k = self.clip;
         if x >= k.x && y >= k.y && x < k.x + k.w && y < k.y + k.h {
             let i = (y * W + x) as usize;
-            if a >= 255 {
-                self.px[i] = c565(c);
-                return;
+            self.px[i] = if a >= 255 { c565(c) } else { blend565(self.px[i], c565(c), a) };
+        }
+    }
+    /// The part of the local box (x, y, w, h) inside the clip, in screen
+    /// coordinates: (x0, y0, x1, y1), empty when x0 >= x1 or y0 >= y1.
+    #[inline]
+    fn clipped(&self, x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+        let k = self.clip;
+        ((x + self.ox).max(k.x), (y + self.oy).max(k.y), (x + self.ox + w).min(k.x + k.w), (y + self.oy + h).min(k.y + k.h))
+    }
+    /// An 8-bit coverage mask (`w` wide, rows from `off`) in colour `c` with
+    /// its top left at local (x, y): clipped once, then straight loops.
+    fn mask(&mut self, x: i32, y: i32, w: i32, h: i32, alpha: &[u8], off: usize, c: Rgb) {
+        let (x0, y0, x1, y1) = self.clipped(x, y, w, h);
+        if x0 >= x1 {
+            return;
+        }
+        let v = c565(c);
+        let (sx, sy) = (x + self.ox, y + self.oy);
+        for yy in y0..y1 {
+            let src = off + ((yy - sy) * w + (x0 - sx)) as usize;
+            let row = &mut self.px[(yy * W + x0) as usize..(yy * W + x1) as usize];
+            for (p, &a) in row.iter_mut().zip(&alpha[src..]) {
+                match a {
+                    0 => {}
+                    255 => *p = v,
+                    a => *p = blend565(*p, v, a as u32),
+                }
             }
-            let (r, g, b) = rgb_of(self.px[i]);
-            self.px[i] = c565(mix(c, (r << 16) | (g << 8) | b, a));
         }
     }
     /// Anti-aliased filled rounded rectangle (radius r), alpha 0..=255.
@@ -292,23 +331,30 @@ impl Canvas {
     }
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb) {
         let v = c565(c);
-        let k = self.clip;
-        let x0 = (x + self.ox).max(k.x);
-        let y0 = (y + self.oy).max(k.y);
-        let x1 = (x + self.ox + w).min(k.x + k.w);
-        let y1 = (y + self.oy + h).min(k.y + k.h);
+        let (x0, y0, x1, y1) = self.clipped(x, y, w, h);
+        if x0 >= x1 {
+            return;
+        }
         for yy in y0..y1 {
-            let row = (yy * W) as usize;
-            for xx in x0..x1 {
-                self.px[row + xx as usize] = v;
-            }
+            self.px[(yy * W + x0) as usize..(yy * W + x1) as usize].fill(v);
         }
     }
     /// Translucent fill, alpha 0..=255.
     pub fn fill_a(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb, a: u32) {
-        for yy in y..y + h {
-            for xx in x..x + w {
-                self.blend(xx, yy, c, a);
+        if a >= 255 {
+            return self.fill(x, y, w, h, c);
+        }
+        if a == 0 {
+            return;
+        }
+        let v = c565(c);
+        let (x0, y0, x1, y1) = self.clipped(x, y, w, h);
+        if x0 >= x1 {
+            return;
+        }
+        for yy in y0..y1 {
+            for p in &mut self.px[(yy * W + x0) as usize..(yy * W + x1) as usize] {
+                *p = blend565(*p, v, a);
             }
         }
     }
@@ -357,7 +403,7 @@ impl Canvas {
     }
     /// Text in the 6x10 font; returns its width. Characters outside ASCII
     /// are taken as CP437 codes (the font is CP437).
-    /// Text in the UI face (Lexend Deca 11) on the 6x10 grid's baseline:
+    /// Text in the UI face (Inter 11) on the 6x10 grid's baseline:
     /// `y` is the top of a 10 px row, as with the old console font.
     /// Returns its width.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: Rgb) -> i32 {
@@ -382,7 +428,7 @@ impl Canvas {
         }
         cx - x
     }
-    /// The bigger line (names, numbers): Lexend Deca SemiBold 16 in a 16 px row.
+    /// The bigger line (names, numbers): Inter SemiBold 16 in a 16 px row.
     pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Rgb) -> i32 {
         self.tx(&assets::SB16, x, y + 13, s, c)
     }
@@ -399,20 +445,11 @@ impl Canvas {
         self.text(cx - w / 2, y, s, c);
     }
 
-    // ---- the type scale (Lexend Deca atlases baked by build.rs)
+    // ---- the type scale (Inter atlases baked by build.rs)
     fn glyph_a(&mut self, f: &Face, g: &Glyph, pen: i32, base: i32, c: Rgb) {
         let gx = (pen + 2) / 4 + g.x as i32;
         let gy = base + g.y as i32;
-        let (w, h) = (g.w as i32, g.h as i32);
-        for yy in 0..h {
-            let row = g.off as usize + (yy * w) as usize;
-            for xx in 0..w {
-                let a = f.alpha[row + xx as usize];
-                if a != 0 {
-                    self.blend(gx + xx, gy + yy, c, a as u32);
-                }
-            }
-        }
+        self.mask(gx, gy, g.w as i32, g.h as i32, f.alpha, g.off as usize, c);
     }
     /// Draw `s` in face `f` with its baseline at `base`. Returns the width.
     /// Arabic is shaped and the line put in visual order (src/arabic.rs).
@@ -496,38 +533,35 @@ impl Canvas {
 
     pub fn icon(&mut self, x: i32, y: i32, mask: &[u8], c: Rgb) {
         let s = if mask.len() == 400 { 20 } else { assets::ICON_SIZE as i32 };
-        for yy in 0..s {
-            for xx in 0..s {
-                let a = mask[(yy * s + xx) as usize] as u32;
-                self.blend(x + xx, y + yy, c, a);
-            }
-        }
+        self.mask(x, y, s, s, mask, 0, c);
     }
 
     /// Block digits "12:34": 3x5 cells of `cell` px with 1 px gaps, a
     /// colour ramp from top to bottom, and a faint "unlit segment" layer
     /// like an LED panel. Returns the width.
-    /// Big digits in the Soft type, laid out on the old LED-block grid (each
+    /// Big digits in Inter, laid out on the old LED-block grid (each
     /// digit gets a 3*cell+3 slot, a colon cell+2, the height is 5*cell) so
     /// screens keep their layout; the slots also keep the figures from
     /// jittering. `bot` and `unlit` are kept for the callers (the colon
     /// blinks to `unlit`). Returns the width.
     pub fn block_digits(&mut self, x: i32, y: i32, s: &str, cell: i32, top: Rgb, _bot: Rgb, unlit: Rgb, colon_on: bool) -> i32 {
         let h = 5 * cell;
-        // the biggest face whose figures fit the slot and the height
+        // the biggest face whose figures fit the slot and the height (a
+        // figure's advance carries about 4 px of side bearing at these sizes)
         let slot_w = 3 * cell + 3;
-        let (f, cap) = [(&assets::L56, 40), (&assets::SB44, 32), (&assets::SB28, 20)]
+        let (f, cap) = [(&assets::L60, 44), (&assets::M52, 38), (&assets::SB28, 20)]
             .into_iter()
-            .find(|(f, cap)| *cap <= h && tw(f, "8") <= slot_w + 1)
+            .find(|(f, cap)| *cap <= h && tw(f, "8") <= slot_w + 4)
             .unwrap_or((&assets::SB28, 20));
         let base = y + (h + cap) / 2;
         let mut cx = x;
         for ch in s.chars() {
             let slot = if ch == ':' || ch == '.' { cell + 2 } else { 3 * cell + 3 };
             let c = if ch == ':' && !colon_on { unlit } else { top };
-            let st = ch.to_string();
-            let w = tw(f, &st);
-            self.tx(f, cx + (slot - w) / 2, base, &st, c);
+            let mut b = [0u8; 4];
+            let st = ch.encode_utf8(&mut b);
+            let w = tw(f, st);
+            self.tx(f, cx + (slot - w) / 2, base, st, c);
             cx += slot;
         }
         cx - x

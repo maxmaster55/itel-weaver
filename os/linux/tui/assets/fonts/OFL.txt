@@ -1,6 +1,7 @@
-Lexend Deca (Regular, Medium, SemiBold, Light)
-Copyright 2018 The Lexend Project Authors (https://github.com/googlefonts/lexend),
-with Reserved Font Name "RevReading Lexend".
+Inter 4.1 (Inter-Regular.ttf, Inter-Medium.ttf, Inter-SemiBold.ttf,
+Inter-Light.ttf: static instances from Inter.ttc, subset to the characters
+the interface draws, digits mapped to the tabular figures; subset-inter.py)
+Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 
 Noto Sans Arabic (NotoSansArabic-Regular.ttf, NotoSansArabic-SemiBold.ttf:
 static wght 400 and 600 instances of the variable font, subset to U+0600-06FF

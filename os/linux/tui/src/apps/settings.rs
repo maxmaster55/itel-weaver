@@ -11,6 +11,7 @@ use crate::app::{Cx, Nav, Prefs, Screen};
 use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
 use crate::modem::Event;
+use crate::motion::{tok, Anim};
 use crate::theme::{Theme, BASES};
 use crate::ui::{self, List, BODY_H};
 
@@ -63,13 +64,17 @@ pub struct Page {
     items: Vec<Item>,
     list: List,
     armed: bool,
+    /// each switch's thumb (0 off .. 1 on), gliding
+    knobs: Vec<Anim>,
+    started: bool,
 }
 
 impl Page {
     pub fn new(title: &'static str, items: Vec<Item>) -> Self {
         let mut list = List::new();
         list.n = items.len();
-        Page { title, items, list, armed: false }
+        let knobs = vec![Anim::frac(0.0, tok::SNAP); items.len()];
+        Page { title, items, list, armed: false, knobs, started: false }
     }
     fn change(&mut self, cx: &mut Cx, dir: i32) -> Nav {
         let i = &self.items[self.list.sel];
@@ -154,11 +159,27 @@ impl Screen for Page {
         }
     }
     fn advance(&mut self, dt: f64) -> bool {
-        self.list.advance(dt)
+        let mut moving = self.list.advance(dt);
+        for k in &mut self.knobs {
+            moving |= k.advance(dt);
+        }
+        moving
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = cx.t;
         let _ = self.armed;
+        for (k, r) in self.knobs.iter_mut().zip(&self.items) {
+            if let Kind::Toggle(get, _) = r.kind {
+                let on = get(&cx.prefs) as u8 as f64;
+                if self.started {
+                    k.set_target(on);
+                } else {
+                    k.snap(on);
+                }
+            }
+        }
+        self.started = true;
+        let knobs = &self.knobs;
         let rows = &self.items;
         let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && matches!(cx.cfg.source_of(i.key), weaver_settings::Source::File)).collect();
         let (m13, r11) = (&crate::gfx::assets::M13, &crate::gfx::assets::R11);
@@ -168,7 +189,7 @@ impl Screen for Page {
             let ink = if off { t.faint } else { t.ink };
             let lw = g.tx(m13, ui::CX0, y + 15, r.label, ink);
             if changed[i] {
-                g.disc(16 + lw + 6, y + 10, 2, t.accent_soft);
+                g.disc(ui::CX0 + lw + 5, y + 10, 2, t.accent_soft);
             }
             let sub: String = match (&r.kind, off) {
                 (_, true) => r.gate.and_then(|f| f(cx)).unwrap_or("").into(),
@@ -177,7 +198,7 @@ impl Screen for Page {
             let right = ui::CX1;
             // room for the subtitle: what the value on the right leaves
             let rw = match &r.kind {
-                Kind::Toggle(..) => 32,
+                Kind::Toggle(..) => ui::SWITCH_W + 4,
                 Kind::Choice(..) | Kind::Info(_) => 0,
                 Kind::Level { .. } => 64,
                 Kind::Open(_) | Kind::Act(_) => 14 + r.value.map_or(0, |v| crate::gfx::tw(r11, &v(cx))),
@@ -186,12 +207,7 @@ impl Screen for Page {
                 g.tx_fit(r11, ui::CX0, y + 28, &sub, right - rw - 22, t.dim);
             }
             match &r.kind {
-                Kind::Toggle(get, _) => {
-                    let on = get(&cx.prefs);
-                    let x = right - 26;
-                    g.rr(x, y + 10, 26, 14, 7, if on && !off { t.accent } else { t.faint }, 255);
-                    g.disc(if on { x + 19 } else { x + 7 }, y + 17, 5, if on { t.on_accent } else { t.dim });
-                }
+                Kind::Toggle(..) => ui::switch(g, &t, right - ui::SWITCH_W, y + 9, knobs[i].value(), !off),
                 Kind::Choice(get, _, names) => {
                     let v = names[get(&cx.prefs).min(names.len() - 1)];
                     let s = if sel { format!("\u{2039} {v} \u{203a}") } else { v.to_string() };

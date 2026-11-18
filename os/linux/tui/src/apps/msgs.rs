@@ -182,7 +182,7 @@ impl Screen for Inbox {
             }
             if m.n > 1 {
                 let x = ui::CX1 - nw;
-                g.rr(x, y + 22, nw, 14, 7, t.panel, 255);
+                g.rr(x, y + 22, nw, 14, 7, t.card, 255);
                 g.tx_center(&M11, x + nw / 2, y + 33, &m.n.to_string(), t.accent);
             }
         });
@@ -323,8 +323,9 @@ impl Screen for Chat {
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
-        // lay the bubbles out bottom-up, as Soft speech bubbles: theirs on
-        // the left in the card colour, mine on the right in the accent
+        // lay the bubbles out bottom-up (Rune's): theirs on the left on a
+        // card with a hairline edge, mine on the right in the accent; the
+        // corner by the sender is squared off
         let maxw = W * 3 / 4 - 16;
         let area_h = BODY_H - 44;
         // a message of mine without a date has not gone out (yet)
@@ -345,20 +346,16 @@ impl Screen for Chat {
             }
             let bw = lines.iter().map(|l| crate::gfx::tw(&R13, l)).max().unwrap_or(1) + 20;
             let x = if *mine { W - ui::GUTTER - bw } else { ui::GUTTER };
-            let (bg, fg) = if *mine { (t.accent, t.on_accent) } else { (t.card, t.ink) };
-            g.rr(x, y, bw, h, 12, bg, 255);
-            // the tail at the bottom corner
-            for i in 0..5 {
-                let tx = if *mine { x + bw - 6 + i } else { x + 1 - i };
-                g.fill(tx, y + h - 5 + i, 5 - i, 1, bg);
-            }
+            let fg = if *mine { t.on_accent } else { t.ink };
+            ui::msg_bubble(g, t, x, y, bw, h, *mine);
             for (i, l) in lines.iter().enumerate() {
                 // an Arabic message: every line right-aligned
                 g.tx_para(&R13, x + 10, bw - 20, y + 17 + 16 * i as i32, l, *rtl, fg);
             }
             if !date.is_empty() {
                 if *mine {
-                    g.tx_right(&R11, x + bw - 4, y + h + 12, date, t.dim);
+                    let dc = if date == "not sent" { t.danger } else { t.dim };
+                    g.tx_right(&R11, x + bw - 4, y + h + 12, date, dc);
                 } else {
                     g.tx(&R11, x + 4, y + h + 12, date, t.dim);
                 }
@@ -368,9 +365,10 @@ impl Screen for Chat {
         if self.msgs.is_empty() {
             g.tx_center(&R13, W / 2, area_h / 2, "Say hello", t.dim);
         }
-        // the reply box: a pill card with the count
+        // the reply box: a field ringed in the accent, with the count
         let by = BODY_H - 38;
-        g.rr(ui::GUTTER, by, W - 2 * ui::GUTTER, 32, 16, t.panel, 255);
+        g.rr(ui::GUTTER, by, W - 2 * ui::GUTTER, 32, ui::R_CARD, t.accent, 255);
+        g.rr(ui::GUTTER + 1, by + 1, W - 2 * ui::GUTTER - 2, 30, ui::R_CARD - 1, t.panel, 255);
         // GSM text: 160 (153 per part); Arabic (UCS-2): 70 (67 per part)
         let (n, lim, parts, _) = crate::smspdu::count(&self.field.s);
         let cnt = if parts > 1 { format!("{n}/{lim} \u{00B7}{parts}") } else { format!("{n}/{lim}") };

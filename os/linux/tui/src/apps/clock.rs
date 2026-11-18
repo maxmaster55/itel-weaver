@@ -5,9 +5,9 @@
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{mix, Canvas, W};
 use crate::input::{Ev, Key};
-use crate::ui::{self, spring_ui};
+use crate::motion::{tok, Anim};
+use crate::ui;
 use std::time::Instant;
-use weaver_motion::Spring;
 
 pub fn load_alarm(cx: &mut Cx) {
     if let Ok(s) = std::fs::read_to_string(cx.path("alarm.txt")) {
@@ -67,18 +67,19 @@ pub fn tick(cx: &mut Cx) -> Option<Box<dyn Screen>> {
 pub struct Clock {
     tab: usize,
     ring_view: bool,
-    tab_x: Spring,
+    /// the tab control's thumb, as a tab index
+    tab_x: Anim,
     edit: Option<(u8, u8, usize)>, // alarm being set: h, m, which field
 }
 
-const TABS: [&str; 3] = ["stopwatch", "timer", "alarm"];
+const TABS: [&str; 3] = ["Stopwatch", "Timer", "Alarm"];
 
 impl Clock {
     pub fn new() -> Self {
-        Clock { tab: 0, ring_view: false, tab_x: Spring::resting(0.0, spring_ui()), edit: None }
+        Clock { tab: 0, ring_view: false, tab_x: Anim::frac(0.0, tok::SNAP), edit: None }
     }
     pub fn ringing() -> Self {
-        Clock { tab: 1, ring_view: true, tab_x: Spring::resting(0.0, spring_ui()), edit: None }
+        Clock { tab: 1, ring_view: true, tab_x: Anim::frac(1.0, tok::SNAP), edit: None }
     }
     fn sw(cx: &Cx) -> u64 {
         cx.clock.sw_acc + cx.clock.sw_start.map_or(0, |s| s.elapsed().as_millis() as u64)
@@ -203,7 +204,7 @@ impl Screen for Clock {
         Nav::Stay
     }
     fn advance(&mut self, dt: f64) -> bool {
-        self.tab_x.set_target(self.tab as f64 * 76.0);
+        self.tab_x.set_target(self.tab as f64);
         self.tab_x.advance(dt)
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
@@ -218,13 +219,8 @@ impl Screen for Clock {
             g.text_center(W / 2, 170, "any key stops it", t.dim);
             return;
         }
-        // tabs with a sliding underline
-        for (i, n) in TABS.iter().enumerate() {
-            g.text_center(40 + i as i32 * 76, 6, n, if i == self.tab { t.ink } else { t.dim });
-        }
-        let ux = self.tab_x.value().round() as i32;
-        g.fill(10 + ux, 18, 60, 2, t.accent);
-        g.hline(0, 21, W, t.line);
+        // the tabs: a segmented control whose thumb glides
+        ui::segmented(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, 20, &TABS, self.tab_x.value(), self.tab);
         let (txt, col, sub): (String, _, String) = match self.tab {
             0 => {
                 let ms = Clock::sw(cx);

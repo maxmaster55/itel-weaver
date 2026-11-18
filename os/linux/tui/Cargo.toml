@@ -1,6 +1,7 @@
-# wtui: the WeaverOS phone interface on Linux, in a terminal style, drawn on
-# /dev/fb0 with motion from the weaver libraries (springs, animated layout,
-# perceptual colour; icons rasterized at build time). Built static for
+# wtui: the WeaverOS phone interface on Linux, drawn on /dev/fb0 in the
+# design language of the Rune UI framework, with Rune's motion crate
+# (analytic springs, OKLab colour) and the weaver libraries (perceptual
+# colour, settings; icons rasterized at build time). Built static for
 # armv7-unknown-linux-gnueabihf by scripts/build-linux.sh; runs on a PC too
 # (--fbout FILE --keys FIFO --fake).
 [package]
@@ -10,8 +11,9 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
-weaver-motion = { git = "https://github.com/maxmaster55/weave-motion", rev = "7c2bdf256fdd50215c74625e4e36cb95482b7ead" }
-weaver-layout = { git = "https://github.com/maxmaster55/weaver-layout", rev = "ee31de115b774b94cbec8ed3c18f993c3fd4a5d6" }
+# springs, transitions and colour lerps: the motion crate of the owner's fork
+# of Rune (MIT); it has no dependencies of its own
+rune-motion = { git = "https://github.com/maxmaster55/rune", rev = "10a39584cc1ff739477be52e333a742a024ac956" }
 weaver-color = { git = "https://github.com/maxmaster55/weaver-color", rev = "9daa544e6a44feb49c3402ebd934e827594c6ed9" }
 weaver-settings = { git = "https://github.com/maxmaster55/weaver-settings", rev = "f2b397dc14f939953b5bcac47f078c065e446ba7" }
 serde = { version = "1", features = ["derive"] }
@@ -38,7 +40,7 @@ nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
 lewton = "0.10"
 
 [build-dependencies]
-# rasterises the Lexend Deca faces into atlases at build time (no TTF at run time)
+# rasterises the Inter faces into atlases at build time (no TTF at run time)
 ab_glyph = "=0.2.21"
 weaver-icons = { git = "https://github.com/maxmaster55/weaver-icons", rev = "841ef1aefe275b92144481496b0f34a0b985709b", default-features = false, features = ["lucide"] }
 
