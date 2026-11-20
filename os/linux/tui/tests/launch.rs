@@ -86,10 +86,11 @@ impl Core {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("err.log")).unwrap_or_default()
     }
-    /// Home, the menu, down five rows and right one: Calculator.
+    /// Home, the menu, then the arrows to Calculator's cell.
     fn open_calc(&mut self) -> i32 {
+        let (row, col) = wtui::apps::menu::cell_of("Calculator").expect("Calculator is in the menu");
         self.press("]");
-        self.press("dddddr");
+        self.press(&("d".repeat(row) + &"r".repeat(col)));
         self.press("o");
         let app = wait(Duration::from_secs(5), || self.apps().first().copied()).expect("wtui-apps calc started");
         // its first frame is up (the placeholder is gone)

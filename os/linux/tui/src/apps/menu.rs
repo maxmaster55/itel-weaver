@@ -33,6 +33,11 @@ fn entry(i: usize) -> (&'static str, &'static [u8]) {
         }
     }
 }
+/// Where the app called `name` sits in the grid, as (row, column); tests use
+/// it to reach an app with the arrow keys instead of a hard-coded path.
+pub fn cell_of(name: &str) -> Option<(usize, usize)> {
+    (0..count()).find(|&i| entry(i).0 == name).map(|i| (i / COLS, i % COLS))
+}
 fn open(i: usize, cx: &mut Cx) -> Nav {
     match home_items().nth(i) {
         Some((k, _)) => Nav::Push(super::home::open(k)),
