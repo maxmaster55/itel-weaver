@@ -16,16 +16,21 @@ then [module layout](#5-layout), [phases](#6-phases), [acceptance checks](#7-che
 | Question | Decision | Status |
 |---|---|---|
 | Can wtui run on the real `rune` crate? | **No.** GPU-only renderer, 31 MB for a one-switch app (measured). | decided, evidence in 2.1 |
-| What does "Rune fully" mean here? | Rune's model (`view(state) -> El`, keys, roles, focus groups, kit components and tokens, motion tokens on `rune-motion`) as a small native layer in wtui, painted by `gfx.rs`. | decided; **owner should confirm** (2.4) |
-| `rune-taffy` and `rune-motion::Scene` in that layer? | **No**: +365 KB and +138 KB (measured, x86-64). A ~350-line flex subset and keyed tracks on `rune_motion::Animated` (+14 KB, already linked). | decided; owner may overrule at that cost |
+| What does "Rune fully" mean here? | Rune's model (`view(state) -> El`, keys, roles, focus groups, kit components and tokens, motion tokens on `rune-motion`) as a native layer in wtui on `rune-taffy` + `Scene`, painted by `gfx.rs`. | **confirmed by the owner** |
+| `rune-taffy` and `rune-motion::Scene` in that layer? | **Yes (owner, 2026-11-20)**: the layer lays out with `rune-taffy` (`LayoutStore`, plus a direct `taffy` dependency for `LayoutOutput`) and animates with `rune-motion::Scene` (presence, layout animation, matched geometry), +365 KB and +138 KB (x86-64). The ~350-line flex subset is dropped. Core budgets below rise by 0.5 MB. | decided by the owner |
 | How do apps load on demand? | Separate native processes from one multi-call binary on the card (`wtui-apps <app>`); the core owns LCD, keys and modem; apps draw into shared memory. | decided |
 | wasm for built-in apps? dlopen? | No and no (1.2). wasm stays for third-party apps, its host moves out of the core. | decided |
 | Where does the core live? | Uncompressed in the initramfs (`/bin/wtui`), locked in RAM; `wtui.xz` (2.17 MB of RAM today) goes away. | decided; validate on the phone |
 | Claude app transport | `net.rs` plus one additive streaming entry point (`net::stream`); SSE parsed in the app. | needs the net.rs owner (4.3) |
 
-Owner decisions needed: 2.4 (accept the native Rune layer; whether to fund migrating
-all ~45 screens), 1.5 (no card apps during a call), 4.8 (voice input needs a
-transcription service), 3.4 (default dock).
+Owner decisions (2026-11-20): native Rune layer **with** `rune-taffy` + `Scene`;
+phases 0-7 now, phase 8 (the other ~45 screens) decided after the drawer and Claude
+run on the phone; **no card apps during a call** (1.5); dock **Phone, Messages,
+Claude, Apps** (3.4). Still open: 4.8 (voice input needs a transcription service).
+
+**Budgets with taffy + Scene:** core binary armv7 ceiling **2.1 MB** (target 1.8),
+PC gate x86-64 text+data **2.4 MB** (target 2.1), RSS ceiling **3.5 MB**. These
+supersede the 1.6/1.3/1.9 MB figures in 1.3.
 
 Measured for this design (host x86-64, this repo at `322dfe5`, Rune at `10a3958`;
 armv7 was not measurable on the machine used, the target is not installed there):
