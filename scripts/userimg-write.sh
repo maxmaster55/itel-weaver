@@ -60,7 +60,10 @@ if ! python3 -c 'import usb.core' >/dev/null 2>&1; then
     exec nix develop "$ROOT#kernel" -c bash "$0" "$@"
 fi
 SUDO=sudo; [ "${SPD_NOSUDO:-0}" = 1 ] && SUDO=
-VERIFY=/mnt/data/agent-scratch/userimg-verify-$(date +%Y%m%d-%H%M%S).bin
+# The read-back copy and log; VERIFY_DIR moves them off the laptop's scratch disk.
+VERIFY_DIR=${VERIFY_DIR:-/mnt/data/agent-scratch}
+mkdir -p "$VERIFY_DIR"
+VERIFY=$VERIFY_DIR/userimg-verify-$(date +%Y%m%d-%H%M%S).bin
 LOG="${VERIFY%.bin}.log"
 
 echo "==> step 1: plug in now, holding * (phone fully off first; not the red key)"
