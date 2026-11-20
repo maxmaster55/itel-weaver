@@ -3472,13 +3472,23 @@ static uint32_t h_secstatus(uint32_t st, uint32_t mod, uint32_t c, uint32_t e)
 {
 	uint32_t ret;
 	uint8_t ctx;
-	int k;
+	int k, waiting;
 
+	/* the pop reads the port with no empty check (an empty FIFO reads as ctx 0):
+	 * retire a slot only when the module's entry count (0x81840038's second
+	 * byte) says an entry was there; read the way stock reads it */
+	waiting = mod == 0 ? (*(volatile uint8_t *)0x60810043u & 0x1f)
+		: mod == 1 ? (*(volatile uint8_t *)0x6081003Fu & 0x1f) : 0;
 	memcpy((void *)(uintptr_t)0x8183FC0Eu, secs_orig, 12);
 	__builtin___clear_cache((char *)0x8183FC0Eu, (char *)0x8183FC0Eu + 12);
 	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8183FC0Fu)(st, mod, c, e);
 	hook(0x8183FC0Eu, h_secstatus);
 	ctx = *(volatile uint8_t *)(uintptr_t)st;
+	if (!waiting) {
+		if (secb_miss++ < 16)
+			printf("  secbounce: status pop on module %u with an empty FIFO, no slot retired\n", mod);
+		return ret;
+	}
 	for (k = 0; k < SECB_SLOTS; k++)
 		if (secb_job[k].busy && secb_job[k].mod == mod && secb_job[k].ctx == ctx)
 			break;
@@ -3981,7 +3991,12 @@ static void run(char *cmd)
 		void *m = mmap(NULL, SECB_SLOTS * SECB_SLOT, PROT_READ | PROT_WRITE, MAP_SHARED,
 			       memfd, (off_t)SECB_PHYS);
 
-		if (m == MAP_FAILED) {
+		if (secb) {
+			/* hooked already: a second snapshot would save the hook as the original */
+			if (m != MAP_FAILED)
+				munmap(m, SECB_SLOTS * SECB_SLOT);
+			printf("  secbounce: already on\n");
+		} else if (m == MAP_FAILED) {
 			printf("  secbounce: mmap %#x: %s\n", SECB_PHYS, strerror(errno));
 		} else {
 			secb = m;

@@ -1007,3 +1007,11 @@ was called. Only job 6's output was copied back. Job 5's followed on its own sta
 job (status FIFO)`, one `slot K ctx C module M done` line after each `secbounce N: slot K ctx C ...` line,
 `0 unmatched` in the exit report, and the attach to reach ATTACH COMPLETE as in r19. If it fails where r19 passed,
 rerun with `secbounce:all` to tell this change apart from the other causes.
+
+Review fixes (Sonnet review, same day): the pop `0x8183FC0E` reads the port with no empty check, so an empty FIFO
+reads as ctx 0 and would retire a ctx-0 slot early. The hook now reads the module's entry count first (0x60810043 for
+module 0, 0x6081003F for module 1: the second byte of `0x81840038`) and retires nothing when it is 0, logging
+`status pop on module M with an empty FIFO` (counted as unmatched). A second `secbounce` command is refused
+(`already on`), because it would save the hook as the original. Not addressed: the unhook-call-rehook pattern is not
+atomic if two stock threads enter the same hook at once (this is the same as every hook in mocord). Build:
+/mnt/data/agent-scratch/lte8/bin/mocord (c1068262…), `txinit txtest` OK.
