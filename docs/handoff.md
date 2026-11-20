@@ -4,6 +4,29 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 <a id="18-handoff"></a>
 
+## Latest handoff — 2026-11-20, network and data drops; the agent and flaky data (not phone-tested)
+
+- **Log (plog 11-15..17, `work/laptop-logs/modem-fix/phoned.log.raw`):** 11-15 had 45
+  `dsp assert 0x1c20` and 34 data restarts; 11-16 had 92 watcher restarts (data lasted a
+  median 86 s; old watcher, fixed by 4422ca9); 64 boots, 34 with the clock unset (likely
+  watchdog resets after asserts).
+- **Causes, ranked:** (1) the GSM DSP deadline assert: still the main modem killer, made worse
+  by SD-card I/O (wtui runs from the card, `flush` mount, agent voice takes written at 32 KB/s);
+  not changed. (2) wtui sent `AT+COPS=3,0` (network selection) on every 6 s poll because stock
+  keeps answering the numeric name: now once per AT connection. Unverified whether stock
+  re-selects on it. (3) phoned reconnected data every ~30-40 s forever when its check kept
+  failing (each reconnect drops mdm0's address and route): gaps now grow 30 s, 1, 2, 5, 10 min.
+- **Agent:** retries were keyed to a GPRS attach edge that a modem restart or a phoned reconnect
+  never produces. Now a 1 s default-route watch (`net::link`) nudges waiting sends and failed
+  reply checks; a missing route is waited for up to 15 s; a transport failure before the server
+  (or a GET) is repeated once after 3 s, never a POST that may have arrived. "Reply check
+  failed" shows only after two in a row. 108 host tests pass.
+- **Owner tests:** with wtui off, `atc 'AT+CREG=2'` then `atc -t 60 'AT+COPS=3,0'`: a `+CREG: x,2/0`
+  and back confirms (2). Over 30 min: `grep -E "data lost|reconnected|reconnect .* failed|restarting|stopped"`
+  on both phoned logs. During an agent request: `while :; do date +%T; ip route; ip -4 addr show mdm0 | grep inet; sleep 2; done`.
+- **Open:** phoned's `data_up` overwrites resolv.conf and the default route even when Wi-Fi is up
+  (wcnd restores the route, not DNS).
+
 ## Latest handoff — 2026-11-20, answering a call: wtui lets go of the codec (not phone-tested)
 
 - **Moved machines.** The project now lives in `~/projects/it` on rocky-Vostro (clone of the
