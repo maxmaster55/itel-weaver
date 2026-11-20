@@ -2,7 +2,7 @@
 //! each wired to what Linux on this phone really does: sysfs for the
 //! screen, keypad light and vibrator; AT commands for the radio and call
 //! options; modem.conf for the modem service; the system clock and TZ.
-//! Values live in <data>/settings.toml through weaver-settings; a dot marks
+//! Values live in <data>/settings.toml (prefs.rs); a dot marks
 //! values changed from their defaults. Things this build cannot do yet say
 //! why instead of pretending.
 
@@ -182,7 +182,7 @@ impl Screen for Page {
         self.started = true;
         let knobs = &self.knobs;
         let rows = &self.items;
-        let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && matches!(cx.cfg.source_of(i.key), weaver_settings::Source::File)).collect();
+        let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && cx.cfg.is_set(i.key)).collect();
         let (m13, r11) = (&crate::gfx::assets::M13, &crate::gfx::assets::R11);
         self.list.draw(g, &t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 34, |g, i, y, sel| {
             let r = &rows[i];
@@ -340,7 +340,8 @@ fn reset_all(cx: &mut Cx) {
     if let Err(e) = cx.cfg.reset_all() {
         cx.say(format!("Not reset: {e}"));
     }
-    cx.prefs = (*cx.cfg.get()).clone();
+    cx.prefs = cx.cfg.get().clone();
+    cx.outbox.prefs = true;
     fx_look(cx);
     cx.apply_tz();
     cx.say("Settings reset");

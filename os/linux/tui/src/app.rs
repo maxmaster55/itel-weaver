@@ -62,8 +62,8 @@ pub trait Screen {
     }
 }
 
-/// The settings, kept by weaver-settings in <data>/settings.toml: only the
-/// values that differ from these defaults are written, saves are atomic.
+/// The settings, kept in <data>/settings.toml (prefs.rs): only the values
+/// that differ from these defaults are written, saves are atomic.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -279,7 +279,7 @@ pub struct Cx {
     pub look: crate::theme::Conf,
     /// the current settings (a copy of cfg's)
     pub prefs: Prefs,
-    pub cfg: weaver_settings::Settings<Prefs>,
+    pub cfg: crate::prefs::Store,
     pub modem: Modem,
     pub st: Status,
     /// SIM 2 (modem::Modem::status2)
@@ -336,7 +336,7 @@ impl Cx {
     /// modem and a store kept in memory (apphost).
     pub fn new(data: PathBuf, host: bool, modem: Modem, notifs: crate::notif::Store) -> Cx {
         let cfg = Cx::open_settings(&data);
-        let prefs = (*cfg.get()).clone();
+        let prefs = cfg.get().clone();
         let look = crate::theme::Conf::load(&data);
         Cx {
             notifs,
@@ -378,10 +378,8 @@ impl Cx {
     }
     /// The other process rewrote settings.toml: read it again.
     pub fn reload_prefs(&mut self) {
-        // opened again rather than `Settings::reload`, which would link a
-        // second (JSON-merging) settings path into the core: ~37 KB
         self.cfg = Cx::open_settings(&self.data);
-        self.prefs = (*self.cfg.get()).clone();
+        self.prefs = self.cfg.get().clone();
         self.modem.set_sims(crate::apps::sims::sim_use(&self.prefs));
         self.apply_display();
         self.apply_tz();
@@ -416,17 +414,13 @@ impl Cx {
     }
     /// Open <data>/settings.toml; the old prefs.txt (theme, brightness,
     /// keylight) is taken over the first time.
-    pub fn open_settings(data: &std::path::Path) -> weaver_settings::Settings<Prefs> {
+    pub fn open_settings(data: &std::path::Path) -> crate::prefs::Store {
         let file = data.join("settings.toml");
         let fresh = !file.exists();
-        let cfg = weaver_settings::Settings::<Prefs>::builder()
-            .file(&file)
-            .no_env()
-            .load()
-            .unwrap_or_else(|e| {
-                eprintln!("wtui: {}: {e}; defaults in use", file.display());
-                weaver_settings::Settings::in_memory(Prefs::default())
-            });
+        let mut cfg = crate::prefs::Store::open(&file).unwrap_or_else(|e| {
+            eprintln!("wtui: {}: {e}; defaults in use", file.display());
+            crate::prefs::Store::in_memory(Prefs::default())
+        });
         if fresh {
             if let Ok(old) = std::fs::read_to_string(data.join("prefs.txt")) {
                 let _ = cfg.update(|p| {
@@ -457,7 +451,7 @@ impl Cx {
         if let Err(e) = self.cfg.update(f) {
             self.say(format!("Not saved: {e}"));
         }
-        self.prefs = (*self.cfg.get()).clone();
+        self.prefs = self.cfg.get().clone();
         self.modem.set_sims(crate::apps::sims::sim_use(&self.prefs));
         self.outbox.prefs = true;
     }

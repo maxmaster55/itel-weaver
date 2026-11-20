@@ -964,11 +964,15 @@ fn clock(cx: &Cx) -> Value {
 
 fn settings(cx: &Cx, key: Option<String>) -> Value {
     let mut m = Map::new();
-    for k in cx.cfg.keys() {
+    let all = match serde_json::to_value(&cx.prefs) {
+        Ok(Value::Object(o)) => o,
+        _ => Map::new(),
+    };
+    for (k, v) in all {
         if key.as_ref().is_some_and(|w| *w != k) {
             continue;
         }
-        let v = if k == "lock_pin" { json!(if cx.prefs.lock_pin.is_empty() { "" } else { "(set)" }) } else { cx.cfg.value(&k).unwrap_or(Value::Null) };
+        let v = if k == "lock_pin" { json!(if cx.prefs.lock_pin.is_empty() { "" } else { "(set)" }) } else { v };
         m.insert(k, v);
     }
     let look = &cx.look;
@@ -1011,16 +1015,24 @@ fn settings_set(cx: &mut Cx, a: &Map<String, Value>) -> Answer {
     if LOCKED.contains(&key.as_str()) {
         return err(403, "only the owner changes this on the phone (Settings)");
     }
-    let r = match val {
-        Value::String(s) => cx.cfg.set(&key, s),
-        v => cx.cfg.set(&key, v),
+    // a string that reads as JSON (true, 5) is that value, as weaver-settings did
+    let val = match val {
+        Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+        v => v,
     };
-    if let Err(e) = r {
-        return err(400, e.to_string());
+    let Ok(Value::Object(mut all)) = serde_json::to_value(&cx.prefs) else { return err(500, "settings") };
+    if !all.contains_key(&key) {
+        return err(404, "no such setting (GET /settings lists them)");
     }
-    cx.prefs = (*cx.cfg.get()).clone();
+    all.insert(key.clone(), val);
+    let next: crate::app::Prefs = match serde_json::from_value(Value::Object(all)) {
+        Ok(p) => p,
+        Err(e) => return err(400, e.to_string()),
+    };
+    cx.set_prefs(|p| *p = next);
     crate::apps::setfx::apply_key(cx, &key);
-    ok(json!({ key.clone(): cx.cfg.value(&key) }))
+    let now = serde_json::to_value(&cx.prefs).ok().and_then(|v| v.get(&key).cloned()).unwrap_or(Value::Null);
+    ok(json!({ key.clone(): now }))
 }
 
 #[cfg(test)]

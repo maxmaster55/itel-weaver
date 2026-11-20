@@ -17,6 +17,7 @@ pub mod conf;
 pub mod arabic;
 pub mod smspdu;
 pub mod notif;
+pub mod prefs;
 #[cfg(feature = "apps")]
 pub mod devlink;
 #[cfg(feature = "apps")]
