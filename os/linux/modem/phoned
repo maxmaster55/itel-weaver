@@ -520,6 +520,9 @@ run() {
     done
 }
 
+# host tests load the functions only (scripts/test-phoned.sh)
+[ "${PHONED_LIB:-}" = 1 ] && return 0
+
 case ${1:-} in
 run) run ;;
 start)
