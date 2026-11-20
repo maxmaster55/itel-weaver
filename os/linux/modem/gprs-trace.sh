@@ -20,6 +20,9 @@ PIDF=/tmp/gprs-trace.pid
 OUT=/sdcard/.weaveros/log
 GMM=0x81C49E40	# pointer to GMM's context
 RR=0x81C3A988	# pointer to RR's context
+# PLMN's cell handler 0x81251022 clears the cell's PS flag (msg+28) on a GSM
+# cell when bit 0 of byte [[0x81C49E5C]]+4291 is set (0x815564F6): suspect 2
+PSOFF=0x81C49E5C
 PHONED="sh /sdcard/.weaveros/mocord/phoned"	# the card copy, as init starts it
 
 at() { atc -q -t 10 "$@" 2>/dev/null; }
@@ -78,7 +81,9 @@ while :; do
     cgreg=$(at 'AT+CGREG?' | grep '^+CGREG' | tr -d '\r')
     cgatt=$(at 'AT+CGATT?' | grep '^+CGATT' | tr -d '\r')
     g=$(word $GMM); r=$(word $RR)
-    st="$creg | $cgreg | $cgatt | gmm 2144=$(off 2144 $g) 2148=$(off 2148 $g) 2164=$(off 2164 $g) 2224=$(off 2224 $g) | rr 42280=$(off 42280 $r) 42308=$(off 42308 $r)"
+    p=$(word $PSOFF); [ -n "$p" ] && p=$(off 0 "$p")
+    pb=$(off 4288 "$p"); [ -n "$pb" ] && pb=$(printf '0x%x' $(( pb >> 24 & 255 )))
+    st="$creg | $cgreg | $cgatt | gmm 2144=$(off 2144 $g) 2148=$(off 2148 $g) 2164=$(off 2164 $g) 2224=$(off 2224 $g) | rr 42280=$(off 42280 $r) 42308=$(off 42308 $r) | psoff byte $pb"
     # every change, and a heartbeat each minute
     if [ "$st" != "$last" ] || [ $(( (now - t0) % 60 )) -lt 10 ]; then log "$st"; last=$st; fi
     l=$(tail -n +$((n0 + 1)) /tmp/phoned.log 2>/dev/null | grep 'data lost' | head -1)
