@@ -4,36 +4,48 @@
 //! All writable state lives on the heap in WeaverState allocated by SCI_ALLOC_APP.
 //! Zero mutable statics in the ELF.
 
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
+#[cfg(not(test))]
 use core::alloc::{GlobalAlloc, Layout};
 
 use wp_living::Framebuffer;
 use wp_shell::prefs::Prefs;
 use wp_shell::{
-    Battery, CallEntry, CallPhase, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture, Platform,
-    Shell, SimInfo, StkPage, StkResponse, UsbMode, WallTime,
+    Battery, CallEntry, CallPhase, Contact, DeviceInfo, DirEntry, Key, MediaInfo, MediaState, Picture,
+    Platform, Shell, SimInfo, StkPage, StkResponse, UsbMode, WallTime,
 };
 
 pub mod services;
+pub mod sms_codec;
 
 extern "C" {
+    #[cfg(not(test))]
     fn malloc(n: usize) -> *mut u8;
+    #[cfg(not(test))]
     fn free(p: *mut u8);
     fn wos_c_log(p: *const u8, n: usize);
     fn wos_text_size_slot() -> *mut usize;
+    #[cfg(not(test))]
     fn wos_c_fault(p: *const u8, n: usize);
 }
 
 // ------------------------------------------------------------ allocator
+//
+// On the device the crate is `no_std` and owns the global allocator and panic
+// handler. Under `cargo test` it builds for the host with `std`, which already
+// provides both, so the device-only machinery below is compiled out and the
+// C ABI the Rust code depends on is supplied by `test_ffi` instead.
 
+#[cfg(not(test))]
 struct CAlloc;
 
+#[cfg(not(test))]
 unsafe impl GlobalAlloc for CAlloc {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         // SCI_MallocEx returns only four-byte alignment (stock metadata
@@ -71,6 +83,7 @@ unsafe impl GlobalAlloc for CAlloc {
     }
 }
 
+#[cfg(not(test))]
 #[global_allocator]
 static ALLOC: CAlloc = CAlloc;
 
@@ -80,10 +93,12 @@ fn log(s: &str) {
 
 /// Fixed sink so the panic handler never allocates: a panic may itself be an
 /// allocation failure, and re-entering the allocator would double-fault.
+#[cfg(not(test))]
 struct FaultBuf {
     buf: [u8; 200],
     len: usize,
 }
+#[cfg(not(test))]
 impl core::fmt::Write for FaultBuf {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         for &b in s.as_bytes() {
@@ -96,6 +111,7 @@ impl core::fmt::Write for FaultBuf {
     }
 }
 
+#[cfg(not(test))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write;
@@ -109,19 +125,38 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     }
 }
 
+#[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn rust_eh_personality() -> ! {
     halt_unwind()
 }
+#[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn _Unwind_Resume(_exception: *mut core::ffi::c_void) -> ! {
     halt_unwind()
 }
+#[cfg(not(test))]
 fn halt_unwind() -> ! {
     log("FATAL: unwind in userimg blob");
     loop {
         core::hint::spin_loop();
     }
+}
+
+/// Host-test shims for the C ABI the Rust code calls (supplied by `glue.c` and
+/// `host.c` on the device). They let `cargo test` link and run the unit tests.
+#[cfg(test)]
+mod test_ffi {
+    use core::sync::atomic::{AtomicUsize};
+    static TEXT_SIZE: AtomicUsize = AtomicUsize::new(0);
+    #[no_mangle]
+    pub extern "C" fn wos_c_log(_p: *const u8, _n: usize) {}
+    #[no_mangle]
+    pub extern "C" fn wos_text_size_slot() -> *mut usize {
+        TEXT_SIZE.as_ptr() as *mut usize
+    }
+    #[no_mangle]
+    pub extern "C" fn wos_c_fault(_p: *const u8, _n: usize) {}
 }
 
 #[no_mangle]
