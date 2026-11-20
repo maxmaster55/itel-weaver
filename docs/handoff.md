@@ -4,6 +4,29 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 <a id="18-handoff"></a>
 
+## Latest handoff — 2026-11-20, answering a call: wtui lets go of the codec (not phone-tested)
+
+- **Moved machines.** The project now lives in `~/projects/it` on rocky-Vostro (clone of the
+  laptop's `/mnt/data/proj/itel`; `firmware/ dump/ work/ tools/` copied). All laptop-only
+  branches are on GitHub (named ones as-is, unmerged agent worktrees as `archive/agent-*`,
+  uncommitted worktree work as `wip/agent-*`). No Nix on this machine: host `cargo test` only,
+  no phone images.
+- **Docs** merged from 76 numbered files into 12 topic files; `docs/README.md` maps old numbers.
+- **Answer crash (owner report): likely cause, medium confidence.** While it rings, wtui's
+  ringtone and ring vibration (vibration is audio) keep the playback PCM open, and it lingers
+  2 s after the last sound. On ATA stock takes the codec; our late PCM close then resets the
+  VBC, powers the codec off and restores the ADI snapshot under the voice path (linux.md,
+  Sound under Linux, Not proven). Fix (wtui, `audio::call_audio`): the modem worker gates our
+  sound right before ATA/ATD and keeps it gated while CLCC shows a call dialled, alerting,
+  up or held; media playback refuses "Not during a call". 105 host tests pass.
+- **Owner test:** first on the *old* build with ring volume 0 and ring vibration off: if
+  answering then works, the cause is confirmed. Then the new wtui with normal ring: answer,
+  30 s, press keys, hang up, 3 times. Check `/tmp/phoned.log` (no `dsp assert`/`restart` at
+  answer), `/tmp/mocord.log` (no `!!` assert, no `adi: read ... gave no answer`), `dmesg`
+  (no audio driver activity during the call).
+- **Open:** the kernel playback guard (above); FM radio left playing keeps the codec through
+  an incoming call (`apps/radio.rs`).
+
 ## Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image 57c74343 awaiting flash (supersedes c7af0b2d/0803cd4c: app services + LTE hand-off snapshot)
 
 - **Image c7af0b2d** (`/mnt/data/agent-scratch/linux/user-linux-c7af0b2d.bin`, sha256

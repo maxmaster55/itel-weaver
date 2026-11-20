@@ -865,6 +865,16 @@ off; analog off; `0x402e2000 = 0x60000`; then the VBC close `0x81813474`.
 
 ### Not proven
 
+- **Playback has no call guard.** Only capture checks whether a call owns
+  the codec (`uaud_foreign`). Opening playback resets the VBC and soft-resets
+  the codec (`uaud_common_on` -> `uaud_vbc_open`); closing it resets the
+  VBC, powers the codec off and restores the ADI snapshot
+  (`uaud_pcm_close`). Under stock's voice path that may kill the call
+  (2026-11-20, from reading the driver, not traced). wtui now keeps its own
+  sounds off the device during calls (`audio::call_audio`, see
+  calls-and-sms.md). The robust fix, not done: EBUSY in playback prepare
+  when `uaud_foreign()` reports an owner, and leave the codec alone on close
+  while `APB_VBC_AP` is set.
 - **Speaker gain.** ANA+0x2c bits 15:12 come from calibration data (codec
   ioctl 1, `0x812c3184`: level 0..3 gives 0, 5, 10, 15). Stock writes 15
   when it mutes the speaker, and for the headphone and earpiece fields 15
