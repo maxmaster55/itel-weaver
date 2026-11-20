@@ -235,7 +235,7 @@ fn conf_path() -> Option<PathBuf> {
 
 fn conf_read() -> Vec<(String, String)> {
     let Some(p) = conf_path() else { return Vec::new() };
-    std::fs::read_to_string(p)
+    crate::cardq::read_to_string(p)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.split_once('=').map(|(k, v)| (k.trim().to_string(), v.to_string())))
@@ -256,8 +256,7 @@ pub fn conf_set(key: &str, val: &str) -> bool {
         all.push((key.into(), val));
     }
     let s: String = all.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
-    let tmp = p.with_extension("new");
-    std::fs::write(&tmp, s).is_ok() && std::fs::rename(&tmp, &p).is_ok()
+    crate::cardq::put(&p, s, crate::cardq::When::Now).is_ok()
 }
 
 pub fn voicemail() -> Option<String> {

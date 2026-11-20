@@ -581,6 +581,14 @@ fn send(c: &Conf, r: &Req, data: &Path) -> Result<String, Fail> {
         let packed = voice_of(data, &r.id);
         let wav = match voice::packed(&packed) {
             Some(w) => w,
+            // the take is already packed (and levelled) by the recorder
+            None if voice::packed(&take_of(data, &r.id)).is_some() => {
+                let take = take_of(data, &r.id);
+                let w = voice::packed(&take).unwrap_or_default();
+                let _ = std::fs::rename(&take, &packed);
+                w
+            }
+            // a PCM take from an older build
             None => {
                 let take = take_of(data, &r.id);
                 let mut pcm = voice::read_pcm(&take).map_err(|e| Fail { raw: e, ..Fail::local("The recording is gone; speak again") })?;

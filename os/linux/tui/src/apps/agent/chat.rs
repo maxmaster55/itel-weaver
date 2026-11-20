@@ -85,14 +85,13 @@ impl Chat {
         match a {
             Act::Retry => self.retry(cx),
             Act::Play => {
-                // the music engine plays PCM: unpack the take to a scratch file
-                let out = cx.data.join("agent/play.wav");
-                match super::voice::playable(&store::voice_of(&cx.data, &self.id), &out) {
-                    Ok(()) => {
-                        cx.snd.stop();
-                        crate::media::play_list(vec![out], 0, cx.host);
-                    }
-                    Err(e) => cx.say(e),
+                // the music engine decodes the packed take as it plays
+                let p = store::voice_of(&cx.data, &self.id);
+                if super::voice::packed_secs(&p).is_some() {
+                    cx.snd.stop();
+                    crate::media::play_list(vec![p], 0, cx.host);
+                } else {
+                    cx.say("the recording is gone");
                 }
             }
             Act::Delete | Act::Clear => self.ov = Ov::Confirm(a),

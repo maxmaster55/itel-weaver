@@ -291,7 +291,7 @@ struct Worker {
 /// The phone's message store: one message per line, oldest first,
 /// "in|out <TAB> number <TAB> date <TAB> text" (text with \\, \n, \t escaped).
 fn store_load(p: &std::path::Path) -> Vec<Sms> {
-    let txt = std::fs::read_to_string(p).unwrap_or_default();
+    let txt = crate::cardq::read_to_string(p).unwrap_or_default();
     txt.lines()
         .filter_map(|l| {
             let mut f = l.splitn(4, '\t');
@@ -326,18 +326,25 @@ fn unesc(s: &str) -> String {
     }
     o
 }
-/// Append messages to the store and flush them to the card. Ok only when
-/// they are on the card, so a SIM copy can be deleted after.
+/// Append messages to the store through cardq (fsynced). Ok only when they
+/// are on the card, so a SIM copy can be deleted after; while a call holds
+/// the queue they are in RAM only (and in `store_load`): `WouldBlock`, the
+/// SIM keeps its copy and a later poll, after the call, finds them stored.
 fn store_add(p: &std::path::Path, have: &[Sms], add: &[Sms]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+    let mut out = String::new();
     for m in add {
         if have.iter().any(|h| h.mine == m.mine && h.num == m.num && h.date == m.date && h.text == m.text) {
             continue; // already moved (a delete that did not happen)
         }
-        writeln!(f, "{}\t{}\t{}\t{}", if m.mine { "out" } else { "in" }, esc(&m.num), esc(&m.date), esc(&m.text))?;
+        out += &format!("{}\t{}\t{}\t{}\n", if m.mine { "out" } else { "in" }, esc(&m.num), esc(&m.date), esc(&m.text));
     }
-    f.sync_all()
+    if !out.is_empty() {
+        crate::cardq::append(p, out, crate::cardq::When::Now)?;
+    }
+    if crate::cardq::pending(p) {
+        return Err(std::io::ErrorKind::WouldBlock.into());
+    }
+    Ok(())
 }
 
 const FINAL: [&str; 6] = ["OK", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER", "NO DIALTONE"];
@@ -835,7 +842,8 @@ impl Worker {
         sim.sort_by_key(|m| m.1.idx);
         let have = store_load(&self.store);
         let moving: Vec<Sms> = sim.iter().filter(|m| !m.0.is_empty()).map(|m| m.1.clone()).collect();
-        let saved = moving.is_empty() || store_add(&self.store, &have, &moving).is_ok();
+        let stored = if moving.is_empty() { Ok(()) } else { store_add(&self.store, &have, &moving) };
+        let saved = stored.is_ok();
         if !moving.is_empty() && saved {
             for (ids, _) in &sim {
                 for i in ids {
@@ -846,8 +854,9 @@ impl Worker {
             }
         }
         let mut out = store_load(&self.store);
-        if !saved {
-            // the store could not be written: show the SIM's copies
+        // (held for a call: they are in the store's list already) else the
+        // store could not be written: show the SIM's copies
+        if stored.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::WouldBlock) {
             out.extend(moving);
         }
         // incomplete split messages, after everything else

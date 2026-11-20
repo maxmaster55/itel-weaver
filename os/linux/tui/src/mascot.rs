@@ -374,7 +374,7 @@ pub fn start_bench(data: std::path::PathBuf) {
         for (i, l) in LOOKS.iter().enumerate() {
             s += &format!("{} {}\n", l.1, out[i]);
         }
-        let _ = std::fs::write(&f, s);
+        let _ = crate::cardq::put(&f, s, crate::cardq::When::Lazy);
         *BENCH.lock().unwrap() = Some(out);
     });
 }

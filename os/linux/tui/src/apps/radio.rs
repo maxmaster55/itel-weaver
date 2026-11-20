@@ -239,7 +239,7 @@ impl Radio {
     }
     fn save(&self, cx: &Cx) {
         let p: Vec<String> = self.presets.iter().map(|v| v.to_string()).collect();
-        let _ = std::fs::write(cx.path("radio.txt"), format!("{} {}\n", self.f, p.join(" ")));
+        let _ = crate::cardq::put(cx.path("radio.txt"), format!("{} {}\n", self.f, p.join(" ")), crate::cardq::When::Lazy);
     }
     fn tune(&mut self, f: u32) {
         self.f = f.clamp(MIN, MAX);

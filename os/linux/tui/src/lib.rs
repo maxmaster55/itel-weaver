@@ -14,6 +14,9 @@
 
 pub mod app;
 pub mod conf;
+pub mod cardq;
+#[cfg(feature = "apps")]
+pub mod adpcm;
 pub mod arabic;
 pub mod smspdu;
 pub mod notif;

@@ -16,7 +16,7 @@ pub struct Rec {
 }
 
 pub fn load(cx: &Cx) -> Vec<Rec> {
-    let s = std::fs::read_to_string(cx.path("calls.txt")).unwrap_or_default();
+    let s = crate::cardq::read_to_string(cx.path("calls.txt")).unwrap_or_default();
     let mut v: Vec<Rec> = s
         .lines()
         .filter_map(|l| {
@@ -29,10 +29,9 @@ pub fn load(cx: &Cx) -> Vec<Rec> {
 }
 
 pub fn log(cx: &Cx, dir: char, num: &str, when: i64, secs: u64) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(cx.path("calls.txt")) {
-        let _ = writeln!(f, "{dir} {} {when} {secs}", if num.is_empty() { "?" } else { num });
-    }
+    // held in RAM while the call that is just ending is still up
+    let line = format!("{dir} {} {when} {secs}\n", if num.is_empty() { "?" } else { num });
+    let _ = crate::cardq::append(cx.path("calls.txt"), line, crate::cardq::When::Now);
 }
 
 pub fn when_str(t: i64) -> String {

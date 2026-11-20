@@ -141,19 +141,13 @@ impl Conf {
     }
     pub fn save(&self, data: &Path) -> std::io::Result<()> {
         let f = data.join("theme.conf");
-        let tmp = f.with_extension("tmp");
-        // synced before the rename: the phone loses power without warning
-        // (a FAT card then keeps a 0-byte file)
-        use std::io::Write;
-        let mut o = std::fs::File::create(&tmp)?;
-        write!(
-            o,
+        // cardq: temp file, fsync, rename (the phone loses power without
+        // warning and a FAT card then keeps a 0-byte file); held in a call
+        let text = format!(
             "# WeaverOS look (Settings > Appearance)\ntheme={}\naccent={}\nmascot_follows_accent={}\nmascot_finish={}\nmascot_eyes={}\n",
             self.base, self.accent, self.mascot_follows as u8, self.finish, self.eyes
-        )?;
-        o.sync_all()?;
-        drop(o);
-        std::fs::rename(tmp, f)
+        );
+        crate::cardq::put(f, text, crate::cardq::When::Now)
     }
     pub fn base_idx(&self) -> usize {
         BASES.iter().position(|b| b.key == self.base).unwrap_or(0)

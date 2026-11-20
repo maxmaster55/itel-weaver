@@ -209,6 +209,11 @@ struct WavReader {
     ch: u8,
     bits: u8,
     float: bool,
+    /// IMA ADPCM (a Recorder or voice take, crate::adpcm): decoded a block
+    /// at a time into `pending`, from `at`
+    ima: bool,
+    pending: Vec<i16>,
+    at: usize,
 }
 
 struct Info {
@@ -225,6 +230,7 @@ fn parse_wav(f: &mut BufReader<File>) -> Option<(WavReader, Info)> {
         return None;
     }
     let (mut ch, mut bits, mut rate, mut fmt, mut have) = (0u16, 0u16, 0u32, 1u16, false);
+    let mut fact: Option<u64> = None;
     loop {
         let mut c = [0u8; 8];
         f.read_exact(&mut c).ok()?;
@@ -247,15 +253,27 @@ fn parse_wav(f: &mut BufReader<File>) -> Option<(WavReader, Info)> {
                 f.seek(SeekFrom::Current(1)).ok()?;
             }
         } else if &c[0..4] == b"data" {
-            if !have || !(1..=2).contains(&ch) || !matches!((fmt, bits), (1, 8) | (1, 16) | (3, 32)) {
+            let ima = fmt == crate::adpcm::FORMAT && ch == 1 && bits == 4;
+            if !have || !(1..=2).contains(&ch) || !(ima || matches!((fmt, bits), (1, 8) | (1, 16) | (3, 32))) {
                 return None;
             }
             let start = f.stream_position().ok()?;
             let flen = f.get_ref().metadata().ok()?.len().saturating_sub(start);
             let len = n.min(flen);
-            let w = WavReader { f: BufReader::new(f.get_ref().try_clone().ok()?), start, len, left: len, ch: ch as u8, bits: bits as u8, float: fmt == 3 };
-            let fr = len / (ch as u64 * bits as u64 / 8);
+            let mut w = WavReader { f: BufReader::new(f.get_ref().try_clone().ok()?), start, len, left: len, ch: ch as u8, bits: bits as u8, float: fmt == 3, ima, pending: Vec::new(), at: 0 };
+            let fr = if ima {
+                fact.unwrap_or(len / crate::adpcm::BLOCK as u64 * crate::adpcm::SPB as u64)
+            } else {
+                len / (ch as u64 * bits as u64 / 8)
+            };
+            // the clone shares the file offset, which the parse reader has read ahead of
+            w.f.seek(SeekFrom::Start(start)).ok()?;
             return Some((w, Info { rate, ch: ch as u8, total: Some(fr) }));
+        } else if &c[0..4] == b"fact" && n >= 4 {
+            let mut b = [0u8; 4];
+            f.read_exact(&mut b).ok()?;
+            fact = Some(u32::from_le_bytes(b) as u64);
+            f.seek(SeekFrom::Current((n - 4 + (n & 1)) as i64)).ok()?;
         } else {
             f.seek(SeekFrom::Current((n + (n & 1)) as i64)).ok()?;
         }
@@ -263,7 +281,33 @@ fn parse_wav(f: &mut BufReader<File>) -> Option<(WavReader, Info)> {
 }
 
 impl WavReader {
+    /// IMA ADPCM: samples of the block in hand, then the next block.
+    fn read_ima(&mut self, out: &mut [i16]) -> usize {
+        let mut n = 0;
+        while n < out.len() {
+            if self.at >= self.pending.len() {
+                let want = (self.left as usize).min(crate::adpcm::BLOCK);
+                let mut blk = vec![0u8; want];
+                if want <= 4 || self.f.read_exact(&mut blk).is_err() {
+                    self.left = 0;
+                    break;
+                }
+                self.left -= want as u64;
+                self.pending.clear();
+                self.at = 0;
+                crate::adpcm::decode_block(&blk, &mut self.pending);
+            }
+            let k = (self.pending.len() - self.at).min(out.len() - n);
+            out[n..n + k].copy_from_slice(&self.pending[self.at..self.at + k]);
+            self.at += k;
+            n += k;
+        }
+        n
+    }
     fn read(&mut self, out: &mut [i16]) -> usize {
+        if self.ima {
+            return self.read_ima(out);
+        }
         let bps = (self.bits / 8) as usize;
         let want = (out.len() * bps).min(self.left as usize);
         let mut buf = vec![0u8; want];
@@ -309,7 +353,7 @@ fn open_dec(path: &Path, book: bool) -> Result<(Dec, Info), String> {
     match ext.as_str() {
         "wav" => {
             let mut r = BufReader::new(f);
-            let (w, i) = parse_wav(&mut r).ok_or("Unsupported WAV (16-bit PCM wanted)")?;
+            let (w, i) = parse_wav(&mut r).ok_or("Unsupported WAV (16-bit PCM or IMA ADPCM wanted)")?;
             Ok((Dec::Wav(w), i))
         }
         "ogg" | "oga" => {
@@ -365,6 +409,20 @@ impl Dec {
         match self {
             Dec::Mp3(r, Some((start, bps))) => r.seek_to_byte(*start + ms * *bps / 1000).is_ok(),
             Dec::Mp3(r, None) => r.seek(frame).is_ok(),
+            Dec::Wav(w) if w.ima => {
+                // to the block that holds the frame, then past its start
+                let (blk, skip) = (frame / crate::adpcm::SPB as u64, (frame % crate::adpcm::SPB as u64) as usize);
+                let off = (blk * crate::adpcm::BLOCK as u64).min(w.len);
+                if w.f.seek(SeekFrom::Start(w.start + off)).is_err() {
+                    return false;
+                }
+                w.left = w.len - off;
+                w.pending.clear();
+                w.at = 0;
+                let mut skipped = vec![0i16; skip];
+                w.read_ima(&mut skipped);
+                true
+            }
             Dec::Wav(w) => {
                 let fb = w.ch as u64 * w.bits as u64 / 8;
                 let off = (frame * fb).min(w.len);
@@ -1075,5 +1133,50 @@ fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
             }
             return End::Finished;
         }
+    }
+}
+
+#[cfg(test)]
+mod adpcm_tests {
+    use super::*;
+
+    fn take() -> (std::path::PathBuf, Vec<i16>) {
+        let pcm: Vec<i16> = (0..20_000).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
+        let p = std::env::temp_dir().join(format!("wtui-media-ima-{}.wav", std::process::id()));
+        std::fs::write(&p, crate::adpcm::adpcm_wav(&pcm, 16_000)).unwrap();
+        (p, pcm)
+    }
+
+    #[test]
+    fn the_player_decodes_a_recorder_take() {
+        let (p, pcm) = take();
+        let (mut dec, info) = open_dec(&p, false).unwrap();
+        assert_eq!((info.rate, info.ch, info.total), (16_000, 1, Some(pcm.len() as u64)));
+        let mut got = Vec::new();
+        let mut buf = vec![0i16; 700];
+        loop {
+            let n = dec.read(&mut buf);
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        // the last block is padding: the player may play it, nothing before it differs
+        let want = crate::adpcm::decode(&std::fs::read(&p).unwrap());
+        assert_eq!(&got[..want.len()], &want[..]);
+        assert!(got.len() >= pcm.len() && got.len() < pcm.len() + crate::adpcm::SPB);
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn seeking_a_take_lands_on_the_frame() {
+        let (p, _) = take();
+        let all = crate::adpcm::decode(&std::fs::read(&p).unwrap());
+        let (mut dec, _) = open_dec(&p, false).unwrap();
+        assert!(dec.seek(600, 16_000)); // frame 9600, inside block 9
+        let mut b = [0i16; 50];
+        assert_eq!(dec.read(&mut b), 50);
+        assert_eq!(&b[..], &all[9600..9650]);
+        let _ = std::fs::remove_file(p);
     }
 }

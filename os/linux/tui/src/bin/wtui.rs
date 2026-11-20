@@ -13,6 +13,7 @@
 //! card apps run as `wtui-apps <app>` processes (wtui::launcher), whose
 //! sockets are polled here with the keypad.
 
+use wtui::cardq;
 use wtui::app::{self, Cx, Kind, Nav, Screen};
 use wtui::{apps, devreq, gfx, headset, incall, input, ipc, launcher, mascot, modem, motion, notif, rtc, sound, theme, ui, usbbanner, wifi};
 use wtui::local_hm;
@@ -334,6 +335,12 @@ fn battery(host: bool) -> (Option<u8>, bool) {
     (cap, st.starts_with("Charging") || st.starts_with("Full"))
 }
 
+static TERM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn on_term(_: libc::c_int) {
+    TERM.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     // `wtui mascot-bench`: time the mascot renders on this CPU and exit
@@ -363,6 +370,14 @@ fn main() {
     let fifo = arg(&args, "--keys").unwrap_or_else(|| "/tmp/wtui.keys".into());
     let mut input = Input::open(dev.as_deref(), Some(&fifo));
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+    // killall / usbmode restart: write what cardq holds first
+    unsafe {
+        libc::signal(libc::SIGTERM, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        libc::signal(libc::SIGINT, on_term as extern "C" fn(libc::c_int) as libc::sighandler_t);
+    }
+    if host {
+        cardq::no_sync();
+    }
 
     let notifs = notif::Store::open(&data);
     let mut cx = Cx::new(data.clone(), host, modem::Modem::start(fake, data), notifs);
@@ -452,6 +467,13 @@ fn main() {
         cx.st = cx.modem.status();
         cx.st2 = cx.modem.status2();
         cx.calls = cx.modem.calls();
+        // card writes wait for the end of a call (cardq.rs); a sync follows it
+        cardq::set_call(!cx.calls.is_empty());
+        cardq::tick();
+        if TERM.load(std::sync::atomic::Ordering::Relaxed) {
+            cardq::flush();
+            std::process::exit(0);
+        }
         for e in cx.modem.events() {
             // answers to a card app's requests go back to it
             let Some(e) = cx.apps.route(e) else { continue };
@@ -655,6 +677,8 @@ fn main() {
                 wake(&mut cx, &mut lcd);
             } else if !busy && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {
                 cx.asleep = true;
+                // a sync point: the screen going off is when a card write is cheap
+                cardq::flush();
                 if !host {
                     let _ = std::fs::write("/sys/class/backlight/ums9117-bl/brightness", "0");
                     let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", "0");
