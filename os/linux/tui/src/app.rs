@@ -46,6 +46,11 @@ pub trait Screen {
         Nav::Stay
     }
     fn event(&mut self, _e: &Event, _cx: &mut Cx) {}
+    /// Every turn of the loop, top screen only: for a screen whose state
+    /// changes outside its own calls (a card app: launcher::RemoteScreen).
+    fn poll(&mut self, _cx: &mut Cx) -> Nav {
+        Nav::Stay
+    }
     /// Shown again (pushed, or the screen above it closed).
     fn enter(&mut self, _cx: &mut Cx) {}
     fn kind(&self) -> Kind {
@@ -209,8 +214,6 @@ pub struct Cx {
     pub toast: Option<String>,
     pub batt: (Option<u8>, bool),
     pub clock: ClockState,
-    /// A program to hand the screen and keypad to (a wapp), set by a screen.
-    pub ext: Option<Vec<String>>,
     pub locked: bool,
     pub reqid: u32,
     /// the screen is off (timeout); the next key only wakes it
@@ -226,6 +229,18 @@ pub struct Cx {
     pub sms_pending: bool,
     /// the system mascot and its mood bus (crate::mascot)
     pub mascot: crate::mascot::Mood,
+    /// files this process rewrote that the other side must read again
+    pub outbox: Outbox,
+    /// card apps running in their own processes (core only; empty in wtui-apps)
+    pub apps: crate::launcher::Launcher,
+}
+
+/// Files a screen rewrote (`set_prefs`, `set_look`): the core tells its card
+/// apps, a card app tells the core (ipc PrefsChanged / LookChanged).
+#[derive(Default, Clone, Copy)]
+pub struct Outbox {
+    pub prefs: bool,
+    pub look: bool,
 }
 
 extern "C" {
@@ -233,6 +248,57 @@ extern "C" {
 }
 
 impl Cx {
+    /// The context both processes build: settings, theme and look from
+    /// `data`, the clock defaults, the speaker. The core passes the real
+    /// modem and the notification store on the card; wtui-apps a proxy
+    /// modem and a store kept in memory (apphost).
+    pub fn new(data: PathBuf, host: bool, modem: Modem, notifs: crate::notif::Store) -> Cx {
+        let cfg = Cx::open_settings(&data);
+        let prefs = (*cfg.get()).clone();
+        let look = crate::theme::Conf::load(&data);
+        Cx {
+            notifs,
+            t: Theme::from_conf(&look),
+            look,
+            prefs,
+            cfg,
+            modem,
+            st: Default::default(),
+            st2: Default::default(),
+            calls: Vec::new(),
+            data,
+            host,
+            toast: None,
+            batt: (None, false),
+            clock: ClockState { timer_set: 300, alarm: (7, 0), ..Default::default() },
+            locked: false,
+            reqid: 0,
+            asleep: false,
+            last_key: Instant::now(),
+            snd: if host { crate::audio::Player::none() } else { crate::audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")) },
+            vib_on: std::cell::Cell::new(false),
+            sms_pending: false,
+            mascot: crate::mascot::Mood::new(),
+            outbox: Outbox::default(),
+            apps: Default::default(),
+        }
+    }
+    /// The other process rewrote settings.toml: read it again.
+    pub fn reload_prefs(&mut self) {
+        // opened again rather than `Settings::reload`, which would link a
+        // second (JSON-merging) settings path into the core: ~37 KB
+        self.cfg = Cx::open_settings(&self.data);
+        self.prefs = (*self.cfg.get()).clone();
+        self.modem.set_sims(crate::apps::simcards::sim_use(&self.prefs));
+        self.apply_display();
+        self.apply_tz();
+    }
+    /// The other process rewrote theme.conf: read it again (the core's
+    /// frame loop glides to the new theme).
+    pub fn reload_look(&mut self) {
+        self.look = crate::theme::Conf::load(&self.data);
+        self.t = Theme::from_conf(&self.look);
+    }
     /// Play a ringtone/message tone with the user's volume; nothing in silent mode.
     pub fn tone(&self, kind: crate::sound::SoundKind, tone: u8) {
         use crate::sound::{Sound, SoundKind};
@@ -291,6 +357,7 @@ impl Cx {
         if let Err(e) = self.look.save(&self.data) {
             self.say(format!("Not saved: {e}"));
         }
+        self.outbox.look = true;
     }
     /// Change settings and save them.
     pub fn set_prefs(&mut self, f: impl FnOnce(&mut Prefs)) {
@@ -299,6 +366,7 @@ impl Cx {
         }
         self.prefs = (*self.cfg.get()).clone();
         self.modem.set_sims(crate::apps::simcards::sim_use(&self.prefs));
+        self.outbox.prefs = true;
     }
     /// Backlight and keypad light from the settings.
     pub fn apply_display(&self) {

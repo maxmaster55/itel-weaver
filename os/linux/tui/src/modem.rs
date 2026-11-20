@@ -16,7 +16,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub up: bool,
     pub csq: Option<u8>,
@@ -79,7 +79,7 @@ pub struct Call {
     pub num: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Sms {
     #[allow(dead_code)]
     pub idx: u32,
@@ -89,7 +89,7 @@ pub struct Sms {
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The answer to a `Req::Raw` (id, ok, text).
     Done(u32, bool, String),
@@ -100,6 +100,7 @@ pub enum Event {
     NewSms,
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum Req {
     /// an AT command for SIM 1 (call control: for the SIM of the call)
     Raw(u32, String, u64),
@@ -189,6 +190,20 @@ impl Modem {
             }
         });
         Modem { sh, tx }
+    }
+    /// A modem without a worker, for a card app (apphost): its requests come
+    /// out of the receiver (they go to the core, which owns mocord's one AT
+    /// client slot) and its snapshot is what the core last sent (`mirror`).
+    pub fn proxy() -> (Modem, Receiver<Req>) {
+        let (tx, rx) = channel();
+        (Modem { sh: Arc::new(Mutex::new(Shared::default())), tx }, rx)
+    }
+    /// Set the snapshot of a proxy (apphost, from ipc::ToApp::Status).
+    pub fn mirror(&self, status: Status, status2: Status, calls: Vec<Call>) {
+        let mut s = self.sh.lock().unwrap();
+        s.status = status;
+        s.status2 = status2;
+        s.calls = calls;
     }
     pub fn send(&self, r: Req) {
         let _ = self.tx.send(r);

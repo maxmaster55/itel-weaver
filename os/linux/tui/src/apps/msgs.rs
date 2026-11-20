@@ -267,7 +267,7 @@ impl Screen for Chat {
                 self.msgs = all.iter().filter(|m| contacts::same(&m.num, &self.num)).cloned().collect();
                 self.scroll = 0;
             }
-            // a failure is said by main.rs (also when this screen is not on top)
+            // a failure is said by bin/wtui.rs (also when this screen is not on top)
             Event::SmsSent(ok, _) => {
                 self.sending = None;
                 if *ok {

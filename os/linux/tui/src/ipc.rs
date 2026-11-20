@@ -1,0 +1,756 @@
+//! The messages between the core (`wtui`) and a card app (`wtui-apps`),
+//! docs/design-rune-drawer-claude.md 1.4, and their framing.
+//!
+//! A frame is `u32 len (LE), u8 tag, payload` where `len` counts the tag and
+//! the payload. Over the SOCK_SEQPACKET pair one packet carries one frame;
+//! `split` also cuts frames out of a byte stream (the devlink socket of a
+//! later phase). Payloads are hand-rolled: integers little-endian, `bool` one
+//! byte, strings `u32 len` + UTF-8, `Option<T>` a presence byte then T, lists
+//! `u32 count` then the items. No serde: the core carries no serde_json.
+//!
+//! The length is 32 bits, not the design's 16, so a long SMS list
+//! (`ModemEvent(Sms)`) is never cut; `MAX_MSG` bounds it below the socket
+//! buffer instead.
+//!
+//! Descriptors a card app is started with: `FD_SOCK` (the socket) and `FD_FB`
+//! (a memfd of `FB_BYTES`: 240 x 320 RGB565, the layout of `gfx::Canvas`).
+
+use crate::gfx::{H, W};
+use crate::input::{Ev, Key};
+use crate::modem::{Call, Event, Req, Sms, Status};
+use crate::notif::NKind;
+use std::io;
+use std::os::fd::RawFd;
+
+/// Bumped when a message changes shape; the app refuses another.
+pub const PROTO: u16 = 1;
+pub const FD_SOCK: RawFd = 3;
+pub const FD_FB: RawFd = 4;
+pub const FB_BYTES: usize = (W * H) as usize * 2;
+/// Largest frame accepted (fits the default unix socket buffer, ~208 KB).
+pub const MAX_MSG: usize = 192 * 1024;
+
+/// What the core shows around an app's body: the status-bar title, the
+/// soft keys, and whether the key bar is hidden (`Screen::bare`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chrome {
+    pub title: String,
+    pub keys: (String, String, String),
+    pub bare: bool,
+}
+
+/// The core's modem snapshot and battery, mirrored into an app's `Cx`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub st: Status,
+    pub st2: Status,
+    pub calls: Vec<Call>,
+    pub batt: (Option<u8>, bool),
+}
+
+/// core -> app
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToApp {
+    /// First message. `data`: the data directory (`--data`).
+    Hello { proto: u16, body_y: i16, body_h: i16, host: bool, data: String },
+    /// A key (never `Key::End`: red is the core's).
+    Key(Ev),
+    /// Advance by `dt_ms`, draw, answer `Frame`.
+    Draw { dt_ms: u16 },
+    Status(Snapshot),
+    /// A modem event for this app (answers to its requests carry its ids).
+    ModemEvent(Event),
+    PrefsChanged,
+    LookChanged,
+    /// A call took the screen; `SIGSTOP` follows.
+    Pause,
+    Resume,
+    /// Let go of the playback PCM now (answer `AudioReleased` within 250 ms).
+    CallAudio { on: bool },
+    /// Save and exit within 500 ms.
+    Quit,
+}
+
+/// app -> core
+#[derive(Clone, Debug, PartialEq)]
+pub enum FromApp {
+    /// Started; `kind` is `app::Kind` as a number (`kind_code`).
+    Ready { chrome: Chrome, kind: u8 },
+    /// Rows `y0..y1` (screen rows) of the memfd are new; `more`: animating.
+    Frame { y0: u16, y1: u16, more: bool },
+    Chrome(Chrome),
+    Modem(Req),
+    Toast(String),
+    Notify { kind: NKind, title: String, body: String, arg: String },
+    PrefsChanged,
+    LookChanged,
+    AudioReleased,
+    /// The app closed its last screen: Back (`home` false) or Home.
+    Exit { home: bool },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    /// The frame ends before its fields do.
+    Short,
+    /// Unknown tag or variant, bad UTF-8, length out of range.
+    Bad(&'static str),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Error::Short => write!(f, "truncated message"),
+            Error::Bad(w) => write!(f, "bad message: {w}"),
+        }
+    }
+}
+
+// ------------------------------------------------------------ encoding
+
+struct Wr(Vec<u8>);
+
+impl Wr {
+    fn new(tag: u8) -> Wr {
+        Wr(vec![0, 0, 0, 0, tag])
+    }
+    fn u8(&mut self, v: u8) -> &mut Self {
+        self.0.push(v);
+        self
+    }
+    fn bool(&mut self, v: bool) -> &mut Self {
+        self.u8(v as u8)
+    }
+    fn u16(&mut self, v: u16) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn u32(&mut self, v: u32) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn u64(&mut self, v: u64) -> &mut Self {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn str(&mut self, s: &str) -> &mut Self {
+        self.u32(s.len() as u32);
+        self.0.extend_from_slice(s.as_bytes());
+        self
+    }
+    fn opt_u8(&mut self, v: Option<u8>) -> &mut Self {
+        match v {
+            Some(v) => self.u8(1).u8(v),
+            None => self.u8(0),
+        }
+    }
+    fn opt_bool(&mut self, v: Option<bool>) -> &mut Self {
+        self.opt_u8(v.map(u8::from))
+    }
+    fn ev(&mut self, e: Ev) -> &mut Self {
+        let (k, key) = match e {
+            Ev::Press(k) => (0, k),
+            Ev::Repeat(k) => (1, k),
+            Ev::Long(k) => (2, k),
+            Ev::Release(k) => (3, k),
+        };
+        self.u8(k).u8(key_code(key))
+    }
+    fn chrome(&mut self, c: &Chrome) -> &mut Self {
+        self.str(&c.title).str(&c.keys.0).str(&c.keys.1).str(&c.keys.2).bool(c.bare)
+    }
+    fn status(&mut self, s: &Status) -> &mut Self {
+        self.bool(s.up).opt_u8(s.csq).str(&s.oper).opt_u8(s.act).opt_u8(s.creg).opt_u8(s.cgreg).opt_bool(s.cgatt).opt_bool(s.sim).str(&s.apn)
+    }
+    fn call(&mut self, c: &Call) -> &mut Self {
+        self.u8(c.sim).u8(c.idx).bool(c.incoming).u8(c.stat).str(&c.num)
+    }
+    fn req(&mut self, r: &Req) -> &mut Self {
+        match r {
+            Req::Raw(id, cmd, ms) => self.u8(0).u32(*id).str(cmd).u64(*ms),
+            Req::RawOn(sim, id, cmd, ms) => self.u8(1).u8(*sim).u32(*id).str(cmd).u64(*ms),
+            Req::SimBook => self.u8(2),
+            Req::DialOn(sim, num) => self.u8(3).u8(*sim).str(num),
+            Req::Answer => self.u8(4),
+            Req::Hangup => self.u8(5),
+            Req::SmsList => self.u8(6),
+            Req::SmsSend(num, text) => self.u8(7).str(num).str(text),
+            Req::SmsSendOn(sim, num, text) => self.u8(8).u8(*sim).str(num).str(text),
+            Req::Fast(on) => self.u8(9).bool(*on),
+        }
+    }
+    fn event(&mut self, e: &Event) -> &mut Self {
+        match e {
+            Event::Done(id, ok, text) => self.u8(0).u32(*id).bool(*ok).str(text),
+            Event::Sms(list) => {
+                self.u8(1).u32(list.len() as u32);
+                for s in list {
+                    self.u32(s.idx).bool(s.mine).str(&s.num).str(&s.date).str(&s.text);
+                }
+                self
+            }
+            Event::SmsSent(ok, text) => self.u8(2).bool(*ok).str(text),
+            Event::SimBook(Ok(book)) => {
+                self.u8(3).u32(book.len() as u32);
+                for (name, num) in book {
+                    self.str(name).str(num);
+                }
+                self
+            }
+            Event::SimBook(Err(e)) => self.u8(4).str(e),
+            Event::NewSms => self.u8(5),
+        }
+    }
+    /// The frame, length filled in.
+    fn done(&mut self) -> Vec<u8> {
+        let n = (self.0.len() - 4) as u32;
+        self.0[..4].copy_from_slice(&n.to_le_bytes());
+        std::mem::take(&mut self.0)
+    }
+}
+
+/// Key codes on the wire: the digits as their ASCII characters.
+fn key_code(k: Key) -> u8 {
+    match k {
+        Key::Up => 1,
+        Key::Down => 2,
+        Key::Left => 3,
+        Key::Right => 4,
+        Key::Ok => 5,
+        Key::SoftL => 6,
+        Key::SoftR => 7,
+        Key::Call => 8,
+        Key::End => 9,
+        Key::Star => 10,
+        Key::Hash => 11,
+        Key::Digit(d) => b'0' + d.min(9),
+    }
+}
+fn key_of(c: u8) -> Option<Key> {
+    Some(match c {
+        1 => Key::Up,
+        2 => Key::Down,
+        3 => Key::Left,
+        4 => Key::Right,
+        5 => Key::Ok,
+        6 => Key::SoftL,
+        7 => Key::SoftR,
+        8 => Key::Call,
+        9 => Key::End,
+        10 => Key::Star,
+        11 => Key::Hash,
+        b'0'..=b'9' => Key::Digit(c - b'0'),
+        _ => return None,
+    })
+}
+
+/// `app::Kind` as a number for `Ready`, and back.
+pub fn kind_code(k: crate::app::Kind) -> u8 {
+    use crate::app::Kind::*;
+    match k {
+        Normal => 0,
+        Home => 1,
+        Call => 2,
+        Lock => 3,
+        Term => 4,
+        Clock => 5,
+    }
+}
+pub fn kind_of(c: u8) -> crate::app::Kind {
+    use crate::app::Kind::*;
+    match c {
+        1 => Home,
+        2 => Call,
+        3 => Lock,
+        4 => Term,
+        5 => Clock,
+        _ => Normal,
+    }
+}
+
+// ------------------------------------------------------------ decoding
+
+struct Rd<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+type R<T> = Result<T, Error>;
+
+impl<'a> Rd<'a> {
+    fn take(&mut self, n: usize) -> R<&'a [u8]> {
+        let s = self.b.get(self.at..self.at.checked_add(n).ok_or(Error::Short)?).ok_or(Error::Short)?;
+        self.at += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> R<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn bool(&mut self) -> R<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Error::Bad("bool")),
+        }
+    }
+    fn u16(&mut self) -> R<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn i16(&mut self) -> R<i16> {
+        Ok(self.u16()? as i16)
+    }
+    fn u32(&mut self) -> R<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> R<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn str(&mut self) -> R<String> {
+        let n = self.u32()? as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Error::Bad("utf-8"))
+    }
+    fn opt_u8(&mut self) -> R<Option<u8>> {
+        Ok(if self.bool()? { Some(self.u8()?) } else { None })
+    }
+    fn opt_bool(&mut self) -> R<Option<bool>> {
+        match self.opt_u8()? {
+            None => Ok(None),
+            Some(0) => Ok(Some(false)),
+            Some(1) => Ok(Some(true)),
+            _ => Err(Error::Bad("bool")),
+        }
+    }
+    /// A list count, checked against what is left (each item >= 1 byte),
+    /// so a bad count cannot make a huge allocation.
+    fn count(&mut self) -> R<usize> {
+        let n = self.u32()? as usize;
+        if n > self.b.len() - self.at {
+            return Err(Error::Short);
+        }
+        Ok(n)
+    }
+    fn ev(&mut self) -> R<Ev> {
+        let k = self.u8()?;
+        let key = key_of(self.u8()?).ok_or(Error::Bad("key"))?;
+        Ok(match k {
+            0 => Ev::Press(key),
+            1 => Ev::Repeat(key),
+            2 => Ev::Long(key),
+            3 => Ev::Release(key),
+            _ => return Err(Error::Bad("key event")),
+        })
+    }
+    fn chrome(&mut self) -> R<Chrome> {
+        Ok(Chrome { title: self.str()?, keys: (self.str()?, self.str()?, self.str()?), bare: self.bool()? })
+    }
+    fn status(&mut self) -> R<Status> {
+        Ok(Status {
+            up: self.bool()?,
+            csq: self.opt_u8()?,
+            oper: self.str()?,
+            act: self.opt_u8()?,
+            creg: self.opt_u8()?,
+            cgreg: self.opt_u8()?,
+            cgatt: self.opt_bool()?,
+            sim: self.opt_bool()?,
+            apn: self.str()?,
+        })
+    }
+    fn call(&mut self) -> R<Call> {
+        Ok(Call { sim: self.u8()?, idx: self.u8()?, incoming: self.bool()?, stat: self.u8()?, num: self.str()? })
+    }
+    fn req(&mut self) -> R<Req> {
+        Ok(match self.u8()? {
+            0 => Req::Raw(self.u32()?, self.str()?, self.u64()?),
+            1 => Req::RawOn(self.u8()?, self.u32()?, self.str()?, self.u64()?),
+            2 => Req::SimBook,
+            3 => Req::DialOn(self.u8()?, self.str()?),
+            4 => Req::Answer,
+            5 => Req::Hangup,
+            6 => Req::SmsList,
+            7 => Req::SmsSend(self.str()?, self.str()?),
+            8 => Req::SmsSendOn(self.u8()?, self.str()?, self.str()?),
+            9 => Req::Fast(self.bool()?),
+            _ => return Err(Error::Bad("modem request")),
+        })
+    }
+    fn event(&mut self) -> R<Event> {
+        Ok(match self.u8()? {
+            0 => Event::Done(self.u32()?, self.bool()?, self.str()?),
+            1 => {
+                let n = self.count()?;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push(Sms { idx: self.u32()?, mine: self.bool()?, num: self.str()?, date: self.str()?, text: self.str()? });
+                }
+                Event::Sms(v)
+            }
+            2 => Event::SmsSent(self.bool()?, self.str()?),
+            3 => {
+                let n = self.count()?;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push((self.str()?, self.str()?));
+                }
+                Event::SimBook(Ok(v))
+            }
+            4 => Event::SimBook(Err(self.str()?)),
+            5 => Event::NewSms,
+            _ => return Err(Error::Bad("modem event")),
+        })
+    }
+    fn end(&self) -> R<()> {
+        if self.at == self.b.len() {
+            Ok(())
+        } else {
+            Err(Error::Bad("trailing bytes"))
+        }
+    }
+}
+
+/// The first whole frame in `buf`: (tag and payload, bytes it took), or
+/// None while more bytes are needed. Err for a length out of range.
+pub fn split(buf: &[u8]) -> Result<Option<(&[u8], usize)>, Error> {
+    let Some(h) = buf.get(..4) else { return Ok(None) };
+    let n = u32::from_le_bytes(h.try_into().unwrap()) as usize;
+    if n == 0 || n > MAX_MSG {
+        return Err(Error::Bad("length"));
+    }
+    Ok(buf.get(4..4 + n).map(|f| (f, 4 + n)))
+}
+
+/// One whole frame (a packet): its tag and payload.
+fn body(frame: &[u8]) -> R<(u8, Rd<'_>)> {
+    match split(frame)? {
+        Some((b, used)) if used == frame.len() => Ok((b[0], Rd { b, at: 1 })),
+        Some(_) => Err(Error::Bad("length")),
+        None => Err(Error::Short),
+    }
+}
+
+impl ToApp {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            ToApp::Hello { proto, body_y, body_h, host, data } => Wr::new(1).u16(*proto).u16(*body_y as u16).u16(*body_h as u16).bool(*host).str(data).done(),
+            ToApp::Key(e) => Wr::new(2).ev(*e).done(),
+            ToApp::Draw { dt_ms } => Wr::new(3).u16(*dt_ms).done(),
+            ToApp::Status(s) => {
+                let mut w = Wr::new(4);
+                w.status(&s.st).status(&s.st2).u32(s.calls.len() as u32);
+                for c in &s.calls {
+                    w.call(c);
+                }
+                w.opt_u8(s.batt.0).bool(s.batt.1).done()
+            }
+            ToApp::ModemEvent(e) => Wr::new(5).event(e).done(),
+            ToApp::PrefsChanged => Wr::new(6).done(),
+            ToApp::LookChanged => Wr::new(7).done(),
+            ToApp::Pause => Wr::new(8).done(),
+            ToApp::Resume => Wr::new(9).done(),
+            ToApp::CallAudio { on } => Wr::new(10).bool(*on).done(),
+            ToApp::Quit => Wr::new(11).done(),
+        }
+    }
+    pub fn decode(frame: &[u8]) -> Result<ToApp, Error> {
+        let (tag, mut r) = body(frame)?;
+        let m = match tag {
+            1 => ToApp::Hello { proto: r.u16()?, body_y: r.i16()?, body_h: r.i16()?, host: r.bool()?, data: r.str()? },
+            2 => ToApp::Key(r.ev()?),
+            3 => ToApp::Draw { dt_ms: r.u16()? },
+            4 => {
+                let (st, st2) = (r.status()?, r.status()?);
+                let n = r.count()?;
+                let mut calls = Vec::with_capacity(n);
+                for _ in 0..n {
+                    calls.push(r.call()?);
+                }
+                ToApp::Status(Snapshot { st, st2, calls, batt: (r.opt_u8()?, r.bool()?) })
+            }
+            5 => ToApp::ModemEvent(r.event()?),
+            6 => ToApp::PrefsChanged,
+            7 => ToApp::LookChanged,
+            8 => ToApp::Pause,
+            9 => ToApp::Resume,
+            10 => ToApp::CallAudio { on: r.bool()? },
+            11 => ToApp::Quit,
+            _ => return Err(Error::Bad("tag")),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+impl FromApp {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            FromApp::Ready { chrome, kind } => Wr::new(0x81).chrome(chrome).u8(*kind).done(),
+            FromApp::Frame { y0, y1, more } => Wr::new(0x82).u16(*y0).u16(*y1).bool(*more).done(),
+            FromApp::Chrome(c) => Wr::new(0x83).chrome(c).done(),
+            FromApp::Modem(r) => Wr::new(0x84).req(r).done(),
+            FromApp::Toast(t) => Wr::new(0x85).str(t).done(),
+            FromApp::Notify { kind, title, body, arg } => Wr::new(0x86).u8(kind.ch() as u8).str(title).str(body).str(arg).done(),
+            FromApp::PrefsChanged => Wr::new(0x87).done(),
+            FromApp::LookChanged => Wr::new(0x88).done(),
+            FromApp::AudioReleased => Wr::new(0x89).done(),
+            FromApp::Exit { home } => Wr::new(0x8a).bool(*home).done(),
+        }
+    }
+    pub fn decode(frame: &[u8]) -> Result<FromApp, Error> {
+        let (tag, mut r) = body(frame)?;
+        let m = match tag {
+            0x81 => FromApp::Ready { chrome: r.chrome()?, kind: r.u8()? },
+            0x82 => FromApp::Frame { y0: r.u16()?, y1: r.u16()?, more: r.bool()? },
+            0x83 => FromApp::Chrome(r.chrome()?),
+            0x84 => FromApp::Modem(r.req()?),
+            0x85 => FromApp::Toast(r.str()?),
+            0x86 => FromApp::Notify { kind: NKind::from(r.u8()? as char), title: r.str()?, body: r.str()?, arg: r.str()? },
+            0x87 => FromApp::PrefsChanged,
+            0x88 => FromApp::LookChanged,
+            0x89 => FromApp::AudioReleased,
+            0x8a => FromApp::Exit { home: r.bool()? },
+            _ => return Err(Error::Bad("tag")),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+// ------------------------------------------------------------ the socket
+
+/// Send one frame as one packet. `wait` false: never block (the core);
+/// a full socket is `WouldBlock`.
+pub fn send(fd: RawFd, frame: &[u8], wait: bool) -> io::Result<()> {
+    if frame.len() > MAX_MSG + 4 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "message too long"));
+    }
+    let flags = libc::MSG_NOSIGNAL | if wait { 0 } else { libc::MSG_DONTWAIT };
+    loop {
+        let n = unsafe { libc::send(fd, frame.as_ptr() as *const _, frame.len(), flags) };
+        if n >= 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+}
+
+pub enum Recv {
+    /// A packet is in the buffer.
+    Msg,
+    /// Nothing waiting (`wait` false).
+    Empty,
+    /// The other side closed.
+    Eof,
+}
+
+/// Receive one packet into `buf` (resized to it). `wait` false: never block.
+pub fn recv(fd: RawFd, buf: &mut Vec<u8>, wait: bool) -> io::Result<Recv> {
+    let dw = if wait { 0 } else { libc::MSG_DONTWAIT };
+    loop {
+        // the packet's size first (MSG_TRUNC reports it whole), so the
+        // buffer is only as big as the largest message seen
+        let mut b = [0u8; 1];
+        let n = unsafe { libc::recv(fd, b.as_mut_ptr() as *mut _, 1, libc::MSG_PEEK | libc::MSG_TRUNC | dw) };
+        if n < 0 {
+            let e = io::Error::last_os_error();
+            match e.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => return Ok(Recv::Empty),
+                // the peer closed with messages of ours unread: reported
+                // once, before what it sent us (an Exit) is read; EOF follows
+                io::ErrorKind::ConnectionReset => continue,
+                _ => return Err(e),
+            }
+        }
+        if n == 0 {
+            return Ok(Recv::Eof);
+        }
+        buf.resize(n as usize, 0);
+        let m = unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut _, buf.len(), dw) };
+        if m < 0 {
+            let e = io::Error::last_os_error();
+            if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionReset) {
+                continue;
+            }
+            return Err(e);
+        }
+        buf.truncate(m as usize);
+        return Ok(if m == 0 { Recv::Eof } else { Recv::Msg });
+    }
+}
+
+/// A connected SOCK_SEQPACKET pair, close-on-exec.
+pub fn pair() -> io::Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { (std::os::fd::OwnedFd::from_raw_fd(fds[0]), std::os::fd::OwnedFd::from_raw_fd(fds[1])) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    fn st() -> Status {
+        Status { up: true, csq: Some(21), oper: "Vodafone EG".into(), act: Some(7), creg: Some(1), cgreg: None, cgatt: Some(true), sim: Some(false), apn: "internet".into() }
+    }
+    fn to_app() -> Vec<ToApp> {
+        vec![
+            ToApp::Hello { proto: PROTO, body_y: 20, body_h: -3, host: true, data: "/sdcard/.weaveros".into() },
+            ToApp::Key(Ev::Press(Key::Digit(7))),
+            ToApp::Key(Ev::Repeat(Key::SoftR)),
+            ToApp::Key(Ev::Long(Key::Hash)),
+            ToApp::Key(Ev::Release(Key::Up)),
+            ToApp::Draw { dt_ms: 33 },
+            ToApp::Status(Snapshot {
+                st: st(),
+                st2: Status::default(),
+                calls: vec![Call { sim: 1, idx: 2, incoming: true, stat: 4, num: "+201029914996".into() }],
+                batt: (Some(64), true),
+            }),
+            ToApp::Status(Snapshot::default()),
+            ToApp::ModemEvent(Event::Done(9, false, "ERROR".into())),
+            ToApp::ModemEvent(Event::Sms(vec![Sms { idx: 3, mine: false, num: "+20".into(), date: "24/11/20".into(), text: "مرحبا, hi".into() }])),
+            ToApp::ModemEvent(Event::SmsSent(true, String::new())),
+            ToApp::ModemEvent(Event::SimBook(Ok(vec![("Mum".into(), "0100".into())]))),
+            ToApp::ModemEvent(Event::SimBook(Err("no SIM".into()))),
+            ToApp::ModemEvent(Event::NewSms),
+            ToApp::PrefsChanged,
+            ToApp::LookChanged,
+            ToApp::Pause,
+            ToApp::Resume,
+            ToApp::CallAudio { on: true },
+            ToApp::Quit,
+        ]
+    }
+    fn from_app() -> Vec<FromApp> {
+        let chrome = Chrome { title: "Calculator".into(), keys: ("Clear".into(), "=".into(), "Back".into()), bare: false };
+        vec![
+            FromApp::Ready { chrome: chrome.clone(), kind: kind_code(crate::app::Kind::Term) },
+            FromApp::Frame { y0: 20, y1: 294, more: true },
+            FromApp::Chrome(Chrome { bare: true, ..chrome }),
+            FromApp::Modem(Req::Raw(4, "AT+CSQ".into(), 3000)),
+            FromApp::Modem(Req::RawOn(1, 5, "AT+COPS?".into(), 9000)),
+            FromApp::Modem(Req::SimBook),
+            FromApp::Modem(Req::DialOn(1, "*100#".into())),
+            FromApp::Modem(Req::Answer),
+            FromApp::Modem(Req::Hangup),
+            FromApp::Modem(Req::SmsList),
+            FromApp::Modem(Req::SmsSend("+20".into(), "hi".into())),
+            FromApp::Modem(Req::SmsSendOn(1, "+20".into(), "hi".into())),
+            FromApp::Modem(Req::Fast(true)),
+            FromApp::Toast("Saved".into()),
+            FromApp::Notify { kind: NKind::Sms, title: "t".into(), body: "b".into(), arg: "a".into() },
+            FromApp::PrefsChanged,
+            FromApp::LookChanged,
+            FromApp::AudioReleased,
+            FromApp::Exit { home: true },
+        ]
+    }
+
+    #[test]
+    fn every_message_round_trips() {
+        for m in to_app() {
+            assert_eq!(ToApp::decode(&m.encode()), Ok(m.clone()), "{m:?}");
+        }
+        for m in from_app() {
+            assert_eq!(FromApp::decode(&m.encode()), Ok(m.clone()), "{m:?}");
+        }
+    }
+
+    #[test]
+    fn every_key_round_trips() {
+        let mut keys = vec![Key::Up, Key::Down, Key::Left, Key::Right, Key::Ok, Key::SoftL, Key::SoftR, Key::Call, Key::End, Key::Star, Key::Hash];
+        keys.extend((0..10).map(Key::Digit));
+        for k in keys {
+            for e in [Ev::Press(k), Ev::Repeat(k), Ev::Long(k), Ev::Release(k)] {
+                assert_eq!(ToApp::decode(&ToApp::Key(e).encode()), Ok(ToApp::Key(e)));
+            }
+        }
+        for k in [crate::app::Kind::Normal, crate::app::Kind::Home, crate::app::Kind::Call, crate::app::Kind::Lock, crate::app::Kind::Term, crate::app::Kind::Clock] {
+            assert!(kind_of(kind_code(k)) == k);
+        }
+    }
+
+    #[test]
+    fn bad_frames_are_errors_not_panics() {
+        let good = ToApp::Hello { proto: 1, body_y: 20, body_h: 274, host: false, data: "/d".into() }.encode();
+        // every truncation, and every single-byte corruption, decodes or fails cleanly
+        for n in 0..good.len() {
+            assert!(ToApp::decode(&good[..n]).is_err());
+        }
+        for i in 0..good.len() {
+            for v in [0u8, 1, 0x7f, 0xff] {
+                let mut b = good.clone();
+                b[i] = v;
+                let _ = ToApp::decode(&b);
+                let _ = FromApp::decode(&b);
+            }
+        }
+        // a huge list count does not allocate: it is checked against the frame
+        let mut f = Wr::new(5);
+        f.u8(1).u32(u32::MAX);
+        assert_eq!(ToApp::decode(&f.done()), Err(Error::Short));
+        // trailing bytes, unknown tag, length over the limit
+        let mut b = ToApp::Quit.encode();
+        b.push(0);
+        assert!(ToApp::decode(&b).is_err());
+        assert_eq!(ToApp::decode(&Wr::new(0x7e).done()), Err(Error::Bad("tag")));
+        assert_eq!(split(&((MAX_MSG + 1) as u32).to_le_bytes()), Err(Error::Bad("length")));
+    }
+
+    #[test]
+    fn split_cuts_a_stream() {
+        let a = ToApp::Draw { dt_ms: 33 }.encode();
+        let b = ToApp::Quit.encode();
+        let s: Vec<u8> = a.iter().chain(&b).copied().collect();
+        // byte by byte: nothing until a frame is whole
+        for n in 0..a.len() {
+            assert_eq!(split(&s[..n]), Ok(None));
+        }
+        let (f, used) = split(&s).unwrap().unwrap();
+        assert_eq!((f[0], used), (3, a.len()));
+        let (f, used) = split(&s[used..]).unwrap().unwrap();
+        assert_eq!((f[0], used), (11, b.len()));
+    }
+
+    #[test]
+    fn over_the_socket_pair() {
+        let (a, b) = pair().unwrap();
+        let mut buf = Vec::new();
+        assert!(matches!(recv(b.as_raw_fd(), &mut buf, false).unwrap(), Recv::Empty));
+        for m in to_app() {
+            send(a.as_raw_fd(), &m.encode(), false).unwrap();
+        }
+        for m in to_app() {
+            assert!(matches!(recv(b.as_raw_fd(), &mut buf, false).unwrap(), Recv::Msg));
+            assert_eq!(ToApp::decode(&buf), Ok(m));
+        }
+        // a big message (a long SMS list) arrives whole
+        let big = ToApp::ModemEvent(Event::Sms((0..400).map(|i| Sms { idx: i, mine: false, num: "+20".into(), date: String::new(), text: "x".repeat(150) }).collect()));
+        send(a.as_raw_fd(), &big.encode(), true).unwrap();
+        assert!(matches!(recv(b.as_raw_fd(), &mut buf, true).unwrap(), Recv::Msg));
+        assert_eq!(ToApp::decode(&buf), Ok(big));
+        drop(a);
+        assert!(matches!(recv(b.as_raw_fd(), &mut buf, false).unwrap(), Recv::Eof));
+    }
+
+    #[test]
+    fn last_words_survive_a_close_with_unread_messages() {
+        // the app exits (closing its end) with a Draw of ours unread, right
+        // after its Exit: the core must still read the Exit before EOF
+        let (core, app) = pair().unwrap();
+        send(core.as_raw_fd(), &ToApp::Draw { dt_ms: 33 }.encode(), false).unwrap();
+        send(app.as_raw_fd(), &FromApp::Exit { home: false }.encode(), false).unwrap();
+        drop(app);
+        let mut buf = Vec::new();
+        assert!(matches!(recv(core.as_raw_fd(), &mut buf, false).unwrap(), Recv::Msg));
+        assert_eq!(FromApp::decode(&buf), Ok(FromApp::Exit { home: false }));
+        assert!(matches!(recv(core.as_raw_fd(), &mut buf, false).unwrap(), Recv::Eof));
+    }
+}

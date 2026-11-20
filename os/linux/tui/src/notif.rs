@@ -24,7 +24,7 @@ pub enum NKind {
 }
 
 impl NKind {
-    fn ch(self) -> char {
+    pub fn ch(self) -> char {
         match self {
             NKind::Missed => 'm',
             NKind::Sms => 's',
@@ -32,7 +32,7 @@ impl NKind {
             NKind::Info => 'i',
         }
     }
-    fn from(c: char) -> NKind {
+    pub fn from(c: char) -> NKind {
         match c {
             'm' => NKind::Missed,
             's' => NKind::Sms,
@@ -104,7 +104,15 @@ impl Store {
             .collect();
         Store { path, list, fresh: None }
     }
+    /// A store that keeps nothing (a card app's: what it posts goes to the
+    /// core's store over ipc, through `fresh`).
+    pub fn memory() -> Store {
+        Store { path: PathBuf::new(), list: Vec::new(), fresh: None }
+    }
     fn save(&self) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
         let s: String = self
             .list
             .iter()

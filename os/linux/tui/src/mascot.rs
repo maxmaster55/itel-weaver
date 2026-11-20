@@ -5,7 +5,7 @@
 //! the Agent busy, night, a long idle).
 //!
 //! Every one of mascot-core's 49 states has a place: see `Ev::reaction`,
-//! `app_state` and the ambient choice in main.rs (the table in
+//! `app_state` and the ambient choice in bin/wtui.rs (the table in
 //! `tests::every_state_is_used` keeps it that way).
 //!
 //! Drawing goes through a small cache per size: the mascot is rendered
@@ -435,10 +435,10 @@ mod tests {
     use super::*;
 
     /// Every one of mascot-core's states is used somewhere: a reaction, an
-    /// app, the ambient choice (main.rs) or a streak.
+    /// app, the ambient choice (bin/wtui.rs) or a streak.
     #[test]
     fn every_state_is_used() {
-        let src = [include_str!("mascot.rs"), include_str!("main.rs")].concat();
+        let src = [include_str!("mascot.rs"), include_str!("bin/wtui.rs")].concat();
         let missing: Vec<&str> = State::ALL.iter().map(|s| format!("{s:?}")).filter(|n| !src.contains(&format!("=> {n},")) && !src.contains(&format!("({n},")) && !src.contains(&format!("S::{n}")) && !src.contains(&format!("State::{n},"))).map(|n| Box::leak(n.into_boxed_str()) as &str).collect();
         assert!(missing.is_empty(), "states with no use: {missing:?}");
         assert_eq!(State::ALL.len(), 49);

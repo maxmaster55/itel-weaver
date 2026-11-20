@@ -8,40 +8,14 @@
 //! LCD. Animations use rune-motion springs and run at up to 30 frames a
 //! second while something moves; otherwise the loop sleeps until a key, the
 //! modem or the next quarter second.
+//!
+//! This is the resident core (docs/design-rune-drawer-claude.md, section 1):
+//! card apps run as `wtui-apps <app>` processes (wtui::launcher), whose
+//! sockets are polled here with the keypad.
 
-mod app;
-mod conf;
-mod arabic;
-mod smspdu;
-mod notif;
-mod devlink;
-mod devsvc;
-mod devrun;
-mod usbbanner;
-mod audio;
-mod pcm;
-mod media;
-mod headset;
-mod sound;
-mod speech;
-mod apps;
-mod gfx;
-mod mascot;
-mod wasm;
-mod devapi;
-mod input;
-mod modem;
-mod motion;
-mod incall;
-mod net;
-mod t9;
-mod theme;
-mod ui;
-mod rtc;
-mod rune;
-mod wifi;
-
-use app::{ClockState, Cx, Kind, Nav, Screen};
+use wtui::app::{self, Cx, Kind, Nav, Screen};
+use wtui::{apps, devlink, devsvc, devrun, gfx, headset, incall, input, launcher, mascot, media, modem, motion, notif, pcm, rtc, sound, theme, ui, usbbanner, wifi};
+use wtui::{audio, local_hm};
 use gfx::{Canvas, Rect, H, W};
 use input::{Ev, Input, Key};
 use std::fs::{File, OpenOptions};
@@ -352,22 +326,6 @@ fn wake(cx: &mut Cx, lcd: &mut Lcd) {
     lcd.invalidate();
 }
 
-pub fn clock_str(f: &str) -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    let mut b = [0u8; 64];
-    let c = std::ffi::CString::new(f).unwrap();
-    let n = unsafe { libc::strftime(b.as_mut_ptr() as _, b.len(), c.as_ptr(), &tm) };
-    String::from_utf8_lossy(&b[..n]).into_owned()
-}
-pub fn local_hm() -> (u8, u8, u8) {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    (tm.tm_hour as u8, tm.tm_min as u8, tm.tm_sec as u8)
-}
-
 fn battery(host: bool) -> (Option<u8>, bool) {
     if host {
         return (Some(64), false);
@@ -375,25 +333,6 @@ fn battery(host: bool) -> (Option<u8>, bool) {
     let cap = std::fs::read_to_string("/sys/class/power_supply/battery/capacity").ok().and_then(|s| s.trim().parse().ok());
     let st = std::fs::read_to_string("/sys/class/power_supply/battery/status").unwrap_or_default();
     (cap, st.starts_with("Charging") || st.starts_with("Full"))
-}
-
-/// Hand the screen and keypad to another program (a wapp) until it exits.
-fn run_external(argv: &[String], input: &Input, lcd: &mut Lcd, cx: &mut Cx) {
-    if cx.host {
-        cx.say(format!("(PC test: would run {})", argv.join(" ")));
-        return;
-    }
-    input.grab(false);
-    let st = std::process::Command::new(&argv[0]).args(&argv[1..]).status();
-    input.grab(true);
-    lcd.graphics(true);
-    lcd.invalidate();
-    cx.apply_display();
-    match st {
-        Ok(s) if s.success() => {}
-        Ok(s) => cx.say(format!("app stopped ({s})")),
-        Err(e) => cx.say(format!("{}: {e}", argv[0])),
-    }
 }
 
 fn main() {
@@ -452,35 +391,9 @@ fn main() {
     let mut input = Input::open(dev.as_deref(), Some(&fifo));
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
 
-    let cfg = Cx::open_settings(&data);
-    let prefs = (*cfg.get()).clone();
     let notifs = notif::Store::open(&data);
-    let look = theme::Conf::load(&data);
-    let mut cx = Cx {
-        notifs,
-        t: theme::Theme::from_conf(&look),
-        look,
-        prefs,
-        cfg,
-        modem: modem::Modem::start(fake, data.clone()),
-        st: Default::default(),
-        st2: Default::default(),
-        calls: Vec::new(),
-        data,
-        host,
-        toast: None,
-        batt: battery(host),
-        clock: ClockState { timer_set: 300, alarm: (7, 0), ..Default::default() },
-        ext: None,
-        locked: false,
-        reqid: 0,
-        asleep: false,
-        last_key: Instant::now(),
-        snd: audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p")),
-        vib_on: std::cell::Cell::new(false),
-        sms_pending: false,
-        mascot: mascot::Mood::new(),
-    };
+    let mut cx = Cx::new(data.clone(), host, modem::Modem::start(fake, data), notifs);
+    cx.batt = battery(host);
     cx.apply_tz();
     incall::init(&cx.modem, &cx.data);
     cx.modem.set_sims(apps::simcards::sim_use(&cx.prefs));
@@ -541,7 +454,11 @@ fn main() {
         if !cx.asleep && cx.mascot.wants_frames(big, cx.prefs.is_calm()) {
             timeout = timeout.min(83);
         }
-        let mut pfd: Vec<libc::pollfd> = input.fds().iter().map(|&fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+        // card apps: their sockets wake the loop, their deadlines bound the wait
+        if let Some(d) = cx.apps.timeout_ms() {
+            timeout = timeout.min(d.max(1));
+        }
+        let mut pfd: Vec<libc::pollfd> = input.fds().into_iter().chain(cx.apps.fds()).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
         unsafe { libc::poll(pfd.as_mut_ptr(), pfd.len() as _, timeout) };
         let now = now_ms(START.with(|s| *s));
         input.read(now);
@@ -553,6 +470,8 @@ fn main() {
         cx.st2 = cx.modem.status2();
         cx.calls = cx.modem.calls();
         for e in cx.modem.events() {
+            // answers to a card app's requests go back to it
+            let Some(e) = cx.apps.route(e) else { continue };
             if let modem::Event::NewSms = e {
                 cx.sms_pending = true;
                 cx.modem.send(modem::Req::SmsList);
@@ -660,6 +579,11 @@ fn main() {
             wake(&mut cx, &mut lcd);
             sh.apply(Nav::Pop, &mut cx);
         }
+        // card apps: their messages, call pre-emption (the call screen is up
+        // by now), time limits; then what the top screen makes of it
+        launcher::pump(&mut cx);
+        let nav = sh.top().poll(&mut cx);
+        sh.apply(nav, &mut cx);
 
         // keys
         for e in std::mem::take(&mut input.queue) {
@@ -704,10 +628,6 @@ fn main() {
             }
             let nav = sh.top().key(e, &mut cx);
             sh.apply(nav, &mut cx);
-            if let Some(argv) = cx.ext.take() {
-                run_external(&argv, &input, &mut lcd, &mut cx);
-                last = Instant::now();
-            }
         }
 
         // ticks

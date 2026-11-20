@@ -10,6 +10,35 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
+[lib]
+name = "wtui"
+path = "src/lib.rs"
+
+# The resident core (docs/design-rune-drawer-claude.md, 1.3): build it with
+# `--no-default-features --bin wtui`, so it cannot reach an app-only module.
+[[bin]]
+name = "wtui"
+path = "src/bin/wtui.rs"
+
+# Card apps, one per process: `wtui-apps <app-id>` (1.4), started by the core.
+[[bin]]
+name = "wtui-apps"
+path = "src/bin/wtui-apps.rs"
+required-features = ["apps"]
+
+# Launches Calculator through the core on the PC (needs both binaries).
+[[test]]
+name = "launch"
+path = "tests/launch.rs"
+required-features = ["apps"]
+
+[features]
+# On by default so `cargo build` / `cargo test` build and test both programs.
+# `apps`: the modules that run only in `wtui-apps` (section 5). Phase 2 moves
+# the app-only dependencies (rustls, wasmi, decoders, ...) behind it too.
+default = ["apps"]
+apps = []
+
 [dependencies]
 # springs, transitions and colour lerps: the motion crate of the owner's fork
 # of Rune (MIT); it has no dependencies of its own

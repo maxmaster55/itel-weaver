@@ -9,23 +9,23 @@ pub struct App {
     pub name: &'static str,
     pub hint: &'static str,
     pub icon: &'static [u8],
-    pub open: fn(&Cx) -> Box<dyn Screen>,
+    pub open: fn(&mut Cx) -> Nav,
 }
 
 pub const APPS: &[App] = &[
-    App { name: "Music", hint: "mp3 wav ogg player", icon: &ICON_MUSIC, open: |_| Box::new(super::music::Music::new()) },
-    App { name: "Audiobooks", hint: "books from /sdcard/Audiobooks", icon: &ICON_HEADPHONES, open: |_| Box::new(super::audiobooks::Library::new()) },
-    App { name: "FM radio", hint: "Marlin2 FM to the speaker, presets", icon: &ICON_RADIO, open: |_| Box::new(super::radio::Radio::new()) },
-    App { name: "Calculator", hint: "keypad arithmetic", icon: &ICON_CALC, open: |_| Box::new(super::calc::Calc::new()) },
-    App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |_| Box::new(super::calendar::Calendar::new()) },
-    App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |_| Box::new(super::notes::Notes::new()) },
-    App { name: "Recorder", hint: "voice notes (mic not ready)", icon: &ICON_MIC, open: |_| Box::new(super::recorder::Recorder::new()) },
-    App { name: "Browser", hint: "text web pages and links", icon: &ICON_GLOBE, open: |_| Box::new(super::browser::Browser::new()) },
-    App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |_| Box::new(super::reader::Reader::new()) },
-    App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |_| Box::new(super::units::Units::new()) },
-    App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |_| Box::new(super::worldclock::WorldClock::new()) },
-    App { name: "SIM tools", hint: "PIN, PUK, USSD codes", icon: &ICON_SIMCARD, open: |_| Box::new(super::simtools::SimTools::new()) },
-    App { name: "Games", hint: "Trail and Fuse", icon: &ICON_GAME, open: |_| Box::new(super::games::Games::new()) },
+    App { name: "Music", hint: "mp3 wav ogg player", icon: &ICON_MUSIC, open: |_| Nav::Push(Box::new(super::music::Music::new())) },
+    App { name: "Audiobooks", hint: "books from /sdcard/Audiobooks", icon: &ICON_HEADPHONES, open: |_| Nav::Push(Box::new(super::audiobooks::Library::new())) },
+    App { name: "FM radio", hint: "Marlin2 FM to the speaker, presets", icon: &ICON_RADIO, open: |_| Nav::Push(Box::new(super::radio::Radio::new())) },
+    App { name: "Calculator", hint: "keypad arithmetic", icon: &ICON_CALC, open: |cx| crate::launcher::open(cx, &super::card::CALC) },
+    App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |_| Nav::Push(Box::new(super::calendar::Calendar::new())) },
+    App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |_| Nav::Push(Box::new(super::notes::Notes::new())) },
+    App { name: "Recorder", hint: "voice notes (mic not ready)", icon: &ICON_MIC, open: |_| Nav::Push(Box::new(super::recorder::Recorder::new())) },
+    App { name: "Browser", hint: "text web pages and links", icon: &ICON_GLOBE, open: |_| Nav::Push(Box::new(super::browser::Browser::new())) },
+    App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |_| Nav::Push(Box::new(super::reader::Reader::new())) },
+    App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |_| Nav::Push(Box::new(super::units::Units::new())) },
+    App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |_| Nav::Push(Box::new(super::worldclock::WorldClock::new())) },
+    App { name: "SIM tools", hint: "PIN, PUK, USSD codes", icon: &ICON_SIMCARD, open: |_| Nav::Push(Box::new(super::simtools::SimTools::new())) },
+    App { name: "Games", hint: "Trail and Fuse", icon: &ICON_GAME, open: |_| Nav::Push(Box::new(super::games::Games::new())) },
 ];
 
 pub struct AllApps {
@@ -51,7 +51,7 @@ impl Screen for AllApps {
         if let Some(k) = arrow(e) {
             match k {
                 Key::Left => return Nav::Pop,
-                Key::Right => return Nav::Push((APPS[self.list.sel].open)(cx)),
+                Key::Right => return (APPS[self.list.sel].open)(cx),
                 _ => {
                     self.list.key(k);
                 }
@@ -59,7 +59,7 @@ impl Screen for AllApps {
             return Nav::Stay;
         }
         match e {
-            Ev::Press(Key::Ok) => Nav::Push((APPS[self.list.sel].open)(cx)),
+            Ev::Press(Key::Ok) => (APPS[self.list.sel].open)(cx),
             Ev::Press(Key::SoftR) => Nav::Pop,
             _ => Nav::Stay,
         }

@@ -696,6 +696,54 @@ app end to end (Calculator). Everything else still compiles into the core for no
 Risks: `Cx` is a god object (list what each moved screen touches first); the lock-step
 frame exchange must never block the core loop.
 
+*As built (2026-11-20, branch `phase1-split`).* `src/lib.rs` (every module) with
+`src/bin/wtui.rs` (the old `main.rs`) and `src/bin/wtui-apps.rs`; feature `apps` is on
+by default so `cargo build`/`cargo test` make and test both, and the core is built
+`--no-default-features --bin wtui` (`build-linux.sh`, `wtui-size.sh`), where
+`apps::calc` does not exist. `build-linux.sh` puts `wtui-apps` on the card beside
+`wtui`; the core finds it as `$WTUI_APPS_BIN`, beside its own binary, or
+`/sdcard/.weaveros/bin/wtui-apps`. `ipc.rs`: the 1.4 messages except `Mascot`, `Open`,
+`Background`, `KeepAwake`, `Clock` (left for their first users in phase 2); `Exit`
+carries `home`; the length is `u32` (an SMS list can pass 64 KB), capped at 192 KB.
+`launcher.rs`: the rules are a pure `Machine` (unit-tested), `Proc` runs them on a
+process, `RemoteScreen` is the stack entry; `Screen` gained `poll` (top screen, every
+turn) so an app's `Exit` or death acts within a frame. While visible, an app gets a
+`Draw` per key, per animation frame, and every 250 ms (the tick core screens get), never
+two outstanding; its rows are copied out of the memfd on `Frame` into the screen's own
+buffer (no tearing). Limits: no `Ready` in 5 s, or no `Frame` 5 s after a `Draw` ->
+`SIGKILL`, Home, toast; socket closed without `Exit` -> same ("stopped"); `Quit` ->
+500 ms -> `SIGKILL`. Calls: `Pause` + `SIGSTOP` to every app; one holding the playback
+PCM (seen in `/proc/PID/fd`) gets `CallAudio{on}` first, counts as a holder of
+`audio::CALL_GATE` (so ATA/ATD waits for it) and is killed if `AudioReleased` is not
+back in 250 ms; at the end `SIGCONT` + `Resume`; card apps do not open in a call. Apps
+run at nice 5, idle I/O class, `oom_score_adj` 500, `PR_SET_PDEATHSIG`. `apphost.rs`
+builds `Cx` with `Cx::new` (now shared) on a proxy `Modem` (requests to the core, whose
+ids the core remaps; the snapshot mirrored from `Status`), a memory-only notification
+store and, on the PC, no sound device; its header lists what each `Cx` field means in
+an app (Calculator uses `t` only). `Cx::ext`/`run_external` are gone. Calculator is the
+one app moved; it opens from Menu/All apps through `launcher::open`.
+Checks: ipc round trip of every message and key, truncation/corruption, a close with
+unread messages; `Machine` spawn/frame/key/pause-resume/audio/crash/hang/quit;
+`tests/launch.rs` runs the core with `--host --fake`, opens Calculator, types `12*3o` and
+compares the body with Calculator drawn in process, then End, Back, `SIGSTOP` + End
+(Home at once, killed at 500 ms, reaped), `SIGKILL` (Home, "stopped"), and a fake call
+(`SIGSTOP`, `SIGCONT`, typing again). PNGs of Menu, Calculator, `12+3=` and Back equal
+the pre-split ones in the body. x86-64 text+data: core 7,195,285 B (was 7,075,879; the
+launcher and ipc are ~23 KB, the rest is LTO inlining that moved with the lib/bin split;
+gate raised to 7,200,000), `wtui-apps` 902,932 B. Not done: transitions inside an app's
+own stack (it switches screens without the slide), low-memory policy, a `Pause` hook in
+`Screen`.
+
+*Moving the next app (checklist for phase 2).* (1) List the `Cx` fields the screen and
+everything it pushes touch against the table in `apphost.rs`; anything in the "NOT
+shared" rows needs its message first. (2) `#[cfg(feature = "apps")]` on its module in
+`apps/mod.rs`; fix what the core build (`cargo build --no-default-features --bin
+wtui`) then reports. (3) An `AppInfo` and a `make` arm in `apps/card.rs`. (4) Its
+launcher entry calls `launcher::open(cx, &card::X)`. (5) If it plays sound, it must
+answer `CallAudio` (apphost does it for the in-process player; check streams). (6) If it
+keeps running without the screen (music), implement `Background` first. (7) A step in
+`tests/launch.rs` or a `wtui-pc.sh` run, PNGs before and after.
+
 **2. Empty the core** [implementer, deep-implementer for 2c-2d]
 Move apps in batches, each batch a commit: (a) tools: calendar, notes, units, world
 clock, games, torch, clock UI, reader; (b) settings and its pages (prefs/look/clock

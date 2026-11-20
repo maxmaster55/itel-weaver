@@ -120,19 +120,6 @@ impl Input {
     pub fn fds(&self) -> Vec<RawFd> {
         self.dev.iter().chain(self.fifo.iter()).map(|f| f.as_raw_fd()).collect()
     }
-    /// Let go of the keypad (another program takes it) and take it back.
-    pub fn grab(&self, on: bool) {
-        if let Some(d) = &self.dev {
-            unsafe { libc::ioctl(d.as_raw_fd(), 0x40044590u32 as _, on as libc::c_int) };
-            if on {
-                // drop what was typed for the other program
-                let fd = d.as_raw_fd();
-                let mut b = [0u8; 512];
-                while unsafe { libc::read(fd, b.as_mut_ptr() as _, b.len()) } > 0 {}
-            }
-        }
-    }
-
     fn down(&mut self, k: Key, now: u64) {
         if self.released.iter().any(|&(rk, t)| rk == Some(k) && now.saturating_sub(t) < DEBOUNCE_MS) {
             return;
