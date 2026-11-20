@@ -1,0 +1,1 @@
+{"state": "command", "message": "phoned status; uptime; df -h /sdcard | tail -n 1; free | head -n 2; wcnctl info | head -n 5", "time": 1795164321}
