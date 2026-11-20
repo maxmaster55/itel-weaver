@@ -789,11 +789,9 @@ fn main() {
                 cx.mascot.react(mascot::Ev::Alarm);
             }
             mood_prev.alarm = cx.clock.ringing != 0;
-            // the Agent's chats move on in the background (apps/agent/store.rs)
-            let top = sh.stack.last().map(|s| s.title()).unwrap_or_default();
-            apps::agent::background(&mut cx, &top);
-            // and Claude's replies (apps/claude.rs)
-            apps::claude::background(&mut cx);
+            // the Agent's requests and Claude's replies run in their apps:
+            // busy while one of them has background work
+            cx.mascot.agent_busy = cx.apps.background().iter().any(|b| matches!(b.0.id, "agent" | "claude"));
             // the ambient face when no reaction runs
             let (hh, _, _) = local_hm();
             let idle = cx.last_key.elapsed().as_secs();

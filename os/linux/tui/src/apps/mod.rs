@@ -24,17 +24,23 @@ pub mod setfx;
 
 // ---- still in the core, moving out in later batches of phase 2
 pub mod agent;
-pub mod browser;
-pub mod claude;
-pub mod kit;
-pub mod notes;
 pub mod radio;
 pub mod mic;
-pub mod term;
-pub mod textview;
 pub mod wapps;
 
 // ---- card apps (wtui-apps)
+#[cfg(feature = "apps")]
+pub mod browser;
+#[cfg(feature = "apps")]
+pub mod claude;
+#[cfg(feature = "apps")]
+pub mod kit;
+#[cfg(feature = "apps")]
+pub mod notes;
+#[cfg(feature = "apps")]
+pub mod term;
+#[cfg(feature = "apps")]
+pub mod textview;
 #[cfg(feature = "apps")]
 pub mod recorder;
 #[cfg(feature = "apps")]

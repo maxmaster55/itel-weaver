@@ -66,7 +66,6 @@ pub type Background = fn(&mut crate::app::Cx, shown: bool) -> Option<Bg>;
 #[cfg(feature = "apps")]
 pub fn make(id: &str, arg: &str) -> Option<(Box<dyn crate::app::Screen>, Option<Background>)> {
     use super::*;
-    let _ = arg;
     Some(match id {
         "calc" => (Box::new(calc::Calc::new()), None),
         "calendar" => (Box::new(calendar::Calendar::new()), None),
@@ -86,6 +85,12 @@ pub fn make(id: &str, arg: &str) -> Option<(Box<dyn crate::app::Screen>, Option<
         "recorder" => (Box::new(recorder::Recorder::new()), None),
         // Files plays songs in place (fview): the same work as Music
         "files" => (Box::new(files::Files::new()), Some(crate::media::background)),
+        "browser" => (Box::new(browser::Browser::new()), None),
+        "agent" => (Box::new(agent::Agent::new()), Some(agent::background)),
+        "terminal" => (Box::new(term::Term::new()), Some(agent::terminal)),
+        // `wtui-apps claude <conversation id>`: that chat (from a notification)
+        "claude" if !arg.is_empty() => (Box::new(claude::chat::screen(arg)), Some(claude::background)),
+        "claude" => (Box::new(claude::screen()), Some(claude::background)),
         _ => return None,
     })
 }

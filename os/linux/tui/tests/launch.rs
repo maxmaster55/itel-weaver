@@ -234,6 +234,23 @@ fn a_call_stops_the_app_until_it_ends() {
     assert_eq!(core.apps(), vec![app], "the same process");
 }
 
+/// Batch (d), network: the dock's Claude tile starts the Claude app
+/// (`wtui-apps claude`); with no key it shows its setup card; Back closes it.
+#[test]
+fn network_claude_opens_from_the_dock() {
+    let mut core = Core::start("claude");
+    let home = core.fb();
+    // the dock: Phone, Messages, Claude, Apps
+    core.press("rro");
+    let app = wait(Duration::from_secs(5), || core.apps().first().copied()).unwrap_or_else(|| panic!("Claude started; log:\n{}", core.log()));
+    let cmd = std::fs::read_to_string(format!("/proc/{app}/cmdline")).unwrap_or_default();
+    assert!(cmd.split('\0').nth(1) == Some("claude"), "{cmd:?}");
+    wait(Duration::from_secs(5), || (body(&core.fb()) != body(&home)).then_some(())).expect("Claude on screen");
+    core.press("]");
+    wait(Duration::from_secs(3), || core.apps().is_empty().then_some(())).unwrap_or_else(|| panic!("Back closed it; log:\n{}", core.log()));
+    assert!(!core.log().contains("ended:"), "{}", core.log());
+}
+
 /// A silent 16-bit mono WAV of `secs` seconds at 8 kHz.
 fn wav(secs: u32) -> Vec<u8> {
     let data = secs * 8000 * 2;
@@ -275,11 +292,14 @@ fn media_music_keeps_playing_off_screen() {
     assert_eq!(core.apps(), vec![app], "still the one player after the call");
     // opened again: the same process, shown again
     let (row, col) = wtui::apps::menu::cell_of("Music").unwrap();
-    core.press("e]");
+    // the ended call closes itself (1.8 s); red then dismisses the missed-call banner
+    std::thread::sleep(Duration::from_millis(2000));
+    core.press("ee]");
     core.press(&("d".repeat(row) + &"r".repeat(col)));
     core.press("o");
     std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(core.apps(), vec![app], "re-attached, not started again; log:\n{}", core.log());
+    let cmd = |p: &i32| std::fs::read_to_string(format!("/proc/{p}/cmdline")).unwrap_or_default().replace('\0', " ");
+    assert_eq!(core.apps(), vec![app], "re-attached, not started again: {:?}; log:\n{}", core.apps().iter().map(cmd).collect::<Vec<_>>(), core.log());
     assert!(!core.log().contains("ended:"), "{}", core.log());
 }
 

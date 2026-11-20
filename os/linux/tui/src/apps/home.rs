@@ -44,15 +44,15 @@ pub fn open(i: usize, cx: &mut Cx) -> Nav {
         2 => Box::new(super::contacts::Contacts::new()),
         3 => Box::new(super::calllog::CallLog::new()),
         4 => return card_app(cx, &card::NETWORK),
-        5 => Box::new(super::term::Term::new()),
+        5 => return card_app(cx, &card::TERMINAL),
         6 => Box::new(super::wapps::Wapps::new()),
         7 => return card_app(cx, &card::FILES),
         8 => return card_app(cx, &card::CLOCK),
         9 => return card_app(cx, &card::TORCH),
         10 => return card_app(cx, &card::SETTINGS),
-        12 => Box::new(super::agent::Agent::new()),
+        12 => return card_app(cx, &card::AGENT),
         13 => Box::new(super::notifs::screen()),
-        14 => Box::new(super::claude::screen()),
+        14 => return card_app(cx, &card::CLAUDE),
         _ => Box::new(super::power::screen()),
     };
     Nav::Push(s)

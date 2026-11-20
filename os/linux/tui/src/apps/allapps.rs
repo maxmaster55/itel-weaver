@@ -20,7 +20,7 @@ pub const APPS: &[App] = &[
     App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |cx| crate::launcher::open(cx, &super::card::CALENDAR) },
     App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |cx| crate::launcher::open(cx, &super::card::NOTES) },
     App { name: "Recorder", hint: "voice notes (mic not ready)", icon: &ICON_MIC, open: |cx| crate::launcher::open(cx, &super::card::RECORDER) },
-    App { name: "Browser", hint: "text web pages and links", icon: &ICON_GLOBE, open: |_| Nav::Push(Box::new(super::browser::Browser::new())) },
+    App { name: "Browser", hint: "text web pages and links", icon: &ICON_GLOBE, open: |cx| crate::launcher::open(cx, &super::card::BROWSER) },
     App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |cx| crate::launcher::open(cx, &super::card::READER) },
     App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |cx| crate::launcher::open(cx, &super::card::UNITS) },
     App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |cx| crate::launcher::open(cx, &super::card::WORLDCLOCK) },

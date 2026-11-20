@@ -308,6 +308,8 @@ pub fn run(id: &str, arg: &str) -> i32 {
         bg: None,
         clock,
     };
+    // background work starts with the app (the Agent's store, say), before its first screen
+    h.background(&mut cx);
     h.stack[0].enter(&mut cx);
     let (c, kind) = (chrome(h.stack[0].as_ref(), &cx), h.stack[0].kind());
     h.send(&FromApp::Ready { chrome: c.clone(), kind: ipc::kind_code(kind) });

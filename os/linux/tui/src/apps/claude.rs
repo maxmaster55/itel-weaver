@@ -337,9 +337,17 @@ impl View for Claude {
     }
 }
 
-/// From the main loop: a reply that ends while its chat is not on screen
-/// is said in Alerts (OK there opens the chat).
-pub fn background(cx: &mut Cx) {
+/// The Claude app's background work (apps::card): while a reply is in
+/// flight the process stays when its screen closes ("Claude is answering").
+/// A reply that ends while its chat is not on screen (or the app is not)
+/// is said in Alerts, whose OK opens the chat (`wtui-apps claude <id>`).
+pub fn background(cx: &mut Cx, shown: bool) -> Option<super::card::Bg> {
+    let busy = worker::snapshot().phase.busy();
+    notify_end(cx, shown);
+    busy.then(|| super::card::Bg { label: "Claude is answering\u{2026}".into(), playing: None })
+}
+
+fn notify_end(cx: &mut Cx, shown: bool) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     static GEN: AtomicU64 = AtomicU64::new(0);
     static BUSY: AtomicBool = AtomicBool::new(false);
@@ -349,7 +357,7 @@ pub fn background(cx: &mut Cx) {
     }
     let l = worker::snapshot();
     let was = BUSY.swap(l.phase.busy(), Ordering::Relaxed);
-    if !was || l.phase.busy() || chat::is_open(&l.conv) {
+    if !was || l.phase.busy() || (shown && chat::is_open(&l.conv)) {
         return;
     }
     let first = |s: &str| crate::gfx::fit(&R11, s.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 400);
@@ -363,6 +371,4 @@ pub fn background(cx: &mut Cx) {
     cx.notifs.post(NKind::Info, title, body, format!("{}{}", NOTIF_PREFIX, l.conv));
 }
 
-/// What a Claude notification carries in `Notif::num`: this, then the
-/// conversation id.
-pub const NOTIF_PREFIX: &str = "claude:";
+pub use super::notifs::CLAUDE_PREFIX as NOTIF_PREFIX;

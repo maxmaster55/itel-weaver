@@ -327,6 +327,11 @@ pub fn foreground() {
 }
 
 /// Something is being sent.
+/// Requests still with the cloud agent (sending, sent, being built).
+pub fn active() -> bool {
+    lock().is_some_and(|s| s.reqs.iter().any(|r| matches!(r.st, St::Sending | St::Sent | St::Working)))
+}
+
 pub fn busy() -> bool {
     lock().is_some_and(|s| s.reqs.iter().any(|r| r.st == St::Sending))
 }

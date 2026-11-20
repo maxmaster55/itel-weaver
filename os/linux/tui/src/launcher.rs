@@ -112,11 +112,13 @@ pub struct Machine {
     more: bool,
     /// `CallAudio{on}` was sent
     gated: bool,
+    /// a terminal (`Kind::Term` in `Ready`): red goes to it too (Ctrl-C)
+    pub term: bool,
 }
 
 impl Machine {
     pub fn new(now: Instant) -> Machine {
-        Machine { phase: Phase::Live, ready: false, started: now, draw_at: None, last_draw: None, want: true, more: false, gated: false }
+        Machine { phase: Phase::Live, ready: false, started: now, draw_at: None, last_draw: None, want: true, more: false, gated: false, term: false }
     }
     pub fn alive(&self) -> bool {
         !matches!(self.phase, Phase::Gone(_))
@@ -129,9 +131,15 @@ impl Machine {
     pub fn refresh(&mut self) {
         self.want = true;
     }
-    /// A key for the app. Keys sent before `Ready` wait in the socket, in order.
+    /// A key for the app. Keys sent before `Ready` wait in the socket, in
+    /// order. Red is the core's, but for a terminal's (not its long press:
+    /// the power menu).
     pub fn key(&mut self, e: Ev) -> Vec<Act> {
-        let end = matches!(e, Ev::Press(Key::End) | Ev::Repeat(Key::End) | Ev::Long(Key::End) | Ev::Release(Key::End));
+        let end = match e {
+            Ev::Long(Key::End) => true,
+            Ev::Press(Key::End) | Ev::Repeat(Key::End) | Ev::Release(Key::End) => !self.term,
+            _ => false,
+        };
         if self.phase != Phase::Live || end {
             return vec![];
         }
@@ -160,9 +168,10 @@ impl Machine {
     /// A message from the app (its effects on the core are `Proc`'s).
     pub fn got(&mut self, m: &FromApp) -> Vec<Act> {
         match m {
-            FromApp::Ready { .. } => {
+            FromApp::Ready { kind, .. } => {
                 self.ready = true;
                 self.want = true;
+                self.term = ipc::kind_of(*kind) == Kind::Term;
             }
             FromApp::Frame { more, .. } => {
                 self.draw_at = None;
@@ -789,7 +798,12 @@ impl Screen for RemoteScreen {
         self.p.borrow().chrome.bare
     }
     fn kind(&self) -> Kind {
-        Kind::Normal
+        // a terminal keeps red (the core does not go Home on it)
+        if self.p.borrow().m.term {
+            Kind::Term
+        } else {
+            Kind::Normal
+        }
     }
     fn key(&mut self, e: Ev, _cx: &mut Cx) -> Nav {
         let mut p = self.p.borrow_mut();
@@ -916,6 +930,14 @@ mod tests {
         assert_eq!(m.frame(ms(t, 20)), vec![Act::Send(ToApp::Draw { dt_ms: 20 })]);
         m.got(&FromApp::Frame { y0: 0, y1: 0, more: true });
         assert_eq!(m.frame(ms(t, 520)), vec![Act::Send(ToApp::Draw { dt_ms: 66 })]);
+    }
+
+    #[test]
+    fn a_terminal_gets_red_but_not_its_long_press() {
+        let mut m = Machine::new(Instant::now());
+        m.got(&FromApp::Ready { chrome: Chrome::default(), kind: ipc::kind_code(Kind::Term) });
+        assert_eq!(m.key(Ev::Press(Key::End)), vec![Act::Send(ToApp::Key(Ev::Press(Key::End)))]);
+        assert!(m.key(Ev::Long(Key::End)).is_empty());
     }
 
     #[test]
