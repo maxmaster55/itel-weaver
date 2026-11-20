@@ -10,10 +10,17 @@ fails=0
 check() {	# NAME WANT GOT
     if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: want '$2', got '$3'"; fails=$((fails + 1)); fi
 }
-# canned answers: GET (the !get line), CGATT, CGREG, CGACT; empty = no answer
+# canned answers: GET (the !get line), CGATT, CGREG, CGACT; empty = no answer.
+# With MEM set ("ADDR=VALUE ..." in lower-case hex), !get answers per address
+# and an address not in MEM gets no answer.
+MEM=''
 at() {
     case $1 in
-    '!get:'*) [ -n "$GET" ] && printf '%s\n' "$GET" ;;
+    '!get:'*)
+        if [ -n "$MEM" ]; then
+            a=$(printf '0x%x' $((${1#!get:})))
+            for kv in $MEM; do [ "${kv%%=*}" = "$a" ] && printf '! [%s] = %s\n' "$a" "${kv#*=}"; done
+        else [ -n "$GET" ] && printf '%s\n' "$GET"; fi ;;
     'AT+CGATT?') [ -n "$CGATT" ] && printf '%s\nOK\n' "$CGATT" ;;
     'AT+CGREG?') [ -n "$CGREG" ] && printf '%s\nOK\n' "$CGREG" ;;
     'AT+CGACT?') [ -n "$CGACT" ] && printf '%s\nOK\n' "$CGACT" ;;
@@ -34,4 +41,13 @@ ok_ans; GET='! [0x81e70bec] = 0'; data_check; check "data_check: attached, no ad
 ok_ans; GET=''; data_check; check "data_check: mocord silent" "?" "$lostwhy"
 ok_ans; CGREG='+CGREG: 2,0'; data_check; check "data_check: not registered" "not GPRS-registered (CGREG stat 0)" "$lostwhy"
 ok_ans; CGACT='+CGACT: 1,0'; data_check; check "data_check: context down" "context 1 not active" "$lostwhy"
+
+# gmm_diag: GMM ctx 0x1000 (state 5 at +2144), NAS ctx via 0x81c49e5c -> 0x2000 -> 0x3000
+# (flag byte = top byte of +4288), config 0x4000 (byte +17358 = bits 16..23 of +17356)
+MEM='0x81c49e40=0x1000 0x1860=0x5 0x81c49e5c=0x2000 0x2000=0x3000 0x40c0=0x1000000 0x81c25d60=0x4000 0x83cc=0x10000'
+check "gmm_diag: flag set" "gmm state 5, PS-off flag 1 (config 1)" "$(gmm_diag)"
+MEM='0x81c49e40=0x1000 0x1860=0'
+check "gmm_diag: NAS context unreadable" "gmm state 0, PS-off flag - (config -)" "$(gmm_diag)"
+MEM=''
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
