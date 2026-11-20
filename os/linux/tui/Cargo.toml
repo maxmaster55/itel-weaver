@@ -14,6 +14,11 @@ license = "MIT"
 # springs, transitions and colour lerps: the motion crate of the owner's fork
 # of Rune (MIT); it has no dependencies of its own
 rune-motion = { git = "https://github.com/maxmaster55/rune", rev = "10a39584cc1ff739477be52e333a742a024ac956" }
+# the Rune layer (src/rune): Rune's retained layout store over taffy's
+# flexbox (same rev as rune-motion; it depends only on taffy), and taffy
+# itself for the leaf-measure types its prelude does not export (LayoutOutput)
+rune-taffy = { git = "https://github.com/maxmaster55/rune", rev = "10a39584cc1ff739477be52e333a742a024ac956" }
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 weaver-color = { git = "https://github.com/maxmaster55/weaver-color", rev = "9daa544e6a44feb49c3402ebd934e827594c6ed9" }
 weaver-settings = { git = "https://github.com/maxmaster55/weaver-settings", rev = "f2b397dc14f939953b5bcac47f078c065e446ba7" }
 serde = { version = "1", features = ["derive"] }

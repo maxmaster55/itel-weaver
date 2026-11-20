@@ -305,6 +305,16 @@ impl Theme {
     pub fn default_theme() -> Theme {
         Theme::from_conf(&Conf::default())
     }
+    /// Every colour `a` (0..1) of the way from `under` to itself: how an
+    /// element fading in or out over `under` is drawn (src/rune/paint.rs).
+    pub fn faded(&self, under: Rgb, a: f32) -> Theme {
+        let mut t = *self;
+        let k = (a.clamp(0.0, 1.0) * 255.0) as u32;
+        for c in t.colors_mut() {
+            *c = crate::gfx::mix(*c, under, k);
+        }
+        t
+    }
     /// Every colour, to fade between themes.
     fn colors_mut(&mut self) -> [&mut Rgb; 27] {
         let Theme { ground, panel, card, edge, sep, bar, bar_ink, bar_dim, sel, line, faint, ink, dim, accent, accent_soft, on_accent, accent2, mascot, ok, warn, danger, frost, tiles, .. } = self;

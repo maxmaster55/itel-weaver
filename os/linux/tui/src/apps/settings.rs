@@ -331,7 +331,7 @@ pub fn main_page() -> Page {
             it("About phone", "version, IMEI, storage", "", Kind::Open(|| Box::new(About::new()))),
             it("Hardware test", "vibration, lights, keys, screen", "", Kind::Open(|| Box::new(hardware()))),
             it("Operating system", "switch to the stock OS", "", Kind::Open(|| Box::new(super::ossel::OsSelect::new()))).value(|_| "WeaverOS".into()),
-            it("Power", "lock, restart, power off", "", Kind::Open(|| Box::new(super::power::Power::new()))),
+            it("Power", "lock, restart, power off", "", Kind::Open(|| Box::new(super::power::screen()))),
             it("Reset settings", "every setting to its default", "", Kind::Open(|| Box::new(Confirm::new("Reset every setting?", reset_all)))),
         ],
     )

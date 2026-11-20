@@ -1,102 +1,123 @@
 //! Alerts: the notification list (crate::notif). OK opens what it is about
 //! (the chat for a message, a call back for a missed call), left soft key
 //! removes one, long left clears all. Opening the screen marks all read.
+//!
+//! A Rune view (src/rune): a `listbox` (Up/Down wrap) whose rows are keyed
+//! by the notification, so a removed one fades out and the rows under it
+//! glide up.
 
-use super::arrow;
-use crate::app::{Cx, Nav, Screen};
-use crate::gfx::{Canvas, W};
+use crate::app::{Cx, Nav};
 use crate::input::{Ev, Key};
-use crate::notif::NKind;
-use crate::ui::{self, List, BODY_H};
+use crate::notif::{NKind, Notif};
+use crate::rune::kit::{self, type_};
+use crate::rune::{act, act_arg, col, el, icon, row, text, Act, El, Id, Tok, View, ViewScreen, Vx, C};
+use crate::ui::BODY_H;
 
-pub struct Alerts {
-    list: List,
+const OPEN: u16 = 1;
+
+pub struct Alerts;
+
+pub fn screen() -> ViewScreen {
+    ViewScreen::new(Alerts)
 }
 
-impl Alerts {
-    pub fn new() -> Self {
-        Alerts { list: List::new() }
+/// The colour token of a kind (`NKind::color`, by name).
+fn tok(k: NKind) -> Tok {
+    match k {
+        NKind::Missed | NKind::Battery => Tok::Danger,
+        NKind::Sms => Tok::Accent,
+        NKind::Info => Tok::Ok,
     }
 }
 
-impl Screen for Alerts {
+/// A notification's key: what it is, so a row keeps its identity when the
+/// ones above it go.
+fn key(n: &Notif) -> Id {
+    Id::of(&n.title).bytes(n.body.as_bytes()).bytes(n.num.as_bytes()).mix(n.when as u64).mix(n.kind as u64)
+}
+
+fn row_of(vx: &Vx, i: usize, n: &Notif) -> El {
+    let k = vx.kit();
+    let c = tok(n.kind);
+    let when = super::calllog::when_str(n.when);
+    kit::list_row(k)
+        .key(key(n))
+        .on_press(act(OPEN, i as u16))
+        .transition(k.motion.presence())
+        .animate_layout(k.motion.reflow)
+        .child(el().size(26, 26).ml(5).radius(9).fill(C::Mix(c, Tok::Ground, 60)).padding(5).child(icon(n.kind.icon()).color(c)))
+        .child(
+            col().grow().shrink().ml(8).mr(5)
+                .child(
+                    row()
+                        .child(text(n.title.clone()).font(type_::BODY).truncate().grow())
+                        .child(
+                            row().ml(14)
+                                .maybe((!n.read).then(|| kit::dot(k.c.accent).absolute(-9, 5)))
+                                .child(text(when).font(type_::CAPTION).color(k.c.text_muted).mt(1)),
+                        ),
+                )
+                .child(text(n.body.clone()).font(type_::CAPTION).color(k.c.text_muted).truncate().mr(4)),
+        )
+}
+
+impl View for Alerts {
     fn title(&self) -> String {
         "Alerts".into()
     }
-    fn keys(&self, cx: &Cx) -> (String, String, String) {
+    fn keys(&self, _vx: &Vx, cx: &Cx) -> (String, String, String) {
         if cx.notifs.list.is_empty() {
             (String::new(), String::new(), "Back".into())
         } else {
             ("Remove".into(), "Open".into(), "Back".into())
         }
     }
-    fn enter(&mut self, cx: &mut Cx) {
-        self.list.n = cx.notifs.list.len();
-        self.list.set(self.list.sel);
+    fn stamp(&self, cx: &Cx) -> u64 {
+        // the list, and the hour ("14:05" turns into "19/11" after 20 h)
+        let now = unsafe { libc::time(std::ptr::null_mut()) } as u64;
+        cx.notifs.list.iter().fold(Id(0).mix(now / 3600), |h, n| h.mix(key(n).0).mix(n.read as u64)).0
     }
-    fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
-        if let Some(k) = arrow(e) {
-            self.list.key(k);
-            return Nav::Stay;
-        }
-        let cur = cx.notifs.list.get(self.list.sel).cloned();
+    fn key(&mut self, e: Ev, vx: &mut Vx, cx: &mut Cx) -> Option<Nav> {
+        let cur = vx.focus_act().map(|a| act_arg(a) as usize).and_then(|i| Some((i, cx.notifs.list.get(i)?.clone())));
         match (e, cur) {
             (Ev::Press(Key::SoftR), _) => {
                 cx.notifs.mark_all_read();
-                Nav::Pop
+                Some(Nav::Pop)
             }
             (Ev::Long(Key::SoftL), Some(_)) => {
                 cx.notifs.clear();
-                self.list.n = 0;
                 cx.say("Alerts cleared");
-                Nav::Stay
+                Some(Nav::Stay)
             }
-            (Ev::Press(Key::SoftL), Some(_)) => {
-                cx.notifs.remove(self.list.sel);
-                self.list.n = cx.notifs.list.len();
-                self.list.set(self.list.sel);
-                Nav::Stay
+            (Ev::Press(Key::SoftL), Some((i, _))) => {
+                cx.notifs.remove(i);
+                Some(Nav::Stay)
             }
-            (Ev::Press(Key::Ok), Some(n)) => {
+            (Ev::Press(Key::Call), Some((_, n))) if !n.num.is_empty() && n.num != "?" => {
                 cx.notifs.mark_all_read();
-                match n.kind {
-                    NKind::Sms if !n.num.is_empty() => Nav::Push(Box::new(super::msgs::Chat::new(n.num))),
-                    NKind::Missed if !n.num.is_empty() && n.num != "?" => Nav::Push(Box::new(super::calllog::CallLog::new())),
-                    _ => Nav::Stay,
-                }
+                Some(Nav::Push(Box::new(super::call::CallScreen::new(Some(n.num)))))
             }
-            (Ev::Press(Key::Call), Some(n)) if !n.num.is_empty() && n.num != "?" => {
-                cx.notifs.mark_all_read();
-                Nav::Push(Box::new(super::call::CallScreen::new(Some(n.num))))
-            }
+            _ => None,
+        }
+    }
+    fn on(&mut self, a: Act, _vx: &mut Vx, cx: &mut Cx) -> Nav {
+        let Some(n) = cx.notifs.list.get(act_arg(a) as usize).cloned() else { return Nav::Stay };
+        cx.notifs.mark_all_read();
+        match n.kind {
+            NKind::Sms if !n.num.is_empty() => Nav::Push(Box::new(super::msgs::Chat::new(n.num))),
+            NKind::Missed if !n.num.is_empty() && n.num != "?" => Nav::Push(Box::new(super::calllog::CallLog::new())),
             _ => Nav::Stay,
         }
     }
-    fn advance(&mut self, dt: f64) -> bool {
-        self.list.advance(dt)
-    }
-    fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
-        let t = &cx.t;
-        use crate::gfx::assets::{M13, R11};
+    fn view(&self, vx: &Vx, cx: &Cx) -> El {
+        let k = vx.kit();
         let items = &cx.notifs.list;
         if items.is_empty() {
-            ui::empty(g, t, cx, "All caught up", "nothing new");
-            return;
+            return kit::empty(k, "All caught up", "nothing new");
         }
-        self.list.n = items.len();
-        self.list.draw(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 40, |g, i, y, _sel| {
-            let it = &items[i];
-            let c = it.kind.color(t);
-            g.rr(14, y + 7, 26, 26, 9, crate::gfx::mix(c, t.ground, 60), 255);
-            g.icon(19, y + 12, it.kind.icon(), c);
-            let when = super::calllog::when_str(it.when);
-            let ww = crate::gfx::tw(&R11, &when);
-            g.tx_fit(&M13, 48, y + 18, &it.title, W - 64 - ww - 12, t.ink);
-            g.tx_right(&R11, ui::CX1, y + 17, &when, t.dim);
-            if !it.read {
-                g.disc(ui::CX1 - 6 - ww, y + 13, 3, t.accent);
-            }
-            g.tx_fit(&R11, 48, y + 32, &it.body, W - 62 - 4, t.dim);
-        });
+        col().w_full().h_full().px(k.gutter).pt(2).child(
+            kit::list(k).key("list").role("listbox").max_h(BODY_H - 4).animate_layout(k.motion.reflow)
+                .children(items.iter().enumerate().map(|(i, n)| row_of(vx, i, n))),
+        )
     }
 }

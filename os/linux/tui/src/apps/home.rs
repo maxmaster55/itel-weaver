@@ -47,8 +47,8 @@ pub fn open(i: usize) -> Box<dyn Screen> {
         9 => Box::new(super::torch::Torch::new()),
         10 => Box::new(super::settings::main_page()),
         12 => Box::new(super::agent::Agent::new()),
-        13 => Box::new(super::notifs::Alerts::new()),
-        _ => Box::new(super::power::Power::new()),
+        13 => Box::new(super::notifs::screen()),
+        _ => Box::new(super::power::screen()),
     }
 }
 
