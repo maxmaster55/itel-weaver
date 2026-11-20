@@ -93,7 +93,7 @@ impl View for Alerts {
                 cx.notifs.remove(i);
                 Some(Nav::Stay)
             }
-            (Ev::Press(Key::Call), Some((_, n))) if !n.num.is_empty() && n.num != "?" => {
+            (Ev::Press(Key::Call), Some((_, n))) if !n.num.is_empty() && n.num != "?" && !n.num.starts_with(super::claude::NOTIF_PREFIX) => {
                 cx.notifs.mark_all_read();
                 Some(Nav::Push(Box::new(super::call::CallScreen::new(Some(n.num)))))
             }
@@ -103,6 +103,9 @@ impl View for Alerts {
     fn on(&mut self, a: Act, _vx: &mut Vx, cx: &mut Cx) -> Nav {
         let Some(n) = cx.notifs.list.get(act_arg(a) as usize).cloned() else { return Nav::Stay };
         cx.notifs.mark_all_read();
+        if let Some(conv) = n.num.strip_prefix(super::claude::NOTIF_PREFIX) {
+            return Nav::Push(Box::new(super::claude::chat::screen(conv)));
+        }
         match n.kind {
             NKind::Sms if !n.num.is_empty() => Nav::Push(Box::new(super::msgs::Chat::new(n.num))),
             NKind::Missed if !n.num.is_empty() && n.num != "?" => Nav::Push(Box::new(super::calllog::CallLog::new())),

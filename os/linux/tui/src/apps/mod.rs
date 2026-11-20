@@ -109,7 +109,11 @@ impl Field {
 /// The end of `s` that fits `maxw` px in the UI face (what a one-line
 /// field shows while typing).
 pub fn tail_fit(s: &str, maxw: i32) -> String {
-    let f = &crate::gfx::assets::R11;
+    tail_fit_in(&crate::gfx::assets::R11, s, maxw)
+}
+
+/// The end of `s` that fits `maxw` px in face `f`.
+pub fn tail_fit_in(f: &crate::gfx::Face, s: &str, maxw: i32) -> String {
     if crate::gfx::tw(f, s) <= maxw {
         return s.to_string();
     }

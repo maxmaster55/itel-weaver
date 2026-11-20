@@ -27,6 +27,7 @@ pub struct Vx {
     focus: Option<Id>,
     focus_act: Option<Act>,
     want: Option<Id>,
+    rooms: Vec<(Id, i32)>,
 }
 
 impl Vx {
@@ -48,6 +49,12 @@ impl Vx {
     /// Move the focus to the element with key `k` at the next view.
     pub fn set_focus(&mut self, k: impl Into<Id>) {
         self.want = Some(k.into());
+    }
+    /// How far the scroll box with key `k` can scroll, in pixels (0 when its
+    /// content fits), as last laid out.
+    pub fn scroll_room(&self, k: impl Into<Id>) -> i32 {
+        let k = k.into();
+        self.rooms.iter().find(|r| r.0 == k).map_or(0, |r| r.1)
     }
 }
 
@@ -119,6 +126,7 @@ impl ViewScreen {
     fn sync_vx(&mut self) {
         self.vx.focus = self.tree.focus_key();
         self.vx.focus_act = self.tree.focus.and_then(|f| self.tree.nodes[f].d.on_press);
+        self.vx.rooms = self.tree.scroll_rooms();
     }
 
     /// Run the view and reconcile it.

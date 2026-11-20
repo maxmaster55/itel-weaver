@@ -107,6 +107,12 @@ impl MultiTap {
         }
         Some((self.set(k)?.chars().map(|c| self.case(c)).collect(), self.idx))
     }
+    /// `pending`, with the moment the open tap closes (a view, built once
+    /// per key, paints the letters until then).
+    pub fn pending_until(&self) -> Option<(Vec<char>, usize, Instant)> {
+        let (set, idx) = self.pending()?;
+        Some((set, idx, self.at + TAP))
+    }
     /// Close the open tap (another key was used).
     pub fn settle(&mut self) {
         self.last = None;

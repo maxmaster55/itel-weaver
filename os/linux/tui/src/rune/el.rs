@@ -266,6 +266,9 @@ pub struct Data {
     /// hands its geometry to the element with the same id that appears as
     /// it goes (matched geometry)
     pub matched: Option<Id>,
+    /// a scroll box held this many pixels up from its end (a chat log that
+    /// follows what arrives), instead of revealing the focus
+    pub scroll_back: Option<i32>,
 }
 
 /// An element and its children.
@@ -299,6 +302,7 @@ fn new(kind: Kind) -> El {
             transition: None,
             layout_anim: None,
             matched: None,
+            scroll_back: None,
         },
         children: Vec::new(),
     }
@@ -386,6 +390,14 @@ impl El {
         /// Scroll vertically: the box clips its children and keeps the focus in view.
         scroll_y() => |l| l.scroll = true;
     }
+    /// Scroll vertically, held `back` pixels up from the end: 0 follows the
+    /// end as the content grows (a chat log); the view moves `back` with the
+    /// arrows (`Vx::scroll_room` says how far it can go).
+    pub fn scroll_from_end(mut self, back: i32) -> El {
+        self.d.lay.scroll = true;
+        self.d.scroll_back = Some(back.max(0));
+        self
+    }
     pub fn size(self, w: i32, h: i32) -> El {
         self.w(w).h(h)
     }
@@ -412,6 +424,14 @@ impl El {
     }
     pub fn focusable(mut self) -> El {
         self.d.focusable = true;
+        self
+    }
+    /// Drawn the same, but neither it nor anything in it takes the focus
+    /// (what is under an open sheet or dialog).
+    pub fn inert(mut self) -> El {
+        self.d.focusable = false;
+        self.d.focus_group = false;
+        self.children = self.children.into_iter().map(El::inert).collect();
         self
     }
     /// The arrows move inside this group by its role's rule (src/rune/focus.rs).
@@ -541,5 +561,12 @@ mod tests {
         assert_ne!(Id::from(1usize), Id::from(2usize));
         assert_eq!(act_tag(act(3, 7)), 3);
         assert_eq!(act_arg(act(3, 7)), 7);
+    }
+
+    #[test]
+    fn inert_keeps_the_look_and_drops_the_focus() {
+        let l = col().focus_group().fill(Tok::Panel).child(el().focusable()).child(row().child(el().focusable())).inert();
+        assert!(!l.d.focus_group && !l.children[0].d.focusable && !l.children[1].children[0].d.focusable);
+        assert!(l.d.fill.is_some());
     }
 }

@@ -312,7 +312,10 @@ impl Tree {
             };
             let max = (n.content_h - view).max(0) as f64;
             let mut s = a.target().clamp(0.0, max);
-            if let Some(f) = self.focus.filter(|&f| f > i && f < n.end as usize) {
+            if let Some(back) = n.d.scroll_back {
+                // held from the end: the view scrolls it, not the focus
+                s = (max - back as f64).clamp(0.0, max);
+            } else if let Some(f) = self.focus.filter(|&f| f > i && f < n.end as usize) {
                 let r = self.nodes[f].rect;
                 let (ft, fb, m) = ((r.y - top) as f64, (r.bottom() - top) as f64, r.h as f64);
                 if ft - m < s {
@@ -331,6 +334,11 @@ impl Tree {
             kept.push((n.id, a));
         }
         self.scrolls = kept;
+    }
+
+    /// How far each keyed scroll box can scroll (content past its height).
+    pub fn scroll_rooms(&self) -> Vec<(Id, i32)> {
+        self.nodes.iter().filter(|n| n.d.lay.scroll).filter_map(|n| Some((n.d.key?, (n.content_h - viewport(n).1).max(0)))).collect()
     }
 
     /// The scroll box `id`'s offset now.

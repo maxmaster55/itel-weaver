@@ -52,6 +52,14 @@ pub struct Live {
     pub gen: u64,
     /// why a Done reply ended: end_turn, max_tokens ("cut short"), refusal, cut (Stop pressed), ...
     pub stop: String,
+    /// while an automatic retry waits: why the last try failed, and when the next one goes
+    pub again: Option<(String, Instant)>,
+}
+
+impl Live {
+    fn idle(gen: u64) -> Live {
+        Live { conv: String::new(), phase: Phase::Idle, text: String::new(), model: String::new(), gen, stop: String::new(), again: None }
+    }
 }
 
 /// Waits; tests shorten them.
@@ -131,7 +139,7 @@ fn now() -> i64 {
 
 impl Worker {
     pub fn new(data: &Path, timing: Timing) -> Worker {
-        let live = Live { conv: String::new(), phase: Phase::Idle, text: String::new(), model: String::new(), gen: 1, stop: String::new() };
+        let live = Live::idle(1);
         let sh = Arc::new(Shared { m: Mutex::new(State { live, job: false, claimed: false }), cv: Condvar::new(), stop: AtomicBool::new(false), data: data.into(), timing, waker: Mutex::new(None) });
         let t = sh.clone();
         if std::thread::Builder::new().name("claude".into()).stack_size(256 << 10).spawn(move || thread(t)).is_err() {
@@ -141,7 +149,10 @@ impl Worker {
     }
 
     /// Called (from the worker thread) when the screen should redraw: new
-    /// text at most five times a second, and at every phase change.
+    /// text at most five times a second, and at every phase change. Unused
+    /// while the app runs in the core: the chat polls the generation on the
+    /// 4 Hz tick instead.
+    #[allow(dead_code)]
     pub fn set_waker(&self, f: impl Fn() + Send + 'static) {
         *self.0.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(f));
     }
@@ -170,8 +181,13 @@ impl Worker {
     /// interruption; the user line is already stored).
     pub fn retry(&self) -> Result<(), String> {
         let conv = self.0.st().live.conv.clone();
+        self.retry_in(&conv)
+    }
+
+    /// `retry` for conversation `conv` (a chat opened again later).
+    pub fn retry_in(&self, conv: &str) -> Result<(), String> {
         Conf::load(&self.0.data)?;
-        self.begin(&conv, |store, id| if store.load(id).last().is_some_and(|l| l.r == "u") { Ok(()) } else { Err("Nothing to retry".into()) }).map(|_| ())
+        self.begin(conv, |store, id| if store.load(id).last().is_some_and(|l| l.r == "u") { Ok(()) } else { Err("Nothing to retry".into()) }).map(|_| ())
     }
 
     fn begin(&self, conv: &str, prep: impl FnOnce(&Store, &str) -> Result<(), String>) -> Result<String, String> {
@@ -192,7 +208,7 @@ impl Worker {
                 sh.stop.store(false, Ordering::Relaxed);
                 s.claimed = false;
                 s.job = true;
-                s.live = Live { conv: id.clone(), phase: Phase::Sending { kb: 0, try_n: 0 }, text: String::new(), model: String::new(), gen: s.live.gen + 1, stop: String::new() };
+                s.live = Live { conv: id.clone(), phase: Phase::Sending { kb: 0, try_n: 0 }, ..Live::idle(s.live.gen + 1) };
                 drop(s);
                 sh.cv.notify_all();
                 sh.wake();
@@ -300,7 +316,10 @@ fn run(sh: &Shared, conv: &str) {
         };
         let Some(delay) = delay else { return failed(sh, &conf.api_key, f) };
         eprintln!("claude: {} ({}), again in {} s", f.why, redact(&f.raw, &conf.api_key), delay.as_secs());
-        sh.upd(|l| l.phase = Phase::Sending { kb: (body.len() / 1024).max(1) as u32, try_n: try_n + 1 });
+        sh.upd(|l| {
+            l.phase = Phase::Sending { kb: (body.len() / 1024).max(1) as u32, try_n: try_n + 1 };
+            l.again = Some((f.why.clone(), Instant::now() + delay));
+        });
         sh.wake();
         if !sh.nap(delay) {
             return finish_cut(sh, &store, conv);
@@ -310,7 +329,10 @@ fn run(sh: &Shared, conv: &str) {
 
 fn attempt(sh: &Shared, conf: &Conf, body: &[u8], try_n: u8) -> Out {
     if sh.timing.check_route && !net::data_route() {
-        sh.upd(|l| l.phase = Phase::Waiting);
+        sh.upd(|l| {
+            l.phase = Phase::Waiting;
+            l.again = None;
+        });
         sh.wake();
         let end = Instant::now() + sh.timing.route_wait;
         while !net::data_route() {
@@ -325,6 +347,7 @@ fn attempt(sh: &Shared, conf: &Conf, body: &[u8], try_n: u8) -> Out {
     sh.upd(|l| {
         l.phase = Phase::Sending { kb: (body.len() / 1024).max(1) as u32, try_n };
         l.text.clear();
+        l.again = None;
     });
     sh.wake();
 
@@ -464,7 +487,7 @@ pub fn init(data: &Path) -> &'static Worker {
 }
 
 pub fn snapshot() -> Live {
-    W.get().map_or(Live { conv: String::new(), phase: Phase::Idle, text: String::new(), model: String::new(), gen: 0, stop: String::new() }, Worker::snapshot)
+    W.get().map_or(Live::idle(0), Worker::snapshot)
 }
 pub fn generation() -> u64 {
     W.get().map_or(0, Worker::generation)
@@ -472,8 +495,13 @@ pub fn generation() -> u64 {
 pub fn send(conv: &str, text: &str) -> Result<String, String> {
     W.get().ok_or("Claude is not started")?.send(conv, text)
 }
+/// Retry the conversation of the last reply (the chat uses `retry_conv`).
+#[allow(dead_code)]
 pub fn retry() -> Result<(), String> {
     W.get().ok_or("Claude is not started")?.retry()
+}
+pub fn retry_conv(conv: &str) -> Result<(), String> {
+    W.get().ok_or("Claude is not started")?.retry_in(conv)
 }
 pub fn stop() {
     if let Some(w) = W.get() {

@@ -62,8 +62,14 @@ impl Conf {
     }
 
     pub fn model_name(&self) -> &str {
-        MODELS.iter().find(|(id, _)| *id == self.model).map_or(self.model.as_str(), |(_, n)| n)
+        name_of(&self.model)
     }
+}
+
+/// A model's name ("claude-sonnet-5-5" -> "Sonnet 5.5"), or its id when it
+/// is not one of `MODELS`.
+pub fn name_of(id: &str) -> &str {
+    MODELS.iter().find(|m| m.0 == id).map_or(id, |m| m.1)
 }
 
 #[cfg(test)]

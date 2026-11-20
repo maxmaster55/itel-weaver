@@ -22,6 +22,7 @@ pub struct Msg {
 }
 
 impl Msg {
+    #[cfg(test)]
     pub fn user(t: &str) -> Msg {
         Msg { role: Role::User, text: t.into() }
     }

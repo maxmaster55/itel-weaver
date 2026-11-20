@@ -748,6 +748,35 @@ non-streaming path.
 List, chat, options, setup card; `kit::composer` out of `msgs.rs`; registry entry,
 icon (`sparkles` in `build.rs`), default pin.
 
+*As built (2026-11-20, branch `phase7-claude-ui`).* Both screens are Rune views.
+`apps/claude.rs`: the setup card while `Conf::load` fails (the `api_key=sk-ant-…`
+line's shape, the file's path, "never shown here"; a file that is there but wrong
+shows its error, never the key; OK checks again), else a `kit::list` with "New
+chat" first and the conversations newest first (title, time, model · count, "Claude
+is answering…" on the live one), the mascot empty state when there are none, and
+Options (New chat, Model, Delete chat, Delete all, the last two behind a dialog and
+refused while that chat is answering). `apps/claude/chat.rs`: bubbles in a scroll
+box held from its end (`El::scroll_from_end`, a new layer feature: 0 follows the
+reply as it grows, Up/Down move it, `Vx::scroll_room` clamps), the live reply keyed
+as the stored one will be so it does not blink when it lands, a status chip
+(`tail()`: waiting for data, "Sending 9 KB…", "<why> · again in 8 s" from the new
+`Live::again`, Thinking, Writing), notes for refusal and failures, Keep/Retry after
+an interruption, "New text ↓" when scrolled up, reply meta (cut short, stopped,
+connection lost, a fallback model), fenced code in an inset and `- ` bullets as
+dots. OK sends or stops; Options: Retry, Continue, Copy reply to Notes, Model, New
+chat, Delete; a 51st chat, which would remove the oldest, asks first. Kit
+additions: `kit::composer` (state, keys, look and paint in one place; Messages
+paints it from its legacy `draw`, one line as before, Claude grows it to three),
+`kit::menu`/`menu_item` (options sheet rising over a fading scrim), `kit::dialog`/
+`dialog_button`, `kit::radio`, `button_with`, `El::inert` (what is under an
+overlay), right-to-left wrapped text in `paint`, comps get their opacity. The
+dock is Phone, Messages, Claude, Apps; Claude is in the Menu grid too (no drawer
+yet). A reply that ends while its chat is not open posts an Alerts entry that opens
+it. Not as designed: no `virtual_rows` (the last 40 messages are laid out); the
+view polls the worker on the 4 Hz tick instead of a waker; "Long memory" and
+voice are not there. `scripts/claude-mock.py` also takes "mock NAME" (a keypad
+cannot type ':').
+
 **8. Migrate the remaining screens to views** [implementer, in batches; owner go-ahead]
 Core first (lock, dial, call log, contacts, messages, call), then the apps.
 
