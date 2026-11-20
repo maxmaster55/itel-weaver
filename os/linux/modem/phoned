@@ -55,10 +55,15 @@ at2() {
     case $o in *'! sim: 1'*) echo "$o" | grep -v '^! sim:' ;; *) return 1 ;; esac
 }
 SIM2STATE=/tmp/phoned.sim2	# off | absent | pin | puk | ready | searching ...
-val() {	# value of a stock word, decimal; 0 if unreadable
-    v=$(at "!get:$1" | sed -n 's/.*= \(0x[0-9a-f]*\).*/\1/p')
-    echo $(( ${v:-0} ))
+# A stock word, decimal; nothing if mocord did not answer. mocord prints it
+# with %#x, so a zero word comes back as "0", not "0x0": parsing only "0x..."
+# took every zero for no answer (the watcher's "mocord not answering for
+# 3 min" ~266 s after a boot whose data attempt failed: NETIF stayed 0).
+word() {
+    v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)\r*$/\1/p')
+    [ -n "$v" ] && echo $((v))
 }
+val() { v=$(word "$1"); echo "${v:-0}"; }	# the same, 0 if unreadable
 netstat_of() { cat /sys/class/net/mdm0/statistics/${1}_packets 2>/dev/null || echo 0; }
 hex() { printf '0x%x' "$1"; }
 ip4() { v=$1; echo "$(( v & 255 )).$(( v >> 8 & 255 )).$(( v >> 16 & 255 )).$(( v >> 24 & 255 ))"; }
@@ -311,10 +316,6 @@ OK_RESET=${OK_RESET:-1800}	# s of working data that forget earlier restarts
 # RST_MAX an hour, spread over the hour (RST_GAP_DETACH, not the growing gap).
 RST_GAP_DETACH=${RST_GAP_DETACH:-$((3600 / RST_MAX))}	# s between restarts for a detach
 
-word() {	# a stock word, decimal; nothing if mocord did not answer
-    v=$(at "!get:$1" | sed -n 's/.*= \(0x[0-9a-f]*\).*/\1/p')
-    [ -n "$v" ] && echo $((v))
-}
 calls_now() {	# calls stock's MN holds (any state); nothing from an older mocord
     at '!calls' | sed -n 's/^! calls: \([0-9]*\).*/\1/p'
 }
@@ -332,13 +333,15 @@ data_check() {
     lostwhy="?"
     a=$(word $NETIF) || return
     [ -n "$a" ] || return
-    [ "$a" = 0 ] && { lostwhy="no address"; return; }
+    # detached first: it decides the fix (an immediate restart), and with no
+    # address after a failed attach both are true
     g=$(at 'AT+CGATT?') || return
     case $g in
     *'CGATT: 0'*) lostwhy="GPRS detached"; return ;;
     *'CGATT: 1'*) ;;
     *) return ;;
     esac
+    [ "$a" = 0 ] && { lostwhy="no address"; return; }
     r=$(at 'AT+CGREG?') || return
     s=$(echo "$r" | sed -n 's/^+CGREG: [0-9],\([0-9]\).*/\1/p' | tail -1)
     case $s in
