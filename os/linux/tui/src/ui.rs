@@ -43,8 +43,13 @@ pub fn set_calm(on: bool) {
 
 /// A card: the panel colour with a hairline edge (Rune's grouped card).
 pub fn surface(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, r: i32) {
-    g.rr(x, y, w, h, r, t.edge, 255);
-    g.rr(x + 1, y + 1, w - 2, h - 2, r - 1, t.panel, 255);
+    surface_c(g, x, y, w, h, r, t.edge, t.panel);
+}
+/// `surface` in given colours: a hairline `edge` round a `fill` (the Rune
+/// layer's filled, edged boxes).
+pub fn surface_c(g: &mut Canvas, x: i32, y: i32, w: i32, h: i32, r: i32, edge: Rgb, fill: Rgb) {
+    g.rr(x, y, w, h, r, edge, 255);
+    g.rr(x + 1, y + 1, w - 2, h - 2, r - 1, fill, 255);
 }
 /// A card with a small muted label in its top left corner. The card reaches
 /// LABEL_H above `y` for the label, so content laid out from `y` keeps its
@@ -59,8 +64,8 @@ pub fn panel(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, title: &
     label(g, x + PAD + 2, y + 5, title, w - 2 * PAD - 4, t.dim);
 }
 /// A label in sentence case (callers pass "mobile data"; Rune shows
-/// "Mobile data"), without allocating.
-fn label(g: &mut Canvas, x: i32, base: i32, s: &str, w: i32, c: Rgb) {
+/// "Mobile data"), without allocating (also rune-kit's `section`).
+pub fn label(g: &mut Canvas, x: i32, base: i32, s: &str, w: i32, c: Rgb) {
     let f = &crate::gfx::assets::M11;
     let mut it = s.chars();
     let Some(first) = it.next() else { return };

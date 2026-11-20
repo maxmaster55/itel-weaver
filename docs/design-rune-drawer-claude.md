@@ -666,6 +666,26 @@ save helper and the three `sync` points; phoned log to `/tmp` with batched copie
 `src/rune/*` with unit tests; `ViewScreen`; `ui.rs` functions become kit paint
 routines. Port Power and Alerts as the proof.
 
+*As built (2026-11-20, branch `phase4-rune-layer`).* `src/rune/{el,layout,tree,focus,paint,kit,host}.rs`
+as in 2.3, with the owner's choice of section 0: `layout.rs` commits the flattened
+tree to `rune-taffy`'s `LayoutStore` (keyed by path id, so unchanged subtrees keep
+their cache) and measures leaves through a direct `taffy` 0.15 dependency, then
+snaps each edge to whole pixels; `tree.rs` reconciles keyed nodes into
+`rune-motion::Scene` (enter, exit drawn as a "ghost" subtree until the scene
+reports it gone, `set_frame` retarget, `match_geometry`, the focus highlight as one
+more node, switch/segment values as a custom prop). Colours stay token names until
+paint, so a theme glide needs no new view. Kit components paint with the `ui.rs`
+routines (`surface_c`, `label`, `switch`, `segmented`, `gauge`, `badge`, `pill`,
+`button`, `key_button`, `keycap`, `tile`, `msg_bubble`, `bubble`, `avatar`,
+`focus_row`, `tile_ring`); `toast`, `dialog`, `menu`, `text_input`, `search`,
+`checkbox`, `radio` and `virtual_list` are left for the phases that need them.
+Power and Alerts are views (`apps/power.rs`, `apps/notifs.rs`); their PNGs equal the
+old ones in Rune dark and light (only the empty state's animated mascot differs).
+Not as designed: focus is known by the element's key (unique per view), not its
+path; reveal-on-focus works in pixels (a focused row's height of context), so a
+scrolled list can stop up to one partial row away from where `ui::List` stopped.
+x86-64 `size`: text+data +575 KB (7,244,183 -> 7,818,847).
+
 **5. Drawer and Home** [ui-engineer]
 `registry.rs`, `drawer.rs`, the dock from pins, the wasm index in the list; remove
 `menu.rs`, `allapps.rs`.

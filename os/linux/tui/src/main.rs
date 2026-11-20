@@ -38,6 +38,7 @@ mod t9;
 mod theme;
 mod ui;
 mod rtc;
+mod rune;
 mod wifi;
 
 use app::{ClockState, Cx, Kind, Nav, Screen};
@@ -697,7 +698,7 @@ fn main() {
             if let Ev::Long(Key::End) = e {
                 // over the lock screen too: the lock stays underneath (Back returns to it)
                 if kind != Kind::Call && sh.top().title() != "Power" {
-                    sh.apply(Nav::Push(Box::new(apps::power::Power::new())), &mut cx);
+                    sh.apply(Nav::Push(Box::new(apps::power::screen())), &mut cx);
                     continue;
                 }
             }
