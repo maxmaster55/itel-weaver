@@ -15,7 +15,10 @@ while true; do
         while [ -e /tmp/wtui.off ]; do sleep 2; done
         dmesg -n 1
         d=/tmp; grep -q " /sdcard " /proc/mounts && d=/sdcard/.weaveros
-        /bin/wtui --tty "$CONSOLE_TTY" --data "$d" 2>>/tmp/wtui.log
+        # /bin/wtui is the core, in RAM (initramfs); its card apps are
+        # /sdcard/.weaveros/bin/wtui-apps. One malloc arena: glibc otherwise
+        # gives each thread its own (the apps inherit it too).
+        MALLOC_ARENA_MAX=1 /bin/wtui --tty "$CONSOLE_TTY" --data "$d" 2>>/tmp/wtui.log
         sync
         sleep 1
         continue

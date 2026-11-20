@@ -182,6 +182,13 @@ impl Screen for Home {
         if cx.clock.alarm_on {
             rows.push((t.dim, "Alarm".into(), format!("{:02}:{:02}", cx.clock.alarm.0, cx.clock.alarm.1)));
         }
+        // apps still at work off screen (music playing, a reply coming):
+        // what they say, and which app (room for four rows above the dock)
+        for (app, label, _) in cx.apps.background().into_iter().take(3) {
+            if rows.len() < 4 {
+                rows.push((t.accent, label, app.name.into()));
+            }
+        }
         if rows.len() == 1 {
             rows.push((t.dim, hello, capital(&line)));
         }

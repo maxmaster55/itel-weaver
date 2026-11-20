@@ -343,6 +343,9 @@ fn main() {
     }
     let host = args.iter().any(|a| a == "--host");
     let fake = args.iter().any(|a| a == "--fake");
+    if !host {
+        stay_in_ram();
+    }
     let data = PathBuf::from(arg(&args, "--data").unwrap_or_else(|| "/sdcard/.weaveros".into()));
     let mut lcd = if let Some(p) = arg(&args, "--fbout") {
         Lcd::file(&p)
@@ -373,7 +376,13 @@ fn main() {
         wifi::boot();
     }
     // services (devlink) connect here; on a PC the socket is in the data dir
-    let sock = if host && std::env::var_os("WTUI_SOCK").is_none() { cx.data.join("wtui.sock") } else { ipc::sock_path() };
+    // (or the temp dir when that path is too long for a socket)
+    let sock = if host && std::env::var_os("WTUI_SOCK").is_none() {
+        let s = cx.data.join("wtui.sock");
+        if s.as_os_str().len() < 100 { s } else { std::env::temp_dir().join(format!("wtui-{}.sock", std::process::id())) }
+    } else {
+        ipc::sock_path()
+    };
     if let Err(e) = cx.apps.listen(&sock, &cx.data, host) {
         eprintln!("wtui: {}: {e}", sock.display());
     }
@@ -871,6 +880,29 @@ fn main() {
             }
         }
         prev_frame = t_draw;
+    }
+}
+
+/// The core's pages never go to the card's swap file, and the OOM killer
+/// takes card apps first (docs/design-rune-drawer-claude.md 1.3): lock all
+/// of this process's memory, now and as it grows, and lower its OOM score.
+/// MCL_ONFAULT locks pages as they are first touched rather than all at
+/// once, so a thread's 2 MB stack reservation does not become 2 MB of RAM;
+/// a kernel without it gets plain MCL_CURRENT | MCL_FUTURE. Failing both,
+/// the core runs unlocked and says so.
+fn stay_in_ram() {
+    const MCL_ONFAULT: libc::c_int = 4;
+    let full = libc::MCL_CURRENT | libc::MCL_FUTURE;
+    if unsafe { libc::mlockall(full | MCL_ONFAULT) } != 0 {
+        let first = std::io::Error::last_os_error();
+        if unsafe { libc::mlockall(full) } != 0 {
+            eprintln!("wtui: mlockall: {first} / {}; running unlocked (pages may go to swap)", std::io::Error::last_os_error());
+        } else {
+            eprintln!("wtui: mlockall without MCL_ONFAULT ({first}): every mapping is resident");
+        }
+    }
+    if std::fs::write("/proc/self/oom_score_adj", "-500").is_err() {
+        eprintln!("wtui: oom_score_adj: not set");
     }
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Size report and gate for wtui (docs/design-rune-drawer-claude.md, phases 0-1).
+# Size report and gate for wtui (docs/design-rune-drawer-claude.md, phases 0-2).
 #
 #   scripts/wtui-size.sh [--check] [--no-arm] [--no-rss] [--top N]
 #   scripts/wtui-size.sh --initramfs [LIST]
@@ -28,16 +28,11 @@
 # Host builds on the owner's NixOS machine need RUSTFLAGS="-Clinker-features=-lld".
 set -uo pipefail
 
-# PC gate: x86-64 `size` text+data of the core (wtui), in bytes. Today's number (the core
-# is not yet emptied, so this only stops regressions). Raised from 6510000
-# to 7080000 on 2026-11-20 for the Rune layer (rune-taffy + Scene, +575 KB,
-# accepted by the owner), then for the Claude app's screens (+213 KB; they move
-# to wtui-apps in phase 2) and the phase-1 split (+119 KB: launcher, ipc and
-# RemoteScreen ~23 KB, the rest LTO inlining that moved when the code became a
-# library shared by two binaries). The design's ceiling is 2.4 MB (target
-# 2.1 MB), section 0 of docs/design-rune-drawer-claude.md: lower this to 2400000
-# when phase 2 lands.
-PC_GATE_BYTES=7450000
+# PC gate: x86-64 `size` text+data of the core (wtui), in bytes: the design's
+# ceiling since phase 2 emptied the core (section 0 of
+# docs/design-rune-drawer-claude.md: ceiling 2.4 MB, target 2.1 MB). Phase 2
+# measured 2,344,746 B.
+PC_GATE_BYTES=2400000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tui=$root/os/linux/tui
@@ -113,6 +108,8 @@ if [ $rss = 1 ]; then
   echo; echo "== --host --fake RSS =="
   run=$(mktemp -d "${TMPDIR:-/tmp}/wtui-size.XXXX")
   mkfifo "$run/keys"; mkdir "$run/data"
+  # the core alone: devlink (a wtui-apps service) is measured with it off
+  echo "devlink = false" > "$run/data/settings.toml"
   WTUI_APPS_BIN=$PWD/$apps "$bin" --fbout "$run/fb.raw" --keys "$run/keys" --fake --host --data "$run/data" 2> "$run/err.log" &
   pid=$!
   exec 3> "$run/keys"      # keep the fifo from reading EOF
@@ -120,8 +117,9 @@ if [ $rss = 1 ]; then
   st() { grep -E '^(VmRSS|RssAnon|RssFile|Threads)' "/proc/$1/status" | tr -s ' \t' ' ' | tr '\n' ' ' | sed 's/^/  /'; echo; }
   if kill -0 $pid 2> /dev/null; then
     echo "  core at Home:"; st $pid
-    # Menu, down five rows, right one, OK: Calculator in its own process
-    for k in ']' d d d d d r o; do printf '%s' "$k" >&3; sleep 0.3; done
+    # Menu, down five rows, right two, OK: Calculator in its own process
+    # (apps::menu::cell_of("Calculator"))
+    for k in ']' d d d d d r r o; do printf '%s' "$k" >&3; sleep 0.3; done
     sleep 2
     app=$(pgrep -P $pid -x wtui-apps | head -1)
     echo "  core with Calculator open:"; st $pid

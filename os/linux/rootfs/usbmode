@@ -41,9 +41,11 @@ card_to_phone() {
     [ -f $CARD_DIR/.weaveros/mocord/phoned ] && sh $CARD_DIR/.weaveros/mocord/phoned start >/dev/kmsg 2>&1
     return 0
 }
-# wtui runs from the card (/bin/wtui is a launcher): restart it from its RAM
-# copy before the card goes, and from the card again when it is back
-wtui_on_card() { [ -n "$(pidof wtui)" ] && ls -l /proc/$(pidof wtui | cut -d' ' -f1)/exe 2>/dev/null | grep -q " $CARD_DIR/"; }
+# wtui, the core, runs from RAM (/bin/wtui in the initramfs) but keeps its
+# data on the card (--data), and its card apps (wtui-apps) run from the
+# card: before the card goes it starts again with its data in RAM (the apps
+# end with it), and with its data on the card again when the card is back
+wtui_on_card() { p=$(pidof wtui | cut -d' ' -f1); [ -n "$p" ] && tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q " $CARD_DIR/"; }
 wtui_restart() {
     killall wtui 2>/dev/null
     for _ in 1 2 3 4 5 6 7 8 9 10; do [ -z "$(pidof wtui)" ] && break; sleep 0.5; done
@@ -57,7 +59,7 @@ card_from_phone() {
         exec >/dev/kmsg 2>&1 </dev/null
         echo files > /run/usbmode.next
         wtui_restart
-        # getty-loop starts it again through the launcher, from RAM this time
+        # getty-loop starts it again, its data in RAM (/tmp) this time
         for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
             [ -n "$(pidof wtui)" ] && ! wtui_on_card && break
             sleep 0.5
@@ -160,6 +162,6 @@ extra "$mode"
 [ "$mode" != charge ] && bind
 echo "$mode" > $STATE
 rm -f /run/usbmode.next
-# back from files mode: run wtui from the card again (frees its RAM copy)
-[ "$old" = files ] && [ "$mode" != files ] && [ -e /tmp/wtui.ram ] && (sleep 1; wtui_restart) &
+# back from files mode: wtui keeps its data on the card again (and has its card apps)
+[ "$old" = files ] && [ "$mode" != files ] && ! wtui_on_card && (sleep 1; wtui_restart) &
 echo "$mode"
