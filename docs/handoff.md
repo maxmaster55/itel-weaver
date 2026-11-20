@@ -2,6 +2,39 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-20 (18:10 phone time), mobile data: GPRS lost at a cell change (diagnosis, no fix yet)
+
+- **Not a regression in phoned or mocord.** phoned's attach/data_up code has not changed since 719a0c4 (Nov 18 03:26).
+  The card has mocord from Nov 18 00:23, which is older than the LTE-lock commit. Attaching works on every fresh
+  mocord start: `17:47:55 data up: 10.35.206.16`, `18:03:46 data up` (attached in 7 s, `ping -I mdm0 8.8.8.8` 2/2,
+  ~350 ms), `18:07:29 data up: 10.73.197.218`.
+- **The loss:** about 1.5-4 min after the attach, the phone moves to another cell (`+CREG: 2,1,"A23B","00001585"` ->
+  `"0000158E"`, the trace shows "RRDM:current ho_type is 0"). Right after the move, `+CGREG: 2,0` and `+CGATT: 0`
+  (`17:49:32 data lost: GPRS detached`). When the phone returns to cell 1585, CGREG stays 0.
+- **Why phoned's reconnect never works:** GMM (gmm=[0x81C49E40]) stays in main state `[gmm+2144]=3` (the
+  registered side) while MN/AT report detached. The last RR indication left `[gmm+2225]=0` (PS not available): the
+  live read before phoned's forced set was `[gmm+2224]=0x1010001`. RR itself says the cell supports PS: rr=[0x81C3A988],
+  `[rr+42280]=3`, `[rr+42308]=1`. phoned's `attach()` forces 2225/2148 and calls `0x8150A118`, but the procedure
+  opens and closes at once ("a_currProc = 0 ... -1"): GMM thinks it is already attached. `AT+CGATT=0` then
+  goes unanswered for more than 80 s (`[gmm+2164]=5`, waiting), so GMM's detach/RAU signalling does not complete
+  after the cell change.
+- **Why "data worked Nov 15-18":** the same drop happened then (Nov 16: data lasted a median of 86 s). The old
+  watcher restarted mocord on every detach, and a fresh mocord attaches. Since 4422ca9 (Nov 18) the watcher
+  first tries the reconnect, which cannot work in this state, and restarts only after 10 min within a budget. So data
+  is off most of the time. The last "data back" is 2026-11-18 06:22.
+- **Ranked hypotheses:** (1) after a cell change in the attached state, stock needs a Cell Update or RAU over
+  LLC/GRR. Something mocord does not emulate breaks it (a GRR/LLC timer, the cipher engine (interrupt line 93),
+  or an MMI message such as the PS service mode), so GMM stays in a registered sub-state without PS. (2) PLMN's
+  0x81251022 forces msg+28=0 (0x815564F6 && +36<15) on the new cell. (3) Network side: unlikely, because a fresh
+  attach on the same cells works at once.
+- **Next:** reproduce with `MOCORD_TRACE=48,56,76,80,92 phoned start` (trace tables from src/re/data/trace pushed to
+  /tmp). One traced attach is saved at `/sdcard/.weaveros/log/mocord-trace-20261120.log`, with no cell change in it. Wait
+  for the CREG cell change, then read GMM ids 0x3000032-37 (sub-state after the RR indication) and RR/PLMN 688/0x2432.
+  Interim fix to consider: in phoned's reconnect, when the state is "GPRS detached" and attach() fails, restart
+  mocord at once (a ~15 s outage, never in a call) instead of waiting 10 min. That brings back the pre-Nov-18
+  behaviour. Separately, "mocord not answering for 3 min" fires at uptime ~266 s on almost every boot (the first
+  start); this is not investigated.
+
 <a id="18-handoff"></a>
 
 ## Latest handoff — 2026-11-20 (night), image d25077e2 INSTALLED by OTA (core in RAM, apps on the card)
