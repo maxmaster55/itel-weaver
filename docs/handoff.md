@@ -2,6 +2,34 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-20 (night, end of the unattended session): summary
+
+The phone never appeared on max-l5 (no USB network interface, no /dev/ttyACM0). Everything was done offline.
+Nothing was flashed, and no calls or SMS were made. Branch `claude/lte-20261120`, pushed.
+
+- **GPRS:** 1a (detach → immediate mocord restart, within the hourly budget) and 1c (the ~266 s "mocord not
+  answering" restart: a zero `!get` answer was parsed as no answer) are done and Sonnet-reviewed. 1b is a ready
+  kit, `scripts/phone-gprs-trace.sh` (entry below).
+- **New suspect for 1b (from the decompile, not proven):** PLMN's cell handler 0x81251022 clears the new cell's PS
+  flag (msg+28) when the cell is not LTE (+36 < 15) and bit 0 of byte `[[0x81C49E5C]]+4291` is set
+  (0x815564F6). `[0x81C49E5C]` is the per-SIM NAS context: its +8 is the GMM context, whose +2144 is the GMM main
+  state. A fresh attach does not go through this handler. That would fit data dying only at a cell change. The
+  trace watcher logs this byte (`psoff byte`) every 10 s. If it reads 0x1 (bit 0), this is the likely cause. Who
+  sets the byte is not found yet: there is no direct store in the decompile, so it probably comes from a block copy.
+- **LTE (offline):**
+  - Current mocord build: `/mnt/data/agent-scratch/lte8/bin/mocord`. The older lte6 predates the 9caa591 review
+    fix, so don't use it.
+  - secbounce now copies SEC outputs back per job: hooked status pop, context index = descriptor +36 (73649e2,
+    plus review fixes afe90a2). Without this, the PDCP data path (several jobs in flight) would get partial
+    outputs. Details are at the end of docs/lte.md.
+  - The t1/t2 plan in docs/lte.md (2026-11-18) still applies. Use `MOCORD=` pointing to an lte8 copy on the
+    card instead of t6.
+- **Phone tests, in order:**
+  1. The GPRS trace run (entry below).
+  2. 30 min of normal phoned use, with the greps from the entry below.
+  3. Only with the owner's OK: LTE t1/t2 with the lte8 build. Expect one `slot K ctx C module M done` line per
+     bounce and `0 unmatched`.
+
 ## Latest handoff — 2026-11-20 (night, unattended on max-l5), phoned: detach restart + the 266 s "not answering" bug (not phone-tested)
 
 The phone was not connected to max-l5 in this session, so nothing below has run on the device.
