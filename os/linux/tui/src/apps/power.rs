@@ -16,12 +16,10 @@ use crate::rune::{act, act_arg, col, el, icon, row, spacer, text, Act, El, Tok, 
 const SHUTDOWN: &str = "sync; sh /sdcard/.weaveros/mocord/phoned stop >/dev/null 2>&1; sync; sleep 1";
 
 pub fn restart() {
-    crate::media::save_now(); // an audiobook's place
     super::spawn(&format!("{SHUTDOWN}; reboot -f"));
 }
 
 pub fn power_off() {
-    crate::media::save_now();
     super::spawn(&format!("{SHUTDOWN}; poweroff -f"));
 }
 
@@ -96,6 +94,8 @@ impl View for Power {
             return Nav::Stay;
         }
         cx.say(if i == 1 { "Restarting..." } else { "Powering off..." });
+        // card apps save (an audiobook's place) and exit while the modem stops
+        cx.apps.quit_all();
         if i == 1 {
             restart();
         } else {

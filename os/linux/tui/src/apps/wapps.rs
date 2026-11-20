@@ -1,8 +1,10 @@
-//! Apps: WeaverOS wasm apps (weaver-sdk, `.wasm`), run inside wtui by the
-//! wasm host (crate::wasm). The ones that come with the image are in
-//! /usr/share/weaveros/apps; more go in /sdcard/apps (copy a .wasm file
-//! there, then Reload). weaver-rt compiles them on a background thread, so
-//! the list fills in while the screen keeps moving.
+//! Apps: WeaverOS wasm apps (weaver-sdk, `.wasm`), run by the wasm host
+//! (crate::wasm) in a card app: this list is `wtui-apps wapps`, one app from
+//! a file `wtui-apps wasm FILE` (devlink, Files). The ones that come with the
+//! image are in /usr/share/weaveros/apps; more go in /sdcard/apps (copy a
+//! .wasm file there, then Reload). weaver-rt compiles them on a background
+//! thread, so the list fills in while the screen keeps moving. Each scan
+//! writes the index the core lists them from (wasmidx.rs).
 
 use super::arrow;
 use crate::app::{Cx, Kind, Nav, Screen};
@@ -22,6 +24,51 @@ struct Entry {
     card: bool,
 }
 
+/// `wtui-apps wasm --index [DATA]`: compile every wasm app in the app
+/// folders (`$WTUI_APPS` on a PC) and write the index (wasmidx.rs) to
+/// DATA (default /sdcard/.weaveros). Returns the exit code.
+pub fn index_cli(data: Option<&str>) -> i32 {
+    let data = std::path::PathBuf::from(data.unwrap_or("/sdcard/.weaveros"));
+    let host = std::env::var_os("WTUI_APPS").is_some();
+    let engine = wasm::engine();
+    let mut list = Vec::new();
+    for d in dirs_for(host) {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().is_none_or(|x| x != "wasm") {
+                continue;
+            }
+            let named = std::fs::read(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|b| Module::new(&engine, &b[..]).map_err(|e| e.to_string()))
+                .and_then(|m| App::new(&engine, &m, "/tmp", false));
+            match named {
+                Ok(a) => list.extend(super::wasmidx::stamp(&p).map(|(mtime, size)| super::wasmidx::Entry { path: p.clone(), mtime, size, id: a.id.clone(), name: a.name.clone() })),
+                Err(e) => eprintln!("{}: {e}", p.display()),
+            }
+        }
+    }
+    match super::wasmidx::write(&data, &list) {
+        Ok(()) => {
+            println!("{} apps in {}", list.len(), super::wasmidx::file(&data).display());
+            0
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", super::wasmidx::file(&data).display());
+            1
+        }
+    }
+}
+
+fn dirs_for(host: bool) -> Vec<String> {
+    if host {
+        // PC test: WTUI_APPS=dir
+        return vec![std::env::var("WTUI_APPS").unwrap_or_else(|_| "apps".into())];
+    }
+    DIRS.iter().map(|s| s.to_string()).collect()
+}
+
 pub struct Wapps {
     list: List,
     apps: Vec<Entry>,
@@ -30,23 +77,22 @@ pub struct Wapps {
     loader: Option<Loader>,
     dir: usize,
     scanning: bool,
+    /// this scan's apps, for the index
+    index: Vec<super::wasmidx::Entry>,
 }
 
 impl Wapps {
     pub fn new() -> Self {
         let engine = wasm::engine();
         let loader = Loader::new(engine.clone()).ok();
-        Wapps { list: List::new(), apps: Vec::new(), problems: Vec::new(), engine, loader, dir: 0, scanning: false }
+        Wapps { list: List::new(), apps: Vec::new(), problems: Vec::new(), engine, loader, dir: 0, scanning: false, index: Vec::new() }
     }
     fn dirs(cx: &Cx) -> Vec<String> {
-        if cx.host {
-            // PC test: WTUI_APPS=dir
-            return vec![std::env::var("WTUI_APPS").unwrap_or_else(|_| "apps".into())];
-        }
-        DIRS.iter().map(|s| s.to_string()).collect()
+        dirs_for(cx.host)
     }
     fn rescan(&mut self, cx: &Cx) {
         self.apps.clear();
+        self.index.clear();
         self.problems.clear();
         self.list.n = 0;
         self.dir = 0;
@@ -64,6 +110,12 @@ impl Wapps {
                 return;
             }
         }
+        // every folder seen: the core lists them from the index
+        if self.scanning || !self.index.is_empty() {
+            if let Err(e) = super::wasmidx::write(&cx.data, &self.index) {
+                eprintln!("wapps: index: {e}");
+            }
+        }
         self.scanning = false;
     }
     fn poll(&mut self, cx: &Cx) -> bool {
@@ -76,6 +128,9 @@ impl Wapps {
                     // the manifest names it: instantiate once (no init)
                     match App::new(&self.engine, &p.module, "/tmp", false) {
                         Ok(a) => {
+                            if let Some((mtime, size)) = super::wasmidx::stamp(std::path::Path::new(&path)) {
+                                self.index.push(super::wasmidx::Entry { path: path.clone().into(), mtime, size, id: a.id.clone(), name: a.name.clone() });
+                            }
                             if !self.apps.iter().any(|e| e.name == a.name) {
                                 self.apps.push(Entry { name: a.name, module: p.module, card: path.starts_with("/sdcard") });
                             }

@@ -283,7 +283,7 @@ impl Screen for Chat {
     fn tick(&mut self, cx: &mut Cx) -> Nav {
         // back from the SIM choice: send on the SIM picked, or keep the text
         if let Some(text) = self.ask.take() {
-            match super::simcards::take_pick() {
+            match super::sims::take_pick() {
                 Some(sim) => {
                     cx.modem.send(Req::SmsSendOn(sim, self.num.clone(), text));
                     cx.say("Sending...");
@@ -311,12 +311,12 @@ impl Screen for Chat {
                 let text = self.compose.take();
                 set_draft(cx, &self.num, "");
                 self.msgs.push(Sms { idx: 0, mine: true, num: self.num.clone(), date: String::new(), text: text.clone() });
-                if super::simcards::must_ask(cx, cx.prefs.sim_sms) {
+                if super::sims::must_ask(cx, cx.prefs.sim_sms) {
                     // "ask each time": sent from tick once a SIM is picked
                     self.ask = Some(text);
-                    return Nav::Push(super::simcards::pick_page("Send with"));
+                    return Nav::Push(super::sims::pick_page("Send with"));
                 }
-                cx.modem.send(Req::SmsSendOn(super::simcards::default_sim(cx, cx.prefs.sim_sms), self.num.clone(), text));
+                cx.modem.send(Req::SmsSendOn(super::sims::default_sim(cx, cx.prefs.sim_sms), self.num.clone(), text));
                 cx.say("Sending...");
                 return Nav::Stay;
             }

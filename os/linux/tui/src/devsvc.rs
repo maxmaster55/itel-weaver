@@ -7,10 +7,13 @@
 //! os/tools/capabilities.json.
 //!
 //! Arguments come from the query string and/or a JSON object body; answers
-//! are JSON. Things that need wtui's context (the call screen, settings,
-//! notifications, the clock, the speaker) go to the main loop as
-//! [`crate::devlink::Dev::Svc`] and come back through a channel; the rest
-//! (sysfs, files, the modem handle, the shell) run on the devlink thread.
+//! are JSON. Things that need the phone's context (settings, notifications,
+//! the clock) go to the service's main loop as [`crate::devlink::Dev::Svc`]
+//! and come back through a channel; what only the core can do (the in-call
+//! controls, the speaker, the call screen) goes on to the core
+//! ([`crate::devlink::Dev::Core`], devreq.rs); the rest (sysfs, files, the
+//! modem proxy, the shell) runs on the request's thread. devlink is a
+//! service of the core (`wtui-apps devlink`, devlink.rs).
 //!
 //! Scope: the token is the owner's, so reads are open. Three things the
 //! owner switches in Settings > Developer: calls and SMS ("Agent: calls &
@@ -24,10 +27,9 @@ use crate::modem::{Event, Modem, Req, Sms};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,7 +54,7 @@ pub struct Ctx {
     pub data: PathBuf,
     pub modem: Option<Modem>,
     pub host: bool,
-    pub main: Sender<crate::devlink::Dev>,
+    pub main: crate::devlink::Main,
 }
 
 /// Copy the owner's scopes for the devlink thread (every loop; cheap).
@@ -248,6 +250,21 @@ fn shown(ctx: &Ctx, p: &Path) -> String {
     }
 }
 
+/// Ask the core (devreq.rs); its answer is "CODE JSON". 10 s at most.
+fn on_core(ctx: &Ctx, req: crate::ipc::DevReq) -> Answer {
+    let (tx, rx) = mpsc::channel();
+    if ctx.main.send(crate::devlink::Dev::Core(req, tx)).is_err() {
+        return err(500, "devlink main loop gone");
+    }
+    let Ok(b) = rx.recv_timeout(Duration::from_secs(10)) else { return err(504, "the phone did not answer in 10 s") };
+    let t = String::from_utf8_lossy(&b);
+    let (code, json) = t.split_once(' ').unwrap_or(("500", "{}"));
+    match (code.parse(), serde_json::from_str(json)) {
+        (Ok(c), Ok(v)) => (c, v),
+        _ => err(500, "a bad answer from the core"),
+    }
+}
+
 /// Ask the main loop (it has wtui's context); 10 s at most.
 fn on_main(ctx: &Ctx, route: &str, a: Map<String, Value>) -> Answer {
     let (tx, rx) = mpsc::channel();
@@ -278,7 +295,7 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
             audit(&ctx.data, &format!("data {}", if on { "on" } else { "off" }));
             on_main(ctx, &route, a)
         }
-        "GET /call" => ok(call_state(ctx)),
+        "GET /call" => call_state(ctx),
         "POST /call/dial" => dial(ctx, &route, a),
         "POST /call/answer" | "POST /call/hangup" => {
             let Some(m) = &ctx.modem else { return Some(err(503, "no modem")) };
@@ -287,11 +304,10 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
             }
             audit(&ctx.data, &route);
             if route.ends_with("answer") {
-                // a waiting call: the current one goes on hold (crate::incall)
-                crate::incall::answer_call();
-            } else {
-                m.send(Req::Hangup);
+                // a waiting call: the current one goes on hold (crate::incall, in the core)
+                return Some(on_core(ctx, call_req("answer", &a)));
             }
+            m.send(Req::Hangup);
             ok(json!({ "ok": true }))
         }
         // in-call controls (crate::incall, docs/calls-and-sms.md)
@@ -319,8 +335,11 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
             crate::media::set_volume(v.clamp(0, 10) as u32);
             ok(json!({ "volume": crate::media::status().volume }))
         }
-        "POST /audio/tone" | "POST /vibrate" | "GET /clock" | "POST /clock" | "POST /alarm" | "POST /timer" | "GET /settings" | "POST /settings" => {
-            if route.starts_with("POST") && route != "POST /audio/tone" && route != "POST /vibrate" {
+        // the core's speaker (it knows about calls)
+        "POST /audio/tone" => on_core(ctx, crate::ipc::DevReq::Tone { hz: a_i64(&a, "hz").unwrap_or(880).clamp(20, 10_000) as u32, ms: a_i64(&a, "ms").unwrap_or(300).clamp(1, 5000) as u32 }),
+        "POST /vibrate" => on_core(ctx, crate::ipc::DevReq::Vibrate { ms: a_i64(&a, "ms").unwrap_or(400).clamp(0, 5000) as u32 }),
+        "GET /clock" | "POST /clock" | "POST /alarm" | "POST /timer" | "GET /settings" | "POST /settings" => {
+            if route.starts_with("POST") {
                 audit(&ctx.data, &format!("{route} {}", Value::Object(a.clone())));
             }
             on_main(ctx, &route, a)
@@ -440,81 +459,35 @@ fn net(ctx: &Ctx) -> Value {
     })
 }
 
-fn call_state(ctx: &Ctx) -> Value {
-    let Some(m) = &ctx.modem else { return json!({ "state": "no modem", "calls": [] }) };
-    let calls: Vec<Value> = m
-        .calls()
-        .iter()
-        .map(|c| {
-            let st = ["active", "held", "dialling", "ringing out", "incoming", "waiting"].get(c.stat as usize).copied().unwrap_or("?");
-            let name = crate::apps::contacts::name_in(&ctx.data, &c.num);
-            json!({ "idx": c.idx, "number": c.num, "name": name, "state": st, "incoming": c.incoming })
-        })
-        .collect();
-    let state = calls.first().and_then(|c| c["state"].as_str()).unwrap_or("idle").to_string();
-    let s = crate::incall::state();
-    json!({ "state": state, "calls": calls, "speaker": s.speaker, "muted": s.muted, "volume": s.vol })
+/// `GET /call`: the calls and the in-call state, from the core (devreq.rs).
+fn call_state(ctx: &Ctx) -> Answer {
+    if ctx.modem.is_none() {
+        return ok(json!({ "state": "no modem", "calls": [] }));
+    }
+    on_core(ctx, crate::ipc::DevReq::CallState)
+}
+
+/// An in-call control for the core (devreq.rs does it).
+fn call_req(what: &str, a: &Map<String, Value>) -> crate::ipc::DevReq {
+    crate::ipc::DevReq::CallCtl {
+        what: what.into(),
+        on: a_bool(a, "on"),
+        value: a_i64(a, "value"),
+        step: a_i64(a, "step"),
+        idx: a_i64(a, "idx"),
+        held: a_str(a, "which").is_some_and(|w| w == "held" || w == "waiting"),
+        reply: a_i64(a, "reply").unwrap_or(0),
+    }
 }
 
 /// `POST /call/speaker|mute|volume|hold|merge|end|reject` (crate::incall).
 fn call_ctl(ctx: &Ctx, route: &str, a: &Map<String, Value>) -> Answer {
-    use crate::incall::{self, Op};
     if !COMMS.load(Ordering::Relaxed) {
         return err(403, "Settings > Developer > Agent: calls & SMS is off");
     }
-    let calls = incall::calls();
     let what = route.trim_start_matches("POST /call/");
-    if calls.is_empty() && what != "volume" {
-        return err(409, "no call");
-    }
     audit(&ctx.data, &format!("{route} {}", Value::Object(a.clone())));
-    match what {
-        "speaker" | "mute" => {
-            let Some(on) = a_bool(a, "on") else { return err(400, "on=true|false") };
-            if what == "speaker" {
-                incall::set_speaker(on);
-            } else {
-                incall::set_mute(on);
-            }
-            ok(json!({ what: on }))
-        }
-        "volume" => {
-            let v = match (a_i64(a, "value"), a_i64(a, "step")) {
-                (Some(v), _) => incall::set_volume(v as i32),
-                (None, Some(d)) => incall::volume_step(d.clamp(-7, 7) as i32),
-                _ => return err(400, "value=0..7 or step=+1/-1"),
-            };
-            ok(json!({ "volume": v }))
-        }
-        // hold / resume / swap between two calls / answer a waiting one
-        "hold" => {
-            incall::chld(Op::Swap);
-            ok(json!({ "sent": "AT+CHLD=2" }))
-        }
-        "merge" => {
-            incall::chld(Op::Merge);
-            ok(json!({ "sent": "AT+CHLD=3" }))
-        }
-        // which=active (default: end it, take the other), held (end held /
-        // turn a waiting call away), or idx=N (that call)
-        "end" => {
-            if let Some(i) = a_i64(a, "idx") {
-                if !calls.iter().any(|c| c.idx as i64 == i) {
-                    return err(404, "no such call idx (GET /call)");
-                }
-                incall::chld(Op::EndOne(i as u8));
-                return ok(json!({ "sent": format!("AT+CHLD=1{i}") }));
-            }
-            let held = a_str(a, "which").is_some_and(|w| w == "held" || w == "waiting");
-            incall::chld(if held { Op::EndHeld } else { Op::EndActive });
-            ok(json!({ "sent": if held { "AT+CHLD=0" } else { "AT+CHLD=1" } }))
-        }
-        "reject" => match incall::reject_with(a_i64(a, "reply").unwrap_or(0).clamp(0, 3) as usize) {
-            Ok(()) => ok(json!({ "rejected": true, "reply": incall::replies()[a_i64(a, "reply").unwrap_or(0).clamp(0, 3) as usize] })),
-            Err(e) => err(409, e),
-        },
-        _ => err(404, "unknown call control"),
-    }
+    on_core(ctx, call_req(what, a))
 }
 
 fn dial(ctx: &Ctx, route: &str, a: Map<String, Value>) -> Answer {
@@ -704,6 +677,10 @@ fn audio_play(ctx: &Ctx, a: &Map<String, Value>) -> Answer {
     if !p.is_file() || !crate::media::is_audio(&p) {
         return err(404, "not an audio file (mp3, wav, ogg) on the card");
     }
+    // a call has the codec (this service is not stopped in calls)
+    if ctx.modem.as_ref().is_some_and(|m| !m.calls().is_empty()) {
+        return err(409, "a call is in progress");
+    }
     crate::media::play_list(vec![p.clone()], 0, ctx.host);
     ok(json!({ "playing": shown(ctx, &p) }))
 }
@@ -876,29 +853,27 @@ pub fn main_req(cx: &mut Cx, route: &str, a: &Map<String, Value>) -> (Answer, Na
             if !cx.calls.is_empty() {
                 err(409, "a call is in progress")
             } else {
-                if cx.asleep {
-                    cx.last_key = Instant::now();
-                }
-                cx.locked = false;
-                nav = Nav::Push(Box::new(crate::apps::call::CallScreen::new(Some(n.clone()))));
+                // the core opens its call screen (and lights the screen)
+                nav = cx.open("call", &n);
                 ok(json!({ "dialling": n, "note": "the phone's call screen is open; GET /call for the state" }))
             }
         }
         "POST /net/data" => {
             let on = a_bool(a, "on").unwrap_or(true);
             cx.set_prefs(|p| p.data = on);
-            crate::apps::settings::apply_key(cx, "data");
+            crate::apps::setfx::apply_key(cx, "data");
             ok(json!({ "data": on }))
         }
         "GET /notifications" => {
-            let v: Vec<Value> = cx
-                .notifs
+            // the core's store, as it last saved it
+            let store = crate::notif::Store::open(&cx.data);
+            let v: Vec<Value> = store
                 .list
                 .iter()
                 .take(a_i64(a, "limit").unwrap_or(30).clamp(1, 200) as usize)
                 .map(|n| json!({ "kind": format!("{:?}", n.kind).to_lowercase(), "when": n.when, "read": n.read, "title": n.title, "body": n.body, "number": n.num }))
                 .collect();
-            ok(json!({ "unread": cx.notifs.unread(), "notifications": v }))
+            ok(json!({ "unread": store.unread(), "notifications": v }))
         }
         "POST /notifications" => {
             let t: String = a_str(a, "title").unwrap_or_else(|| "From your computer".into()).chars().take(80).collect();
@@ -910,27 +885,6 @@ pub fn main_req(cx: &mut Cx, route: &str, a: &Map<String, Value>) -> (Answer, Na
                 ok(json!({ "posted": true }))
             }
         }
-        "POST /audio/tone" => {
-            let hz = a_i64(a, "hz").unwrap_or(880).clamp(20, 10_000) as u32;
-            let ms = a_i64(a, "ms").unwrap_or(300).clamp(1, 5000) as u32;
-            let played = !cx.host && cx.snd.buzz(hz, ms);
-            ok(json!({ "hz": hz, "ms": ms, "played": played }))
-        }
-        "POST /vibrate" => {
-            let ms = a_i64(a, "ms").unwrap_or(400).clamp(0, 5000) as u32;
-            if !cx.host {
-                cx.snd.buzz(crate::app::VIB_HZ, ms);
-                let _ = std::fs::write("/sys/class/leds/vibrator/brightness", if ms > 0 { "1" } else { "0" });
-                if ms > 0 {
-                    // the PMIC output off again after the time
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(ms as u64));
-                        let _ = std::fs::write("/sys/class/leds/vibrator/brightness", "0");
-                    });
-                }
-            }
-            ok(json!({ "ms": ms }))
-        }
         "GET /clock" => ok(clock(cx)),
         "POST /clock" => {
             if let Some(tz) = a_i64(a, "tz_min") {
@@ -938,7 +892,7 @@ pub fn main_req(cx: &mut Cx, route: &str, a: &Map<String, Value>) -> (Answer, Na
                     return (err(400, "tz_min: -720..840 (minutes east of UTC)"), nav);
                 }
                 cx.set_prefs(|p| p.tz_min = tz as i32);
-                crate::apps::settings::apply_key(cx, "tz_min");
+                crate::apps::setfx::apply_key(cx, "tz_min");
             }
             if let Some(b) = a_bool(a, "auto_time") {
                 cx.set_prefs(|p| p.auto_time = b);
@@ -1010,11 +964,15 @@ fn clock(cx: &Cx) -> Value {
 
 fn settings(cx: &Cx, key: Option<String>) -> Value {
     let mut m = Map::new();
-    for k in cx.cfg.keys() {
+    let all = match serde_json::to_value(&cx.prefs) {
+        Ok(Value::Object(o)) => o,
+        _ => Map::new(),
+    };
+    for (k, v) in all {
         if key.as_ref().is_some_and(|w| *w != k) {
             continue;
         }
-        let v = if k == "lock_pin" { json!(if cx.prefs.lock_pin.is_empty() { "" } else { "(set)" }) } else { cx.cfg.value(&k).unwrap_or(Value::Null) };
+        let v = if k == "lock_pin" { json!(if cx.prefs.lock_pin.is_empty() { "" } else { "(set)" }) } else { v };
         m.insert(k, v);
     }
     let look = &cx.look;
@@ -1051,22 +1009,30 @@ fn settings_set(cx: &mut Cx, a: &Map<String, Value>) -> Answer {
             "accent" => l.accent = vs.clone(),
             _ => l.mascot_follows = matches!(vs.as_str(), "1" | "true" | "on"),
         });
-        crate::apps::settings::apply_key(cx, "theme");
+        crate::apps::setfx::apply_key(cx, "theme");
         return ok(settings(cx, None)["look"].clone());
     }
     if LOCKED.contains(&key.as_str()) {
         return err(403, "only the owner changes this on the phone (Settings)");
     }
-    let r = match val {
-        Value::String(s) => cx.cfg.set(&key, s),
-        v => cx.cfg.set(&key, v),
+    // a string that reads as JSON (true, 5) is that value, as weaver-settings did
+    let val = match val {
+        Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+        v => v,
     };
-    if let Err(e) = r {
-        return err(400, e.to_string());
+    let Ok(Value::Object(mut all)) = serde_json::to_value(&cx.prefs) else { return err(500, "settings") };
+    if !all.contains_key(&key) {
+        return err(404, "no such setting (GET /settings lists them)");
     }
-    cx.prefs = (*cx.cfg.get()).clone();
-    crate::apps::settings::apply_key(cx, &key);
-    ok(json!({ key.clone(): cx.cfg.value(&key) }))
+    all.insert(key.clone(), val);
+    let next: crate::app::Prefs = match serde_json::from_value(Value::Object(all)) {
+        Ok(p) => p,
+        Err(e) => return err(400, e.to_string()),
+    };
+    cx.set_prefs(|p| *p = next);
+    crate::apps::setfx::apply_key(cx, &key);
+    let now = serde_json::to_value(&cx.prefs).ok().and_then(|v| v.get(&key).cloned()).unwrap_or(Value::Null);
+    ok(json!({ key.clone(): now }))
 }
 
 #[cfg(test)]

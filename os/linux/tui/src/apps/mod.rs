@@ -1,51 +1,100 @@
-//! The screens.
+//! The screens. Core screens are plain modules; card apps (apps::card,
+//! run in `wtui-apps`) are `#[cfg(feature = "apps")]`, so the core build
+//! (`--no-default-features`) cannot reach them.
 
-pub mod agent;
-pub mod appearance;
-pub mod appperms;
+// ---- core: in the resident `wtui`
+pub mod alarm;
 pub mod allapps;
-pub mod audiobooks;
 pub mod call;
-pub mod callset;
 pub mod calllog;
-pub mod clock;
+pub mod card;
 pub mod contacts;
-pub mod data;
 pub mod dial;
-pub mod files;
-pub mod fview;
+pub mod emergency;
 pub mod home;
-pub mod kit;
 pub mod lock;
 pub mod menu;
-pub mod music;
 pub mod msgs;
 pub mod notifs;
-pub mod ossel;
 pub mod power;
-pub mod settings;
-pub mod simcards;
-pub mod term;
-pub mod torch;
-pub mod usbhid;
+pub mod route;
+pub mod sims;
+pub mod wasmidx;
+
+// ---- still in the core, moving out in later batches of phase 2
+
+// ---- card apps (wtui-apps)
+#[cfg(feature = "apps")]
+pub mod mic;
+#[cfg(feature = "apps")]
+pub mod radio;
+#[cfg(feature = "apps")]
 pub mod wapps;
+#[cfg(feature = "apps")]
+pub mod agent;
+#[cfg(feature = "apps")]
+pub mod setfx;
+#[cfg(feature = "apps")]
 pub mod browser;
-/// card app (wtui-apps): see card.rs
+#[cfg(feature = "apps")]
+pub mod claude;
+#[cfg(feature = "apps")]
+pub mod kit;
+#[cfg(feature = "apps")]
+pub mod notes;
+#[cfg(feature = "apps")]
+pub mod term;
+#[cfg(feature = "apps")]
+pub mod textview;
+#[cfg(feature = "apps")]
+pub mod recorder;
+#[cfg(feature = "apps")]
+pub mod audiobooks;
+#[cfg(feature = "apps")]
+pub mod files;
+#[cfg(feature = "apps")]
+pub mod fview;
+#[cfg(feature = "apps")]
+pub mod music;
+#[cfg(feature = "apps")]
+pub mod appearance;
+#[cfg(feature = "apps")]
+pub mod appperms;
+#[cfg(feature = "apps")]
+pub mod callset;
+#[cfg(feature = "apps")]
+pub mod data;
+#[cfg(feature = "apps")]
+pub mod ossel;
+#[cfg(feature = "apps")]
+pub mod settings;
+#[cfg(feature = "apps")]
+pub mod simcards;
+#[cfg(feature = "apps")]
+pub mod simtools;
+#[cfg(feature = "apps")]
+pub mod usbhid;
+#[cfg(feature = "apps")]
+pub mod wifi;
 #[cfg(feature = "apps")]
 pub mod calc;
-pub mod card;
-pub mod claude;
+#[cfg(feature = "apps")]
 pub mod calendar;
+#[cfg(feature = "apps")]
+pub mod clock;
+#[cfg(feature = "apps")]
 pub mod games;
-pub mod notes;
-pub mod radio;
+#[cfg(feature = "apps")]
 pub mod reader;
-pub mod recorder;
-pub mod simtools;
-pub mod textview;
+#[cfg(feature = "apps")]
+pub mod torch;
+#[cfg(feature = "apps")]
 pub mod units;
+#[cfg(feature = "apps")]
 pub mod worldclock;
-pub mod wifi;
+
+/// The modem service's control script (phoned data on|off, sim2 on, restart).
+pub const PHONED: &str = "/sdcard/.weaveros/mocord/phoned";
 
 use crate::gfx::Canvas;
 use crate::input::{Ev, Key};

@@ -51,32 +51,39 @@ pub fn apps_dir_for(data: &Path, host: bool) -> PathBuf {
     }
 }
 
-/// Every frame from the main loop: start the store once, try waiting sends
-/// as soon as data is back, and when the Agent screen is not on top, tell
-/// the owner about replies with a notification.
-/// `top` is the title of the screen on top: the Terminal takes its own
-/// command answers.
-pub fn background(cx: &mut Cx, top: &str) {
+/// The Agent app's background work (apps::card): start the store once, try
+/// waiting sends as soon as data is back, and while requests wait on the
+/// cloud agent keep the process ("Agent is working"); with the Agent not on
+/// screen its replies come as notifications.
+pub fn background(cx: &mut Cx, shown: bool) -> Option<super::card::Bg> {
+    start(cx);
+    if !shown {
+        for e in store::events() {
+            let (title, body) = match e {
+                Event::Sent => continue,
+                Event::Ready(app) => ("Agent: app ready".to_string(), format!("{app} is in Apps")),
+                Event::Command(cmd) => ("Agent: command ready".to_string(), format!("{cmd} (Terminal > Quick)")),
+                Event::Failed(why) => ("Agent: not done".to_string(), why),
+                Event::Declined(msg) => ("Agent can't build it".to_string(), msg),
+            };
+            cx.notifs.post(crate::notif::NKind::Info, title, body, "");
+        }
+    }
+    store::active().then(|| super::card::Bg { label: "Agent is working".into(), playing: None })
+}
+
+/// The store, for the Terminal's "ask the agent" (no background work).
+pub fn terminal(cx: &mut Cx, _shown: bool) -> Option<super::card::Bg> {
+    start(cx);
+    None
+}
+
+fn start(cx: &Cx) {
     static STARTED: AtomicBool = AtomicBool::new(false);
     if !STARTED.swap(true, Ordering::Relaxed) {
         store::init(&cx.data, &apps_dir(cx));
     }
     link_watch();
-    if top == "Agent" || top == "Chat" {
-        return;
-    }
-    cx.mascot.agent_busy = false;
-    for e in store::events() {
-        let (title, body) = match e {
-            Event::Sent => continue,
-            Event::Ready(app) => ("Agent: app ready".to_string(), format!("{app} is in Apps")),
-            Event::Command(_) if top == "Terminal" => continue,
-            Event::Command(cmd) => ("Agent: command ready".to_string(), format!("{cmd} (Terminal > Quick)")),
-            Event::Failed(why) => ("Agent: not done".to_string(), why),
-            Event::Declined(msg) => ("Agent can't build it".to_string(), msg),
-        };
-        cx.notifs.post(crate::notif::NKind::Info, title, body, "");
-    }
 }
 
 /// Once a second: when the link comes up or is set up again (a default

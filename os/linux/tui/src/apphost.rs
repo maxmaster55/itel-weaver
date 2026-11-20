@@ -20,14 +20,24 @@
 //! | `data`, `host`, `path`, `hm`, `date`, `modem_conf*`, `name_of` | as in the core (files on the card) |
 //! | `reqid`/`next_id`/`at` | this app's own ids (the core maps them) |
 //! | `snd`, `tone`, `vibrate`, `tick_vibe` | this process's own sound thread: it must let go in a call (`CallAudio`) |
-//! | `clock` | NOT shared: alarm and timer live in the core (phase 2: `Clock` message) |
-//! | `mascot` | NOT shared: reactions stay here and are lost (phase 2: `Mascot` message) |
-//! | `locked`, `asleep`, `last_key`, `sms_pending`, `vib_on`, `apps` | core state; meaningless here |
+//! | `clock` | mirrored from the core (`Status`); a change made here goes back (`Clock`). Ringing is the core's |
+//! | `mascot` | drawn here as in the core; `react` also goes to the core's mascot (`Mascot`) |
+//! | `open` (`Cx::open`) | asks the core for a core screen or another app (`Open`, apps::route) |
+//! | `locked`, `asleep`, `last_key`, `sms_pending`, `vib_on`, `apps` | core state; meaningless here (lock with `cx.open("lock", "")`) |
 //! | `apply_display`, `apply_tz` | work (sysfs, TZ) but belong to the core |
 //!
-//! Calculator (the first app moved) uses `t` only.
+//! # Background work
+//!
+//! An app with work that outlives its screen (music playing, a reply
+//! streaming) gives `card::make` a `Background` poll. While it returns Some
+//! the app says `Background{on}` and the core keeps the process when its
+//! screen closes (`Shown(false)`, or this side's `Exit`); opening the app
+//! again re-attaches it (`Shown(true)`, a new root if its stack was empty).
+//! Detached, it is polled twice a second; when the work ends it posts what
+//! the poll posted (`Notify`), says `Exit` and ends.
 
-use crate::app::{Cx, Nav, Screen};
+use crate::app::{ClockSnap, Cx, Nav, Screen};
+use crate::apps::card::{self, Background, Bg};
 use crate::gfx::{Canvas, Rect, H, W};
 use crate::ipc::{self, Chrome, FromApp, Recv, ToApp};
 use crate::modem::{Modem, Req};
@@ -55,6 +65,8 @@ impl Fb {
 }
 
 struct Host {
+    id: String,
+    arg: String,
     sock: RawFd,
     stack: Vec<Box<dyn Screen>>,
     g: Canvas,
@@ -66,6 +78,13 @@ struct Host {
     body_h: i32,
     /// the last screen closed: Some(home)
     exit: Option<bool>,
+    /// the core shows this app (false: detached, background work only)
+    shown: bool,
+    bg_poll: Option<Background>,
+    /// the background state last told to the core
+    bg: Option<Bg>,
+    /// the clock as last mirrored or sent
+    clock: ClockSnap,
 }
 
 fn chrome(s: &dyn Screen, cx: &Cx) -> Chrome {
@@ -78,10 +97,10 @@ impl Host {
             eprintln!("wtui-apps: send: {e}");
         }
     }
-    fn top(&mut self) -> &mut Box<dyn Screen> {
-        self.stack.last_mut().expect("a screen")
-    }
     fn apply(&mut self, nav: Nav, cx: &mut Cx) {
+        if self.stack.is_empty() {
+            return;
+        }
         match nav {
             Nav::Stay => {}
             Nav::Push(mut s) => {
@@ -95,7 +114,9 @@ impl Host {
             }
             Nav::Pop if self.stack.len() > 1 => {
                 self.stack.pop();
-                self.top().enter(cx);
+                if let Some(s) = self.stack.last_mut() {
+                    s.enter(cx);
+                }
             }
             Nav::Pop => self.exit = Some(false),
             Nav::Home => self.exit = Some(true),
@@ -105,8 +126,14 @@ impl Host {
     fn frame(&mut self, dt: f64, cx: &mut Cx) -> FromApp {
         if self.last_tick.elapsed() >= Duration::from_millis(crate::launcher::TICK_MS) {
             self.last_tick = Instant::now();
-            let nav = self.top().tick(cx);
-            self.apply(nav, cx);
+            if let Some(s) = self.stack.last_mut() {
+                let nav = s.tick(cx);
+                self.apply(nav, cx);
+            }
+        }
+        // a Draw sent before the core saw this app detach: nothing changed
+        if self.stack.is_empty() {
+            return FromApp::Frame { y0: 0, y1: 0, more: false };
         }
         let mut more = false;
         for s in self.stack.iter_mut() {
@@ -136,21 +163,7 @@ impl Host {
     /// What this turn changed that the core must hear: modem requests,
     /// toast, notification, saved files, new chrome.
     fn flush(&mut self, cx: &mut Cx) {
-        while let Ok(r) = self.reqs.try_recv() {
-            self.send(&FromApp::Modem(r));
-        }
-        if let Some(t) = cx.toast.take() {
-            self.send(&FromApp::Toast(t));
-        }
-        if let Some(n) = cx.notifs.fresh.take() {
-            self.send(&FromApp::Notify { kind: n.kind, title: n.title, body: n.body, arg: n.num });
-        }
-        if std::mem::take(&mut cx.outbox.prefs) {
-            self.send(&FromApp::PrefsChanged);
-        }
-        if std::mem::take(&mut cx.outbox.look) {
-            self.send(&FromApp::LookChanged);
-        }
+        flush(self.sock, &self.reqs, cx, &mut self.clock);
         if let Some(s) = self.stack.last() {
             let c = chrome(s.as_ref(), cx);
             if c != self.sent {
@@ -159,10 +172,78 @@ impl Host {
             }
         }
     }
+    /// Poll the background work; tell the core when it starts, changes or
+    /// ends. Returns false when this process should end (detached, no work).
+    fn background(&mut self, cx: &mut Cx) -> bool {
+        let Some(poll) = self.bg_poll else { return self.shown };
+        let now = poll(cx, self.shown);
+        if now != self.bg {
+            let m = match &now {
+                Some(b) => FromApp::Background { on: true, label: b.label.clone(), playing: b.playing },
+                None => FromApp::Background { on: false, label: String::new(), playing: None },
+            };
+            self.send(&m);
+            self.bg = now;
+        }
+        self.shown || self.bg.is_some()
+    }
+    /// Shown again by the core: the same stack, or a new root if it closed.
+    fn reattach(&mut self, cx: &mut Cx) {
+        self.shown = true;
+        self.exit = None;
+        if self.stack.is_empty() {
+            match card::make(&self.id, &self.arg, cx) {
+                Some((root, _)) => self.stack.push(root),
+                None => return,
+            }
+        }
+        if let Some(s) = self.stack.last_mut() {
+            s.enter(cx);
+        }
+        // the core shows this app's chrome again: send it whole
+        self.sent = Chrome::default();
+    }
+}
+
+/// What this process changed that the core must hear (apps and services
+/// alike): modem requests, toast, notification, saved files, core screens
+/// asked for, mascot reactions, the clock (`clock`: as last mirrored or sent).
+pub(crate) fn flush(sock: RawFd, reqs: &Receiver<Req>, cx: &mut Cx, clock: &mut ClockSnap) {
+    let send = |m: &FromApp| {
+        if let Err(e) = ipc::send(sock, &m.encode(), true) {
+            eprintln!("wtui-apps: send: {e}");
+        }
+    };
+    while let Ok(r) = reqs.try_recv() {
+        send(&FromApp::Modem(r));
+    }
+    if let Some(t) = cx.toast.take() {
+        send(&FromApp::Toast(t));
+    }
+    if let Some(n) = cx.notifs.fresh.take() {
+        send(&FromApp::Notify { kind: n.kind, title: n.title, body: n.body, arg: n.num });
+    }
+    if std::mem::take(&mut cx.outbox.prefs) {
+        send(&FromApp::PrefsChanged);
+    }
+    if std::mem::take(&mut cx.outbox.look) {
+        send(&FromApp::LookChanged);
+    }
+    for (target, arg) in std::mem::take(&mut cx.outbox.open) {
+        send(&FromApp::Open { target, arg });
+    }
+    for e in cx.mascot.out.as_mut().map(std::mem::take).unwrap_or_default() {
+        send(&FromApp::Mascot(e));
+    }
+    let c = cx.clock.snap();
+    if c != *clock {
+        send(&FromApp::Clock(c));
+        *clock = c;
+    }
 }
 
 /// Wait for the core's `Hello` (5 s).
-fn hello(sock: RawFd, buf: &mut Vec<u8>) -> Result<(i32, i32, bool, String), String> {
+pub(crate) fn hello(sock: RawFd, buf: &mut Vec<u8>) -> Result<(i32, i32, bool, String), String> {
     let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
     if unsafe { libc::poll(&mut p, 1, crate::launcher::START_MS as i32) } != 1 {
         return Err("no Hello from the core".into());
@@ -179,10 +260,10 @@ fn hello(sock: RawFd, buf: &mut Vec<u8>) -> Result<(i32, i32, bool, String), Str
     }
 }
 
-/// Run `root` as a card app until it closes or the core says `Quit`.
-/// Descriptors 3 and 4 must be what the core passes (ipc::FD_SOCK, FD_FB).
-/// Returns the process exit code.
-pub fn run(root: Box<dyn Screen>) -> i32 {
+/// Run card app `id` (`card::make`) until it closes, its background work
+/// ends, or the core says `Quit`. Descriptors 3 and 4 must be what the core
+/// passes (ipc::FD_SOCK, FD_FB). Returns the process exit code.
+pub fn run(id: &str, arg: &str) -> i32 {
     let sock = ipc::FD_SOCK;
     if unsafe { libc::fcntl(sock, libc::F_GETFD) } < 0 || unsafe { libc::fcntl(ipc::FD_FB, libc::F_GETFD) } < 0 {
         eprintln!("wtui-apps: started without the core's descriptors (the core, wtui, starts card apps)");
@@ -210,73 +291,173 @@ pub fn run(root: Box<dyn Screen>) -> i32 {
     };
     let (modem, reqs) = Modem::proxy();
     let mut cx = Cx::new(data.into(), host, modem, crate::notif::Store::memory());
+    cx.remote = true;
+    cx.mascot.out = Some(Vec::new());
     cx.apply_tz();
+    // calls.conf (speed dial, replies) and in-call AT through the proxy
+    crate::incall::init(&cx.modem, &cx.data);
     crate::ui::set_calm(cx.prefs.is_calm());
-    let mut h = Host { sock, stack: vec![root], g: Canvas::new(), fb, reqs, sent: Chrome::default(), last_tick: Instant::now(), body_y, body_h, exit: None };
-    h.top().enter(&mut cx);
+    let clock = cx.clock.snap();
+    let Some((root, bg_poll)) = card::make(id, arg, &mut cx) else {
+        // what went wrong (a wasm file that does not load) is said by the core
+        let mut c = clock;
+        flush(sock, &reqs, &mut cx, &mut c);
+        let _ = ipc::send(sock, &FromApp::Exit { home: false }.encode(), true);
+        return 2;
+    };
+    let mut h = Host {
+        id: id.into(),
+        arg: arg.into(),
+        sock,
+        stack: vec![root],
+        g: Canvas::new(),
+        fb,
+        reqs,
+        sent: Chrome::default(),
+        last_tick: Instant::now(),
+        body_y,
+        body_h,
+        exit: None,
+        shown: true,
+        bg_poll,
+        bg: None,
+        clock,
+    };
+    // background work starts with the app (the Agent's store, say), before its first screen
+    h.background(&mut cx);
+    h.stack[0].enter(&mut cx);
     let (c, kind) = (chrome(h.stack[0].as_ref(), &cx), h.stack[0].kind());
     h.send(&FromApp::Ready { chrome: c.clone(), kind: ipc::kind_code(kind) });
     h.sent = c;
     loop {
-        match ipc::recv(sock, &mut buf, true) {
-            Ok(Recv::Msg) => {}
-            Ok(Recv::Empty) => continue,
-            Ok(Recv::Eof) => break,
-            Err(e) => {
-                eprintln!("wtui-apps: recv: {e}");
-                break;
+        // no timer in an idle app; one while background work runs
+        let wait = if h.bg.is_some() || !h.shown { BG_POLL_MS } else { -1 };
+        let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
+        let got = unsafe { libc::poll(&mut p, 1, wait) } > 0;
+        let m = if got {
+            match ipc::recv(sock, &mut buf, false) {
+                Ok(Recv::Msg) => {}
+                Ok(Recv::Empty) => continue,
+                Ok(Recv::Eof) => break,
+                Err(e) => {
+                    eprintln!("wtui-apps: recv: {e}");
+                    break;
+                }
             }
-        }
-        let m = match ToApp::decode(&buf) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("wtui-apps: {e}");
-                break;
+            match ToApp::decode(&buf) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    eprintln!("wtui-apps: {e}");
+                    break;
+                }
             }
+        } else {
+            None
         };
         let mut reply = None;
         match m {
-            ToApp::Key(e) => {
-                let nav = h.top().key(e, &mut cx);
-                h.apply(nav, &mut cx);
+            None => {}
+            Some(ToApp::Key(e)) => {
+                if let Some(s) = h.stack.last_mut() {
+                    let nav = s.key(e, &mut cx);
+                    h.apply(nav, &mut cx);
+                }
             }
-            ToApp::Draw { dt_ms } => reply = Some(h.frame(dt_ms as f64 / 1000.0, &mut cx)),
-            ToApp::Status(s) => {
+            Some(ToApp::Draw { dt_ms }) => reply = Some(h.frame(dt_ms as f64 / 1000.0, &mut cx)),
+            Some(ToApp::Status(s)) => {
                 cx.modem.mirror(s.st.clone(), s.st2.clone(), s.calls.clone());
                 cx.st = s.st;
                 cx.st2 = s.st2;
                 cx.calls = s.calls;
                 cx.batt = s.batt;
+                cx.clock.apply(&s.clock, true);
+                h.clock = cx.clock.snap();
             }
-            ToApp::ModemEvent(e) => h.top().event(&e, &mut cx),
-            ToApp::PrefsChanged => cx.reload_prefs(),
-            ToApp::LookChanged => cx.reload_look(),
-            // no Screen hook for it yet; SIGSTOP follows
-            ToApp::Pause => {}
-            ToApp::Resume => h.top().enter(&mut cx),
-            ToApp::CallAudio { on } => {
-                crate::media::call_pause(on);
+            Some(ToApp::ModemEvent(e)) => {
+                if let Some(s) = h.stack.last_mut() {
+                    s.event(&e, &mut cx);
+                }
+            }
+            Some(ToApp::PrefsChanged) => cx.reload_prefs(),
+            Some(ToApp::LookChanged) => cx.reload_look(),
+            // a call: playing and recording stop (SIGSTOP follows); they
+            // resume when it ends
+            Some(ToApp::Pause) => call_audio(true, false),
+            Some(ToApp::Resume) => {
+                call_audio(false, false);
+                if h.shown {
+                    if let Some(s) = h.stack.last_mut() {
+                        s.enter(&mut cx);
+                    }
+                }
+            }
+            Some(ToApp::CallAudio { on }) => {
                 // returns once this process's players closed the PCM (or 300 ms)
-                crate::audio::call_audio(on);
+                call_audio(on, true);
                 // still held: say nothing, the core kills this process
                 if on && !crate::audio::CALL_GATE.held() {
                     h.send(&FromApp::AudioReleased);
                 }
             }
-            ToApp::Quit => break,
-            ToApp::Hello { .. } => {}
+            Some(ToApp::Media { pause_only }) => media_key(pause_only),
+            Some(ToApp::Shown(true)) => h.reattach(&mut cx),
+            Some(ToApp::Shown(false)) => h.shown = false,
+            Some(ToApp::Quit) => break,
+            Some(ToApp::Hello { .. } | ToApp::DevAnswer { .. }) => {}
         }
+        let keep = h.background(&mut cx);
         // chrome before the frame it belongs to; a toast on the way out still goes
         h.flush(&mut cx);
         if let Some(r) = reply {
             h.send(&r);
         }
-        if let Some(home) = h.exit {
+        if let Some(home) = h.exit.take() {
             h.send(&FromApp::Exit { home });
+            // background work keeps the process, without a screen
+            if h.bg.is_none() {
+                break;
+            }
+            h.stack.clear();
+            h.shown = false;
+        }
+        if !keep {
+            // detached and the work ended: say so, as a closed app does
+            h.send(&FromApp::Exit { home: false });
             break;
         }
     }
-    // screens save on the way out (Drop)
+    // screens save on the way out (Drop); so does an audiobook's place
     h.stack.clear();
+    save_now();
     0
+}
+
+/// While detached with background work, how often it is polled.
+const BG_POLL_MS: i32 = 500;
+
+/// A call begins (`on`) or ends: players in this process pause (and resume
+/// after), recordings stop. `gate`: also close the playback PCM now and keep
+/// it closed until the call ends (audio::call_audio waits for every holder,
+/// media streams included).
+fn call_audio(on: bool, gate: bool) {
+    crate::media::call_pause(on);
+    if on {
+        crate::apps::mic::stop_for_call();
+    }
+    if gate {
+        crate::audio::call_audio(on);
+    }
+}
+
+/// The headset button: play/pause what plays here.
+fn media_key(pause_only: bool) {
+    match crate::media::state() {
+        Some(true) => crate::media::toggle_pause(),
+        Some(false) if !pause_only => crate::media::toggle_pause(),
+        _ => {}
+    }
+}
+
+fn save_now() {
+    crate::media::save_now();
 }

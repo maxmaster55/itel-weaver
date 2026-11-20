@@ -34,24 +34,28 @@ pub const ITEMS: [Item; 15] = [
     Item { name: "Claude", icon: &ICON_SPARKLES },
 ];
 
-pub fn open(i: usize) -> Box<dyn Screen> {
-    match i {
+/// Open item `i` of `ITEMS`: a core screen, or a card app (launcher).
+pub fn open(i: usize, cx: &mut Cx) -> Nav {
+    use super::card;
+    use crate::launcher::open as card_app;
+    let s: Box<dyn Screen> = match i {
         0 => Box::new(super::dial::Dial::new(String::new())),
         1 => Box::new(super::msgs::Inbox::new()),
         2 => Box::new(super::contacts::Contacts::new()),
         3 => Box::new(super::calllog::CallLog::new()),
-        4 => Box::new(super::data::Data::new()),
-        5 => Box::new(super::term::Term::new()),
-        6 => Box::new(super::wapps::Wapps::new()),
-        7 => Box::new(super::files::Files::new()),
-        8 => Box::new(super::clock::Clock::new()),
-        9 => Box::new(super::torch::Torch::new()),
-        10 => Box::new(super::settings::main_page()),
-        12 => Box::new(super::agent::Agent::new()),
+        4 => return card_app(cx, &card::NETWORK),
+        5 => return card_app(cx, &card::TERMINAL),
+        6 => return card_app(cx, &card::WAPPS),
+        7 => return card_app(cx, &card::FILES),
+        8 => return card_app(cx, &card::CLOCK),
+        9 => return card_app(cx, &card::TORCH),
+        10 => return card_app(cx, &card::SETTINGS),
+        12 => return card_app(cx, &card::AGENT),
         13 => Box::new(super::notifs::screen()),
-        14 => Box::new(super::claude::screen()),
+        14 => return card_app(cx, &card::CLAUDE),
         _ => Box::new(super::power::screen()),
-    }
+    };
+    Nav::Push(s)
 }
 
 pub struct Home {
@@ -74,10 +78,10 @@ impl Home {
         let gap = (W - 4 * TILE) / 5;
         gap + i as i32 * (TILE + gap)
     }
-    fn open_dock(&self) -> Nav {
+    fn open_dock(&self, cx: &mut Cx) -> Nav {
         match DOCK[self.sel].1 {
             99 => Nav::Push(Box::new(super::menu::Menu::new())),
-            i => Nav::Push(open(i)),
+            i => open(i, cx),
         }
     }
 }
@@ -132,8 +136,8 @@ impl Screen for Home {
             return Nav::Stay;
         }
         match e {
-            Ev::Press(Key::Ok) => self.open_dock(),
-            Ev::Press(Key::Call) => Nav::Push(open(3)),
+            Ev::Press(Key::Ok) => self.open_dock(cx),
+            Ev::Press(Key::Call) => open(3, cx),
             Ev::Press(Key::SoftL) => {
                 cx.locked = true;
                 Nav::Stay
@@ -177,6 +181,13 @@ impl Screen for Home {
         }
         if cx.clock.alarm_on {
             rows.push((t.dim, "Alarm".into(), format!("{:02}:{:02}", cx.clock.alarm.0, cx.clock.alarm.1)));
+        }
+        // apps still at work off screen (music playing, a reply coming):
+        // what they say, and which app (room for four rows above the dock)
+        for (app, label, _) in cx.apps.background().into_iter().take(3) {
+            if rows.len() < 4 {
+                rows.push((t.accent, label, app.name.into()));
+            }
         }
         if rows.len() == 1 {
             rows.push((t.dim, hello, capital(&line)));

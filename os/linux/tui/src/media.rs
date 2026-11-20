@@ -128,9 +128,24 @@ impl Drop for Pcm {
 }
 
 enum Sink {
-    Pcm(Pcm),
+    Pcm(Gated),
     /// no sound device (PC): just keep time
     Null,
+}
+
+/// The playback PCM, counted as a holder of `audio::CALL_GATE` from before
+/// it is opened until after it is closed (drained). So a call's
+/// `audio::call_audio(true)` waits for a stream too, as for the earcon
+/// player: in a card app that is what makes `AudioReleased` true (nothing
+/// may hold the PCM when stock's voice path takes the codec).
+struct Gated(Option<Pcm>);
+
+impl Drop for Gated {
+    fn drop(&mut self) {
+        // drain and close first, then stop counting
+        self.0.take();
+        crate::audio::CALL_GATE.release();
+    }
 }
 
 impl Sink {
@@ -138,30 +153,37 @@ impl Sink {
         if host || !Path::new(DEVICE).exists() {
             return if host { Ok(Sink::Null) } else { Err("No sound device in this kernel".into()) };
         }
-        if crate::audio::CALL_GATE.on() {
-            // stock's voice path has the codec (crate::audio::call_audio)
-            return Err("Not during a call".into());
-        }
+        let gate = &crate::audio::CALL_GATE;
         let mut last = String::new();
         // the earcon player may still hold the device for its linger time
         for _ in 0..40 {
+            // counted before the check: a call that starts after it waits
+            // for this open to be closed again (CallGate::set)
+            gate.hold();
+            if gate.on() {
+                gate.release();
+                // stock's voice path has the codec (crate::audio::call_audio)
+                return Err("Not during a call".into());
+            }
             match Pcm::open(DEVICE) {
-                Ok(p) => return Ok(Sink::Pcm(p)),
+                Ok(p) => return Ok(Sink::Pcm(Gated(Some(p)))),
                 Err(e) => last = e.to_string(),
             }
+            gate.release();
             std::thread::sleep(Duration::from_millis(100));
         }
         Err(format!("Speaker busy or not working: {last}"))
     }
     fn write(&mut self, samples: &[i16]) -> Result<(), String> {
         match self {
-            Sink::Pcm(p) => {
+            Sink::Pcm(Gated(Some(p))) => {
                 let mut b = Vec::with_capacity(samples.len() * 2);
                 for s in samples {
                     b.extend_from_slice(&s.to_le_bytes());
                 }
                 p.write(&b).map_err(|e| format!("Speaker write failed: {e}"))
             }
+            Sink::Pcm(Gated(None)) => Ok(()),
             Sink::Null => {
                 std::thread::sleep(Duration::from_micros(samples.len() as u64 * 1_000_000 / RATE as u64));
                 Ok(())
@@ -602,7 +624,26 @@ fn sleep_left(c: &Ctl) -> Option<u64> {
     })
 }
 
-/// For the status bar: Some(true) playing, Some(false) paused, None idle.
+/// A player app's background work (apps::card): while a track or a book is
+/// playing or paused the process stays when its screen closes.
+#[cfg(feature = "apps")]
+pub fn background(_cx: &mut crate::app::Cx, _shown: bool) -> Option<crate::apps::card::Bg> {
+    // the lock, waited for: a busy worker is not the end of the work
+    let c = ctl();
+    let on = c.active.then_some(!c.paused)?;
+    let title = c.title.clone();
+    drop(c);
+    Some(crate::apps::card::Bg { label: format!("{} \u{b7} {}", if title.is_empty() { "Music" } else { &title }, if on { "playing" } else { "paused" }), playing: Some(on) })
+}
+
+/// Some(true) playing, Some(false) paused, None idle (waits for the lock).
+pub fn state() -> Option<bool> {
+    let c = ctl();
+    c.active.then_some(!c.paused)
+}
+
+/// For the status bar: Some(true) playing, Some(false) paused, None idle;
+/// None too while the worker holds the lock (never waits).
 pub fn indicator() -> Option<bool> {
     let c = CTL.try_lock().ok()?;
     c.active.then_some(!c.paused)
@@ -708,6 +749,10 @@ pub fn save_now() {
     }
 }
 
+/// The decoder thread's stack: 256 KB in a release build; an unoptimised
+/// (test) build's decoder frames need more.
+const MEDIA_STACK: usize = if cfg!(debug_assertions) { 1 << 20 } else { 256 * 1024 };
+
 fn start_current(c: &mut Ctl) {
     if c.queue.is_empty() {
         c.active = false;
@@ -723,7 +768,7 @@ fn start_current(c: &mut Ctl) {
     c.artist.clear();
     c.total_s = 0;
     if !c.spawned {
-        c.spawned = std::thread::Builder::new().name("media".into()).stack_size(256 * 1024).spawn(worker).is_ok();
+        c.spawned = std::thread::Builder::new().name("media".into()).stack_size(MEDIA_STACK).spawn(worker).is_ok();
     }
     WAKE.notify_all();
 }

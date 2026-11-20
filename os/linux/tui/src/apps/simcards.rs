@@ -8,98 +8,11 @@
 
 use super::settings::{it, Kind, Page};
 use super::{spawn, Field};
-use crate::app::{Cx, Nav, Prefs, Screen};
+use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
-use crate::modem::SimUse;
 use crate::ui;
-use std::sync::atomic::{AtomicU8, Ordering};
-
-/// What the modem worker needs from the settings.
-pub fn sim_use(p: &Prefs) -> SimUse {
-    SimUse { sim2: p.sim2, sms: p.sim_sms }
-}
-
-/// SIM 2 is on and its card answers: two SIMs are in use.
-pub fn sim2_ready(cx: &Cx) -> bool {
-    cx.prefs.sim2 && cx.st2.sim == Some(true)
-}
-
-/// The SIM's name: the one given in Settings, else "SIM 1" / "SIM 2".
-pub fn name(cx: &Cx, sim: u8) -> String {
-    let n = if sim == 0 { &cx.prefs.sim1_name } else { &cx.prefs.sim2_name };
-    if n.trim().is_empty() {
-        format!("SIM {}", sim + 1)
-    } else {
-        n.trim().to_string()
-    }
-}
-
-/// The SIM's name for a call or message screen; empty with one SIM in use.
-pub fn tag(cx: &Cx, sim: u8) -> String {
-    if sim2_ready(cx) {
-        name(cx, sim)
-    } else {
-        String::new()
-    }
-}
-
-/// A call or message needs the SIM chosen first: "ask each time" and two SIMs.
-pub fn must_ask(cx: &Cx, pref: u8) -> bool {
-    pref == 2 && sim2_ready(cx)
-}
-
-/// The SIM a call or message goes to without asking.
-pub fn default_sim(cx: &Cx, pref: u8) -> u8 {
-    sim_use(&cx.prefs).pick(pref, &cx.st2)
-}
-
-// ---------------------------------------------------------------- the choice
-
-const NONE: u8 = 255;
-/// The SIM picked on the choice page (settings rows are plain fns, so the
-/// answer goes through here); NONE while nothing is picked.
-static PICK: AtomicU8 = AtomicU8::new(NONE);
-
-/// "Call with" / "Send with": SIM 1 or SIM 2, Back cancels. The screen that
-/// pushed it reads the answer with `take_pick` when it is on top again.
-pub fn pick_page(title: &'static str) -> Box<dyn Screen> {
-    PICK.store(NONE, Ordering::Relaxed);
-    Box::new(Page::new(
-        title,
-        vec![
-            it("SIM 1", "", "", Kind::Act(|_| {
-                PICK.store(0, Ordering::Relaxed);
-                Nav::Pop
-            }))
-            .value(|cx| line(cx, 0)),
-            it("SIM 2", "", "", Kind::Act(|_| {
-                PICK.store(1, Ordering::Relaxed);
-                Nav::Pop
-            }))
-            .value(|cx| line(cx, 1)),
-        ],
-    ))
-}
-
-/// The SIM picked, once (None: the page was left with Back).
-pub fn take_pick() -> Option<u8> {
-    match PICK.swap(NONE, Ordering::Relaxed) {
-        NONE => None,
-        s => Some(s),
-    }
-}
-
-/// The choice row's value: the given name (if any) and the operator
-fn line(cx: &Cx, sim: u8) -> String {
-    let st = if sim == 0 { &cx.st } else { &cx.st2 };
-    let n = name(cx, sim);
-    match (n == format!("SIM {}", sim + 1), st.oper.is_empty()) {
-        (true, _) => st.oper.clone(),
-        (false, true) => n,
-        (false, false) => format!("{n} · {}", st.oper),
-    }
-}
+pub use super::sims::*;
 
 // ---------------------------------------------------------------- settings
 
@@ -149,7 +62,7 @@ fn fx_sim2(cx: &mut Cx) {
     cx.modem_conf("SIM2", if on { "1" } else { "0" });
     if on {
         if !cx.host {
-            spawn(&format!("{} sim2 on", super::data::PHONED));
+            spawn(&format!("{} sim2 on", super::PHONED));
         }
         cx.say("SIM 2 on: looking for its card");
     } else {
@@ -162,7 +75,7 @@ fn fx_data_sim(cx: &mut Cx) {
     let sim = cx.prefs.sim_data.min(1);
     cx.modem_conf("DATASIM", if sim == 1 { "2" } else { "1" });
     if cx.prefs.data && !cx.host {
-        spawn(&format!("{} data on", super::data::PHONED));
+        spawn(&format!("{} data on", super::PHONED));
     }
     if sim == 1 && !sim2_ready(cx) {
         cx.say("Data stays on SIM 1 until SIM 2 is ready");
@@ -223,8 +136,7 @@ impl Screen for SimName {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::modem::Status;
+    use crate::modem::{SimUse, Status};
 
     #[test]
     fn plain_requests_go_to_sim2_only_when_it_is_ready() {
@@ -237,14 +149,5 @@ mod tests {
         s2.sim = Some(true);
         u.sim2 = false;
         assert_eq!(u.pick(1, &s2), 0);
-    }
-
-    #[test]
-    fn the_pick_is_read_once() {
-        let _ = pick_page("Call with");
-        assert_eq!(take_pick(), None);
-        PICK.store(1, Ordering::Relaxed);
-        assert_eq!(take_pick(), Some(1));
-        assert_eq!(take_pick(), None);
     }
 }

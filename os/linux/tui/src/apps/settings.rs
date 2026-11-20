@@ -2,17 +2,18 @@
 //! each wired to what Linux on this phone really does: sysfs for the
 //! screen, keypad light and vibrator; AT commands for the radio and call
 //! options; modem.conf for the modem service; the system clock and TZ.
-//! Values live in <data>/settings.toml through weaver-settings; a dot marks
+//! Values live in <data>/settings.toml (prefs.rs); a dot marks
 //! values changed from their defaults. Things this build cannot do yet say
 //! why instead of pretending.
 
+use super::setfx::*;
 use super::{arrow, spawn, Field};
 use crate::app::{Cx, Nav, Prefs, Screen};
 use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
 use crate::modem::Event;
 use crate::motion::{tok, Anim};
-use crate::theme::{Theme, BASES};
+use crate::theme::BASES;
 use crate::ui::{self, List, BODY_H};
 
 // ---------------------------------------------------------------- engine
@@ -181,7 +182,7 @@ impl Screen for Page {
         self.started = true;
         let knobs = &self.knobs;
         let rows = &self.items;
-        let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && matches!(cx.cfg.source_of(i.key), weaver_settings::Source::File)).collect();
+        let changed: Vec<bool> = rows.iter().map(|i| !i.key.is_empty() && cx.cfg.is_set(i.key)).collect();
         let (m13, r11) = (&crate::gfx::assets::M13, &crate::gfx::assets::R11);
         self.list.draw(g, &t, ui::GUTTER, 2, W - 2 * ui::GUTTER, BODY_H - 4, 34, |g, i, y, sel| {
             let r = &rows[i];
@@ -248,50 +249,6 @@ impl Screen for Page {
 
 // ---------------------------------------------------------------- effects
 
-fn fx_look(cx: &mut Cx) {
-    cx.t = Theme::from_conf(&cx.look);
-    cx.apply_display();
-}
-fn fx_airplane(cx: &mut Cx) {
-    let on = cx.prefs.airplane;
-    cx.at(if on { "AT+CFUN=4" } else { "AT+CFUN=1" }, 15000);
-    cx.say(if on { "Airplane mode: radio off" } else { "Radio on" });
-}
-fn fx_data(cx: &mut Cx) {
-    let on = cx.prefs.data;
-    cx.modem_conf("DATA", if on { "1" } else { "0" });
-    if !cx.host {
-        spawn(&format!("{} data {}", super::data::PHONED, if on { "on" } else { "off" }));
-    }
-    cx.say(if on { "Mobile data on" } else { "Mobile data off" });
-}
-fn fx_callwait(cx: &mut Cx) {
-    let on = cx.prefs.call_wait as u8;
-    cx.at(&format!("AT+CCWA=1,{on},1"), 20000);
-}
-fn fx_clir(cx: &mut Cx) {
-    let n = cx.prefs.caller_id;
-    cx.at(&format!("AT+CLIR={n}"), 5000);
-}
-fn fx_vol(cx: &mut Cx) {
-    let v = cx.prefs.call_vol;
-    cx.at(&format!("AT+CLVL={v}"), 5000);
-}
-fn fx_ring(cx: &mut Cx) {
-    cx.snd.stop();
-    cx.tone(crate::sound::SoundKind::Ringtone, cx.prefs.ring_tone);
-}
-fn fx_msg(cx: &mut Cx) {
-    cx.snd.stop();
-    cx.tone(crate::sound::SoundKind::Message, cx.prefs.msg_tone);
-}
-fn fx_tz(cx: &mut Cx) {
-    cx.apply_tz();
-    // the RTC holds local time: keep it in step with the new zone
-    if !cx.host {
-        crate::rtc::save();
-    }
-}
 fn radio_off(cx: &Cx) -> Option<&'static str> {
     cx.prefs.airplane.then_some("Airplane mode is on")
 }
@@ -331,24 +288,10 @@ pub fn main_page() -> Page {
             it("About phone", "version, IMEI, storage", "", Kind::Open(|| Box::new(About::new()))),
             it("Hardware test", "vibration, lights, keys, screen", "", Kind::Open(|| Box::new(hardware()))),
             it("Operating system", "switch to the stock OS", "", Kind::Open(|| Box::new(super::ossel::OsSelect::new()))).value(|_| "WeaverOS".into()),
-            it("Power", "lock, restart, power off", "", Kind::Open(|| Box::new(super::power::screen()))),
+            it("Power", "lock, restart, power off", "", Kind::Act(|cx| cx.open("power", ""))),
             it("Reset settings", "every setting to its default", "", Kind::Open(|| Box::new(Confirm::new("Reset every setting?", reset_all)))),
         ],
     )
-}
-
-/// After devlink changed a setting (devsvc.rs): what the page would do.
-pub fn apply_key(cx: &mut Cx, key: &str) {
-    match key {
-        "theme" | "brightness" | "keylight" | "saver" => fx_look(cx),
-        "airplane" => fx_airplane(cx),
-        "data" => fx_data(cx),
-        "call_wait" => fx_callwait(cx),
-        "caller_id" => fx_clir(cx),
-        "call_vol" => fx_vol(cx),
-        "tz_min" => fx_tz(cx),
-        _ => {}
-    }
 }
 
 fn fx_shell(cx: &mut Cx) {
@@ -363,8 +306,9 @@ fn developer() -> Page {
     Page::new(
         "Developer",
         vec![
-            it("Agent link", "devlink, port 4760", "", Kind::Info(|cx| {
-                std::fs::read_to_string(cx.path("devlink.token")).map_or("-".into(), |t| format!("token {}", t.trim()))
+            it("Agent link", "devlink on port 4760", "devlink", Kind::Toggle(|p| p.devlink, |p, v| p.devlink = v)),
+            it("Agent link token", "for X-Token", "", Kind::Info(|cx| {
+                std::fs::read_to_string(cx.path("devlink.token")).map_or("-".into(), |t| t.trim().to_string())
             })),
             it("Agent: calls & SMS", "dial, answer, send texts", "dev_comms", Kind::Toggle(|p| p.dev_comms, |p, v| p.dev_comms = v)),
             it("Agent: files", "write files on the card", "dev_files", Kind::Toggle(|p| p.dev_files, |p, v| p.dev_files = v)),
@@ -396,7 +340,8 @@ fn reset_all(cx: &mut Cx) {
     if let Err(e) = cx.cfg.reset_all() {
         cx.say(format!("Not reset: {e}"));
     }
-    cx.prefs = (*cx.cfg.get()).clone();
+    cx.prefs = cx.cfg.get().clone();
+    cx.outbox.prefs = true;
     fx_look(cx);
     cx.apply_tz();
     cx.say("Settings reset");
@@ -463,7 +408,7 @@ fn network() -> Page {
             it("Network status", "signal, registration, data", "", Kind::Open(|| Box::new(super::data::Data::new()))),
             it("Restart modem", "after APN changes", "", Kind::Open(|| Box::new(Confirm::new("Restart the modem service?", |cx| {
                 if !cx.host {
-                    spawn(&format!("{} restart", super::data::PHONED));
+                    spawn(&format!("{} restart", super::PHONED));
                 }
                 cx.say("Modem restarting (about 30 s)");
             })))),
@@ -487,7 +432,7 @@ fn calls() -> Page {
             it("Quick replies", "reject a call with an SMS", "", Kind::Open(|| Box::new(super::callset::Replies::new()))),
             it("Call forwarding", "from the network", "", Kind::Open(|| Box::new(super::callset::Forwarding::new()))).gate(radio_off),
             it("Call barring", "needs the barring password", "", Kind::Open(|| Box::new(super::callset::Barring::new()))).gate(radio_off),
-            it("Call log", "", "", Kind::Open(|| Box::new(super::calllog::CallLog::new()))),
+            it("Call log", "", "", Kind::Act(|cx| cx.open("calllog", ""))),
         ],
     )
 }
@@ -503,10 +448,7 @@ fn security() -> Page {
             }))))
             .gate(no_pin),
             it("Auto keylock", "lock the keys when it sleeps", "keylock", Kind::Toggle(|p| p.keylock, |p, v| p.keylock = v)),
-            it("Lock now", "", "", Kind::Act(|cx| {
-                cx.locked = true;
-                Nav::Stay
-            })),
+            it("Lock now", "", "", Kind::Act(|cx| cx.open("lock", ""))),
             it("SIM", "", "", Kind::Info(|cx| match cx.st.sim {
                 Some(true) => "ready".into(),
                 Some(false) => "PIN / missing".into(),
@@ -611,16 +553,7 @@ impl Screen for Confirm {
 
 // ---------------------------------------------------------------- USB
 
-pub const USB_MODES: [(&str, &str, &str); 5] = [
-    ("net", "Network + shell", "USB network and serial console (PC link)"),
-    ("charge", "Charge only", "no data, the PC link stops"),
-    ("files", "Files", "SD card as a USB drive (modem pauses)"),
-    ("keyboard", "Keyboard", "type on the computer with the keypad"),
-    ("mouse", "Mouse", "move the pointer with the arrows"),
-];
-pub fn usb_name(m: &str) -> &'static str {
-    USB_MODES.iter().find(|x| x.0 == m).map_or("?", |x| x.1)
-}
+pub use crate::usbbanner::{usb_name, USB_MODES};
 pub const USBMODE: &str = "/bin/usbmode";
 
 pub struct Usb {

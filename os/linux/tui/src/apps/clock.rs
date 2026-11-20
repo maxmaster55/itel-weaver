@@ -1,72 +1,22 @@
-//! Clock: stopwatch, timer and alarm (tabs, Left/Right). The timer and the
-//! alarm run with any screen open (state in Cx); when one goes off the
-//! ringing screen comes up and the phone buzzes.
+//! Clock: stopwatch, timer and alarm (tabs, Left/Right). A card app: the
+//! timer, the alarm and the stopwatch run in the core with any screen open
+//! (`Cx::clock`, alarm.rs, which also rings); this app's `Cx::clock` is the
+//! core's, mirrored, and what it changes goes back (apphost, ipc `Clock`).
 
-use crate::app::{Cx, Kind, Nav, Screen};
+use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{mix, Canvas, W};
 use crate::input::{Ev, Key};
 use crate::motion::{tok, Anim};
 use crate::ui;
 use std::time::Instant;
 
-pub fn load_alarm(cx: &mut Cx) {
-    if let Ok(s) = std::fs::read_to_string(cx.path("alarm.txt")) {
-        let n: Vec<u8> = s.split(|c: char| !c.is_ascii_digit()).filter_map(|x| x.parse().ok()).collect();
-        if n.len() >= 3 && n[1] < 24 && n[2] < 60 {
-            cx.clock.alarm_on = n[0] == 1;
-            cx.clock.alarm = (n[1], n[2]);
-        }
-    }
-}
 fn save_alarm(cx: &mut Cx) {
     let c = &cx.clock;
     let _ = std::fs::write(cx.path("alarm.txt"), format!("{} {} {}\n", c.alarm_on as u8, c.alarm.0, c.alarm.1));
 }
 
-thread_local! {
-    static LAST_MIN: std::cell::Cell<(u8, u8)> = const { std::cell::Cell::new((99, 99)) };
-}
-
-/// Four times a second from the main loop.
-pub fn tick(cx: &mut Cx) -> Option<Box<dyn Screen>> {
-    let c = &mut cx.clock;
-    if let Some(end) = c.timer_end {
-        if Instant::now() >= end {
-            c.timer_end = None;
-            c.timer_left = 0;
-            c.ringing = 1;
-            c.ring_since = Some(Instant::now());
-        }
-    }
-    let (h, m, _) = crate::local_hm();
-    let fresh = LAST_MIN.with(|l| {
-        let n = l.get() != (h, m);
-        l.set((h, m));
-        n
-    });
-    if fresh && c.alarm_on && c.alarm == (h, m) && c.ringing == 0 {
-        c.ringing = 2;
-        c.ring_since = Some(Instant::now());
-    }
-    if c.ringing != 0 {
-        let on = c.ring_since.map_or(0, |t| t.elapsed().as_millis()) % 1000 < 500;
-        let stop = c.ring_since.is_some_and(|t| t.elapsed().as_secs() > 120);
-        if stop {
-            c.ringing = 0;
-        }
-        let ring = c.ringing != 0;
-        let buzz = cx.prefs.vib_alarm || !cx.prefs.silent;
-        cx.vibrate(ring && on && buzz);
-        if ring {
-            return Some(Box::new(Clock::ringing()));
-        }
-    }
-    None
-}
-
 pub struct Clock {
     tab: usize,
-    ring_view: bool,
     /// the tab control's thumb, as a tab index
     tab_x: Anim,
     edit: Option<(u8, u8, usize)>, // alarm being set: h, m, which field
@@ -76,10 +26,7 @@ const TABS: [&str; 3] = ["Stopwatch", "Timer", "Alarm"];
 
 impl Clock {
     pub fn new() -> Self {
-        Clock { tab: 0, ring_view: false, tab_x: Anim::frac(0.0, tok::SNAP), edit: None }
-    }
-    pub fn ringing() -> Self {
-        Clock { tab: 1, ring_view: true, tab_x: Anim::frac(1.0, tok::SNAP), edit: None }
+        Clock { tab: 0, tab_x: Anim::frac(0.0, tok::SNAP), edit: None }
     }
     fn sw(cx: &Cx) -> u64 {
         cx.clock.sw_acc + cx.clock.sw_start.map_or(0, |s| s.elapsed().as_millis() as u64)
@@ -90,17 +37,7 @@ impl Screen for Clock {
     fn title(&self) -> String {
         "Clock".into()
     }
-    fn kind(&self) -> Kind {
-        if self.ring_view {
-            Kind::Clock
-        } else {
-            Kind::Normal
-        }
-    }
     fn keys(&self, cx: &Cx) -> (String, String, String) {
-        if cx.clock.ringing != 0 {
-            return (String::new(), "Stop".into(), String::new());
-        }
         if self.edit.is_some() {
             return ("Cancel".into(), "Set".into(), String::new());
         }
@@ -111,16 +48,6 @@ impl Screen for Clock {
         }
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
-        if cx.clock.ringing != 0 {
-            if let Ev::Press(_) = e {
-                cx.clock.ringing = 0;
-                cx.vibrate(false);
-                if self.ring_view {
-                    return Nav::Pop;
-                }
-            }
-            return Nav::Stay;
-        }
         if let Some((h, m, f)) = &mut self.edit {
             match e {
                 Ev::Press(Key::Up) | Ev::Repeat(Key::Up) => {
@@ -210,15 +137,6 @@ impl Screen for Clock {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         let c = &cx.clock;
-        if c.ringing != 0 {
-            let on = c.ring_since.map_or(0, |t| t.elapsed().as_millis()) % 1000 < 500;
-            let txt = if c.ringing == 1 { "00:00".to_string() } else { format!("{:02}:{:02}", c.alarm.0, c.alarm.1) };
-            let col = if on { t.danger } else { t.warn };
-            g.block_digits(24, 80, &txt, 9, col, mix(col, t.ground, 140), t.panel, true);
-            g.text_center(W / 2, 150, if c.ringing == 1 { "time is up" } else { "alarm" }, t.ink);
-            g.text_center(W / 2, 170, "any key stops it", t.dim);
-            return;
-        }
         // the tabs: a segmented control whose thumb glides
         ui::segmented(g, t, ui::GUTTER, 2, W - 2 * ui::GUTTER, 20, &TABS, self.tab_x.value(), self.tab);
         let (txt, col, sub): (String, _, String) = match self.tab {

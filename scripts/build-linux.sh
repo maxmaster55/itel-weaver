@@ -78,15 +78,14 @@ wtui_cargo() {
 wtui_cargo --no-default-features --bin wtui
 cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
 wtui_cargo --bin wtui-apps
-# The rootfs is a RAM disk: every file in it stays in RAM. wtui runs from the
-# card (/bin/wtui is a launcher, rootfs/wtui-launch); the image carries it
-# xz-compressed only as the no-card fallback. Card files: $out/card/
-# lc/lp/pb tuned for 4-byte ARM code: ~25 KB smaller than -9e; busybox xzcat
-# decodes it (it has no BCJ filters, so --arm would not work).
-xz --lzma2=preset=9e,lc=2,lp=2,pb=2,nice=273 -T1 --check=crc32 -c "$rd/wtui" > "$rd/wtui.xz"
+# The rootfs is a RAM disk: every file in it stays in RAM. The core is in it
+# uncompressed as /bin/wtui and runs in place (the rootfs pages are its page
+# cache: no second copy; it mlockall()s itself); the zImage's own compression
+# (CONFIG_KERNEL_XZ) packs it in the image. Without the card it still does
+# calls and SMS. The card apps are on the card. Card files: $out/card/
 mkdir -p "$out/card/.weaveros/bin"
-cp "$rd/wtui" "$out/card/.weaveros/bin/wtui"
 cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui-apps "$out/card/.weaveros/bin/wtui-apps"
+ls -l "$rd/wtui" "$out/card/.weaveros/bin/wtui-apps"
 # atc: AT command client for the modem service's AT server (phoned, port 4750)
 "${CROSS}gcc" -static -Os -Wall -Wextra -o "$rd/atc" os/linux/rootfs/src/atc.c
 "${CROSS}strip" "$rd/atc"
@@ -119,8 +118,7 @@ list="$out/initramfs.list"
     echo "nod /dev/null 0666 0 0 c 1 3"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
-    echo "file /bin/wtui $root/os/linux/rootfs/wtui-launch 0755 0 0"
-    echo "file /bin/wtui.xz $rd/wtui.xz 0644 0 0"
+    echo "file /bin/wtui $rd/wtui 0755 0 0"
     # atc and gsmdspd are only used by phoned, which lives on the card too
     echo "slink /bin/atc /sdcard/.weaveros/bin/atc 0777 0 0"
     echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"

@@ -103,17 +103,15 @@ pub fn tick(cx: &mut crate::app::Cx) {
             }
             Change::Out => {
                 set_route(false);
-                if crate::media::indicator() == Some(true) {
-                    crate::media::toggle_pause();
+                if cx.apps.media() == Some(true) {
+                    cx.apps.media_key(true);
                     cx.say("Headset out: music paused");
                 } else {
                     cx.say("Headset out: sound on the speaker");
                 }
             }
             Change::Button => {
-                if crate::media::indicator().is_some() {
-                    crate::media::toggle_pause();
-                }
+                cx.apps.media_key(false);
             }
         }
     }

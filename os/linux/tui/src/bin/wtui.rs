@@ -14,8 +14,8 @@
 //! sockets are polled here with the keypad.
 
 use wtui::app::{self, Cx, Kind, Nav, Screen};
-use wtui::{apps, devlink, devsvc, devrun, gfx, headset, incall, input, launcher, mascot, media, modem, motion, notif, pcm, rtc, sound, theme, ui, usbbanner, wifi};
-use wtui::{audio, local_hm};
+use wtui::{apps, devreq, gfx, headset, incall, input, ipc, launcher, mascot, modem, motion, notif, rtc, sound, theme, ui, usbbanner, wifi};
+use wtui::local_hm;
 use gfx::{Canvas, Rect, H, W};
 use input::{Ev, Input, Key};
 use std::fs::{File, OpenOptions};
@@ -201,7 +201,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let tm = cx.hm();
     let n = cx.notifs.unread();
     let shell = cx.prefs.dev_shell;
-    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if headset::plugged() == Some(true) { 12 } else { 0 } + 12;
+    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if playing(cx).is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if headset::plugged() == Some(true) { 12 } else { 0 } + 12;
     let pct = cx.batt.0.filter(|_| cx.prefs.batt_pct).map(|p| format!("{p}%"));
     let radio = if cx.st.up { cx.st.radio() } else { "no modem" };
     let base_w = gfx::tw(m11, &tm) + 6 + 24 + 18;
@@ -238,7 +238,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
             g.tx(r11, x, base, radio, t.bar_dim);
         }
         // two SIMs: SIM 2's bars right of SIM 1's
-        if apps::simcards::sim2_ready(cx) {
+        if apps::sims::sim2_ready(cx) {
             x -= 18;
             ui::sigbars(g, x, 3, cx.st2.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
         }
@@ -251,7 +251,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let right = x - 6;
     // left: the small mascot, then the screen's name, music, unread count
     let hs = headset::plugged() == Some(true);
-    let music = if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if hs { 12 } else { 0 };
+    let music = if playing(cx).is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if hs { 12 } else { 0 };
     let x0 = if face { 21 } else { 6 };
     // the count goes when the title needs the room (the dot stays)
     let count_w = 10 + gfx::tw(m11, &n.min(99).to_string());
@@ -266,14 +266,13 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     }
     x += g.tx_fit(sb13, x, base + 1, title, (right - x - extra - 6).clamp(20, 120), t.bar_ink) + 6;
     // music keeps playing under other screens: a note (dim when paused)
-    if let Some(playing) = media::indicator() {
+    if let Some(playing) = playing(cx) {
         g.glyph(x, 4, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
         x += 10;
     }
     // Settings > Developer > Agent: Linux shell is on: a $ (bright for 10 s after a command)
     if shell {
-        let fresh = (unsafe { libc::time(std::ptr::null_mut()) } as u64).saturating_sub(devsvc::SHELL_LAST.load(std::sync::atomic::Ordering::Relaxed)) < 10;
-        g.tx(m11, x, base, "$", if fresh { t.warn } else { t.bar_dim });
+        g.tx(m11, x, base, "$", t.bar_dim);
         x += 9;
     }
     // headset in: a small pair of headphones
@@ -336,36 +335,7 @@ fn battery(host: bool) -> (Option<u8>, bool) {
 }
 
 fn main() {
-    devrun::tools_env();
     let args: Vec<String> = std::env::args().collect();
-    // `wtui play FILE.wav|.mp3 [VOL 0..8]`: play one file and exit (scripts,
-    // hardware tests). The device must be free (wtui closes it 2 s after its
-    // last sound).
-    if args.get(1).map(String::as_str) == Some("play") {
-        let Some(f) = args.get(2) else {
-            eprintln!("wtui play FILE [VOL]");
-            std::process::exit(2)
-        };
-        let p = std::path::Path::new(f);
-        let (src, _) = pcm::open(p, f.to_ascii_lowercase().ends_with(".mp3")).unwrap_or_else(|e| {
-            eprintln!("wtui play: {e}");
-            std::process::exit(1)
-        });
-        let st = pcm::StreamState::new();
-        if let Some(v) = args.get(3).and_then(|v| v.parse().ok()) {
-            st.vol.store(v, std::sync::atomic::Ordering::Relaxed);
-        }
-        let snd = audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p"));
-        if !snd.stream(src, st.clone()) {
-            eprintln!("wtui play: no sound device");
-            std::process::exit(1)
-        }
-        while !st.done.load(std::sync::atomic::Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        return;
-    }
     // `wtui mascot-bench`: time the mascot renders on this CPU and exit
     if args.get(1).map(String::as_str) == Some("mascot-bench") {
         mascot::bench();
@@ -373,6 +343,9 @@ fn main() {
     }
     let host = args.iter().any(|a| a == "--host");
     let fake = args.iter().any(|a| a == "--fake");
+    if !host {
+        stay_in_ram();
+    }
     let data = PathBuf::from(arg(&args, "--data").unwrap_or_else(|| "/sdcard/.weaveros".into()));
     let mut lcd = if let Some(p) = arg(&args, "--fbout") {
         Lcd::file(&p)
@@ -396,16 +369,26 @@ fn main() {
     cx.batt = battery(host);
     cx.apply_tz();
     incall::init(&cx.modem, &cx.data);
-    cx.modem.set_sims(apps::simcards::sim_use(&cx.prefs));
+    cx.modem.set_sims(apps::sims::sim_use(&cx.prefs));
     // the RTC keeps local time across power-offs: the clock is right from the first frame
     if !host {
         rtc::load();
         wifi::boot();
     }
-    let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
-    let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into(), Some(cx.modem.clone()), host);
-    let mut shots: Vec<std::sync::mpsc::Sender<Vec<u16>>> = Vec::new();
-    apps::clock::load_alarm(&mut cx);
+    // services (devlink) connect here; on a PC the socket is in the data dir
+    // (or the temp dir when that path is too long for a socket)
+    let sock = if host && std::env::var_os("WTUI_SOCK").is_none() {
+        let s = cx.data.join("wtui.sock");
+        if s.as_os_str().len() < 100 { s } else { std::env::temp_dir().join(format!("wtui-{}.sock", std::process::id())) }
+    } else {
+        ipc::sock_path()
+    };
+    if let Err(e) = cx.apps.listen(&sock, &cx.data, host) {
+        eprintln!("wtui: {}: {e}", sock.display());
+    }
+    // screenshots asked for by a service: (service, request id)
+    let mut shots: Vec<(u32, u32)> = Vec::new();
+    apps::alarm::load_alarm(&mut cx);
     cx.apply_display();
 
     let mut sh = Shell {
@@ -498,36 +481,24 @@ fn main() {
             if let modem::Event::SmsSent(false, t) = &e {
                 cx.say(format!("Message not sent: {t}"));
             }
-            devsvc::on_event(&e);
+            cx.apps.to_services(&e);
             sh.top().event(&e, &mut cx);
         }
-        // devlink: apps pushed from a computer or an agent
-        devsvc::sync(&cx);
-        while let Some(r) = dev.as_ref().and_then(|d| d.rx.try_recv().ok()) {
-            match r {
-                devlink::Dev::Run(p) => {
+        // devlink (a service on the core's socket): what it asks of the core
+        for (svc, id, req) in cx.apps.devs() {
+            let mut body = b"200 {}".to_vec();
+            match req {
+                ipc::DevReq::Run(p) => {
                     if cx.asleep {
                         wake(&mut cx, &mut lcd);
                     }
-                    match apps::wapps::open_file(&p, &cx) {
-                        Ok(s) => {
-                            if sh.top().kind() != Kind::Call {
-                                // a fresh copy replaces the app it updates
-                                if sh.stack.len() > 1 && sh.top().title() == s.title() {
-                                    sh.apply(Nav::Replace(s), &mut cx);
-                                } else {
-                                    sh.apply(Nav::Push(s), &mut cx);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("devlink: {}: {e}", p.display());
-                            cx.say(e);
-                        }
+                    if sh.top().kind() != Kind::Call {
+                        let nav = launcher::open_fresh(&mut cx, &apps::card::WASM, &p);
+                        sh.apply(nav, &mut cx);
                     }
                 }
-                devlink::Dev::Home => sh.apply(Nav::Home, &mut cx),
-                devlink::Dev::Notify(num, text) => {
+                ipc::DevReq::Home => sh.apply(Nav::Home, &mut cx),
+                ipc::DevReq::CallMe { num, text } => {
                     cx.notifs.post(notif::NKind::Info, "From your computer", text.clone(), "");
                     // a text too, so the message can be read later
                     cx.modem.send(modem::Req::SmsSend(num.clone(), text.clone()));
@@ -542,25 +513,20 @@ fn main() {
                         sh.apply(Nav::Push(Box::new(apps::call::CallScreen::notify(num, text))), &mut cx);
                     }
                 }
-                devlink::Dev::Shot(tx) => {
+                ipc::DevReq::Shot => {
                     if cx.asleep {
                         wake(&mut cx, &mut lcd);
                     }
-                    shots.push(tx);
+                    // answered with the next frame
+                    shots.push((svc, id));
+                    continue;
                 }
-                devlink::Dev::Svc(route, args, tx) => {
-                    let (answer, nav) = devsvc::main_req(&mut cx, &route, &args);
-                    if !matches!(nav, Nav::Stay) {
-                        if cx.asleep {
-                            wake(&mut cx, &mut lcd);
-                        }
-                        sh.apply(nav, &mut cx);
-                    }
-                    let _ = tx.send(answer);
-                }
+                r => body = devreq::answer(&mut cx, &r).into_bytes(),
             }
+            cx.apps.answer(svc, id, body);
         }
-        media::call_pause(!cx.calls.is_empty());
+        // devlink runs while Settings > Developer has it on (and the card is in)
+        cx.apps.devlink(cx.prefs.devlink, &fifo, &sock);
         // an incoming call takes the screen
         if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && !sh.has(Kind::Call) {
             // Light on now, also when the lock screen turned it off without
@@ -569,7 +535,6 @@ fn main() {
             wake(&mut cx, &mut lcd);
             swallow = false;
             // a voice take or a memo stops first: the call needs the codec
-            apps::recorder::stop_for_call();
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
         } else if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && sh.top().kind() != Kind::Call && sh.top().title() == "Call with" {
@@ -584,6 +549,15 @@ fn main() {
         launcher::pump(&mut cx);
         let nav = sh.top().poll(&mut cx);
         sh.apply(nav, &mut cx);
+        // core screens an app asked for (a number to call, the lock, ...)
+        for nav in launcher::opens(&mut cx) {
+            if sh.top().kind() != Kind::Call {
+                if cx.asleep {
+                    wake(&mut cx, &mut lcd);
+                }
+                sh.apply(nav, &mut cx);
+            }
+        }
 
         // keys
         for e in std::mem::take(&mut input.queue) {
@@ -633,7 +607,7 @@ fn main() {
         // ticks
         if last_tick.elapsed() >= Duration::from_millis(250) {
             last_tick = Instant::now();
-            if let Some(n) = apps::clock::tick(&mut cx) {
+            if let Some(n) = apps::alarm::tick(&mut cx) {
                 if !sh.has(Kind::Clock) {
                     sh.apply(Nav::Push(n), &mut cx);
                 }
@@ -670,7 +644,7 @@ fn main() {
                 // no data abroad unless roaming is allowed
                 if cx.st.creg == Some(5) && !cx.prefs.roaming && cx.st.cgatt == Some(true) && !roam_cut && !host {
                     roam_cut = true;
-                    apps::spawn(&format!("{} data off", apps::data::PHONED));
+                    apps::spawn(&format!("{} data off", apps::PHONED));
                     cx.say("Roaming: mobile data off");
                 }
             }
@@ -783,11 +757,9 @@ fn main() {
                 cx.mascot.react(mascot::Ev::Alarm);
             }
             mood_prev.alarm = cx.clock.ringing != 0;
-            // the Agent's chats move on in the background (apps/agent/store.rs)
-            let top = sh.stack.last().map(|s| s.title()).unwrap_or_default();
-            apps::agent::background(&mut cx, &top);
-            // and Claude's replies (apps/claude.rs)
-            apps::claude::background(&mut cx);
+            // the Agent's requests and Claude's replies run in their apps:
+            // busy while one of them has background work
+            cx.mascot.agent_busy = cx.apps.background().iter().any(|b| matches!(b.0.id, "agent" | "claude"));
             // the ambient face when no reaction runs
             let (hh, _, _) = local_hm();
             let idle = cx.last_key.elapsed().as_secs();
@@ -803,7 +775,7 @@ fn main() {
                 S::Listening
             } else if cx.mascot.agent_busy {
                 S::Working
-            } else if media::indicator() == Some(true) {
+            } else if playing(&cx) == Some(true) {
                 S::Narrating
             } else if critical {
                 S::Alert
@@ -889,8 +861,9 @@ fn main() {
         let drawn = t_draw.elapsed();
         let was_animating = animating;
         lcd.show(&g.px);
-        for tx in shots.drain(..) {
-            let _ = tx.send(g.px.clone());
+        for (svc, id) in shots.drain(..) {
+            let px: Vec<u8> = g.px.iter().flat_map(|v| v.to_le_bytes()).collect();
+            cx.apps.answer(svc, id, px);
         }
         animating = moving || sh.trans.is_active();
         if debug && animating {
@@ -908,6 +881,35 @@ fn main() {
         }
         prev_frame = t_draw;
     }
+}
+
+/// The core's pages never go to the card's swap file, and the OOM killer
+/// takes card apps first (docs/design-rune-drawer-claude.md 1.3): lock all
+/// of this process's memory, now and as it grows, and lower its OOM score.
+/// MCL_ONFAULT locks pages as they are first touched rather than all at
+/// once, so a thread's 2 MB stack reservation does not become 2 MB of RAM;
+/// a kernel without it gets plain MCL_CURRENT | MCL_FUTURE. Failing both,
+/// the core runs unlocked and says so.
+fn stay_in_ram() {
+    const MCL_ONFAULT: libc::c_int = 4;
+    let full = libc::MCL_CURRENT | libc::MCL_FUTURE;
+    if unsafe { libc::mlockall(full | MCL_ONFAULT) } != 0 {
+        let first = std::io::Error::last_os_error();
+        if unsafe { libc::mlockall(full) } != 0 {
+            eprintln!("wtui: mlockall: {first} / {}; running unlocked (pages may go to swap)", std::io::Error::last_os_error());
+        } else {
+            eprintln!("wtui: mlockall without MCL_ONFAULT ({first}): every mapping is resident");
+        }
+    }
+    if std::fs::write("/proc/self/oom_score_adj", "-500").is_err() {
+        eprintln!("wtui: oom_score_adj: not set");
+    }
+}
+
+/// Music, an audiobook or the radio, playing (true) or paused: the note in
+/// the status bar. Players are card apps with background work (launcher).
+fn playing(cx: &Cx) -> Option<bool> {
+    cx.apps.media()
 }
 
 /// What the mascot saw last frame, to react to changes.

@@ -34,10 +34,11 @@ required-features = ["apps"]
 
 [features]
 # On by default so `cargo build` / `cargo test` build and test both programs.
-# `apps`: the modules that run only in `wtui-apps` (section 5). Phase 2 moves
-# the app-only dependencies (rustls, wasmi, decoders, ...) behind it too.
+# `apps`: the modules that run only in `wtui-apps` (section 5) and the
+# dependencies only they use, so the core has no TLS, wasm, decoders or JSON.
 default = ["apps"]
-apps = []
+apps = ["dep:serde_json", "dep:miniz_oxide", "dep:wasmi", "dep:weaver-rt", "dep:rustls", "dep:webpki-roots",
+        "dep:png", "dep:jpeg-decoder", "dep:gif", "dep:flate2", "dep:nanomp3", "dep:lewton", "dep:libsonic"]
 
 [dependencies]
 # springs, transitions and colour lerps: the motion crate of the owner's fork
@@ -49,34 +50,36 @@ rune-motion = { git = "https://github.com/maxmaster55/rune", rev = "10a39584cc1f
 rune-taffy = { git = "https://github.com/maxmaster55/rune", rev = "10a39584cc1ff739477be52e333a742a024ac956" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 weaver-color = { git = "https://github.com/maxmaster55/weaver-color", rev = "9daa544e6a44feb49c3402ebd934e827594c6ed9" }
-weaver-settings = { git = "https://github.com/maxmaster55/weaver-settings", rev = "f2b397dc14f939953b5bcac47f078c065e446ba7" }
+# the settings file (src/prefs.rs): Prefs through serde, TOML on the card
 serde = { version = "1", features = ["derive"] }
-# devlink services (src/devsvc.rs): JSON in and out; already in the tree through weaver-settings
-serde_json = "1"
+toml = "1"
+# devlink services (src/devsvc.rs), the Agent and Claude: JSON in and out (apps)
+serde_json = { version = "1", optional = true }
 libc = "0.2"
-miniz_oxide = "0.8"
+# devlink's screenshots (PNG), the Reader's epub (apps)
+miniz_oxide = { version = "0.8", optional = true }
 # wasm apps (src/wasm.rs): wasmi, with weaver-rt compiling modules off the UI thread
 # default-features off: no wasm text format (wast, wat, wasm_encoder: ~0.5 MB, unused). weaver-rt
 # (vendored, same change in its Cargo.toml) must not re-enable it: features unify.
-wasmi = { version = "0.47", default-features = false, features = ["std"] }
-weaver-rt = { path = "../../vendor/weaver-rt" }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
+wasmi = { version = "0.47", default-features = false, features = ["std"], optional = true }
+weaver-rt = { path = "../../vendor/weaver-rt", optional = true }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
 # the system mascot (src/mascot.rs): the owner's no_std renderer, vendored
 mascot-core = { path = "vendor/mascot-core" }
 # HTTPS for the Agent screen (src/net.rs): rustls on ring, Mozilla's roots
 # compiled in; busybox wget's TLS does not check certificates
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
 
 # file viewers (src/apps/fview): pure Rust, no default features
-png = { version = "0.18", default-features = false }
-jpeg-decoder = { version = "0.3", default-features = false }
-gif = { version = "0.13", default-features = false, features = ["std"] }
-flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-nanomp3 = { version = "0.2.0", default-features = false, features = ["std"] }
-lewton = "0.10"
+png = { version = "0.18", default-features = false, optional = true }
+jpeg-decoder = { version = "0.3", default-features = false, optional = true }
+gif = { version = "0.13", default-features = false, features = ["std"], optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
+nanomp3 = { version = "0.2.0", default-features = false, features = ["std"], optional = true }
+lewton = { version = "0.10", optional = true }
 # audiobook speed without a pitch change (src/media.rs): a pure-Rust port of
 # Sonic, the speech speed-up Android and ExoPlayer use; no dependencies
-libsonic = "0.1"
+libsonic = { version = "0.1", optional = true }
 
 [build-dependencies]
 # rasterises the Inter faces into atlases at build time (no TTF at run time)

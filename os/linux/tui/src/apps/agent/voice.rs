@@ -8,7 +8,7 @@
 //! branch has no history in common with it, so the agent's deliver script
 //! (which switches to the reply branch) never sees the audio.
 
-use super::super::recorder::{AlsaMic, MicBackend, MIC_DEVICE};
+use super::super::mic::{AlsaMic, MicBackend, MIC_DEVICE};
 use super::fail::{self, Fail};
 use super::Conf;
 use crate::net::{json_q, json_str};

@@ -8,7 +8,7 @@ use crate::modem::reg_name;
 use crate::ui::{self, BODY_H};
 use std::time::Instant;
 
-pub const PHONED: &str = "/sdcard/.weaveros/mocord/phoned";
+pub use super::PHONED;
 
 pub struct Data {
     hist: Vec<Option<u8>>,

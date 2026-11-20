@@ -754,6 +754,58 @@ with `/run/wtui.sock`. Then turn the feature boundary on for the core, switch
 `build-linux.sh` to the initramfs core + card `wtui-apps`, add `mlockall`, delete
 `wtui-launch`. Risk: the codec hand-over on answering a call (250 ms rule).
 
+*As built (2026-11-20, branch `phase2-core`; commits 2a, 2b, 2c, 2d, 2f, 2e in that
+order, then settings and the image).* Every app in `apps::card` runs as `wtui-apps <id>
+[arg]`: Calculator, Calendar, Notes, Converter, World clock, Games, Torch, Clock,
+Reader, Settings (all its pages), SIM tools, Network, Music, Audiobooks, FM radio,
+Recorder, Files (and viewers), Browser, Agent, Terminal, Claude, the wasm list
+(`wapps`) and one wasm file (`wasm FILE`, a process per file). The core keeps lock,
+Home and dock, Menu/All apps (the launcher until the drawer), dialler, call and in-call,
+call log, contacts, messages, Alerts, Power, emergency dialler (`apps/emergency.rs`),
+the SIM choice (`apps/sims.rs`, a Rune view), the alarm/timer ringing
+(`apps/alarm.rs`), modem, notifications, sound, the Rune layer, mascot. Protocol 2
+(`ipc.rs`): `Status` carries the clock (CLOCK_MONOTONIC ms, `app::mono_ms`) and apps
+answer `Clock`; `Mascot`; `Open{target,arg}` (`apps/route.rs`, `Cx::open`: dial, call,
+sms, calllog, contacts, alerts, power, lock, app); `Background{on,label,playing}` with
+`Shown(bool)` to detach and re-attach (Home keeps the process, opening the app again
+re-attaches it, an app whose work ends exits by itself; Home's status card and the
+status bar's note show it); `Media` for the headset button; `Dev`/`DevAnswer` for
+services. `KeepAwake` was not added: no screen asks to keep the screen on. Background
+work: Music/Audiobooks/Files while a track or book is playing or paused, FM while on
+air (Back stops it, Home keeps it), Claude while a reply is in flight, Agent while
+requests are with the cloud agent (its store starts with the app: pending requests
+resume when Agent or Terminal opens, no longer at boot). Calls: the media player's PCM
+counts in `audio::CALL_GATE` from before it opens until it is drained and closed
+(`media::Gated`, counted before the call check), so `AudioReleased` means the PCM is
+closed; a capture PCM also gets `CallAudio`; `Pause` pauses players and stops
+recordings. The Terminal keeps red (`Kind::Term` from `Ready`). devlink is `wtui-apps
+devlink KEYS`, started by the core while Settings > Developer > Agent link (new pref
+`devlink`, default on) is on and the card is there, connected to `/run/wtui.sock`;
+what only the core can do it asks with `Dev` (Home, the owner call, the screen, Run,
+in-call controls and state, tone, buzz; `devreq.rs` answers in hand-written JSON).
+`wtui play` is `wtui-apps play`. The wasm index is `apps/wasmidx.rs`
+(`<data>/wapps/index.tsv`), written by `wtui-apps wasm --index [DATA]` and after each
+scan of the Apps list. The core reads settings.toml with `prefs.rs` (toml + serde, same
+file rules) instead of weaver-settings, which merges through serde_json. App-only
+crates are optional deps of the `apps` feature. Image: `/bin/wtui` uncompressed in the
+initramfs (`wtui.xz`, `wtui-launch` gone; `MALLOC_ARENA_MAX=1` moved to getty-loop;
+usbmode restarts the core by its `--data`), `wtui-apps` on the card; the core calls
+`mlockall(MCL_CURRENT|MCL_FUTURE|MCL_ONFAULT)` (plain flags, then unlocked, as
+fallbacks, logged) and sets `oom_score_adj` -500. Measured on the PC: core x86-64
+text+data 2,346,789 B (gate now 2,400,000), no `serde_json`/`rustls`/`ring`/`wasmi`/
+`jpeg_decoder`/`nanomp3` symbols; wtui-apps 7,046,591 B; core `--host` at Home RssAnon
+700 kB, 4 threads (main, modem, sound, and the one-off mascot bench for its first ~25 s
+on a fresh data dir), with Calculator open 844 kB; armv7 core object 1,980,327 B
+text+data, its code and data linked without libc 1,980,088 B, xz `--arm` 747,316 B
+(glibc static not included: no cross linker here). strace, 30 s idle then a fake call:
+idle writes only `mascot-bench.txt` (once per binary); the call writes `calls.txt` and
+`notifs.txt` (phase 3's `cardq`). Tests: launch.rs opens one app of each batch (Clock's
+stopwatch kept in the core, Settings, Music playing through Home and a call and
+re-attached, Claude from the dock, devlink's routes through the core, a wasm app from
+devlink and the index). Not done: the low-memory policy, `KeepAwake`, transitions
+inside an app's own stack; the wasm list (`wapps`) is not reachable from the Menu (it
+never was: Menu leaves out the "Apps" item; the drawer will list the index).
+
 **3. Card I/O policy** [implementer]
 `cardq`; voice takes and Recorder in ADPCM from RAM; `flush` off with `fsync` in the
 save helper and the three `sync` points; phoned log to `/tmp` with batched copies;

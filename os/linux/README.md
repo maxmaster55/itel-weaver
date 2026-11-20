@@ -60,7 +60,7 @@ docs by topic: [docs/README.md](../../docs/README.md).
 | --- | --- |
 | `loader/` | UserImg launcher: takes over from the stock kernel, sets up the panel, boots Linux |
 | `kernel/drivers/itel/` | the board drivers; per-driver notes in its [README](kernel/drivers/itel/README.md) |
-| `rootfs/` | init, getty-loop, profile, `net`, `usbmode`, `wtui-launch`; `src/` holds the C tools |
+| `rootfs/` | init, getty-loop, profile, `net`, `usbmode`; `src/` holds the C tools |
 | `modem/` | `phoned`, the modem service, and remote-link helpers ([README](modem/README.md)) |
 | `tui/` | `wtui`, the phone interface (Rust, framebuffer, Rune design) |
 | `wapps/` | WeaverOS apps as wasm, run inside wtui ([README](wapps/README.md)) |
