@@ -289,6 +289,9 @@ pub fn run(id: &str, arg: &str) -> i32 {
             return 1;
         }
     };
+    if host {
+        crate::cardq::no_sync();
+    }
     let (modem, reqs) = Modem::proxy();
     let mut cx = Cx::new(data.into(), host, modem, crate::notif::Store::memory());
     cx.remote = true;
@@ -331,9 +334,14 @@ pub fn run(id: &str, arg: &str) -> i32 {
     h.sent = c;
     loop {
         // no timer in an idle app; one while background work runs
-        let wait = if h.bg.is_some() || !h.shown { BG_POLL_MS } else { -1 };
+        let mut wait = if h.bg.is_some() || !h.shown { BG_POLL_MS } else { -1 };
+        // a held or lazy card write (cardq) comes due without a message
+        if crate::cardq::waiting() && (wait < 0 || wait > CARDQ_POLL_MS) {
+            wait = CARDQ_POLL_MS;
+        }
         let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
         let got = unsafe { libc::poll(&mut p, 1, wait) } > 0;
+        crate::cardq::tick();
         let m = if got {
             match ipc::recv(sock, &mut buf, false) {
                 Ok(Recv::Msg) => {}
@@ -369,6 +377,7 @@ pub fn run(id: &str, arg: &str) -> i32 {
                 cx.st = s.st;
                 cx.st2 = s.st2;
                 cx.calls = s.calls;
+                crate::cardq::set_call(!cx.calls.is_empty());
                 cx.batt = s.batt;
                 cx.clock.apply(&s.clock, true);
                 h.clock = cx.clock.snap();
@@ -382,8 +391,12 @@ pub fn run(id: &str, arg: &str) -> i32 {
             Some(ToApp::LookChanged) => cx.reload_look(),
             // a call: playing and recording stop (SIGSTOP follows); they
             // resume when it ends
-            Some(ToApp::Pause) => call_audio(true, false),
+            Some(ToApp::Pause) => {
+                crate::cardq::set_call(true);
+                call_audio(true, false)
+            }
             Some(ToApp::Resume) => {
+                crate::cardq::set_call(false);
                 call_audio(false, false);
                 if h.shown {
                     if let Some(s) = h.stack.last_mut() {
@@ -429,8 +442,12 @@ pub fn run(id: &str, arg: &str) -> i32 {
     // screens save on the way out (Drop); so does an audiobook's place
     h.stack.clear();
     save_now();
+    crate::cardq::flush();
     0
 }
+
+/// While card writes wait, how often the app looks at them.
+const CARDQ_POLL_MS: i32 = 5000;
 
 /// While detached with background work, how often it is polled.
 const BG_POLL_MS: i32 = 500;

@@ -8,6 +8,7 @@
 //! branch has no history in common with it, so the agent's deliver script
 //! (which switches to the reply branch) never sees the audio.
 
+pub use crate::adpcm::{adpcm_wav, decode, normalize};
 use super::super::mic::{AlsaMic, MicBackend, MIC_DEVICE};
 use super::fail::{self, Fail};
 use super::Conf;
@@ -27,7 +28,8 @@ pub fn branch(id: &str) -> String {
 
 // ---------------------------------------------------------------- recording
 
-/// A take being recorded: 16-bit PCM WAV in `path`, levels for the meter.
+/// A take being recorded: IMA ADPCM WAV (in RAM, written once at the end,
+/// see `AlsaMic::voice`) in `path`, levels for the meter.
 pub struct Rec {
     mic: AlsaMic,
     pub path: PathBuf,
@@ -44,7 +46,7 @@ impl Rec {
         if let Some(d) = path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let mut mic = AlsaMic::new();
+        let mut mic = AlsaMic::voice();
         mic.start(&path, RATE)?;
         Ok(Rec { mic, path, t0: Instant::now(), levels: Vec::new() })
     }
@@ -71,7 +73,7 @@ impl Rec {
     /// Stop and return the take's length in seconds (0.0 when empty).
     pub fn stop(mut self) -> f64 {
         self.mic.stop();
-        std::fs::metadata(&self.path).map_or(0.0, |m| m.len().saturating_sub(44) as f64 / (RATE as f64 * 2.0))
+        self.mic.secs(RATE)
     }
 }
 
@@ -82,29 +84,13 @@ impl Drop for Rec {
     }
 }
 
-/// Read a 16-bit mono PCM WAV written by `AlsaMic` (44-byte header).
+/// Read a 16-bit mono PCM WAV (44-byte header): takes an older build made.
 pub fn read_pcm(path: &Path) -> Result<Vec<i16>, String> {
     let b = std::fs::read(path).map_err(|e| format!("take: {e}"))?;
     if b.len() < 44 || &b[0..4] != b"RIFF" {
         return Err("take: not a WAV".into());
     }
     Ok(b[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect())
-}
-
-/// Bring the take to a healthy level (peak about -3 dBFS, at most 8x gain)
-/// after taking out DC; quiet phone-mic takes lose less to ADPCM and
-/// transcribe better.
-pub fn normalize(s: &mut [i16]) {
-    if s.is_empty() {
-        return;
-    }
-    let dc = (s.iter().map(|&v| v as i64).sum::<i64>() / s.len() as i64) as i32;
-    let peak = s.iter().map(|&v| (v as i32 - dc).unsigned_abs()).max().unwrap_or(0).max(1);
-    // gain in 1/256
-    let g = (23_170u32 * 256 / peak).clamp(256, 8 * 256) as i32;
-    for v in s.iter_mut() {
-        *v = (((*v as i32 - dc) * g) >> 8).clamp(-32768, 32767) as i16;
-    }
 }
 
 // ---------------------------------------------------------------- IMA ADPCM
@@ -121,93 +107,6 @@ pub fn packed_secs(path: &Path) -> Option<f64> {
     let mut h = [0u8; 52];
     std::fs::File::open(path).ok()?.read_exact(&mut h).ok()?;
     (&h[0..4] == b"RIFF" && h[20..22] == [0x11, 0] && &h[40..44] == b"fact").then(|| u32::from_le_bytes([h[48], h[49], h[50], h[51]]) as f64 / RATE as f64)
-}
-
-const STEPS: [i32; 89] = [
-    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
-    408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
-    8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-];
-const INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
-/// Bytes per block and samples per block (the header sample + 2 per byte).
-const BLOCK: usize = 512;
-const SPB: usize = (BLOCK - 4) * 2 + 1;
-
-struct Ima {
-    pred: i32,
-    idx: i32,
-}
-
-impl Ima {
-    fn nibble(&mut self, s: i16) -> u8 {
-        let step = STEPS[self.idx as usize];
-        let mut diff = s as i32 - self.pred;
-        let mut n = 0u8;
-        if diff < 0 {
-            n = 8;
-            diff = -diff;
-        }
-        let mut vp = step >> 3;
-        if diff >= step {
-            n |= 4;
-            diff -= step;
-            vp += step;
-        }
-        if diff >= step >> 1 {
-            n |= 2;
-            diff -= step >> 1;
-            vp += step >> 1;
-        }
-        if diff >= step >> 2 {
-            n |= 1;
-            vp += step >> 2;
-        }
-        self.pred = if n & 8 != 0 { self.pred - vp } else { self.pred + vp }.clamp(-32768, 32767);
-        self.idx = (self.idx + INDEX[(n & 7) as usize]).clamp(0, 88);
-        n
-    }
-}
-
-/// A complete IMA ADPCM WAV (format 0x11, Microsoft/DVI layout) of mono
-/// `pcm` at `rate`. The last block is padded with silence; the fact chunk
-/// carries the true length.
-pub fn adpcm_wav(pcm: &[i16], rate: u32) -> Vec<u8> {
-    let blocks = pcm.len().div_ceil(SPB).max(1);
-    let data_len = blocks * BLOCK;
-    let mut o = Vec::with_capacity(60 + data_len);
-    o.extend_from_slice(b"RIFF");
-    o.extend_from_slice(&((4 + 28 + 12 + 8 + data_len) as u32).to_le_bytes());
-    o.extend_from_slice(b"WAVEfmt ");
-    o.extend_from_slice(&20u32.to_le_bytes());
-    o.extend_from_slice(&0x11u16.to_le_bytes());
-    o.extend_from_slice(&1u16.to_le_bytes());
-    o.extend_from_slice(&rate.to_le_bytes());
-    o.extend_from_slice(&((rate as u64 * BLOCK as u64 / SPB as u64) as u32).to_le_bytes());
-    o.extend_from_slice(&(BLOCK as u16).to_le_bytes());
-    o.extend_from_slice(&4u16.to_le_bytes());
-    o.extend_from_slice(&2u16.to_le_bytes());
-    o.extend_from_slice(&(SPB as u16).to_le_bytes());
-    o.extend_from_slice(b"fact");
-    o.extend_from_slice(&4u32.to_le_bytes());
-    o.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    o.extend_from_slice(b"data");
-    o.extend_from_slice(&(data_len as u32).to_le_bytes());
-    let mut st = Ima { pred: 0, idx: 0 };
-    let at = |i: usize| pcm.get(i).copied().unwrap_or(0);
-    for b in 0..blocks {
-        let base = b * SPB;
-        // the header sample is the predictor itself
-        st.pred = at(base) as i32;
-        o.extend_from_slice(&(st.pred as i16).to_le_bytes());
-        o.push(st.idx as u8);
-        o.push(0);
-        for k in 0..(BLOCK - 4) {
-            let lo = st.nibble(at(base + 1 + 2 * k));
-            let hi = st.nibble(at(base + 2 + 2 * k));
-            o.push(lo | (hi << 4));
-        }
-    }
-    o
 }
 
 // ---------------------------------------------------------------- upload
@@ -252,74 +151,29 @@ pub fn upload(c: &Conf, id: &str, wav: &[u8]) -> Result<String, Fail> {
     Ok(b)
 }
 
-/// Decode an IMA ADPCM WAV made by [`adpcm_wav`] back to 16-bit samples
-/// (the music engine plays PCM WAV only), trimmed to the fact chunk's length.
-pub fn decode(wav: &[u8]) -> Vec<i16> {
-    let Some(data) = wav.windows(4).position(|w| w == b"data").map(|p| p + 8) else { return Vec::new() };
-    let fact = wav.windows(4).position(|w| w == b"fact").and_then(|p| wav.get(p + 8..p + 12)).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
-    let mut out = Vec::new();
-    for blk in wav.get(data..).unwrap_or(&[]).chunks(BLOCK).filter(|b| b.len() > 4) {
-        let mut pred = i16::from_le_bytes([blk[0], blk[1]]) as i32;
-        let mut idx = (blk[2] as i32).clamp(0, 88);
-        out.push(pred as i16);
-        for &byte in &blk[4..] {
-            for n in [byte & 15, byte >> 4] {
-                let step = STEPS[idx as usize];
-                let mut vp = step >> 3;
-                if n & 4 != 0 {
-                    vp += step;
-                }
-                if n & 2 != 0 {
-                    vp += step >> 1;
-                }
-                if n & 1 != 0 {
-                    vp += step >> 2;
-                }
-                pred = if n & 8 != 0 { pred - vp } else { pred + vp }.clamp(-32768, 32767);
-                idx = (idx + INDEX[(n & 7) as usize]).clamp(0, 88);
-                out.push(pred as i16);
-            }
-        }
-    }
-    if let Some(n) = fact {
-        out.truncate(n);
-    }
-    out
-}
-
-/// A 16-bit mono PCM WAV of `pcm`.
-fn pcm_wav(pcm: &[i16], rate: u32) -> Vec<u8> {
-    let n = pcm.len() as u32 * 2;
-    let mut o = Vec::with_capacity(44 + n as usize);
-    o.extend_from_slice(b"RIFF");
-    o.extend_from_slice(&(36 + n).to_le_bytes());
-    o.extend_from_slice(b"WAVEfmt ");
-    o.extend_from_slice(&16u32.to_le_bytes());
-    o.extend_from_slice(&[1, 0, 1, 0]);
-    o.extend_from_slice(&rate.to_le_bytes());
-    o.extend_from_slice(&(rate * 2).to_le_bytes());
-    o.extend_from_slice(&[2, 0, 16, 0]);
-    o.extend_from_slice(b"data");
-    o.extend_from_slice(&n.to_le_bytes());
-    for s in pcm {
-        o.extend_from_slice(&s.to_le_bytes());
-    }
-    o
-}
-
-/// A packed take as a PCM WAV at `out`, to play it.
-pub fn playable(packed: &Path, out: &Path) -> Result<(), String> {
-    let b = std::fs::read(packed).map_err(|e| format!("recording: {e}"))?;
-    let pcm = decode(&b);
-    if pcm.is_empty() {
-        return Err("the recording is empty".into());
-    }
-    std::fs::write(out, pcm_wav(&pcm, RATE)).map_err(|e| format!("recording: {e}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 16-bit mono PCM WAV of `pcm`.
+    fn pcm_wav(pcm: &[i16], rate: u32) -> Vec<u8> {
+        let n = pcm.len() as u32 * 2;
+        let mut o = Vec::with_capacity(44 + n as usize);
+        o.extend_from_slice(b"RIFF");
+        o.extend_from_slice(&(36 + n).to_le_bytes());
+        o.extend_from_slice(b"WAVEfmt ");
+        o.extend_from_slice(&16u32.to_le_bytes());
+        o.extend_from_slice(&[1, 0, 1, 0]);
+        o.extend_from_slice(&rate.to_le_bytes());
+        o.extend_from_slice(&(rate * 2).to_le_bytes());
+        o.extend_from_slice(&[2, 0, 16, 0]);
+        o.extend_from_slice(b"data");
+        o.extend_from_slice(&n.to_le_bytes());
+        for s in pcm {
+            o.extend_from_slice(&s.to_le_bytes());
+        }
+        o
+    }
 
     #[test]
     fn pcm_wav_reads_back() {
@@ -336,7 +190,7 @@ mod tests {
         let pcm: Vec<i16> = (0..40_000).map(|i| ((i as f32 * 0.07).sin() * 9000.0 + (i as f32 * 0.31).sin() * 3000.0) as i16).collect();
         let wav = adpcm_wav(&pcm, RATE);
         assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(wav.len(), 60 + pcm.len().div_ceil(SPB) * BLOCK);
+        assert_eq!(wav.len(), crate::adpcm::HEADER + pcm.len().div_ceil(crate::adpcm::SPB) * crate::adpcm::BLOCK);
         let back = decode(&wav);
         let err: f64 = pcm.iter().zip(&back).map(|(a, b)| ((*a as f64) - (*b as f64)).powi(2)).sum::<f64>() / pcm.len() as f64;
         let sig: f64 = pcm.iter().map(|a| (*a as f64).powi(2)).sum::<f64>() / pcm.len() as f64;

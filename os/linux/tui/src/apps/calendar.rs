@@ -26,7 +26,7 @@ fn load(cx: &Cx) -> Vec<(String, String)> {
 
 fn save(cx: &Cx, ev: &[(String, String)]) {
     let s: String = ev.iter().map(|(d, t)| format!("{d} {t}\n")).collect();
-    let _ = std::fs::write(cx.path("events.txt"), s);
+    let _ = crate::cardq::put(cx.path("events.txt"), s, crate::cardq::When::Now);
 }
 
 fn shift(d: Ymd, days: i64) -> Ymd {

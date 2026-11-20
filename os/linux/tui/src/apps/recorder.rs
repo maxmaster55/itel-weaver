@@ -16,13 +16,15 @@ pub struct Recorder {
     recording: Option<std::time::Instant>,
     dir: PathBuf,
     files: Vec<PathBuf>,
+    /// length in seconds of each file, read once when the list is made
+    secs: Vec<u64>,
     list: List,
     msg: Option<String>,
 }
 
 impl Recorder {
     pub fn new() -> Self {
-        Recorder { be: Box::new(NoMic), recording: None, dir: PathBuf::new(), files: Vec::new(), list: List::new(), msg: None }
+        Recorder { be: Box::new(NoMic), recording: None, dir: PathBuf::new(), files: Vec::new(), secs: Vec::new(), list: List::new(), msg: None }
     }
 }
 
@@ -38,6 +40,7 @@ impl Screen for Recorder {
         self.files = std::fs::read_dir(&self.dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "wav")).collect()).unwrap_or_default();
         self.files.sort();
         self.files.reverse();
+        self.secs = self.files.iter().map(|p| super::agent::voice::packed_secs(p).map_or_else(|| std::fs::metadata(p).map_or(0, |m| m.len().saturating_sub(44) / 32000), |s| s as u64)).collect();
         self.list.n = self.files.len();
         if self.recording.is_none() && std::path::Path::new(MIC_DEVICE).exists() {
             self.be = Box::new(AlsaMic::new());
@@ -53,6 +56,10 @@ impl Screen for Recorder {
             Ev::Press(Key::Ok) => {
                 if self.recording.take().is_some() {
                     self.be.stop();
+                    // the file is written now: its length for the list
+                    if let (Some(p), Some(s)) = (self.files.first(), self.secs.first_mut()) {
+                        *s = super::agent::voice::packed_secs(p).map_or(0, |v| v as u64);
+                    }
                 } else {
                     let _ = std::fs::create_dir_all(&self.dir);
                     let name = format!("rec-{}.wav", crate::clock_str("%Y%m%d-%H%M%S"));
@@ -63,6 +70,7 @@ impl Screen for Recorder {
                             self.msg = None;
                             if !self.files.contains(&path) {
                                 self.files.insert(0, path);
+                                self.secs.insert(0, 0);
                                 self.list.n = self.files.len();
                             }
                         }
@@ -120,10 +128,10 @@ impl Screen for Recorder {
             g.text(ui::CX0, 134, "none yet", t.dim);
             return;
         }
-        let files = &self.files;
+        let (files, secs) = (&self.files, &self.secs);
         self.list.draw(g, t, ui::GUTTER, 128, W - 2 * ui::GUTTER, BODY_H - 140, ROW, |g, i, y, _| {
             let n = files[i].file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let sz = std::fs::metadata(&files[i]).map_or(0, |m| m.len().saturating_sub(44) / 32000);
+            let sz = secs.get(i).copied().unwrap_or(0);
             g.text_fit(ui::CX0, y + 2, &n, 24, t.ink);
             g.text_right(ui::CX1, y + 2, &dur(sz), t.dim);
         });

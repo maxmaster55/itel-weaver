@@ -500,17 +500,17 @@ impl Cx {
     /// Set KEY=value in <data>/modem.conf (read by phoned when it starts).
     pub fn modem_conf(&self, key: &str, val: &str) -> bool {
         let f = self.path("modem.conf");
-        let mut out: String = std::fs::read_to_string(&f)
+        let mut out: String = crate::cardq::read_to_string(&f)
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.starts_with(&format!("{key}=")))
             .map(|l| format!("{l}\n"))
             .collect();
         out.push_str(&format!("{key}={val}\n"));
-        std::fs::write(f, out).is_ok()
+        crate::cardq::put(f, out, crate::cardq::When::Now).is_ok()
     }
     pub fn modem_conf_get(&self, key: &str) -> Option<String> {
-        std::fs::read_to_string(self.path("modem.conf"))
+        crate::cardq::read_to_string(self.path("modem.conf"))
             .ok()?
             .lines()
             .find_map(|l| l.strip_prefix(&format!("{key}=")).map(|v| v.trim().trim_matches('"').to_string()))

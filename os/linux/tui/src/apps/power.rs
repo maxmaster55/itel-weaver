@@ -16,10 +16,12 @@ use crate::rune::{act, act_arg, col, el, icon, row, spacer, text, Act, El, Tok, 
 const SHUTDOWN: &str = "sync; sh /sdcard/.weaveros/mocord/phoned stop >/dev/null 2>&1; sync; sleep 1";
 
 pub fn restart() {
+    crate::cardq::flush();
     super::spawn(&format!("{SHUTDOWN}; reboot -f"));
 }
 
 pub fn power_off() {
+    crate::cardq::flush();
     super::spawn(&format!("{SHUTDOWN}; poweroff -f"));
 }
 

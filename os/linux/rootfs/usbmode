@@ -35,7 +35,8 @@ esac
 # ---- the card: give it back to the phone, or take it away -----------------
 card_to_phone() {
     grep -q " $CARD_DIR " /proc/mounts && return 0
-    mount -t vfat -o noatime,flush,utf8,shortname=mixed,errors=remount-ro $CARD $CARD_DIR 2>/dev/null ||
+    # no "flush" (see init): wtui's cardq writes and syncs the card at set points
+    mount -t vfat -o noatime,utf8,shortname=mixed,errors=remount-ro $CARD $CARD_DIR 2>/dev/null ||
         mount -t exfat -o noatime $CARD $CARD_DIR 2>/dev/null || { echo "usbmode: card did not mount" >&2; return 1; }
     [ -f $CARD_DIR/.weaveros/swap ] && swapon $CARD_DIR/.weaveros/swap 2>/dev/null
     [ -f $CARD_DIR/.weaveros/mocord/phoned ] && sh $CARD_DIR/.weaveros/mocord/phoned start >/dev/kmsg 2>&1

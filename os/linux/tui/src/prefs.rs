@@ -67,9 +67,7 @@ impl Store {
         self.set = self.diff();
         let Some(path) = &self.path else { return Ok(()) };
         let text = toml::to_string(&self.set).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(tmp, path)
+        crate::cardq::put(path, text, crate::cardq::When::Now)
     }
 }
 

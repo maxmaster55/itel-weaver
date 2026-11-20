@@ -18,8 +18,11 @@ hostname it9220
 # later, so wait for p1 until the deadline; the whole disk is only tried
 # when no partition came (a card formatted without a table) or p1 fails.
 sdmount() {
-    # flush: write back early, a feature phone loses power without warning
-    mount -t vfat -o noatime,flush,utf8,shortname=mixed "$1" /sdcard 2>/dev/null ||
+    # No "flush" option: it writes every close() back at once, a card write
+    # that can land in a call (dsp assert 0x1c20). Power cuts are covered by
+    # wtui's cardq (fsync of each file it writes, temp + rename) and a sync
+    # at call end, screen off and power off.
+    mount -t vfat -o noatime,utf8,shortname=mixed "$1" /sdcard 2>/dev/null ||
         mount -t exfat -o noatime "$1" /sdcard 2>/dev/null
 }
 i=0

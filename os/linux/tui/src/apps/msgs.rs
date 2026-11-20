@@ -25,7 +25,7 @@ struct Thread {
 /// Unsent text per conversation, kept in <data>/sms_drafts as
 /// "number<TAB>text" lines (backslash, newline and tab escaped).
 pub fn drafts(cx: &Cx) -> Vec<(String, String)> {
-    let s = std::fs::read_to_string(cx.path("sms_drafts")).unwrap_or_default();
+    let s = crate::cardq::read_to_string(cx.path("sms_drafts")).unwrap_or_default();
     s.lines()
         .filter_map(|l| {
             let (n, t) = l.split_once('\t')?;
@@ -61,9 +61,9 @@ pub fn set_draft(cx: &Cx, num: &str, text: &str) {
     let body: String = all.iter().map(|(n, t)| format!("{n}\t{}\n", t.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t"))).collect();
     let p = cx.path("sms_drafts");
     if body.is_empty() {
-        let _ = std::fs::remove_file(p);
+        let _ = crate::cardq::remove(p, crate::cardq::When::Lazy);
     } else {
-        let _ = std::fs::write(p, body);
+        let _ = crate::cardq::put(p, body, crate::cardq::When::Lazy);
     }
 }
 

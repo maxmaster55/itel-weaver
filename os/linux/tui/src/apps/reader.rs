@@ -217,12 +217,12 @@ impl Book {
     fn remember(&self, cx: &Cx) {
         let Some(v) = &self.view else { return };
         let key = self.path.to_string_lossy().into_owned();
-        let old = std::fs::read_to_string(pos_file(cx)).unwrap_or_default();
+        let old = crate::cardq::read_to_string(pos_file(cx)).unwrap_or_default();
         let mut keep: Vec<&str> = old.lines().filter(|l| !l.starts_with(&format!("{key}\t"))).collect();
         let me = format!("{key}\t{}", v.top);
         keep.push(&me);
         let from = keep.len().saturating_sub(30);
-        let _ = std::fs::write(pos_file(cx), keep[from..].join("\n") + "\n");
+        let _ = crate::cardq::put(pos_file(cx), keep[from..].join("\n") + "\n", crate::cardq::When::Lazy);
     }
 }
 

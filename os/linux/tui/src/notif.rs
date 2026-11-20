@@ -118,10 +118,7 @@ impl Store {
             .iter()
             .map(|n| format!("{}\t{}\t{}\t{}\t{}\t{}\n", n.kind.ch(), n.when, n.read as u8, clean(&n.num), clean(&n.title), clean(&n.body)))
             .collect();
-        let tmp = self.path.with_extension("tmp");
-        if std::fs::write(&tmp, s).is_ok() {
-            let _ = std::fs::rename(tmp, &self.path);
-        }
+        let _ = crate::cardq::put(&self.path, s, crate::cardq::When::Now);
     }
     /// Newest first.
     pub fn post(&mut self, kind: NKind, title: impl Into<String>, body: impl Into<String>, num: impl Into<String>) {

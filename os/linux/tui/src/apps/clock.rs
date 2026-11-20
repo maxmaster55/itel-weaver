@@ -12,7 +12,7 @@ use std::time::Instant;
 
 fn save_alarm(cx: &mut Cx) {
     let c = &cx.clock;
-    let _ = std::fs::write(cx.path("alarm.txt"), format!("{} {} {}\n", c.alarm_on as u8, c.alarm.0, c.alarm.1));
+    let _ = crate::cardq::put(cx.path("alarm.txt"), format!("{} {} {}\n", c.alarm_on as u8, c.alarm.0, c.alarm.1), crate::cardq::When::Now);
 }
 
 pub struct Clock {

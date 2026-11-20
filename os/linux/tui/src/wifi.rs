@@ -205,12 +205,12 @@ pub fn saved() -> Vec<String> {
 pub fn set_on(on: bool) {
     if on {
         let _ = std::fs::create_dir_all("/sdcard/.weaveros/wcn");
-        let _ = std::fs::write(ON_FLAG, "1\n");
+        let _ = crate::cardq::put(ON_FLAG, "1\n", crate::cardq::When::Now);
         if !running() {
             crate::apps::spawn(&format!("{WCND} daemon"));
         }
     } else {
-        let _ = std::fs::remove_file(ON_FLAG);
+        let _ = crate::cardq::remove(ON_FLAG, crate::cardq::When::Now);
         let _ = request("down", 6000);
     }
 }

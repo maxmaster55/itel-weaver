@@ -811,6 +811,47 @@ never was: Menu leaves out the "Apps" item; the drawer will list the index).
 save helper and the three `sync` points; phoned log to `/tmp` with batched copies;
 `SIGSTOP` in calls; "after the call" in the launcher.
 
+*As built (2026-11-20, branch `claude/phase3-cardio`).* `src/cardq.rs`: one queue per process
+(the core and each `wtui-apps`), `put` (temp file `NAME.cq~`, `sync_all`, rename) /
+`append` (`sync_all`) / `remove` / `read_to_string` (reads see what is queued), with
+`When::Now` (written at once when no call is up, else at the first `tick` after it) and
+`When::Lazy` (first write goes through, later ones at most once a minute per file).
+Writes to one file coalesce; the queue holds at most 256 KB (a full queue drops the
+oldest lazy entry first, else refuses the write). The core calls `set_call(!calls.is_empty())`
+and `tick()` every loop turn (ringing counts as a call), so a held write goes out the turn
+after the call ends, followed by one `sync(2)`; apps get the same from `Status`/`Pause`/`Resume`,
+wake at least every 5 s while something waits, and flush on the way out. The core also
+flushes+syncs at screen-off, on SIGTERM/SIGINT (`usbmode`'s `killall wtui`) and before
+Restart/Power off (whose shell already syncs). Routed through it: calls.txt, notifs.txt,
+the message store `sms.txt` (`store_add`: while a call holds it the append is only in RAM,
+so it answers `WouldBlock` and the SIM copy is not deleted until a later poll finds it on the
+card), sms_drafts, the mascot bench, settings.toml (`prefs.rs`), theme.conf, calls.conf
+(`incall.rs`), modem.conf, the Wi-Fi flag, alarm.txt, events.txt, radio.txt, reader
+positions. Not routed: what only runs in apps that a call stops (notes, files, wasm app
+data, Claude and Agent stores, devlink uploads, the wasm `mic`), which keep their own
+atomic writes. `flush` is gone from the `/sdcard` mount in `rootfs/init` and `rootfs/usbmode`
+(`scripts/fixcard.sh` and modem/README.md still name it for a rescue mount). The three sync
+points are call end, screen off and power off/exit, plus the per-file fsync in the helper.
+Voice takes and the Recorder are encoded while recording (`src/adpcm.rs`, a streaming
+encoder byte-identical to the old `adpcm_wav`; `apps/mic.rs` `TakeSink`): an Agent/Terminal
+take stays in RAM (<= 360 KB for 45 s, a 1 MB cap) and is levelled (`normalize`, re-encoded only
+when the gain is over 1.2x) and written once through cardq at Stop; Recorder files go out in
+64 KB pieces (one write per 8 s) with the header fixed at the end. Takes are IMA ADPCM WAV on
+the card now (Recorder lists their length from the fact chunk), the Agent uploads the take as
+it is, and the media player decodes format 0x11 (also fixing the WAV reader's start offset after
+the header parse). `SIGSTOP`/`Pause`/`Resume` and "<app> opens after the call" were checked in
+the launcher and its tests, unchanged. Checks: `cardq` unit tests (held in a call, flushed
+after, once a minute for lazy files, temp+rename and a failed write, the 256 KB bound,
+remove/append order, retry); ADPCM stream encoder equal to `adpcm_wav` for any cut, equal to
+the old encoder's bytes, SNR > 20 dB, the player's decode and seek; `tests/cardcall.rs` runs the
+core under strace with a fake incoming call (`data/fake-ring`), rejects it with the call log and
+the missed-call notification made while it is up, and finds no file call under `--data` between
+the "call up" and "call over" lines (WTUI_DEBUG=1 prints them to the same trace) and the two
+files written right after. Not done: phoned's log (that script is changed elsewhere; it should
+write to /tmp and copy to the card every 10 min, never while a call is up, and on `stop`);
+`devapi/mic.rs` (wasm apps) still streams PCM; no BFQ/ionice work; the music/audiobook 256 KB
+read-ahead is not changed; the on-phone `dsp assert` soak is the owner's.
+
 **4. The Rune layer** [deep-implementer]
 `src/rune/*` with unit tests; `ViewScreen`; `ui.rs` functions become kit paint
 routines. Port Power and Alerts as the proof.
