@@ -5,6 +5,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wp_living::cells::GLOW;
 use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::Anim;
@@ -118,7 +119,7 @@ impl Screen for Dialer {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         let shake = self.shake.at(cx.now, cx.policy);
-        ui::title(fb, ui::BODY_Y + 8, "Phone", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "Phone", P::WIRE_REST);
         // Number in cells; scale 2 while short, scale 1 when long.
         let n = self.number.as_str();
         let s = if glyph::advance(2, n) <= 38 { 2 } else { 1 };
@@ -127,7 +128,7 @@ impl Screen for Dialer {
         let just = cx.now.wrapping_sub(self.typed_ms) < 250;
         // Draw all but the last digit plainly, the last one bright while new.
         let shown: String = n.chars().collect();
-        glyph::text(fb, x0 + shake as i32 / 6, row, s, &shown, P::INK);
+        glyph::text_glow(fb, x0 + shake as i32 / 6, row, s, &shown, P::INK, GLOW / 2);
         if just && !n.is_empty() {
             let last = &n[n.len() - 1..];
             let lx = x0 + glyph::advance(s, &n[..n.len() - 1]) + if n.len() > 1 { s } else { 0 };
@@ -145,7 +146,7 @@ impl Screen for Dialer {
         // A keypad hint at the bottom.
         let y = 190;
         for (i, row) in ["1 2 3", "4 5 6", "7 8 9", "* 0 #"].iter().enumerate() {
-            text::centred(fb, W as i32 / 2, y + i as i32 * 16, row, ui::SEAM);
+            text::centred(fb, W as i32 / 2, y + i as i32 * 16, row, P::FAINT);
         }
         just || self.shake.active()
     }

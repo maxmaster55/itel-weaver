@@ -6,8 +6,8 @@
 
 use alloc::string::String;
 
-use wp_living::cells::{cell_sized, COLS};
-use wp_living::{palette as P, text, unit, Framebuffer, W};
+use wp_living::cells::{cell_sized, halo, COLS, CS, GLOW};
+use wp_living::{palette as P, rnd, text, unit, Framebuffer, W};
 
 use crate::motion::{Anim, Policy};
 use crate::platform::{Key, Platform};
@@ -83,9 +83,16 @@ impl Screen for Agent {
             let x = ccx + libm::cosf(a) * r;
             let y = ccy + libm::sinf(a) * r * 0.8;
             let c = P::mix(P::VIOLET, P::DORMANT, (r - 3.5) / 7.0);
+            // Violet is the colour that glows: each mote carries a halo.
+            halo(fb, rnd(x * CS as f32 + 1.0), rnd(y * CS as f32 + 1.0), 3, c, GLOW);
             cell_sized(fb, x, y, 3, c);
         }
         let pulse = libm::sinf(t * 2.2) * 0.5 + 0.5;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                halo(fb, rnd((ccx + dx as f32) * CS as f32), rnd((ccy + dy as f32) * CS as f32), 5, P::VIOLET, GLOW);
+            }
+        }
         for dy in -1..=1 {
             for dx in -1..=1 {
                 let core = dx == 0 && dy == 0;

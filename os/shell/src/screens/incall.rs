@@ -196,7 +196,7 @@ impl Screen for InCall {
             CallStatus::Active => "Active Call",
             CallStatus::Ended => "Call ended",
         };
-        ui::title(fb, ui::BODY_Y + 6, title_text, accent);
+        ui::title(fb, ui::TITLE_Y, title_text, accent);
 
         // Contact name or number
         if let Some(ref name) = self.name {
@@ -344,7 +344,7 @@ impl Screen for IncomingCall {
             if p > 0.5 { self.pulse.to(0.0); } else { self.pulse.to(1.0); }
         }
         let title = if self.gone { "Missed call" } else { "Incoming Call" };
-        ui::title(fb, ui::BODY_Y + 6, title, if self.gone { P::DIM } else { crate::screens::GREEN });
+        ui::title(fb, ui::TITLE_Y, title, if self.gone { P::DIM } else { crate::screens::GREEN });
 
         let display_name = self.name.as_deref().unwrap_or(&self.number);
         text::centred(fb, W as i32 / 2, 75, display_name, P::INK);

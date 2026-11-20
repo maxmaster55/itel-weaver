@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use wp_living::fb::rgb565;
-use wp_living::{palette as P, text, Framebuffer, H, W};
+use wp_living::{cells, palette as P, text, Framebuffer, H, W};
 
 use crate::motion::{Anim, Policy};
 use crate::platform::{Battery, Key, UsbMode, WallTime};
@@ -15,6 +15,12 @@ pub const STATUS_H: i32 = 16;
 pub const SOFT_H: i32 = 18;
 pub const BODY_Y: i32 = STATUS_H;
 pub const BODY_H: i32 = H as i32 - STATUS_H - SOFT_H;
+/// Body content keeps two cells from the panel edge; the bars keep one.
+pub const MARGIN: i32 = 12;
+pub const BAR_PAD: i32 = 6;
+/// Where a screen's title goes, and where its content starts under it.
+pub const TITLE_Y: i32 = BODY_Y + 6;
+pub const CONTENT_Y: i32 = BODY_Y + 24;
 
 /// Per-frame facts every screen may draw.
 pub struct Ctx {
@@ -85,9 +91,9 @@ fn status_bar_small(fb: &mut Framebuffer, cx: &Ctx, saver: bool) {
         t.push(' ');
         t.push_str(am_pm(&cx.wall));
     }
-    text::draw(fb, 4, 2, &t, P::INK);
+    text::draw(fb, BAR_PAD, 2, &t, P::INK);
 
-    let mut x = W as i32 - 4;
+    let mut x = W as i32 - BAR_PAD;
     // Battery: 18x9 outline with a nub, fill by level.
     x -= 20;
     battery_icon(fb, x, 3, cx.battery, cx.now);
@@ -156,22 +162,29 @@ pub fn battery_icon(fb: &mut Framebuffer, x: i32, y: i32, b: Battery, now: u32) 
 }
 
 /// The bottom bar with the three softkey labels.
+///
+/// The bar is a raised band so the labels read as keys, not as body
+/// text. Left is the primary action and stays ink; the centre (OK) sits
+/// in a pill; a right label that only dismisses ("Back", "Cancel") is
+/// dim so the eye lands on the action first.
 pub fn softkeys(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
     text::small(|| softkeys_small(fb, l, c, r))
 }
 
 fn softkeys_small(fb: &mut Framebuffer, l: &str, c: &str, r: &str) {
     let y = H as i32 - SOFT_H;
-    fb.rect(0, y, W as i32, SOFT_H, P::BG);
+    let ty = y + (SOFT_H - text::line()) / 2;
+    fb.rect(0, y, W as i32, SOFT_H, SURFACE);
     fb.rect(0, y, W as i32, 1, SEAM);
-    text::draw(fb, 5, y + 4, l, P::INK);
+    text::draw(fb, BAR_PAD, ty, l, P::INK);
     if !c.is_empty() {
         let w = text::width(c) + 12;
         let x = (W as i32 - w) / 2;
-        fb.rect(x, y + 3, w, 13, RAISED);
-        text::draw(fb, x + 6, y + 4, c, P::COLD);
+        fb.rect(x, y + 3, w, SOFT_H - 5, RAISED);
+        text::draw(fb, x + 6, ty, c, P::COLD);
     }
-    text::right(fb, W as i32 - 5, y + 4, r, P::INK);
+    let rc = if matches!(r, "Back" | "Cancel") { P::DIM } else { P::INK };
+    text::right(fb, W as i32 - BAR_PAD, ty, r, rc);
 }
 
 /// 7x7 cell icons. Bit 6 is the left column.
@@ -202,6 +215,18 @@ pub fn draw_icon(fb: &mut Framebuffer, x: i32, y: i32, cs: i32, rows: &[u8; 7], 
             }
         }
     }
+}
+
+/// [`draw_icon`] with a halo of strength `a` around every lit cell.
+pub fn draw_icon_glow(fb: &mut Framebuffer, x: i32, y: i32, cs: i32, rows: &[u8; 7], c: [u8; 3], a: u32) {
+    for (ry, row) in rows.iter().enumerate() {
+        for cx in 0..7 {
+            if row & (0b1000000 >> cx) != 0 {
+                cells::halo(fb, x + cx * cs, y + ry as i32 * cs, cs - 1, c, a);
+            }
+        }
+    }
+    draw_icon(fb, x, y, cs, rows, c);
 }
 
 /// A vertical list with a spring-driven selection bar and scroll.
@@ -265,11 +290,19 @@ impl List {
         let sc = self.scroll.at(cx.now, cx.policy);
         let by = self.bar.at(cx.now, cx.policy);
 
-        // Selection bar first, rows on top.
+        // Selection bar first, rows on top. The bar stops one cell short of
+        // the panel edge, like every other body element; the accent sits
+        // on its left edge and the text keeps the body margin from it.
+        let (bx, bw) = (BAR_PAD, W as i32 - 2 * BAR_PAD);
+        let tx = MARGIN + 2;
         let bar_y = y0 + (by - sc) as i32;
-        fb.rect(0, bar_y.max(y0), W as i32, (rh - 1).min(y0 + h - bar_y.max(y0)), RAISED);
+        let (sy, sh) = (bar_y.max(y0), (rh - 1).min(y0 + h - bar_y.max(y0)));
+        fb.rect(bx, sy, bw, sh, RAISED);
         if let Some(r) = rows.get(self.sel) {
-            fb.rect(0, bar_y.max(y0), 3, (rh - 1).min(y0 + h - bar_y.max(y0)), r.accent);
+            // The accent edge casts a little of its colour into the row.
+            fb.add(bx + 3, sy, 12, sh, r.accent, 10);
+            fb.add(bx + 3, sy, 5, sh, r.accent, 14);
+            fb.rect(bx, sy, 3, sh, r.accent);
         }
 
         for (i, r) in rows.iter().enumerate() {
@@ -280,15 +313,16 @@ impl List {
             let selected = i == self.sel;
             let tc = if selected { P::INK } else { P::mix(P::INK, P::DIM, 0.35) };
             if r.sub.is_empty() {
-                text::draw(fb, 10, y + (rh - lh) / 2, r.title, tc);
+                text::draw(fb, tx, y + (rh - lh) / 2, r.title, tc);
             } else {
-                text::draw(fb, 10, y + 2, r.title, tc);
-                text::draw(fb, 10, y + 2 + lh, r.sub, P::DIM);
+                text::draw(fb, tx, y + 2, r.title, tc);
+                text::draw(fb, tx, y + 2 + lh, r.sub, P::DIM);
             }
             if !r.right.is_empty() {
-                text::right(fb, W as i32 - 8, y + (rh - lh) / 2, r.right, P::DIM);
+                let rc = if selected { P::INK } else { P::DIM };
+                text::right(fb, W as i32 - tx, y + (rh - lh) / 2, r.right, rc);
             }
-            fb.rect(10, y + rh - 1, W as i32 - 20, 1, SURFACE);
+            fb.rect(tx, y + rh - 1, W as i32 - 2 * tx, 1, SURFACE);
         }
         // Clip anything drawn above the list area by the status bar later.
         if n > visible {
@@ -296,7 +330,7 @@ impl List {
             let track = h - 4;
             let len = (track * visible as i32 / n as i32).max(8);
             let pos = (track - len) * top / (n - visible) as i32;
-            fb.rect(W as i32 - 3, y0 + 2 + pos, 2, len, P::WIRE_REST);
+            fb.rect(W as i32 - 4, y0 + 2 + pos, 2, len, P::WIRE_REST);
         }
         self.bar.active() || self.scroll.active()
     }
@@ -455,11 +489,19 @@ pub fn field(fb: &mut Framebuffer, x: i32, y: i32, w: i32, inp: &TextInput, now:
     text::small(|| text::right(fb, x + w - 3, y - 12, inp.mode_label(), P::DIM));
 }
 
-/// A centred title in cell type with a thin wire underline.
-pub fn title(fb: &mut Framebuffer, y: i32, s: &str, c: [u8; 3]) {
-    text::centred(fb, W as i32 / 2, y, s, c);
+/// A centred screen title in ink, with a thin rule under it in the
+/// screen's colour (`accent`): the title is the strongest text on the
+/// page, the rule says which app this is.
+pub fn title(fb: &mut Framebuffer, y: i32, s: &str, accent: [u8; 3]) {
+    text::centred(fb, W as i32 / 2, y, s, P::INK);
     let w = text::width(s);
-    fb.rect(W as i32 / 2 - w / 2, y + 13, w, 1, P::WIRE_REST);
+    fb.rect(W as i32 / 2 - w / 2, y + text::line() + 1, w, 1, accent);
+}
+
+/// A small section label with a rule to its right ("Alarms ----").
+pub fn section(fb: &mut Framebuffer, y: i32, s: &str) {
+    let end = text::small(|| text::draw(fb, MARGIN, y, s, P::DIM));
+    fb.rect(end + 6, y + 6, W as i32 - MARGIN - end - 6, 1, SEAM);
 }
 
 pub fn format_duration(secs: u32) -> String {

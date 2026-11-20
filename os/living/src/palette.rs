@@ -21,6 +21,9 @@ pub const VIOLET: [u8; 3] = [169, 155, 255];
 pub const VIOLET_CORE: [u8; 3] = [232, 224, 255];
 /// A sleeping cell: the darkest visible colour.
 pub const DORMANT: [u8; 3] = [20, 26, 36];
+/// Hints and key numbers: visible on the panel, never competing with
+/// `DIM` text (`SEAM`-coloured text was too dark to read on the LCD).
+pub const FAINT: [u8; 3] = [64, 72, 86];
 /// A person must decide.
 pub const AMBER: [u8; 3] = [255, 176, 80];
 /// Strata (the stepped ground at the bottom of the home screen).

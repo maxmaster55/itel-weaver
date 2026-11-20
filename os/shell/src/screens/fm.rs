@@ -161,7 +161,7 @@ impl Screen for FmRadio {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "FM Radio", ACCENT);
+        ui::title(fb, ui::TITLE_Y, "FM Radio", ACCENT);
 
         // Signal bars and stereo badge only when the receiver measures
         // them; nothing is made up.

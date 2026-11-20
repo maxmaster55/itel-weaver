@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use wp_living::cells::{cell_sized, COLS, ROWS};
+use wp_living::cells::{cell_sized, halo_at, COLS, GLOW, ROWS};
 use wp_living::{glyph, palette as P, text, unit, Framebuffer, W};
 
 use crate::ui::Ctx;
@@ -97,9 +97,14 @@ impl Boot {
             } else {
                 P::mix(P::MOTE, P::COLD, k)
             };
+            if landed {
+                // A landed cell glows like every lit cell; the sweep front
+                // burns brighter and shows a white-hot core.
+                halo_at(fb, tx as i32, ty as i32, c, GLOW + (glow * 60.0) as u32);
+            }
             cell_sized(fb, x, y, if landed { 5 } else { 3 }, c);
-            if landed && glow > 0.25 {
-                fb.add(tx as i32 * 6 - 1, ty as i32 * 6 - 1, 7, 7, P::COLD, (glow * 90.0) as u32);
+            if landed && glow > 0.6 {
+                fb.rect(tx as i32 * 6 + 2, ty as i32 * 6 + 2, 2, 2, P::VIOLET_CORE);
             }
         }
         let _ = n;
@@ -108,6 +113,16 @@ impl Boot {
         let sub = ((t - 1700.0) / 400.0).clamp(0.0, 1.0);
         if sub > 0.0 {
             text::centred(fb, W as i32 / 2, 21 * 6 + 42, "O P E R A T I N G   S Y S T E M", P::scale(P::DIM, sub));
+        }
+        // A resting wire weaves out from the centre under the name: the
+        // first thread of the ground the home screen stands on.
+        let thread = ((t - 1900.0) / 600.0).clamp(0.0, 1.0);
+        if thread > 0.0 {
+            let half = (thread * 14.0) as i32;
+            for i in -half..=half {
+                let fade = 1.0 - (i.abs() as f32 / 14.0) * 0.6;
+                cell_sized(fb, (COLS / 2 + i) as f32 - 0.5, 32.0, 3, P::scale(P::WIRE_REST, fade));
+            }
         }
 
         // Fade out into the first screen.

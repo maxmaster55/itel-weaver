@@ -143,7 +143,7 @@ impl Screen for ContactCards {
         ("Import", "", "Back")
     }
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Contact cards", P::COLD);
+        ui::title(fb, ui::TITLE_Y, "Contact cards", P::COLD);
         let rows: Vec<Row> =
             self.cards.iter().map(|c| Row { title: &c.name, sub: &c.number, right: "", accent: P::COLD }).collect();
         self.list.draw(fb, cx, ui::BODY_Y + 30, ui::BODY_H - 34, &rows)
@@ -185,7 +185,7 @@ impl Screen for ImageView {
         ("Zoom +", "Fit", "Back")
     }
     fn draw(&mut self, fb: &mut Framebuffer, _cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, &self.name, P::DIM);
+        ui::title(fb, ui::TITLE_Y, &self.name, P::WIRE_REST);
         let p = &self.picture;
         if p.width == 0 || p.height == 0 {
             return false;
@@ -319,7 +319,7 @@ impl Screen for Player {
         )
     }
     fn draw(&mut self, fb: &mut Framebuffer, _cx: &Ctx, sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, &self.name, P::DIM);
+        ui::title(fb, ui::TITLE_Y, &self.name, P::WIRE_REST);
         if let Some(error) = self.error {
             text::wrap(Some(fb), 12, 90, ((W as i32 - 24) / text::adv()) as usize, error, 0, 8, P::INK);
             return false;

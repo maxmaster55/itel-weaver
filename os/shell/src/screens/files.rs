@@ -242,7 +242,7 @@ impl Screen for Options {
     }
     fn softkeys(&self) -> (&str, &str, &str) { ("Choose", "", "Back") }
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "File options", P::COLD);
+        ui::title(fb, ui::TITLE_Y, "File options", P::COLD);
         let rows: Vec<Row> = ACTIONS.iter().enumerate().map(|(i, title)| Row { title, sub: "", accent: if i == 7 { P::AMBER } else { P::COLD }, right: match i { 13 => ["name A-Z", "name Z-A", "size", "type"][sys.files.sort as usize], 14 => if sys.files.hidden { "on" } else { "off" }, _ => "" } }).collect();
         self.list.draw(fb, cx, ui::BODY_Y + 28, ui::BODY_H - 32, &rows)
     }
@@ -294,7 +294,7 @@ impl Screen for NameEntry {
     fn softkeys(&self) -> (&str, &str, &str) { ("Save", "", "Del") }
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         let title = match self.action { NameAction::Rename => "Rename file / folder", NameAction::Folder => "New folder", NameAction::Text => "New text file", NameAction::Search => "Search this folder" };
-        ui::title(fb, ui::BODY_Y + 6, title, P::COLD);
+        ui::title(fb, ui::TITLE_Y, title, P::COLD);
         ui::field(fb, 12, 100, 216, &self.input, cx.now, P::COLD);
         text::wrap(Some(fb), 12, 160, ((W as i32 - 24) / text::adv()) as usize, "Type with the keypad. Left soft or OK saves. Right soft deletes a letter. Call clears the name. Left arrow cancels.", 0, 6, P::DIM);
         true
@@ -322,7 +322,7 @@ impl Screen for Delete {
     }
     fn softkeys(&self) -> (&str, &str, &str) { ("Delete", "", "Cancel") }
     fn draw(&mut self, fb: &mut Framebuffer, _cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Delete permanently?", P::AMBER);
+        ui::title(fb, ui::TITLE_Y, "Delete permanently?", P::AMBER);
         let msg = format!("{} selected item(s).\n\n{}\n\nFolder contents are included. This cannot be undone.", self.names.len(), self.names.iter().take(3).cloned().collect::<Vec<_>>().join("\n"));
         text::wrap(Some(fb), 12, 70, ((W as i32 - 24) / text::adv()) as usize, &msg, 0, 12, P::INK);
         false

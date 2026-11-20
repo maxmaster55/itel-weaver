@@ -8,6 +8,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use wp_living::cells::GLOW;
 use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::{Anim, Policy};
@@ -184,7 +185,7 @@ impl Screen for Page {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, self.title, P::DIM);
+        ui::title(fb, ui::TITLE_Y, self.title, P::WIRE_REST);
         let rights: Vec<String> = self
             .items
             .iter()
@@ -232,9 +233,10 @@ impl Screen for Page {
         if let Some(Item { kind: Kind::Level { get, min, max, .. }, .. }) = self.items.get(self.list.sel) {
             let f = (get(&sys.prefs) - min) as f32 / (max - min).max(1) as f32;
             let n = self.nudge.at(cx.now, cx.policy) as i32 / 10;
-            let w = W as i32 - 20;
-            fb.rect(10, ui::BODY_Y + ui::BODY_H - 4, w, 2, ui::SEAM);
-            fb.rect(10, ui::BODY_Y + ui::BODY_H - 4, ((w as f32 * f) as i32 + n).clamp(0, w), 2, P::COLD);
+            let x = ui::MARGIN + 2;
+            let w = W as i32 - 2 * x;
+            fb.rect(x, ui::BODY_Y + ui::BODY_H - 4, w, 2, ui::SEAM);
+            fb.rect(x, ui::BODY_Y + ui::BODY_H - 4, ((w as f32 * f) as i32 + n).clamp(0, w), 2, P::COLD);
         }
         a || self.nudge.active()
     }
@@ -453,7 +455,7 @@ impl Screen for TonePicker {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, if self.message { "Message tone" } else { "Ringtone" }, P::DIM);
+        ui::title(fb, ui::TITLE_Y, if self.message { "Message tone" } else { "Ringtone" }, P::WIRE_REST);
         let (names, descriptions, saved) = if self.message {
             (&MESSAGE_TONES, &MESSAGE_DESCRIPTIONS, sys.prefs.message_tone)
         } else {
@@ -835,7 +837,7 @@ impl Screen for SetWall {
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         let Some(w) = self.w else { return true };
-        ui::title(fb, ui::BODY_Y + 6, if self.date { "Set date" } else { "Set time" }, P::DIM);
+        ui::title(fb, ui::TITLE_Y, if self.date { "Set date" } else { "Set time" }, P::WIRE_REST);
         let b = self.bump.at(cx.now, cx.policy) as i32 / 6;
         let mut parts: Vec<String> = Vec::new();
         let mut f = |v: u32, wdt: usize| {
@@ -859,7 +861,7 @@ impl Screen for SetWall {
         let row = 14;
         for (i, s) in parts.iter().enumerate() {
             let on = i == self.field;
-            glyph::text(fb, x, row + if on { b } else { 0 }, 2, s, if on { P::AMBER } else { P::DIM });
+            glyph::text_glow(fb, x, row + if on { b } else { 0 }, 2, s, if on { P::AMBER } else { P::DIM }, if on { GLOW } else { 0 });
             x += glyph::advance(2, s) + 2;
             if i < n - 1 {
                 glyph::text(fb, x, row, 2, sep, ui::SEAM);
@@ -977,7 +979,7 @@ impl Screen for PinPad {
             PinStep::New => "New PIN",
             PinStep::Repeat(_) => "Repeat the PIN",
         };
-        ui::title(fb, ui::BODY_Y + 6, "Phone lock", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "Phone lock", P::WIRE_REST);
         text::centred(fb, W as i32 / 2, 100, t, P::INK);
         let s = self.shake.at(cx.now, cx.policy);
         self.shake.to(0.0);
@@ -1051,7 +1053,7 @@ impl Screen for UsbScreen {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "USB", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "USB", P::WIRE_REST);
         let rows: [Row; 4] = core::array::from_fn(|i| {
             let (m, sub) = USB_MODES[i];
             Row {
@@ -1156,7 +1158,7 @@ impl Screen for BatteryScreen {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Battery", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "Battery", P::WIRE_REST);
         let pct = cx.battery.pct;
         self.fill.to(pct.unwrap_or(0) as f32);
         let f = self.fill.at(cx.now, cx.policy);
@@ -1193,7 +1195,7 @@ impl Screen for BatteryScreen {
             }
             None => s.push('?'),
         }
-        glyph::text_centred(fb, 31, 1, &s, P::INK);
+        glyph::text_centred_glow(fb, 31, 1, &s, P::INK, GLOW);
         let state = if cx.battery.charging {
             "charging"
         } else if pct.is_none() {
@@ -1262,7 +1264,7 @@ impl Screen for About {
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
         let t0 = *self.t0.get_or_insert(cx.now);
         let t = cx.now.wrapping_sub(t0) as f32 / 1000.0;
-        glyph::text_centred(fb, 6, 1, "WEAVER", P::wire(0.5 + 0.2 * libm::sinf(t * 2.0)));
+        glyph::text_centred_glow(fb, 6, 1, "WEAVER", P::wire(0.5 + 0.2 * libm::sinf(t * 2.0)), GLOW);
         text::centred(fb, W as i32 / 2, 80, VERSION, P::INK);
         let mut lines: Vec<(&str, String)> = Vec::new();
         if let Some(i) = &self.info {
@@ -1296,12 +1298,13 @@ impl Screen for About {
                 lines.push(("RAM", kb(r)));
             }
         }
+        let step = text::line() + 5;
         for (n, (k, v)) in lines.iter().enumerate() {
-            let y = 104 + n as i32 * 15;
-            text::draw(fb, 12, y, k, P::DIM);
-            text::right(fb, W as i32 - 12, y, v, P::INK);
+            let y = 104 + n as i32 * step;
+            text::draw(fb, ui::MARGIN, y, k, P::DIM);
+            text::right(fb, W as i32 - ui::MARGIN, y, v, P::INK);
         }
-        text::centred(fb, W as i32 / 2, 270, "Living Pixels UI - weave-core", ui::SEAM);
+        text::small(|| text::centred(fb, W as i32 / 2, 272, "Living Pixels UI - weave-core", P::DIM));
         cx.policy == Policy::Full
     }
 }

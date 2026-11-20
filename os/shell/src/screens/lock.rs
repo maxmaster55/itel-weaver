@@ -5,7 +5,7 @@
 use alloc::boxed::Box;
 use alloc::string::String;
 
-use wp_living::cells::CS;
+use wp_living::cells::{CS, GLOW};
 use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::{Anim, Policy};
@@ -70,6 +70,8 @@ const BODY: [u8; 4] = [0b1111111, 0b1110111, 0b1110111, 0b1111111];
 fn padlock(fb: &mut Framebuffer, cx0: i32, y0: i32, cs: i32, lift: f32, c: [u8; 3]) {
     let v = wp_living::fb::rgb565(c);
     let x0 = cx0 - 7 * cs / 2;
+    // The lock is lit cells too: a soft glow box behind it.
+    fb.add(x0 - 3, y0 - 3, 7 * cs + 5, 7 * cs + 5, c, 14);
     // Shackle: an arch three cells tall, lifted by `lift` cells.
     let sy = y0 - (lift * cs as f32) as i32;
     for (dx, rows) in [(1, 1..3), (2, 0..1), (3, 0..1), (4, 0..1), (5, 1..3)] {
@@ -195,7 +197,7 @@ impl Screen for Lock {
         }
         let full = cx.policy == Policy::Full;
         let w = cx.wall;
-        glyph::text_centred(fb, 6, 2, &ui::hhmm(&w, cx.clock_24h), P::wire(0.5));
+        glyph::text_centred_glow(fb, 6, 2, &ui::hhmm(&w, cx.clock_24h), P::wire(0.5), GLOW);
         let mut date = ui::date_str(&w, cx.date_format);
         if !cx.clock_24h {
             date.push_str("  ");

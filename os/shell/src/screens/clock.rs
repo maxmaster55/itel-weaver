@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use wp_living::cells::CS;
+use wp_living::cells::{CS, GLOW};
 use wp_living::{glyph, palette as P, text, Framebuffer, W};
 
 use crate::motion::{Anim, Policy};
@@ -66,17 +66,20 @@ impl Screen for ClockApp {
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, sys: &Sys) -> bool {
         let w = cx.wall;
         let s = ui::hhmm(&w, cx.clock_24h);
-        glyph::text_centred(fb, 5, 2, &s, P::wire(0.55));
-        // Seconds as a row of 60 tiny cells filling left to right.
+        glyph::text_centred_glow(fb, 5, 2, &s, P::wire(0.55), GLOW);
+        // Seconds as a row of 60 tiny cells filling left to right, spanning
+        // the body margins like the list under it.
         let y = 18 * CS;
+        let span = W as i32 - 2 * ui::MARGIN - 2;
         for i in 0..60 {
             let c = if (i as u8) <= w.second { P::COLD } else { ui::SEAM };
-            fb.rect(10 + i * 37 / 10, y, 2, 4, c);
+            fb.rect(ui::MARGIN + i * span / 59, y, 2, 4, c);
         }
-        text::draw(fb, 8, 126, "Alarms", P::DIM);
+        ui::section(fb, 124, "Alarms");
+        text::small(|| text::draw(fb, ui::MARGIN, 268, "* deletes the selected alarm", P::DIM));
         if sys.prefs.alarms.is_empty() {
-            text::draw(fb, 8, 146, "none - Add sets one", P::DIM);
-            text::draw(fb, 8, 270, "* deletes the selected alarm", ui::SEAM);
+            text::draw(fb, ui::MARGIN + 2, 146, "No alarms yet", P::INK);
+            text::draw(fb, ui::MARGIN + 2, 146 + text::line() + 2, "Add sets one", P::DIM);
             return cx.policy == Policy::Full;
         }
         let labels: Vec<String> = sys
@@ -101,7 +104,7 @@ impl Screen for ClockApp {
                 right: if a.on { "on" } else { "off" },
             })
             .collect();
-        self.list.draw(fb, cx, 142, 130, &rows);
+        self.list.draw(fb, cx, 140, 120, &rows);
         true
     }
 }
@@ -159,7 +162,7 @@ impl Screen for AlarmEdit {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "New alarm", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "New alarm", P::WIRE_REST);
         let b = self.bump.at(cx.now, cx.policy) as i32 / 6;
         let mut hs = String::new();
         let _ = write!(hs, "{:02}", self.h);
@@ -170,10 +173,17 @@ impl Screen for AlarmEdit {
         let mx = 23;
         let hc = if self.on_min { P::DIM } else { P::AMBER };
         let mc = if self.on_min { P::AMBER } else { P::DIM };
-        glyph::text(fb, hx, row + if self.on_min { 0 } else { b }, 2, &hs, hc);
+        glyph::text_glow(fb, hx, row + if self.on_min { 0 } else { b }, 2, &hs, hc, if self.on_min { 0 } else { GLOW });
         glyph::text(fb, 19, row, 2, ":", P::DIM);
-        glyph::text(fb, mx, row + if self.on_min { b } else { 0 }, 2, &ms, mc);
-        text::centred(fb, W as i32 / 2, 180, "Up/Down change, Left/Right switch", P::DIM);
+        glyph::text_glow(fb, mx, row + if self.on_min { b } else { 0 }, 2, &ms, mc, if self.on_min { GLOW } else { 0 });
+        // Field names under the digits; the live field carries the amber.
+        let ly = (row + 10) * CS + 4;
+        let half = glyph::advance(2, "00") * CS / 2;
+        text::small(|| {
+            text::centred(fb, hx * CS + half, ly, "hour", hc);
+            text::centred(fb, mx * CS + half, ly, "minute", mc);
+        });
+        text::centred(fb, W as i32 / 2, 186, "Up/Down change, Left/Right switch", P::DIM);
         self.bump.active()
     }
 }
@@ -222,7 +232,7 @@ impl Screen for Ringing {
         fb.clear(P::scale(P::AMBER, 0.06 + k * 0.10));
         let mut s = String::new();
         let _ = write!(s, "{:02}:{:02}", self.h, self.m);
-        glyph::text_centred(fb, 14, 2, &s, P::mix(P::AMBER, P::INK, k * 0.4));
+        glyph::text_centred_glow(fb, 14, 2, &s, P::mix(P::AMBER, P::INK, k * 0.4), GLOW + (k * 40.0) as u32);
         text::centred(fb, W as i32 / 2, 170, "ALARM", P::AMBER);
         ui::softkeys(fb, "Snooze", "", "Stop");
         true

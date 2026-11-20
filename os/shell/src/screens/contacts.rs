@@ -86,7 +86,7 @@ impl Screen for Contacts {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Contacts", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "Contacts", P::WIRE_REST);
         let Some(all) = &self.all else { return true };
         if all.is_empty() {
             text::centred(fb, W as i32 / 2, 140, "no contacts", P::DIM);
@@ -235,7 +235,7 @@ impl Screen for NewContact {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "New contact", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "New contact", P::WIRE_REST);
         text::draw(fb, 12, 62, "Name", P::DIM);
         ui::field(fb, 12, 76, 216, &self.name, cx.now, if self.on_number { ui::SEAM } else { P::COLD });
         text::draw(fb, 12, 112, "Number", P::DIM);

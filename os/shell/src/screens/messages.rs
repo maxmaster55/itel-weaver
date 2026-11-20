@@ -62,7 +62,7 @@ impl Screen for Compose {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Message", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "Message", P::WIRE_REST);
         text::draw(fb, 12, 50, "To", P::DIM);
         ui::field(fb, 12, 64, 216, &self.to, cx.now, if self.on_body { ui::SEAM } else { P::COLD });
         // The body box grows with the text.

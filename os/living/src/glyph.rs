@@ -4,7 +4,7 @@
 //! titles are the same type as the watch's. At scale 1 a glyph is 3x5
 //! cells (18x30 px); at scale 2 it is 36x60 px.
 
-use crate::cells::cell_at;
+use crate::cells::{cell_at, halo_at};
 use crate::fb::Framebuffer;
 
 pub fn rows(ch: char) -> [u8; 5] {
@@ -95,10 +95,25 @@ pub fn text(fb: &mut Framebuffer, x0: i32, y0: i32, s: i32, text: &str, c: [u8; 
     for_each_cell(x0, y0, s, text, |x, y| cell_at(fb, x, y, c));
 }
 
+/// Draw `text` with a faint glow around every lit cell (see
+/// [`cells::halo`]). All halos go down first, then the cells, so the
+/// glyphs stay sharp. `a` is the glow strength; [`cells::GLOW`] is the
+/// usual one.
+pub fn text_glow(fb: &mut Framebuffer, x0: i32, y0: i32, s: i32, t: &str, c: [u8; 3], a: u32) {
+    for_each_cell(x0, y0, s, t, |x, y| halo_at(fb, x, y, c, a));
+    text(fb, x0, y0, s, t, c);
+}
+
 /// Draw `text` centred on the grid horizontally.
 pub fn text_centred(fb: &mut Framebuffer, y0: i32, s: i32, t: &str, c: [u8; 3]) {
     let x0 = (crate::cells::COLS - advance(s, t)) / 2;
     text(fb, x0, y0, s, t, c);
+}
+
+/// [`text_glow`], centred on the grid horizontally.
+pub fn text_centred_glow(fb: &mut Framebuffer, y0: i32, s: i32, t: &str, c: [u8; 3], a: u32) {
+    let x0 = (crate::cells::COLS - advance(s, t)) / 2;
+    text_glow(fb, x0, y0, s, t, c, a);
 }
 
 #[cfg(test)]

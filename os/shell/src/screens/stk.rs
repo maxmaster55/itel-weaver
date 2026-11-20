@@ -160,22 +160,22 @@ impl Screen for Stk {
         fb.rect(0, ui::BODY_Y, W as i32, 2, SIM);
         match &self.page {
             None => {
-                ui::title(fb, ui::BODY_Y + 6, "SIM services", P::DIM);
+                ui::title(fb, ui::TITLE_Y, "SIM services", P::WIRE_REST);
                 text::centred(fb, W as i32 / 2, 140, "This SIM has no services menu,", P::DIM);
                 text::centred(fb, W as i32 / 2, 154, "or there is no modem in this build.", P::DIM);
             }
             Some(StkPage::Menu { title, items }) => {
-                ui::title(fb, ui::BODY_Y + 6, if title.is_empty() { "SIM services" } else { title }, SIM);
+                ui::title(fb, ui::TITLE_Y, if title.is_empty() { "SIM services" } else { title }, SIM);
                 let rows: Vec<Row> = items.iter().map(|s| Row { title: s, sub: "", accent: SIM, right: "" }).collect();
                 let y = ui::BODY_Y + 24 + dx.abs() / 3;
                 moving |= self.list.draw(fb, cx, y, ui::BODY_H - 26, &rows);
             }
             Some(StkPage::Text { text: t }) => {
-                ui::title(fb, ui::BODY_Y + 6, "SIM", SIM);
+                ui::title(fb, ui::TITLE_Y, "SIM", SIM);
                 text::wrap(Some(fb), 14 + dx, 70, 35, t, 0, 14, P::INK);
             }
             Some(StkPage::Input { prompt, digits_only, max, .. }) => {
-                ui::title(fb, ui::BODY_Y + 6, "SIM", SIM);
+                ui::title(fb, ui::TITLE_Y, "SIM", SIM);
                 text::wrap(Some(fb), 14 + dx, 70, 35, prompt, 0, 6, P::INK);
                 ui::field(fb, 12, 170, 216, &self.input, cx.now, SIM);
                 let mut s = String::new();

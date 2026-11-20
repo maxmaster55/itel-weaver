@@ -89,7 +89,7 @@ impl Screen for Calls {
     }
 
     fn draw(&mut self, fb: &mut Framebuffer, cx: &Ctx, _sys: &Sys) -> bool {
-        ui::title(fb, ui::BODY_Y + 6, "Calls", P::DIM);
+        ui::title(fb, ui::TITLE_Y, "Calls", P::WIRE_REST);
         let Some(log) = &self.log else { return true };
         if log.is_empty() {
             text::centred(fb, W as i32 / 2, 140, "no calls yet", P::DIM);
