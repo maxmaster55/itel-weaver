@@ -676,7 +676,7 @@ fn main() {
                 // no data abroad unless roaming is allowed
                 if cx.st.creg == Some(5) && !cx.prefs.roaming && cx.st.cgatt == Some(true) && !roam_cut && !host {
                     roam_cut = true;
-                    apps::spawn(&format!("{} data off", apps::data::PHONED));
+                    apps::spawn(&format!("{} data off", apps::PHONED));
                     cx.say("Roaming: mobile data off");
                 }
             }

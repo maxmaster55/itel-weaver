@@ -532,7 +532,7 @@ impl Dev {
                 }
                 Act::Data(on) => {
                     if !cx.host {
-                        crate::apps::spawn(&format!("{} data {}", crate::apps::data::PHONED, if on { "on" } else { "off" }));
+                        crate::apps::spawn(&format!("{} data {}", crate::apps::PHONED, if on { "on" } else { "off" }));
                     }
                 }
                 other => self.acts.push(other),
@@ -631,7 +631,7 @@ pub fn platform(cap: i32) -> i32 {
         24 => false, // notification LED: this phone has none
         25 => mic::Mic::available(),
         26 | 27 => true, // calls, SMS (through mocord; may be "searching")
-        28 => has(crate::apps::data::PHONED),
+        28 => has(crate::apps::PHONED),
         29 => crate::apps::radio::Wcn::available(),
         30 | 31 | 33 | 34 | 35 => true, // contacts, HTTP, audio analysis, alarm, notifications
         32 => false,                      // motion/light/proximity sensors: none

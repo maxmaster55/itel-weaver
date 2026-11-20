@@ -24,7 +24,7 @@ pub const APPS: &[App] = &[
     App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |cx| crate::launcher::open(cx, &super::card::READER) },
     App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |cx| crate::launcher::open(cx, &super::card::UNITS) },
     App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |cx| crate::launcher::open(cx, &super::card::WORLDCLOCK) },
-    App { name: "SIM tools", hint: "PIN, PUK, USSD codes", icon: &ICON_SIMCARD, open: |_| Nav::Push(Box::new(super::simtools::SimTools::new())) },
+    App { name: "SIM tools", hint: "PIN, PUK, USSD codes", icon: &ICON_SIMCARD, open: |cx| crate::launcher::open(cx, &super::card::SIMTOOLS) },
     App { name: "Games", hint: "Trail and Fuse", icon: &ICON_GAME, open: |cx| crate::launcher::open(cx, &super::card::GAMES) },
 ];
 

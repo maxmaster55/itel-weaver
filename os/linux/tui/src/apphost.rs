@@ -286,6 +286,8 @@ pub fn run(id: &str, arg: &str) -> i32 {
     cx.remote = true;
     cx.mascot.out = Some(Vec::new());
     cx.apply_tz();
+    // calls.conf (speed dial, replies) and in-call AT through the proxy
+    crate::incall::init(&cx.modem, &cx.data);
     crate::ui::set_calm(cx.prefs.is_calm());
     let clock = cx.clock.snap();
     let mut h = Host {

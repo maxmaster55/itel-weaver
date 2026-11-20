@@ -49,7 +49,7 @@ impl Screen for Lock {
         self.light(cx, true);
         // emergency calls without unlocking: left soft key or green
         if matches!(k, Key::SoftL | Key::Call) {
-            return Nav::Push(Box::new(super::callset::Emergency::new()));
+            return Nav::Push(Box::new(super::emergency::Emergency::new()));
         }
         if !cx.prefs.lock_pin.is_empty() {
             // phone lock: the PIN, then OK

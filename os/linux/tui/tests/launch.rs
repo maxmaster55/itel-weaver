@@ -142,6 +142,8 @@ fn frame_of(mut s: Box<dyn Screen>, letters: &str) -> Vec<u16> {
     let dir = std::env::temp_dir().join(format!("wtui-launch-ref-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut cx = Cx::new(dir, true, wtui::modem::Modem::proxy().0, wtui::notif::Store::memory());
+    // what the core mirrors to its apps on a PC (its --host battery)
+    cx.batt = (Some(64), false);
     s.enter(&mut cx);
     for c in letters.chars() {
         let (k, _) = key_of_letter(c).unwrap();
@@ -230,6 +232,24 @@ fn a_call_stops_the_app_until_it_ends() {
     let want = calc_frame("78");
     wait(Duration::from_secs(5), || (body(&core.fb()) == body(&want)).then_some(())).unwrap_or_else(|| panic!("typing again after the call; log:\n{}", core.log()));
     assert_eq!(core.apps(), vec![app], "the same process");
+}
+
+/// Batch (b): Settings opens as a card app, a page inside it opens in the
+/// same process, Back twice closes it.
+#[test]
+fn settings_opens_and_closes() {
+    let mut core = Core::start("settings");
+    let app = core.open("Settings", "settings");
+    let root = root_frame("settings");
+    // OK opens the first row (Appearance), Back returns to the root page
+    core.press("o");
+    wait(Duration::from_secs(3), || (body(&core.fb()) != body(&root)).then_some(())).expect("a page opened");
+    core.press("]");
+    wait(Duration::from_secs(3), || (body(&core.fb()) == body(&root)).then_some(())).unwrap_or_else(|| panic!("back on the root page; log:\n{}", core.log()));
+    assert_eq!(core.apps(), vec![app], "one process");
+    core.press("]");
+    wait(Duration::from_secs(3), || core.apps().is_empty().then_some(())).expect("Back closed it");
+    assert!(!core.log().contains("ended:"), "{}", core.log());
 }
 
 /// Batch (a), tools: Clock opens as a card app; the stopwatch it starts

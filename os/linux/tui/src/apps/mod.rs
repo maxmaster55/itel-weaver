@@ -10,6 +10,7 @@ pub mod calllog;
 pub mod card;
 pub mod contacts;
 pub mod dial;
+pub mod emergency;
 pub mod home;
 pub mod lock;
 pub mod menu;
@@ -18,34 +19,46 @@ pub mod notifs;
 pub mod power;
 pub mod route;
 pub mod sims;
+// what a setting does: also devlink's (core until devlink moves out)
+pub mod setfx;
 
 // ---- still in the core, moving out in later batches of phase 2
 pub mod agent;
-pub mod appearance;
-pub mod appperms;
 pub mod audiobooks;
 pub mod browser;
-pub mod callset;
 pub mod claude;
-pub mod data;
 pub mod files;
 pub mod fview;
 pub mod kit;
 pub mod music;
 pub mod notes;
-pub mod ossel;
 pub mod radio;
 pub mod recorder;
-pub mod settings;
-pub mod simcards;
-pub mod simtools;
 pub mod term;
 pub mod textview;
-pub mod usbhid;
 pub mod wapps;
-pub mod wifi;
 
 // ---- card apps (wtui-apps)
+#[cfg(feature = "apps")]
+pub mod appearance;
+#[cfg(feature = "apps")]
+pub mod appperms;
+#[cfg(feature = "apps")]
+pub mod callset;
+#[cfg(feature = "apps")]
+pub mod data;
+#[cfg(feature = "apps")]
+pub mod ossel;
+#[cfg(feature = "apps")]
+pub mod settings;
+#[cfg(feature = "apps")]
+pub mod simcards;
+#[cfg(feature = "apps")]
+pub mod simtools;
+#[cfg(feature = "apps")]
+pub mod usbhid;
+#[cfg(feature = "apps")]
+pub mod wifi;
 #[cfg(feature = "apps")]
 pub mod calc;
 #[cfg(feature = "apps")]
@@ -62,6 +75,9 @@ pub mod torch;
 pub mod units;
 #[cfg(feature = "apps")]
 pub mod worldclock;
+
+/// The modem service's control script (phoned data on|off, sim2 on, restart).
+pub const PHONED: &str = "/sdcard/.weaveros/mocord/phoned";
 
 use crate::gfx::Canvas;
 use crate::input::{Ev, Key};

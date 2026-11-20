@@ -77,6 +77,9 @@ pub fn make(id: &str, arg: &str) -> Option<(Box<dyn crate::app::Screen>, Option<
         "torch" => (Box::new(torch::Torch::new()), None),
         "clock" => (Box::new(clock::Clock::new()), None),
         "reader" => (Box::new(reader::Reader::new()), None),
+        "settings" => (Box::new(settings::main_page()), None),
+        "simtools" => (Box::new(simtools::SimTools::new()), None),
+        "network" => (Box::new(data::Data::new()), None),
         _ => return None,
     })
 }

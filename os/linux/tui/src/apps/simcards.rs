@@ -62,7 +62,7 @@ fn fx_sim2(cx: &mut Cx) {
     cx.modem_conf("SIM2", if on { "1" } else { "0" });
     if on {
         if !cx.host {
-            spawn(&format!("{} sim2 on", super::data::PHONED));
+            spawn(&format!("{} sim2 on", super::PHONED));
         }
         cx.say("SIM 2 on: looking for its card");
     } else {
@@ -75,7 +75,7 @@ fn fx_data_sim(cx: &mut Cx) {
     let sim = cx.prefs.sim_data.min(1);
     cx.modem_conf("DATASIM", if sim == 1 { "2" } else { "1" });
     if cx.prefs.data && !cx.host {
-        spawn(&format!("{} data on", super::data::PHONED));
+        spawn(&format!("{} data on", super::PHONED));
     }
     if sim == 1 && !sim2_ready(cx) {
         cx.say("Data stays on SIM 1 until SIM 2 is ready");

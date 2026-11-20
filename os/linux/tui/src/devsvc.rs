@@ -887,7 +887,7 @@ pub fn main_req(cx: &mut Cx, route: &str, a: &Map<String, Value>) -> (Answer, Na
         "POST /net/data" => {
             let on = a_bool(a, "on").unwrap_or(true);
             cx.set_prefs(|p| p.data = on);
-            crate::apps::settings::apply_key(cx, "data");
+            crate::apps::setfx::apply_key(cx, "data");
             ok(json!({ "data": on }))
         }
         "GET /notifications" => {
@@ -938,7 +938,7 @@ pub fn main_req(cx: &mut Cx, route: &str, a: &Map<String, Value>) -> (Answer, Na
                     return (err(400, "tz_min: -720..840 (minutes east of UTC)"), nav);
                 }
                 cx.set_prefs(|p| p.tz_min = tz as i32);
-                crate::apps::settings::apply_key(cx, "tz_min");
+                crate::apps::setfx::apply_key(cx, "tz_min");
             }
             if let Some(b) = a_bool(a, "auto_time") {
                 cx.set_prefs(|p| p.auto_time = b);
@@ -1051,7 +1051,7 @@ fn settings_set(cx: &mut Cx, a: &Map<String, Value>) -> Answer {
             "accent" => l.accent = vs.clone(),
             _ => l.mascot_follows = matches!(vs.as_str(), "1" | "true" | "on"),
         });
-        crate::apps::settings::apply_key(cx, "theme");
+        crate::apps::setfx::apply_key(cx, "theme");
         return ok(settings(cx, None)["look"].clone());
     }
     if LOCKED.contains(&key.as_str()) {
@@ -1065,7 +1065,7 @@ fn settings_set(cx: &mut Cx, a: &Map<String, Value>) -> Answer {
         return err(400, e.to_string());
     }
     cx.prefs = (*cx.cfg.get()).clone();
-    crate::apps::settings::apply_key(cx, &key);
+    crate::apps::setfx::apply_key(cx, &key);
     ok(json!({ key.clone(): cx.cfg.value(&key) }))
 }
 

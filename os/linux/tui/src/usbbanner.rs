@@ -12,6 +12,18 @@ use std::time::Instant;
 const SHOW_S: f64 = 4.2;
 const H_: i32 = 34;
 
+/// The USB modes (Settings > USB, /bin/usbmode): (id, name, what it does).
+pub const USB_MODES: [(&str, &str, &str); 5] = [
+    ("net", "Network + shell", "USB network and serial console (PC link)"),
+    ("charge", "Charge only", "no data, the PC link stops"),
+    ("files", "Files", "SD card as a USB drive (modem pauses)"),
+    ("keyboard", "Keyboard", "type on the computer with the keypad"),
+    ("mouse", "Mouse", "move the pointer with the arrows"),
+];
+pub fn usb_name(m: &str) -> &'static str {
+    USB_MODES.iter().find(|x| x.0 == m).map_or("?", |x| x.1)
+}
+
 pub struct UsbBanner {
     plugged: bool,
     mode: String,
@@ -63,7 +75,7 @@ impl UsbBanner {
     }
 
     pub fn show(&mut self, m: &str) {
-        let name = crate::apps::settings::usb_name(m);
+        let name = usb_name(m);
         let name = if name == "?" { m.to_string() } else { name.to_string() };
         let sub = match m {
             "charge" => "charging only".to_string(),
