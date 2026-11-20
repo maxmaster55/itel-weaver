@@ -760,8 +760,8 @@ fn file_read(ctx: &Ctx, a: &Map<String, Value>) -> Answer {
         Ok(p) => p,
         Err(e) => return e,
     };
-    if p.file_name().is_some_and(|n| n == "devlink.token") {
-        return err(403, "the token stays on the phone");
+    if p.file_name().is_some_and(|n| n == "devlink.token" || n == "claude.conf" || n == "agent.conf") {
+        return err(403, "tokens and keys stay on the phone");
     }
     let off = a_i64(a, "offset").unwrap_or(0).max(0) as u64;
     let max = (a_i64(a, "max").unwrap_or(64 << 10).max(1) as u64).min(READ_MAX);

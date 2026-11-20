@@ -10,6 +10,7 @@
 //! modem or the next quarter second.
 
 mod app;
+mod conf;
 mod arabic;
 mod smspdu;
 mod notif;

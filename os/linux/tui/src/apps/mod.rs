@@ -31,6 +31,7 @@ pub mod usbhid;
 pub mod wapps;
 pub mod browser;
 pub mod calc;
+pub mod claude;
 pub mod calendar;
 pub mod games;
 pub mod notes;

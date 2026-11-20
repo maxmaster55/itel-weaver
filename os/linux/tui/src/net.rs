@@ -91,32 +91,11 @@ struct Raw {
 }
 
 fn once(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> Result<Raw, String> {
-    let no_dns = || format!("{}: no DNS answer", u.host);
-    let addr = match resolve_cached(&u.host) {
-        Some(ip) => std::net::SocketAddr::new(ip, u.port),
-        // glibc's resolver only on a PC: in the phone's static binary it
-        // asks the same servers again with its own timeouts (seen: 20 s
-        // more, then the same failure)
-        None if cfg!(target_arch = "arm") => return Err(no_dns()),
-        None => (u.host.as_str(), u.port).to_socket_addrs().map_err(|_| no_dns())?.next().ok_or_else(no_dns)?,
-    };
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20)).map_err(|e| format!("{}: {e}", u.host))?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(45)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(45)));
-    let host = if u.port == if u.tls { 443 } else { 80 } { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
-    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: WeaverOS-phone/1\r\n", u.path);
-    for (k, v) in headers {
-        req += &format!("{k}: {v}\r\n");
-    }
-    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
-        req += &format!("Content-Length: {}\r\n", body.len());
-    }
-    req += "\r\n";
+    let tcp = connect(u)?;
+    let req = request_head(method, u, headers, body);
     let mut raw = Vec::new();
     let res = if u.tls {
-        let name = rustls::pki_types::ServerName::try_from(u.host.clone()).map_err(|e| e.to_string())?;
-        let conn = rustls::ClientConnection::new(tls(), name).map_err(|e| e.to_string())?;
-        let mut s = rustls::StreamOwned::new(conn, tcp);
+        let mut s = tls_stream(u, tcp)?;
         exchange(&mut s, req.as_bytes(), body, &mut raw)
     } else {
         let mut s = tcp;
@@ -129,6 +108,43 @@ fn once(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> Resul
         }
     }
     parse_resp(&raw)
+}
+
+/// Resolve and connect (20 s), with the 45 s socket timeouts of a whole-body request.
+fn connect(u: &Url) -> Result<TcpStream, String> {
+    let no_dns = || format!("{}: no DNS answer", u.host);
+    let addr = match resolve_cached(&u.host) {
+        Some(ip) => std::net::SocketAddr::new(ip, u.port),
+        // glibc's resolver only on a PC: in the phone's static binary it
+        // asks the same servers again with its own timeouts (seen: 20 s
+        // more, then the same failure)
+        None if cfg!(target_arch = "arm") => return Err(no_dns()),
+        None => (u.host.as_str(), u.port).to_socket_addrs().map_err(|_| no_dns())?.next().ok_or_else(no_dns)?,
+    };
+    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(20)).map_err(|e| format!("{}: {e}", u.host))?;
+    let _ = tcp.set_read_timeout(Some(Duration::from_secs(45)));
+    let _ = tcp.set_write_timeout(Some(Duration::from_secs(45)));
+    Ok(tcp)
+}
+
+fn tls_stream(u: &Url, tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
+    let name = rustls::pki_types::ServerName::try_from(u.host.clone()).map_err(|e| e.to_string())?;
+    let conn = rustls::ClientConnection::new(tls(), name).map_err(|e| e.to_string())?;
+    Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
+/// The request line and headers (Connection: close), ending in the blank line.
+fn request_head(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> String {
+    let host = if u.port == if u.tls { 443 } else { 80 } { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
+    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: WeaverOS-phone/1\r\n", u.path);
+    for (k, v) in headers {
+        req += &format!("{k}: {v}\r\n");
+    }
+    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+        req += &format!("Content-Length: {}\r\n", body.len());
+    }
+    req += "\r\n";
+    req
 }
 
 /// `resolve`, remembered for ten minutes. When a lookup fails (a lost UDP
@@ -329,6 +345,222 @@ fn dechunk(mut b: &[u8]) -> Vec<u8> {
     out
 }
 
+// ---- streaming ----------------------------------------------------------
+
+/// What the server answered before the body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Head {
+    pub code: u16,
+    /// `retry-after` in seconds (the delta form; an HTTP date is ignored)
+    pub retry_after: Option<u64>,
+}
+
+/// A failed streamed request: what went wrong, the response head if one had
+/// arrived (then the request reached the server), and how many body bytes
+/// were delivered to the sink.
+#[derive(Debug)]
+pub struct StreamErr {
+    pub msg: String,
+    pub head: Option<Head>,
+    pub got: usize,
+}
+
+/// No byte for this long ends the request (the Messages API pings every few
+/// seconds, so a quiet minute means the link is dead).
+const STREAM_IDLE: Duration = Duration::from_secs(60);
+/// Socket read timeout while streaming: how often `sink` hears from us when
+/// nothing arrives, so a cancel is seen.
+const STREAM_TICK: Duration = Duration::from_secs(5);
+/// A non-2xx body is an error message; no more than this is delivered.
+const ERR_BODY: usize = 64 << 10;
+
+/// One request whose body is delivered as it arrives (chunked encoding
+/// undone incrementally); no redirects. `sink(head, bytes)` returns false to
+/// stop (then Ok is returned). It is also called with an empty slice
+/// whenever STREAM_TICK passes without data, once the head is known, so the
+/// caller can notice a cancel. A non-2xx body is delivered the same way (at
+/// most 64 KB). Err: before the head (`head` None) or the body ended early
+/// (cut mid-chunk, idle for 60 s, a read error).
+pub fn stream(method: &str, url: &str, headers: &[(&str, String)], body: &[u8], sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<Head, StreamErr> {
+    let early = |msg: String| StreamErr { msg, head: None, got: 0 };
+    let u = parse(url).map_err(early)?;
+    let tcp = connect(&u).map_err(early)?;
+    let _ = tcp.set_read_timeout(Some(STREAM_TICK));
+    let req = request_head(method, &u, headers, body);
+    if u.tls {
+        let mut s = tls_stream(&u, tcp).map_err(early)?;
+        stream_io(&mut s, req.as_bytes(), body, STREAM_IDLE, sink)
+    } else {
+        let mut s = tcp;
+        stream_io(&mut s, req.as_bytes(), body, STREAM_IDLE, sink)
+    }
+}
+
+#[derive(Default, PartialEq)]
+enum ChunkSt {
+    #[default]
+    Size,
+    Data,
+    DataEnd,
+    Trailer,
+    Done,
+}
+
+/// Incremental chunked-transfer decoder.
+#[derive(Default)]
+struct Dechunk {
+    st: ChunkSt,
+    size: usize,
+    line: Vec<u8>,
+}
+
+impl Dechunk {
+    fn done(&self) -> bool {
+        self.st == ChunkSt::Done
+    }
+    /// Decode `b`, appending payload to `out`. Err on a bad size line.
+    fn feed(&mut self, mut b: &[u8], out: &mut Vec<u8>) -> Result<(), String> {
+        while !b.is_empty() && !self.done() {
+            match self.st {
+                ChunkSt::Size | ChunkSt::Trailer => {
+                    let Some(nl) = b.iter().position(|&c| c == b'\n') else {
+                        self.line.extend_from_slice(b);
+                        return if self.line.len() > 1024 { Err("bad chunk header".into()) } else { Ok(()) };
+                    };
+                    self.line.extend_from_slice(&b[..nl]);
+                    b = &b[nl + 1..];
+                    let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).trim().to_string();
+                    if self.st == ChunkSt::Trailer {
+                        // trailer lines until an empty one
+                        if line.is_empty() {
+                            self.st = ChunkSt::Done;
+                        }
+                    } else {
+                        self.size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).map_err(|_| "bad chunk size".to_string())?;
+                        self.st = if self.size == 0 { ChunkSt::Trailer } else { ChunkSt::Data };
+                    }
+                }
+                ChunkSt::Data => {
+                    let n = self.size.min(b.len());
+                    out.extend_from_slice(&b[..n]);
+                    self.size -= n;
+                    b = &b[n..];
+                    if self.size == 0 {
+                        self.st = ChunkSt::DataEnd;
+                    }
+                }
+                ChunkSt::DataEnd => {
+                    // the CRLF after a chunk: its LF ends it
+                    let nl = b.iter().position(|&c| c == b'\n');
+                    b = &b[nl.map_or(b.len(), |i| i + 1)..];
+                    if nl.is_some() {
+                        self.st = ChunkSt::Size;
+                    }
+                }
+                ChunkSt::Done => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Framed {
+    head: Head,
+    chunked: bool,
+    len: Option<usize>,
+}
+
+/// Status, framing and retry-after of a response head (without the blank line).
+fn parse_head(head: &str) -> Result<Framed, String> {
+    let mut lines = head.split("\r\n");
+    let code: u16 = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).ok_or("bad status line")?;
+    let (mut chunked, mut retry_after, mut len) = (false, None, None);
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            match k.as_str() {
+                "transfer-encoding" if v.to_ascii_lowercase().contains("chunked") => chunked = true,
+                "retry-after" => retry_after = v.parse().ok(),
+                "content-length" => len = v.parse().ok(),
+                _ => {}
+            }
+        }
+    }
+    Ok(Framed { head: Head { code, retry_after }, chunked, len })
+}
+
+fn stream_io<S: Read + Write>(s: &mut S, req: &[u8], body: &[u8], idle: Duration, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<Head, StreamErr> {
+    let fail = |msg: String, f: &Option<Framed>, got: usize| StreamErr { msg, head: f.as_ref().map(|f| f.head.clone()), got };
+    s.write_all(req).and_then(|_| s.write_all(body)).and_then(|_| s.flush()).map_err(|e| fail(e.to_string(), &None, 0))?;
+    let mut buf = [0u8; 4096];
+    let mut raw: Vec<u8> = Vec::new();
+    let mut fr: Option<Framed> = None;
+    let (mut dc, mut got, mut last) = (Dechunk::default(), 0usize, std::time::Instant::now());
+    let mut out = Vec::new();
+    loop {
+        let n = match s.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if last.elapsed() >= idle {
+                    return Err(fail("timed out: no data".into(), &fr, got));
+                }
+                if let Some(f) = &fr {
+                    if !sink(&f.head, &[]) {
+                        return Ok(f.head.clone());
+                    }
+                }
+                continue;
+            }
+            // no close_notify at the end of an unframed body is its end
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && fr.as_ref().is_some_and(|f| !f.chunked && f.len.is_none()) => 0,
+            Err(e) => return Err(fail(e.to_string(), &fr, got)),
+        };
+        last = std::time::Instant::now();
+        let mut fresh = None; // body bytes that came with the head
+        if fr.is_none() {
+            if n == 0 {
+                return Err(fail("connection closed before a response".into(), &None, 0));
+            }
+            raw.extend_from_slice(&buf[..n]);
+            let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if raw.len() > 16 << 10 {
+                    return Err(fail("response header too large".into(), &None, 0));
+                }
+                continue;
+            };
+            fr = Some(parse_head(&String::from_utf8_lossy(&raw[..end])).map_err(|e| fail(e, &None, 0))?);
+            fresh = Some(raw.split_off(end + 4));
+        }
+        let f = fr.as_ref().expect("head");
+        let data: &[u8] = fresh.as_deref().unwrap_or(&buf[..n]);
+        out.clear();
+        if f.chunked {
+            dc.feed(data, &mut out).map_err(|e| fail(e, &fr, got))?;
+        } else {
+            out.extend_from_slice(data);
+        }
+        let ok = (200..300).contains(&f.head.code);
+        if !ok {
+            out.truncate(ERR_BODY - got.min(ERR_BODY));
+        }
+        if !out.is_empty() {
+            got += out.len();
+            if !sink(&f.head, &out) {
+                return Ok(f.head.clone());
+            }
+        }
+        let complete = if f.chunked { dc.done() } else { f.len.is_some_and(|l| got >= l) };
+        if complete || (!ok && got >= ERR_BODY) {
+            return Ok(f.head.clone());
+        }
+        if n == 0 {
+            // the server closed: the end of an unframed body, else a cut
+            return if f.chunked || f.len.is_some() { Err(fail("connection closed mid-response".into(), &fr, got)) } else { Ok(f.head.clone()) };
+        }
+    }
+}
+
 /// A JSON string value by key (first match, any depth), with escapes undone.
 /// Enough for the few fields the Agent screen reads.
 pub fn json_str(json: &str, key: &str) -> Option<String> {
@@ -413,6 +645,86 @@ mod tests {
         // no default route, or one that is down
         assert_eq!(default_dev(head), None);
         assert_eq!(default_dev(&format!("{head}mdm0\t00000000\t00000000\t0000\t0\t0\t0\t00000000\t0\t0\t0\n")), None);
+    }
+    /// A socket that hands out its script one piece per read; a piece of
+    /// `None` is a read timeout, and the end of the script is EOF.
+    struct Script(std::collections::VecDeque<Option<Vec<u8>>>);
+    impl Read for Script {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(None) => Err(std::io::ErrorKind::TimedOut.into()),
+                Some(Some(v)) => {
+                    b[..v.len()].copy_from_slice(&v);
+                    Ok(v.len())
+                }
+            }
+        }
+    }
+    impl Write for Script {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    fn run(pieces: Vec<Option<Vec<u8>>>, stop_after: usize) -> (Result<Head, StreamErr>, Vec<u8>, usize) {
+        let mut s = Script(pieces.into());
+        let (mut got, mut ticks) = (Vec::new(), 0);
+        let r = stream_io(&mut s, b"GET / HTTP/1.1\r\n\r\n", b"", Duration::from_secs(60), &mut |_, d| {
+            ticks += d.is_empty() as usize;
+            got.extend_from_slice(d);
+            got.len() < stop_after
+        });
+        (r, got, ticks)
+    }
+    const RESP: &[u8] = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nRetry-After: 7\r\n\r\n4\r\nWiki\r\n5;x=1\r\npedia\r\n0\r\n\r\n";
+
+    #[test]
+    fn stream_chunked_at_every_split() {
+        for cut in 1..RESP.len() {
+            let (r, got, _) = run(vec![Some(RESP[..cut].to_vec()), Some(RESP[cut..].to_vec())], usize::MAX);
+            assert_eq!(r.unwrap(), Head { code: 200, retry_after: Some(7) }, "cut {cut}");
+            assert_eq!(got, b"Wikipedia", "cut {cut}");
+        }
+        // one byte at a time
+        let (r, got, _) = run(RESP.iter().map(|b| Some(vec![*b])).collect(), usize::MAX);
+        assert!(r.is_ok());
+        assert_eq!(got, b"Wikipedia");
+    }
+    #[test]
+    fn stream_cut_mid_chunk_is_an_error_with_head() {
+        let (r, got, _) = run(vec![Some(RESP[..RESP.len() - 12].to_vec())], usize::MAX);
+        let e = r.unwrap_err();
+        assert_eq!(e.head.map(|h| h.code), Some(200));
+        assert_eq!((e.got, got.as_slice()), (4, &b"Wiki"[..]));
+        // closed before any head
+        let e = run(vec![], usize::MAX).0.unwrap_err();
+        assert!(e.head.is_none());
+    }
+    #[test]
+    fn stream_errors_unframed_and_stop() {
+        let (r, got, _) = run(vec![Some(b"HTTP/1.1 429 Too Many\r\nretry-after: 12\r\n\r\n{\"error\":".to_vec()), Some(b"{}}".to_vec())], usize::MAX);
+        assert_eq!(r.unwrap(), Head { code: 429, retry_after: Some(12) });
+        assert_eq!(got, b"{\"error\":{}}");
+        // the sink stops it
+        let hl = RESP.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let (r, got, _) = run(vec![Some(RESP[..hl + 9].to_vec()), Some(RESP[hl + 9..].to_vec())], 1);
+        assert_eq!(r.unwrap().code, 200);
+        assert_eq!(got, b"Wiki");
+    }
+    #[test]
+    fn stream_ticks_and_idle() {
+        // a timeout after the head is a tick to the sink
+        let hl = RESP.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let (r, _, ticks) = run(vec![Some(RESP[..hl].to_vec()), None, None, Some(RESP[hl..].to_vec())], usize::MAX);
+        assert!(r.is_ok());
+        assert_eq!(ticks, 2);
+        // idle too long: an error
+        let mut s = Script(vec![Some(RESP[..hl].to_vec()), None].into());
+        let e = stream_io(&mut s, b"", b"", Duration::ZERO, &mut |_, _| true).unwrap_err();
+        assert!(e.msg.contains("timed out") && e.head.is_some());
     }
     /// Real network: DNS (our resolver) and a verified TLS handshake.
     /// cargo test --release net::tests::live -- --ignored
