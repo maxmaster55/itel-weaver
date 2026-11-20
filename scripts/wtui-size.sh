@@ -26,10 +26,12 @@
 set -uo pipefail
 
 # PC gate: x86-64 `size` text+data of wtui, in bytes. Today's number (the core
-# split has not happened, so this only stops regressions). The design's ceiling
+# split has not happened, so this only stops regressions). Raised from 6510000
+# to 7080000 on 2026-11-20 for the Rune layer (rune-taffy + Scene, +575 KB,
+# accepted by the owner). The design's ceiling
 # is 2.4 MB (target 2.1 MB), section 0 of docs/design-rune-drawer-claude.md:
 # lower this to 2400000 when phase 2 lands.
-PC_GATE_BYTES=6510000
+PC_GATE_BYTES=7080000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tui=$root/os/linux/tui
