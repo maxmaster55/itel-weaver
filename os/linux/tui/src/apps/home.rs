@@ -34,8 +34,11 @@ pub const ITEMS: [Item; 15] = [
     Item { name: "Claude", icon: &ICON_SPARKLES },
 ];
 
-pub fn open(i: usize) -> Box<dyn Screen> {
-    match i {
+/// Open item `i` of `ITEMS`: a core screen, or a card app (launcher).
+pub fn open(i: usize, cx: &mut Cx) -> Nav {
+    use super::card;
+    use crate::launcher::open as card_app;
+    let s: Box<dyn Screen> = match i {
         0 => Box::new(super::dial::Dial::new(String::new())),
         1 => Box::new(super::msgs::Inbox::new()),
         2 => Box::new(super::contacts::Contacts::new()),
@@ -44,14 +47,15 @@ pub fn open(i: usize) -> Box<dyn Screen> {
         5 => Box::new(super::term::Term::new()),
         6 => Box::new(super::wapps::Wapps::new()),
         7 => Box::new(super::files::Files::new()),
-        8 => Box::new(super::clock::Clock::new()),
-        9 => Box::new(super::torch::Torch::new()),
+        8 => return card_app(cx, &card::CLOCK),
+        9 => return card_app(cx, &card::TORCH),
         10 => Box::new(super::settings::main_page()),
         12 => Box::new(super::agent::Agent::new()),
         13 => Box::new(super::notifs::screen()),
         14 => Box::new(super::claude::screen()),
         _ => Box::new(super::power::screen()),
-    }
+    };
+    Nav::Push(s)
 }
 
 pub struct Home {
@@ -74,10 +78,10 @@ impl Home {
         let gap = (W - 4 * TILE) / 5;
         gap + i as i32 * (TILE + gap)
     }
-    fn open_dock(&self) -> Nav {
+    fn open_dock(&self, cx: &mut Cx) -> Nav {
         match DOCK[self.sel].1 {
             99 => Nav::Push(Box::new(super::menu::Menu::new())),
-            i => Nav::Push(open(i)),
+            i => open(i, cx),
         }
     }
 }
@@ -132,8 +136,8 @@ impl Screen for Home {
             return Nav::Stay;
         }
         match e {
-            Ev::Press(Key::Ok) => self.open_dock(),
-            Ev::Press(Key::Call) => Nav::Push(open(3)),
+            Ev::Press(Key::Ok) => self.open_dock(cx),
+            Ev::Press(Key::Call) => open(3, cx),
             Ev::Press(Key::SoftL) => {
                 cx.locked = true;
                 Nav::Stay

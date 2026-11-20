@@ -1,22 +1,82 @@
-//! Card apps: the apps that run in their own `wtui-apps <id>` process
+//! Card apps: the apps that run in their own `wtui-apps <id> [arg]` process
 //! (launcher.rs, apphost.rs). The core knows them by `AppInfo` only; their
 //! code is behind the `apps` feature, so the core build cannot reach it.
 //! To move an app here, see the checklist in docs/design-rune-drawer-claude.md
 //! (phase 1, as built).
 
-use crate::launcher::AppInfo;
 use crate::gfx::assets::*;
+use crate::launcher::AppInfo;
 
-pub static CALC: AppInfo = AppInfo { id: "calc", name: "Calculator", icon: &ICON_CALC };
+macro_rules! card {
+    ($($c:ident $id:literal $name:literal $icon:ident;)*) => {
+        $(pub static $c: AppInfo = AppInfo { id: $id, name: $name, icon: &$icon };)*
+        /// Every card app (wtui-apps prints this list for an unknown id).
+        pub static ALL: &[&AppInfo] = &[$(&$c),*];
+    };
+}
 
-/// Every card app (wtui-apps prints this list for an unknown id).
-pub static ALL: &[&AppInfo] = &[&CALC];
+card! {
+    CALC "calc" "Calculator" ICON_CALC;
+    CALENDAR "calendar" "Calendar" ICON_CALENDAR;
+    NOTES "notes" "Notes" ICON_NOTES;
+    UNITS "units" "Converter" ICON_RULER;
+    WORLDCLOCK "worldclock" "World clock" ICON_WORLD;
+    GAMES "games" "Games" ICON_GAME;
+    TORCH "torch" "Torch" ICON_TORCH;
+    CLOCK "clock" "Clock" ICON_ALARM;
+    READER "reader" "Reader" ICON_BOOK;
+    SETTINGS "settings" "Settings" ICON_SETTINGS;
+    SIMTOOLS "simtools" "SIM tools" ICON_SIMCARD;
+    NETWORK "network" "Network" ICON_SIGNAL;
+    MUSIC "music" "Music" ICON_MUSIC;
+    AUDIOBOOKS "audiobooks" "Audiobooks" ICON_HEADPHONES;
+    RADIO "radio" "FM radio" ICON_RADIO;
+    RECORDER "recorder" "Recorder" ICON_MIC;
+    FILES "files" "Files" ICON_FOLDER;
+    BROWSER "browser" "Browser" ICON_GLOBE;
+    AGENT "agent" "Agent" ICON_AGENT;
+    TERMINAL "terminal" "Terminal" ICON_TERMINAL;
+    CLAUDE "claude" "Claude" ICON_SPARKLES;
+    WAPPS "wapps" "Apps" ICON_APPS;
+    WASM "wasm" "App" ICON_APPS;
+}
 
-/// The root screen of card app `id` (wtui-apps' argv[1]).
+/// The card app with this id.
+pub fn info(id: &str) -> Option<&'static AppInfo> {
+    ALL.iter().copied().find(|a| a.id == id)
+}
+
+/// Work a card app still has with its screen closed (ipc `Background`):
+/// the label the core shows, and for a player whether it is playing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bg {
+    pub label: String,
+    pub playing: Option<bool>,
+}
+
+/// A card app's background work, polled by apphost every turn (and twice a
+/// second while it has some): Some while there is work, which keeps the
+/// process alive without its screen. It may post notifications (`cx.notifs`)
+/// when the work ends. `shown`: the app is on screen.
 #[cfg(feature = "apps")]
-pub fn make(id: &str) -> Option<Box<dyn crate::app::Screen>> {
+pub type Background = fn(&mut crate::app::Cx, shown: bool) -> Option<Bg>;
+
+/// The root screen of card app `id` with its argument (wtui-apps' argv),
+/// and its background work if it has any.
+#[cfg(feature = "apps")]
+pub fn make(id: &str, arg: &str) -> Option<(Box<dyn crate::app::Screen>, Option<Background>)> {
+    use super::*;
+    let _ = arg;
     Some(match id {
-        "calc" => Box::new(super::calc::Calc::new()),
+        "calc" => (Box::new(calc::Calc::new()), None),
+        "calendar" => (Box::new(calendar::Calendar::new()), None),
+        "notes" => (Box::new(notes::Notes::new()), None),
+        "units" => (Box::new(units::Units::new()), None),
+        "worldclock" => (Box::new(worldclock::WorldClock::new()), None),
+        "games" => (Box::new(games::Games::new()), None),
+        "torch" => (Box::new(torch::Torch::new()), None),
+        "clock" => (Box::new(clock::Clock::new()), None),
+        "reader" => (Box::new(reader::Reader::new()), None),
         _ => return None,
     })
 }

@@ -114,11 +114,11 @@ impl CallScreen {
     /// the choice page opens from `tick`).
     fn dial(&mut self, cx: &mut Cx, n: String) {
         let pref = cx.prefs.sim_call;
-        if self.sim.is_none() && super::simcards::must_ask(cx, pref) {
+        if self.sim.is_none() && super::sims::must_ask(cx, pref) {
             self.picking = true;
             return;
         }
-        let sim = *self.sim.get_or_insert_with(|| super::simcards::default_sim(cx, pref));
+        let sim = *self.sim.get_or_insert_with(|| super::sims::default_sim(cx, pref));
         self.started = Instant::now();
         cx.modem.send(Req::Fast(true));
         cx.modem.send(Req::DialOn(sim, n));
@@ -407,10 +407,10 @@ impl Screen for CallScreen {
         if self.picking {
             if self.sim.is_none() {
                 self.sim = Some(u8::MAX);
-                return Nav::Push(super::simcards::pick_page("Call with"));
+                return Nav::Push(super::sims::pick_page("Call with"));
             }
             self.picking = false;
-            match super::simcards::take_pick() {
+            match super::sims::take_pick() {
                 Some(s) => {
                     self.sim = Some(s);
                     if let Some(n) = self.dial.clone() {
@@ -580,7 +580,7 @@ impl Screen for CallScreen {
             _ => ("connecting\u{2026}".into(), t.dim),
         };
         // two SIMs in use: which one, in the state pill
-        let tag = super::simcards::tag(cx, c.map(|c| c.sim).or(self.sim.filter(|&s| s < 2)).unwrap_or(0));
+        let tag = super::sims::tag(cx, c.map(|c| c.sim).or(self.sim.filter(|&s| s < 2)).unwrap_or(0));
         let state = if tag.is_empty() || self.ended.is_some() { state } else { format!("{state} \u{b7} {tag}") };
         // a known caller as a big avatar, else the mascot; soft rings go out
         // while it is not connected

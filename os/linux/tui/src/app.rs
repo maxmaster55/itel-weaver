@@ -194,6 +194,79 @@ pub struct ClockState {
     pub ring_since: Option<Instant>,
 }
 
+/// `ClockState` between the processes (ipc `Status` and `Clock`): times as
+/// CLOCK_MONOTONIC milliseconds (`mono_ms`), the clock both processes share,
+/// so a running timer or stopwatch means the same instant in each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClockSnap {
+    pub alarm_on: bool,
+    pub alarm: (u8, u8),
+    pub timer_end: Option<u64>,
+    pub timer_left: u64,
+    pub timer_set: u64,
+    pub sw_start: Option<u64>,
+    pub sw_acc: u64,
+    pub ringing: u8,
+}
+
+impl ClockState {
+    pub fn snap(&self) -> ClockSnap {
+        ClockSnap {
+            alarm_on: self.alarm_on,
+            alarm: self.alarm,
+            timer_end: self.timer_end.map(mono_ms),
+            timer_left: self.timer_left,
+            timer_set: self.timer_set,
+            sw_start: self.sw_start.map(mono_ms),
+            sw_acc: self.sw_acc,
+            ringing: self.ringing,
+        }
+    }
+    /// Take the other process's state (the core keeps `ring_since`; the
+    /// ringing itself is the core's to start and stop).
+    pub fn apply(&mut self, s: &ClockSnap, ringing: bool) {
+        self.alarm_on = s.alarm_on;
+        self.alarm = s.alarm;
+        self.timer_end = s.timer_end.map(from_mono);
+        self.timer_left = s.timer_left;
+        self.timer_set = s.timer_set;
+        self.sw_start = s.sw_start.map(from_mono);
+        self.sw_acc = s.sw_acc;
+        if ringing {
+            self.ringing = s.ringing;
+        }
+    }
+}
+
+/// This process's fixed pairing of `Instant` (CLOCK_MONOTONIC on Linux) and
+/// the raw monotonic clock, so an `Instant` converts to the same number every
+/// time (no jitter between two reads) and back exactly.
+fn mono_base() -> (Instant, u128) {
+    static BASE: std::sync::OnceLock<(Instant, u128)> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| {
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        let i = Instant::now();
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        (i, ts.tv_sec as u128 * 1_000_000_000 + ts.tv_nsec as u128)
+    })
+}
+/// An instant as CLOCK_MONOTONIC milliseconds.
+pub fn mono_ms(i: Instant) -> u64 {
+    let (bi, bn) = mono_base();
+    let ns = if i >= bi { bn + i.duration_since(bi).as_nanos() } else { bn.saturating_sub(bi.duration_since(i).as_nanos()) };
+    (ns / 1_000_000) as u64
+}
+/// CLOCK_MONOTONIC milliseconds as an instant of this process.
+pub fn from_mono(ms: u64) -> Instant {
+    let (bi, bn) = mono_base();
+    let ns = ms as u128 * 1_000_000;
+    if ns >= bn {
+        bi + std::time::Duration::from_nanos((ns - bn) as u64)
+    } else {
+        bi.checked_sub(std::time::Duration::from_nanos((bn - ns) as u64)).unwrap_or(bi)
+    }
+}
+
 /// Pitch that shakes the speaker-vibrator hardest (tested on the phone).
 pub const VIB_HZ: u32 = 175;
 
@@ -233,14 +306,20 @@ pub struct Cx {
     pub outbox: Outbox,
     /// card apps running in their own processes (core only; empty in wtui-apps)
     pub apps: crate::launcher::Launcher,
+    /// this is a card app's context (wtui-apps): what only the core can do
+    /// goes to it through `outbox`
+    pub remote: bool,
 }
 
-/// Files a screen rewrote (`set_prefs`, `set_look`): the core tells its card
-/// apps, a card app tells the core (ipc PrefsChanged / LookChanged).
-#[derive(Default, Clone, Copy)]
+/// What a screen did that the other side must hear: files it rewrote
+/// (`set_prefs`, `set_look`: the core tells its card apps, a card app tells
+/// the core, ipc PrefsChanged / LookChanged), and in a card app the core
+/// screens it asked for (`Cx::open`, ipc Open).
+#[derive(Default)]
 pub struct Outbox {
     pub prefs: bool,
     pub look: bool,
+    pub open: Vec<(String, String)>,
 }
 
 extern "C" {
@@ -281,7 +360,18 @@ impl Cx {
             mascot: crate::mascot::Mood::new(),
             outbox: Outbox::default(),
             apps: Default::default(),
+            remote: false,
         }
+    }
+    /// Open what only the core has (`crate::apps::route`: the dialler, a
+    /// call, the call log, power, the lock, another card app). In a card app
+    /// it is asked of the core (ipc Open) and this screen stays.
+    pub fn open(&mut self, target: &str, arg: &str) -> Nav {
+        if self.remote {
+            self.outbox.open.push((target.into(), arg.into()));
+            return Nav::Stay;
+        }
+        crate::apps::route::open(self, target, arg)
     }
     /// The other process rewrote settings.toml: read it again.
     pub fn reload_prefs(&mut self) {
@@ -289,7 +379,7 @@ impl Cx {
         // second (JSON-merging) settings path into the core: ~37 KB
         self.cfg = Cx::open_settings(&self.data);
         self.prefs = (*self.cfg.get()).clone();
-        self.modem.set_sims(crate::apps::simcards::sim_use(&self.prefs));
+        self.modem.set_sims(crate::apps::sims::sim_use(&self.prefs));
         self.apply_display();
         self.apply_tz();
     }
@@ -365,7 +455,7 @@ impl Cx {
             self.say(format!("Not saved: {e}"));
         }
         self.prefs = (*self.cfg.get()).clone();
-        self.modem.set_sims(crate::apps::simcards::sim_use(&self.prefs));
+        self.modem.set_sims(crate::apps::sims::sim_use(&self.prefs));
         self.outbox.prefs = true;
     }
     /// Backlight and keypad light from the settings.
@@ -449,5 +539,33 @@ impl Cx {
         if on != self.vib_on.replace(on) {
             let _ = std::fs::write("/sys/class/leds/vibrator/brightness", if on { "1" } else { "0" });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn clock_times_cross_processes_exactly() {
+        // an instant to milliseconds and back is the same number every time
+        // (no jitter, or the core would resend Status every turn)
+        let t = Instant::now() + Duration::from_millis(4321);
+        let ms = mono_ms(t);
+        assert_eq!(mono_ms(t), ms);
+        assert_eq!(mono_ms(from_mono(ms)), ms);
+        let back = from_mono(ms);
+        assert!(back.max(t).duration_since(back.min(t)) < Duration::from_millis(1));
+        // and agrees with the raw monotonic clock another process reads
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        let raw = ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000;
+        assert!(mono_ms(Instant::now()).abs_diff(raw) <= 2);
+        // a snapshot applied elsewhere reads back the same
+        let c = ClockState { alarm_on: true, alarm: (6, 45), timer_end: Some(t), timer_set: 300, sw_start: Some(Instant::now()), sw_acc: 7, ..Default::default() };
+        let mut d = ClockState::default();
+        d.apply(&c.snap(), false);
+        assert_eq!(d.snap(), c.snap());
     }
 }

@@ -170,16 +170,21 @@ pub struct Mood {
     errors: Vec<u64>,
     /// a state shown on demand (Settings > Appearance's mood preview)
     pub preview: Option<State>,
+    /// in a card app: reactions kept for the core's mascot (ipc Mascot)
+    pub out: Option<Vec<Ev>>,
 }
 
 impl Mood {
     pub fn new() -> Mood {
-        Mood { m: Mascot::new(State::Idle), t0: Instant::now(), react: None, ambient: State::Idle, agent_busy: false, morph_at: std::cell::Cell::new(None), caches: RefCell::new(Vec::new()), cost_us: std::cell::Cell::new((0, 0)), keys: Vec::new(), errors: Vec::new(), preview: None }
+        Mood { m: Mascot::new(State::Idle), t0: Instant::now(), react: None, ambient: State::Idle, agent_busy: false, morph_at: std::cell::Cell::new(None), caches: RefCell::new(Vec::new()), cost_us: std::cell::Cell::new((0, 0)), keys: Vec::new(), errors: Vec::new(), preview: None, out: None }
     }
     pub fn now(&self) -> u64 {
         self.t0.elapsed().as_millis() as u64
     }
     pub fn react(&mut self, e: Ev) {
+        if let Some(q) = &mut self.out {
+            q.push(e.clone());
+        }
         // the mood preview shows its state, not the keys that pick it
         if self.preview.is_some() && matches!(e, Ev::Key | Ev::Open(_)) {
             return;

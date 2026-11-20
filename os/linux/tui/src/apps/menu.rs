@@ -40,7 +40,7 @@ pub fn cell_of(name: &str) -> Option<(usize, usize)> {
 }
 fn open(i: usize, cx: &mut Cx) -> Nav {
     match home_items().nth(i) {
-        Some((k, _)) => Nav::Push(super::home::open(k)),
+        Some((k, _)) => super::home::open(k, cx),
         None => (super::allapps::APPS[i - home_items().count()].open)(cx),
     }
 }

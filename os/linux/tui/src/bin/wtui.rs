@@ -201,7 +201,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let tm = cx.hm();
     let n = cx.notifs.unread();
     let shell = cx.prefs.dev_shell;
-    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if headset::plugged() == Some(true) { 12 } else { 0 } + 12;
+    let need = gfx::tw(sb13, title) + if face { 21 } else { 6 } + if n > 0 { 14 } else { 0 } + if playing(cx).is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if headset::plugged() == Some(true) { 12 } else { 0 } + 12;
     let pct = cx.batt.0.filter(|_| cx.prefs.batt_pct).map(|p| format!("{p}%"));
     let radio = if cx.st.up { cx.st.radio() } else { "no modem" };
     let base_w = gfx::tw(m11, &tm) + 6 + 24 + 18;
@@ -238,7 +238,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
             g.tx(r11, x, base, radio, t.bar_dim);
         }
         // two SIMs: SIM 2's bars right of SIM 1's
-        if apps::simcards::sim2_ready(cx) {
+        if apps::sims::sim2_ready(cx) {
             x -= 18;
             ui::sigbars(g, x, 3, cx.st2.bars(), t.bar_ink, gfx::mix(t.bar_ink, t.bar, 70));
         }
@@ -251,7 +251,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     let right = x - 6;
     // left: the small mascot, then the screen's name, music, unread count
     let hs = headset::plugged() == Some(true);
-    let music = if media::indicator().is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if hs { 12 } else { 0 };
+    let music = if playing(cx).is_some() { 10 } else { 0 } + if shell { 9 } else { 0 } + if hs { 12 } else { 0 };
     let x0 = if face { 21 } else { 6 };
     // the count goes when the title needs the room (the dot stays)
     let count_w = 10 + gfx::tw(m11, &n.min(99).to_string());
@@ -266,7 +266,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     }
     x += g.tx_fit(sb13, x, base + 1, title, (right - x - extra - 6).clamp(20, 120), t.bar_ink) + 6;
     // music keeps playing under other screens: a note (dim when paused)
-    if let Some(playing) = media::indicator() {
+    if let Some(playing) = playing(cx) {
         g.glyph(x, 4, 0x0e, if playing { t.bar_ink } else { t.bar_dim }, &gfx::Font::Small);
         x += 10;
     }
@@ -396,7 +396,7 @@ fn main() {
     cx.batt = battery(host);
     cx.apply_tz();
     incall::init(&cx.modem, &cx.data);
-    cx.modem.set_sims(apps::simcards::sim_use(&cx.prefs));
+    cx.modem.set_sims(apps::sims::sim_use(&cx.prefs));
     // the RTC keeps local time across power-offs: the clock is right from the first frame
     if !host {
         rtc::load();
@@ -405,7 +405,7 @@ fn main() {
     let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
     let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into(), Some(cx.modem.clone()), host);
     let mut shots: Vec<std::sync::mpsc::Sender<Vec<u16>>> = Vec::new();
-    apps::clock::load_alarm(&mut cx);
+    apps::alarm::load_alarm(&mut cx);
     cx.apply_display();
 
     let mut sh = Shell {
@@ -584,6 +584,12 @@ fn main() {
         launcher::pump(&mut cx);
         let nav = sh.top().poll(&mut cx);
         sh.apply(nav, &mut cx);
+        // core screens an app asked for (a number to call, the lock, ...)
+        for nav in launcher::opens(&mut cx) {
+            if sh.top().kind() != Kind::Call {
+                sh.apply(nav, &mut cx);
+            }
+        }
 
         // keys
         for e in std::mem::take(&mut input.queue) {
@@ -633,7 +639,7 @@ fn main() {
         // ticks
         if last_tick.elapsed() >= Duration::from_millis(250) {
             last_tick = Instant::now();
-            if let Some(n) = apps::clock::tick(&mut cx) {
+            if let Some(n) = apps::alarm::tick(&mut cx) {
                 if !sh.has(Kind::Clock) {
                     sh.apply(Nav::Push(n), &mut cx);
                 }
@@ -803,7 +809,7 @@ fn main() {
                 S::Listening
             } else if cx.mascot.agent_busy {
                 S::Working
-            } else if media::indicator() == Some(true) {
+            } else if playing(&cx) == Some(true) {
                 S::Narrating
             } else if critical {
                 S::Alert
@@ -908,6 +914,12 @@ fn main() {
         }
         prev_frame = t_draw;
     }
+}
+
+/// Music, an audiobook or the radio, playing (true) or paused: the note in
+/// the status bar. Players are card apps with background work (launcher).
+fn playing(cx: &Cx) -> Option<bool> {
+    cx.apps.media().or(media::indicator())
 }
 
 /// What the mascot saw last frame, to react to changes.

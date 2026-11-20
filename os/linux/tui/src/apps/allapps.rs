@@ -17,15 +17,15 @@ pub const APPS: &[App] = &[
     App { name: "Audiobooks", hint: "books from /sdcard/Audiobooks", icon: &ICON_HEADPHONES, open: |_| Nav::Push(Box::new(super::audiobooks::Library::new())) },
     App { name: "FM radio", hint: "Marlin2 FM to the speaker, presets", icon: &ICON_RADIO, open: |_| Nav::Push(Box::new(super::radio::Radio::new())) },
     App { name: "Calculator", hint: "keypad arithmetic", icon: &ICON_CALC, open: |cx| crate::launcher::open(cx, &super::card::CALC) },
-    App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |_| Nav::Push(Box::new(super::calendar::Calendar::new())) },
-    App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |_| Nav::Push(Box::new(super::notes::Notes::new())) },
+    App { name: "Calendar", hint: "month view and events", icon: &ICON_CALENDAR, open: |cx| crate::launcher::open(cx, &super::card::CALENDAR) },
+    App { name: "Notes", hint: "type and keep notes", icon: &ICON_NOTES, open: |cx| crate::launcher::open(cx, &super::card::NOTES) },
     App { name: "Recorder", hint: "voice notes (mic not ready)", icon: &ICON_MIC, open: |_| Nav::Push(Box::new(super::recorder::Recorder::new())) },
     App { name: "Browser", hint: "text web pages and links", icon: &ICON_GLOBE, open: |_| Nav::Push(Box::new(super::browser::Browser::new())) },
-    App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |_| Nav::Push(Box::new(super::reader::Reader::new())) },
-    App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |_| Nav::Push(Box::new(super::units::Units::new())) },
-    App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |_| Nav::Push(Box::new(super::worldclock::WorldClock::new())) },
+    App { name: "Reader", hint: "txt and epub books", icon: &ICON_BOOK, open: |cx| crate::launcher::open(cx, &super::card::READER) },
+    App { name: "Converter", hint: "length, weight, temperature...", icon: &ICON_RULER, open: |cx| crate::launcher::open(cx, &super::card::UNITS) },
+    App { name: "World clock", hint: "time in other cities", icon: &ICON_WORLD, open: |cx| crate::launcher::open(cx, &super::card::WORLDCLOCK) },
     App { name: "SIM tools", hint: "PIN, PUK, USSD codes", icon: &ICON_SIMCARD, open: |_| Nav::Push(Box::new(super::simtools::SimTools::new())) },
-    App { name: "Games", hint: "Trail and Fuse", icon: &ICON_GAME, open: |_| Nav::Push(Box::new(super::games::Games::new())) },
+    App { name: "Games", hint: "Trail and Fuse", icon: &ICON_GAME, open: |cx| crate::launcher::open(cx, &super::card::GAMES) },
 ];
 
 pub struct AllApps {

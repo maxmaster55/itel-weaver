@@ -1,51 +1,67 @@
-//! The screens.
+//! The screens. Core screens are plain modules; card apps (apps::card,
+//! run in `wtui-apps`) are `#[cfg(feature = "apps")]`, so the core build
+//! (`--no-default-features`) cannot reach them.
 
+// ---- core: in the resident `wtui`
+pub mod alarm;
+pub mod allapps;
+pub mod call;
+pub mod calllog;
+pub mod card;
+pub mod contacts;
+pub mod dial;
+pub mod home;
+pub mod lock;
+pub mod menu;
+pub mod msgs;
+pub mod notifs;
+pub mod power;
+pub mod route;
+pub mod sims;
+
+// ---- still in the core, moving out in later batches of phase 2
 pub mod agent;
 pub mod appearance;
 pub mod appperms;
-pub mod allapps;
 pub mod audiobooks;
-pub mod call;
+pub mod browser;
 pub mod callset;
-pub mod calllog;
-pub mod clock;
-pub mod contacts;
+pub mod claude;
 pub mod data;
-pub mod dial;
 pub mod files;
 pub mod fview;
-pub mod home;
 pub mod kit;
-pub mod lock;
-pub mod menu;
 pub mod music;
-pub mod msgs;
-pub mod notifs;
+pub mod notes;
 pub mod ossel;
-pub mod power;
+pub mod radio;
+pub mod recorder;
 pub mod settings;
 pub mod simcards;
+pub mod simtools;
 pub mod term;
-pub mod torch;
+pub mod textview;
 pub mod usbhid;
 pub mod wapps;
-pub mod browser;
-/// card app (wtui-apps): see card.rs
+pub mod wifi;
+
+// ---- card apps (wtui-apps)
 #[cfg(feature = "apps")]
 pub mod calc;
-pub mod card;
-pub mod claude;
+#[cfg(feature = "apps")]
 pub mod calendar;
+#[cfg(feature = "apps")]
+pub mod clock;
+#[cfg(feature = "apps")]
 pub mod games;
-pub mod notes;
-pub mod radio;
+#[cfg(feature = "apps")]
 pub mod reader;
-pub mod recorder;
-pub mod simtools;
-pub mod textview;
+#[cfg(feature = "apps")]
+pub mod torch;
+#[cfg(feature = "apps")]
 pub mod units;
+#[cfg(feature = "apps")]
 pub mod worldclock;
-pub mod wifi;
 
 use crate::gfx::Canvas;
 use crate::input::{Ev, Key};

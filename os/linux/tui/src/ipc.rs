@@ -16,14 +16,16 @@
 //! (a memfd of `FB_BYTES`: 240 x 320 RGB565, the layout of `gfx::Canvas`).
 
 use crate::gfx::{H, W};
+use crate::app::ClockSnap;
 use crate::input::{Ev, Key};
+use crate::mascot::Ev as Mood;
 use crate::modem::{Call, Event, Req, Sms, Status};
 use crate::notif::NKind;
 use std::io;
 use std::os::fd::RawFd;
 
 /// Bumped when a message changes shape; the app refuses another.
-pub const PROTO: u16 = 1;
+pub const PROTO: u16 = 2;
 pub const FD_SOCK: RawFd = 3;
 pub const FD_FB: RawFd = 4;
 pub const FB_BYTES: usize = (W * H) as usize * 2;
@@ -39,13 +41,15 @@ pub struct Chrome {
     pub bare: bool,
 }
 
-/// The core's modem snapshot and battery, mirrored into an app's `Cx`.
+/// The core's modem snapshot, battery and clock (alarm, timer, stopwatch),
+/// mirrored into an app's `Cx`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub st: Status,
     pub st2: Status,
     pub calls: Vec<Call>,
     pub batt: (Option<u8>, bool),
+    pub clock: ClockSnap,
 }
 
 /// core -> app
@@ -69,6 +73,12 @@ pub enum ToApp {
     CallAudio { on: bool },
     /// Save and exit within 500 ms.
     Quit,
+    /// The app's screen left the stack while it keeps background work
+    /// (false), or it is shown again (true): re-attached, same process.
+    Shown(bool),
+    /// The headset button: pause or play what it plays (`pause_only`: the
+    /// headset was pulled out, pause only).
+    Media { pause_only: bool },
 }
 
 /// app -> core
@@ -85,8 +95,19 @@ pub enum FromApp {
     PrefsChanged,
     LookChanged,
     AudioReleased,
-    /// The app closed its last screen: Back (`home` false) or Home.
+    /// The app closed its last screen: Back (`home` false) or Home. With
+    /// background work on, the process stays (the core keeps it, no screen).
     Exit { home: bool },
+    /// A reaction for the core's mascot (the face in the status bar and Home).
+    Mascot(Mood),
+    /// Open a core screen or another app (apps::route).
+    Open { target: String, arg: String },
+    /// Work that goes on without the screen (music playing, a reply
+    /// streaming): `on`, what the core shows for it, and for a player
+    /// whether it is playing. Off when the work ends.
+    Background { on: bool, label: String, playing: Option<bool> },
+    /// The app changed the alarm, timer or stopwatch (the core keeps them).
+    Clock(ClockSnap),
 }
 
 #[derive(Debug, PartialEq)]
@@ -161,6 +182,25 @@ impl Wr {
     }
     fn status(&mut self, s: &Status) -> &mut Self {
         self.bool(s.up).opt_u8(s.csq).str(&s.oper).opt_u8(s.act).opt_u8(s.creg).opt_u8(s.cgreg).opt_bool(s.cgatt).opt_bool(s.sim).str(&s.apn)
+    }
+    fn opt_u64(&mut self, v: Option<u64>) -> &mut Self {
+        match v {
+            Some(v) => self.u8(1).u64(v),
+            None => self.u8(0),
+        }
+    }
+    fn clock(&mut self, c: &ClockSnap) -> &mut Self {
+        self.bool(c.alarm_on).u8(c.alarm.0).u8(c.alarm.1).opt_u64(c.timer_end).u64(c.timer_left).u64(c.timer_set).opt_u64(c.sw_start).u64(c.sw_acc).u8(c.ringing)
+    }
+    fn mood(&mut self, e: &Mood) -> &mut Self {
+        let (tag, b1, b2) = mood_code(e);
+        self.u8(tag);
+        match e {
+            Mood::Open(s) => self.str(s),
+            Mood::CallEnd { .. } | Mood::Charging { .. } => self.bool(b1),
+            Mood::Sms { .. } => self.bool(b1).bool(b2),
+            _ => self,
+        }
     }
     fn call(&mut self, c: &Call) -> &mut Self {
         self.u8(c.sim).u8(c.idx).bool(c.incoming).u8(c.stat).str(&c.num)
@@ -242,6 +282,46 @@ fn key_of(c: u8) -> Option<Key> {
         b'0'..=b'9' => Key::Digit(c - b'0'),
         _ => return None,
     })
+}
+
+/// A mascot event on the wire: its tag and its flags.
+fn mood_code(e: &Mood) -> (u8, bool, bool) {
+    use Mood::*;
+    match e {
+        Boot => (0, false, false),
+        Key => (1, false, false),
+        Open(_) => (2, false, false),
+        Lock => (3, false, false),
+        Unlock => (4, false, false),
+        Incoming => (5, false, false),
+        IncomingPrivate => (6, false, false),
+        CallUp => (7, false, false),
+        CallEnd { long } => (8, *long, false),
+        Missed => (9, false, false),
+        Sms { known, funny } => (10, *known, *funny),
+        SmsSent => (11, false, false),
+        Notice => (12, false, false),
+        BattLow => (13, false, false),
+        Charging { low } => (14, *low, false),
+        Full => (15, false, false),
+        NetLost => (16, false, false),
+        NetBack => (17, false, false),
+        DataUp => (18, false, false),
+        DataDown => (19, false, false),
+        CmdRun => (20, false, false),
+        Saved => (21, false, false),
+        Error => (22, false, false),
+        Toast => (23, false, false),
+        AgentSent => (24, false, false),
+        AgentReady => (25, false, false),
+        AgentFailed => (26, false, false),
+        Listening => (27, false, false),
+        Alarm => (28, false, false),
+        WrongPin => (29, false, false),
+        Loading => (30, false, false),
+        LookChanged => (31, false, false),
+        LookReset => (32, false, false),
+    }
 }
 
 /// `app::Kind` as a number for `Ready`, and back.
@@ -356,6 +436,60 @@ impl<'a> Rd<'a> {
             apn: self.str()?,
         })
     }
+    fn opt_u64(&mut self) -> R<Option<u64>> {
+        Ok(if self.bool()? { Some(self.u64()?) } else { None })
+    }
+    fn clock(&mut self) -> R<ClockSnap> {
+        Ok(ClockSnap {
+            alarm_on: self.bool()?,
+            alarm: (self.u8()?, self.u8()?),
+            timer_end: self.opt_u64()?,
+            timer_left: self.u64()?,
+            timer_set: self.u64()?,
+            sw_start: self.opt_u64()?,
+            sw_acc: self.u64()?,
+            ringing: self.u8()?,
+        })
+    }
+    fn mood(&mut self) -> R<Mood> {
+        use Mood::*;
+        Ok(match self.u8()? {
+            0 => Boot,
+            1 => Key,
+            2 => Open(self.str()?),
+            3 => Lock,
+            4 => Unlock,
+            5 => Incoming,
+            6 => IncomingPrivate,
+            7 => CallUp,
+            8 => CallEnd { long: self.bool()? },
+            9 => Missed,
+            10 => Sms { known: self.bool()?, funny: self.bool()? },
+            11 => SmsSent,
+            12 => Notice,
+            13 => BattLow,
+            14 => Charging { low: self.bool()? },
+            15 => Full,
+            16 => NetLost,
+            17 => NetBack,
+            18 => DataUp,
+            19 => DataDown,
+            20 => CmdRun,
+            21 => Saved,
+            22 => Error,
+            23 => Toast,
+            24 => AgentSent,
+            25 => AgentReady,
+            26 => AgentFailed,
+            27 => Listening,
+            28 => Alarm,
+            29 => WrongPin,
+            30 => Loading,
+            31 => LookChanged,
+            32 => LookReset,
+            _ => return Err(crate::ipc::Error::Bad("mascot event")),
+        })
+    }
     fn call(&mut self) -> R<Call> {
         Ok(Call { sim: self.u8()?, idx: self.u8()?, incoming: self.bool()?, stat: self.u8()?, num: self.str()? })
     }
@@ -440,7 +574,7 @@ impl ToApp {
                 for c in &s.calls {
                     w.call(c);
                 }
-                w.opt_u8(s.batt.0).bool(s.batt.1).done()
+                w.opt_u8(s.batt.0).bool(s.batt.1).clock(&s.clock).done()
             }
             ToApp::ModemEvent(e) => Wr::new(5).event(e).done(),
             ToApp::PrefsChanged => Wr::new(6).done(),
@@ -449,6 +583,8 @@ impl ToApp {
             ToApp::Resume => Wr::new(9).done(),
             ToApp::CallAudio { on } => Wr::new(10).bool(*on).done(),
             ToApp::Quit => Wr::new(11).done(),
+            ToApp::Shown(on) => Wr::new(12).bool(*on).done(),
+            ToApp::Media { pause_only } => Wr::new(13).bool(*pause_only).done(),
         }
     }
     pub fn decode(frame: &[u8]) -> Result<ToApp, Error> {
@@ -464,7 +600,7 @@ impl ToApp {
                 for _ in 0..n {
                     calls.push(r.call()?);
                 }
-                ToApp::Status(Snapshot { st, st2, calls, batt: (r.opt_u8()?, r.bool()?) })
+                ToApp::Status(Snapshot { st, st2, calls, batt: (r.opt_u8()?, r.bool()?), clock: r.clock()? })
             }
             5 => ToApp::ModemEvent(r.event()?),
             6 => ToApp::PrefsChanged,
@@ -473,6 +609,8 @@ impl ToApp {
             9 => ToApp::Resume,
             10 => ToApp::CallAudio { on: r.bool()? },
             11 => ToApp::Quit,
+            12 => ToApp::Shown(r.bool()?),
+            13 => ToApp::Media { pause_only: r.bool()? },
             _ => return Err(Error::Bad("tag")),
         };
         r.end()?;
@@ -493,6 +631,10 @@ impl FromApp {
             FromApp::LookChanged => Wr::new(0x88).done(),
             FromApp::AudioReleased => Wr::new(0x89).done(),
             FromApp::Exit { home } => Wr::new(0x8a).bool(*home).done(),
+            FromApp::Mascot(e) => Wr::new(0x8b).mood(e).done(),
+            FromApp::Open { target, arg } => Wr::new(0x8c).str(target).str(arg).done(),
+            FromApp::Background { on, label, playing } => Wr::new(0x8d).bool(*on).str(label).opt_bool(*playing).done(),
+            FromApp::Clock(c) => Wr::new(0x8e).clock(c).done(),
         }
     }
     pub fn decode(frame: &[u8]) -> Result<FromApp, Error> {
@@ -508,6 +650,10 @@ impl FromApp {
             0x88 => FromApp::LookChanged,
             0x89 => FromApp::AudioReleased,
             0x8a => FromApp::Exit { home: r.bool()? },
+            0x8b => FromApp::Mascot(r.mood()?),
+            0x8c => FromApp::Open { target: r.str()?, arg: r.str()? },
+            0x8d => FromApp::Background { on: r.bool()?, label: r.str()?, playing: r.opt_bool()? },
+            0x8e => FromApp::Clock(r.clock()?),
             _ => return Err(Error::Bad("tag")),
         };
         r.end()?;
@@ -612,6 +758,7 @@ mod tests {
                 st2: Status::default(),
                 calls: vec![Call { sim: 1, idx: 2, incoming: true, stat: 4, num: "+201029914996".into() }],
                 batt: (Some(64), true),
+                clock: ClockSnap { alarm_on: true, alarm: (7, 30), timer_end: Some(123_456), timer_left: 9, timer_set: 300, sw_start: None, sw_acc: 1500, ringing: 2 },
             }),
             ToApp::Status(Snapshot::default()),
             ToApp::ModemEvent(Event::Done(9, false, "ERROR".into())),
@@ -626,6 +773,9 @@ mod tests {
             ToApp::Resume,
             ToApp::CallAudio { on: true },
             ToApp::Quit,
+            ToApp::Shown(false),
+            ToApp::Shown(true),
+            ToApp::Media { pause_only: true },
         ]
     }
     fn from_app() -> Vec<FromApp> {
@@ -650,7 +800,27 @@ mod tests {
             FromApp::LookChanged,
             FromApp::AudioReleased,
             FromApp::Exit { home: true },
+            FromApp::Open { target: "call".into(), arg: "+201029914996".into() },
+            FromApp::Background { on: true, label: "Music · playing".into(), playing: Some(true) },
+            FromApp::Background { on: false, label: String::new(), playing: None },
+            FromApp::Clock(ClockSnap { sw_start: Some(u64::MAX), ..Default::default() }),
         ]
+        .into_iter()
+        .chain(every_mood().into_iter().map(FromApp::Mascot))
+        .collect()
+    }
+    fn every_mood() -> Vec<Mood> {
+        use Mood::*;
+        let v = vec![
+            Boot, Key, Open("Music".into()), Lock, Unlock, Incoming, IncomingPrivate, CallUp, CallEnd { long: true }, CallEnd { long: false }, Missed,
+            Sms { known: true, funny: false }, Sms { known: false, funny: true }, SmsSent, Notice, BattLow, Charging { low: true }, Full, NetLost, NetBack,
+            DataUp, DataDown, CmdRun, Saved, Error, Toast, AgentSent, AgentReady, AgentFailed, Listening, Alarm, WrongPin, Loading, LookChanged, LookReset,
+        ];
+        // every variant once: the codes are 0..=32 with none missing
+        let mut codes: Vec<u8> = v.iter().map(|e| mood_code(e).0).collect();
+        codes.dedup();
+        assert_eq!(codes, (0..=32).collect::<Vec<u8>>());
+        v
     }
 
     #[test]

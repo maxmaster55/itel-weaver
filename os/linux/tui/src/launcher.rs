@@ -23,6 +23,12 @@
 //!   modem's `call_audio(true)` before ATA/ATD waits for it. When the last
 //!   call ends: `SIGCONT`, `CallAudio{off}` (if sent on), `Resume`. Card
 //!   apps do not open during a call (the owner's choice, 1.5).
+//! - **Background work.** An app that says `Background{on}` (music playing,
+//!   a reply streaming) is not closed with its screen: the core says
+//!   `Shown(false)` and keeps the process (also when the app itself closed
+//!   its last screen, `Exit`). Opening the app again re-attaches the same
+//!   process (`Shown(true)`). Its label shows in the status bar and on Home;
+//!   it ends by itself when the work does. One process per app id.
 //!
 //! The rules live in `Machine`, which does no I/O (unit-tested with made-up
 //! times); `Proc` carries them out on a real process.
@@ -263,7 +269,8 @@ impl Machine {
 // ------------------------------------------------------------ a process
 
 /// Where `wtui-apps` is: `$WTUI_APPS_BIN`, else beside this binary (the
-/// cargo target dir on a PC), else on the card.
+/// cargo target dir on a PC), else on the card. None without the card: the
+/// core still runs calls and SMS, card apps say they need it.
 pub fn apps_bin() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("WTUI_APPS_BIN") {
         return Some(p.into());
@@ -272,12 +279,13 @@ pub fn apps_bin() -> Option<PathBuf> {
     beside.into_iter().chain([PathBuf::from("/sdcard/.weaveros/bin/wtui-apps")]).find(|p| p.is_file())
 }
 
-/// The process holds the playback PCM open (its /proc fd links).
+/// The process holds a PCM open, playback or capture (its /proc fd links):
+/// either one must be let go before stock's voice path takes the codec.
 fn holds_pcm(pid: i32) -> bool {
     let Ok(rd) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return false };
     rd.flatten().any(|e| std::fs::read_link(e.path()).is_ok_and(|l| {
         let l = l.to_string_lossy();
-        l.starts_with("/dev/snd/pcm") && l.ends_with('p')
+        l.starts_with("/dev/snd/pcm") && (l.ends_with('p') || l.ends_with('c'))
     }))
 }
 
@@ -314,13 +322,19 @@ pub struct Proc {
     gate: bool,
     /// the snapshot last sent
     status: Option<Snapshot>,
+    /// background work the app reported: (label, playing)
+    pub bg: Option<(String, Option<bool>)>,
+    /// its screen is on the core's stack
+    shown: bool,
+    /// it closed its last screen while keeping background work: Some(home)
+    screen_exit: Option<bool>,
 }
 
 impl Proc {
-    fn spawn(info: &'static AppInfo, data: &std::path::Path, host: bool) -> std::io::Result<Proc> {
+    fn spawn(info: &'static AppInfo, arg: &str, data: &std::path::Path, host: bool) -> std::io::Result<Proc> {
         use std::os::fd::FromRawFd;
         use std::os::unix::process::CommandExt;
-        let bin = apps_bin().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "wtui-apps not installed"))?;
+        let bin = apps_bin().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "needs the memory card"))?;
         let (mine, theirs) = ipc::pair()?;
         let mfd = unsafe { libc::memfd_create(c"wtui-app-fb".as_ptr(), libc::MFD_CLOEXEC) };
         if mfd < 0 {
@@ -347,6 +361,9 @@ impl Proc {
         let (s, m) = (s_hi.as_raw_fd(), m_hi.as_raw_fd());
         let mut cmd = std::process::Command::new(&bin);
         cmd.arg(info.id).stdin(std::process::Stdio::null());
+        if !arg.is_empty() {
+            cmd.arg(arg);
+        }
         // SAFETY: only async-signal-safe calls between fork and exec
         unsafe {
             cmd.pre_exec(move || {
@@ -384,6 +401,9 @@ impl Proc {
             reaped: false,
             gate: false,
             status: None,
+            bg: None,
+            shown: true,
+            screen_exit: None,
         };
         let hello = ToApp::Hello { proto: ipc::PROTO, body_y: BODY_Y as i16, body_h: BODY_H as i16, host, data: data.to_string_lossy().into_owned() };
         p.run(vec![Act::Send(hello)]);
@@ -479,9 +499,46 @@ pub struct Launcher {
     ids: Vec<(u32, Weak<RefCell<Proc>>, u32)>,
     in_call: bool,
     buf: Vec<u8>,
+    /// core screens apps asked for (ipc Open), for the core's loop: `opens`
+    pending: Vec<(String, String)>,
 }
 
 impl Launcher {
+    /// Apps with background work: (app, label, playing for a player).
+    pub fn background(&self) -> Vec<(&'static AppInfo, String, Option<bool>)> {
+        self.procs
+            .iter()
+            .filter_map(|p| {
+                let p = p.borrow();
+                let (label, playing) = p.bg.clone().filter(|_| p.m.alive())?;
+                Some((p.info, label, playing))
+            })
+            .collect()
+    }
+    /// The music note of the status bar: Some(playing) while a player runs.
+    pub fn media(&self) -> Option<bool> {
+        self.background().iter().filter_map(|b| b.2).reduce(|a, b| a || b)
+    }
+    /// The headset button (`pause_only`: the plug came out): to every player.
+    pub fn media_key(&self, pause_only: bool) -> bool {
+        let mut any = false;
+        for p in &self.procs {
+            let mut p = p.borrow_mut();
+            if p.m.phase == Phase::Live && p.bg.as_ref().is_some_and(|b| b.1.is_some()) {
+                p.send(&ToApp::Media { pause_only });
+                any = true;
+            }
+        }
+        any
+    }
+    /// Every app saves and exits (power off).
+    pub fn quit_all(&self) {
+        for p in &self.procs {
+            let mut p = p.borrow_mut();
+            let acts = p.m.quit(Instant::now());
+            p.run(acts);
+        }
+    }
     /// Sockets for the core's poll.
     pub fn fds(&self) -> Vec<RawFd> {
         self.procs.iter().map(|p| p.borrow().sock.as_raw_fd()).collect()
@@ -526,11 +583,33 @@ impl Launcher {
 
 /// Open a card app: a `RemoteScreen` to push, or Stay with a toast.
 pub fn open(cx: &mut Cx, info: &'static AppInfo) -> Nav {
+    open_with(cx, info, "")
+}
+
+/// Open a card app with an argument (`wtui-apps <id> <arg>`). An instance
+/// already running in the background is shown again instead.
+pub fn open_with(cx: &mut Cx, info: &'static AppInfo, arg: &str) -> Nav {
     if !cx.calls.is_empty() {
         cx.say(format!("{} opens after the call", info.name));
         return Nav::Stay;
     }
-    match Proc::spawn(info, &cx.data, cx.host) {
+    let running = cx.apps.procs.iter().find(|p| {
+        let p = p.borrow();
+        p.info.id == info.id && p.m.phase == Phase::Live
+    });
+    if let Some(p) = running.cloned() {
+        let mut q = p.borrow_mut();
+        if q.shown {
+            return Nav::Stay;
+        }
+        q.shown = true;
+        q.screen_exit = None;
+        q.m.refresh();
+        q.send(&ToApp::Shown(true));
+        drop(q);
+        return Nav::Push(Box::new(RemoteScreen { p, done: false }));
+    }
+    match Proc::spawn(info, arg, &cx.data, cx.host) {
         Ok(p) => {
             let p = Rc::new(RefCell::new(p));
             cx.apps.procs.push(p.clone());
@@ -550,6 +629,13 @@ pub fn pump(cx: &mut Cx) {
     let mut l = std::mem::take(&mut cx.apps);
     step(&mut l, cx);
     cx.apps = l;
+}
+
+/// What apps asked the core to open since the last turn (`apps::route`),
+/// as screens for the core's stack.
+pub fn opens(cx: &mut Cx) -> Vec<Nav> {
+    let asked = std::mem::take(&mut cx.apps.pending);
+    asked.into_iter().map(|(t, a)| cx.open(&t, &a)).filter(|n| !matches!(n, Nav::Stay)).collect()
 }
 
 fn step(l: &mut Launcher, cx: &mut Cx) {
@@ -575,7 +661,7 @@ fn step(l: &mut Launcher, cx: &mut Cx) {
     if look {
         l.broadcast(ToApp::LookChanged, None);
     }
-    let snap = Snapshot { st: cx.st.clone(), st2: cx.st2.clone(), calls: cx.calls.clone(), batt: cx.batt };
+    let snap = Snapshot { st: cx.st.clone(), st2: cx.st2.clone(), calls: cx.calls.clone(), batt: cx.batt, clock: cx.clock.snap() };
     for rc in l.procs.clone() {
         drain(l, cx, &rc);
         let mut p = rc.borrow_mut();
@@ -633,6 +719,13 @@ fn drain(l: &mut Launcher, cx: &mut Cx, rc: &Rc<RefCell<Proc>>) {
         };
         handle(l, cx, rc, &m);
         let mut p = rc.borrow_mut();
+        // the last screen closed but the work goes on: the screen leaves,
+        // the process stays (no screen, `shown` false)
+        if let (FromApp::Exit { home }, Some(_), Phase::Live) = (&m, &p.bg, p.m.phase) {
+            p.screen_exit = Some(*home);
+            p.shown = false;
+            continue;
+        }
         let acts = p.m.got(&m);
         p.run(acts);
     }
@@ -667,6 +760,10 @@ fn handle(l: &mut Launcher, cx: &mut Cx, rc: &Rc<RefCell<Proc>>, m: &FromApp) {
             cx.reload_look();
             l.broadcast(ToApp::LookChanged, Some(rc));
         }
+        FromApp::Mascot(e) => cx.mascot.react(e.clone()),
+        FromApp::Open { target, arg } => l.pending.push((target.clone(), arg.clone())),
+        FromApp::Background { on, label, playing } => rc.borrow_mut().bg = on.then(|| (label.clone(), *playing)),
+        FromApp::Clock(c) => cx.clock.apply(c, false),
         FromApp::AudioReleased | FromApp::Exit { .. } => {}
     }
 }
@@ -727,6 +824,13 @@ impl Screen for RemoteScreen {
         p.run(acts);
     }
     fn poll(&mut self, cx: &mut Cx) -> Nav {
+        let exit = self.p.borrow().screen_exit;
+        if let Some(home) = exit {
+            if std::mem::replace(&mut self.done, true) {
+                return Nav::Stay;
+            }
+            return if home { Nav::Home } else { Nav::Pop };
+        }
         let Phase::Gone(end) = self.p.borrow().m.phase else { return Nav::Stay };
         if std::mem::replace(&mut self.done, true) {
             return Nav::Stay;
@@ -749,6 +853,14 @@ impl Screen for RemoteScreen {
 impl Drop for RemoteScreen {
     fn drop(&mut self) {
         let mut p = self.p.borrow_mut();
+        // background work: the process stays without its screen
+        if p.bg.is_some() && p.m.phase == Phase::Live {
+            if std::mem::replace(&mut p.shown, false) {
+                p.send(&ToApp::Shown(false));
+            }
+            return;
+        }
+        p.shown = false;
         let acts = p.m.quit(Instant::now());
         p.run(acts);
     }
