@@ -13,6 +13,13 @@ fn dir(cx: &Cx) -> PathBuf {
     cx.path("notes")
 }
 
+/// Keep `text` as a new note (its first line is the title). False if the
+/// card refused it.
+pub fn add(cx: &Cx, text: &str) -> bool {
+    let _ = std::fs::create_dir_all(dir(cx));
+    std::fs::write(dir(cx).join(format!("{:013}.txt", kit::now_nanos() / 1_000_000)), text.trim()).is_ok()
+}
+
 pub struct Notes {
     list: List,
     files: Vec<(PathBuf, String)>,
@@ -129,8 +136,7 @@ impl Edit {
                 let _ = std::fs::write(p, &s);
             }
             None => {
-                let _ = std::fs::create_dir_all(dir(cx));
-                let _ = std::fs::write(dir(cx).join(format!("{:013}.txt", kit::now_nanos() / 1_000_000)), &s);
+                add(cx, &s);
             }
         }
     }

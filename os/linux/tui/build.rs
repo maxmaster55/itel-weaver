@@ -18,6 +18,7 @@ const ICONS: &[(&str, &str)] = &[
     ("NOTES", "notebook-pen"), ("MIC", "mic"), ("RULER", "ruler"), ("BOOK", "book-open"), ("SIMCARD", "smartphone"), ("GAME", "gamepad-2"),
     ("PLAY", "play"), ("NOTE", "music-2"), ("COMPASS", "compass"), ("PUZZLE", "puzzle"), ("WORLD", "earth"),
     ("AGENT", "bot"), ("BELL", "bell"), ("HEADPHONES", "headphones"),
+    ("SPARKLES", "sparkles"), ("PLUS", "plus"), ("INFO", "info"), ("ALERT", "circle-alert"), ("KEY", "key-round"),
 ];
 
 fn seg_dist(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {

@@ -82,7 +82,11 @@ pub fn raised(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32) {
 }
 /// The dim layer under a sheet or dialog.
 pub fn scrim(g: &mut Canvas, t: &Theme) {
-    g.fill_a(0, 0, crate::gfx::W, BODY_H, t.ground, 170);
+    scrim_at(g, t, 0, 0, crate::gfx::W, BODY_H, 1.0);
+}
+/// The scrim over a box, at `alpha` of its strength (fading in or out).
+pub fn scrim_at(g: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, h: i32, alpha: f32) {
+    g.fill_a(x, y, w, h, t.ground, (170.0 * alpha.clamp(0.0, 1.0)) as u32);
 }
 /// A section label above a card (Rune's grouped lists).
 pub fn section(g: &mut Canvas, t: &Theme, x: i32, base: i32, text: &str) {

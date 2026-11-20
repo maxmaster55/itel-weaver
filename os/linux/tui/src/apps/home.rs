@@ -16,7 +16,7 @@ pub struct Item {
     pub icon: &'static [u8],
 }
 
-pub const ITEMS: [Item; 14] = [
+pub const ITEMS: [Item; 15] = [
     Item { name: "Phone", icon: &ICON_PHONE },
     Item { name: "Messages", icon: &ICON_MESSAGE },
     Item { name: "Contacts", icon: &ICON_CONTACT },
@@ -31,6 +31,7 @@ pub const ITEMS: [Item; 14] = [
     Item { name: "Power", icon: &ICON_POWER },
     Item { name: "Agent", icon: &ICON_AGENT },
     Item { name: "Alerts", icon: &ICON_BELL },
+    Item { name: "Claude", icon: &ICON_SPARKLES },
 ];
 
 pub fn open(i: usize) -> Box<dyn Screen> {
@@ -48,6 +49,7 @@ pub fn open(i: usize) -> Box<dyn Screen> {
         10 => Box::new(super::settings::main_page()),
         12 => Box::new(super::agent::Agent::new()),
         13 => Box::new(super::notifs::screen()),
+        14 => Box::new(super::claude::screen()),
         _ => Box::new(super::power::screen()),
     }
 }
@@ -58,8 +60,9 @@ pub struct Home {
     started: bool,
 }
 
-/// The dock: four big tiles (the rest are in the menu).
-const DOCK: [(&str, usize); 4] = [("Phone", 0), ("Messages", 1), ("Agent", 12), ("Menu", 99)];
+/// The dock: four big tiles (the rest are in the menu): Phone, Messages,
+/// Claude and Apps, the grid of everything (the owner's choice, design 3.4).
+const DOCK: [(&str, usize); 4] = [("Phone", 0), ("Messages", 1), ("Claude", 14), ("Apps", 99)];
 const TILE: i32 = 44;
 const DOCK_Y: i32 = BODY_H - TILE - 24;
 
@@ -116,7 +119,7 @@ impl Screen for Home {
         Kind::Home
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
-        ("Lock".into(), "Open".into(), "Menu".into())
+        ("Lock".into(), "Open".into(), "Apps".into())
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if let Some(k) = arrow(e) {
@@ -208,7 +211,7 @@ impl Screen for Home {
             let icon: &[u8] = if *item == 99 { &ICON_APPS } else { ITEMS[*item].icon };
             ui::tile(g, t, x, DOCK_Y, TILE, icon, i == self.sel);
             g.tx_center(&M11, x + TILE / 2, DOCK_Y + TILE + 16, name, if i == self.sel { t.ink } else { t.dim });
-            // unread messages on the Messages tile, every alert on Menu
+            // unread messages on the Messages tile, every alert on Apps
             let n = match *item {
                 1 => cx.notifs.list.iter().filter(|n| !n.read && n.kind == crate::notif::NKind::Sms).count(),
                 99 => cx.notifs.unread(),

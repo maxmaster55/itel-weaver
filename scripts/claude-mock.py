@@ -8,7 +8,8 @@ of the phone's Claude app (os/linux/tui/src/apps/claude, design section 4).
 POST /v1/messages checks what the real API needs (the four headers, the key
 "test-key", stream true, adaptive thinking, no temperature/top_p/top_k/
 budget_tokens, the last message from the user) and answers 400/401 otherwise.
-What it streams is chosen by the first word of the last user message:
+What it streams is chosen by the first word of the last user message
+(or "mock NAME", the same as "mock:NAME", which a keypad can type):
 
     mock:normal      thinking deltas, then text in three parts, end_turn
     mock:slow        text a part every 0.4 s (for Stop)
@@ -114,7 +115,10 @@ class H(BaseHTTPRequestHandler):
             text = body["messages"][-1]["content"]
         except (KeyError, IndexError, TypeError):
             text = ""
-        first = text.split()[0] if isinstance(text, str) and text.split() else ""
+        words = text.split() if isinstance(text, str) else []
+        if len(words) >= 2 and words[0].lower() == "mock":
+            words = ["mock:" + words[1].lower()] + words[2:]
+        first = words[0] if words else ""
         name = first if first.startswith("mock:") else "mock:normal"
         with LOCK:
             STATS["requests"] += 1

@@ -866,6 +866,8 @@ fn main() {
             // the Agent's chats move on in the background (apps/agent/store.rs)
             let top = sh.stack.last().map(|s| s.title()).unwrap_or_default();
             apps::agent::background(&mut cx, &top);
+            // and Claude's replies (apps/claude.rs)
+            apps::claude::background(&mut cx);
             // the ambient face when no reaction runs
             let (hh, _, _) = local_hm();
             let idle = cx.last_key.elapsed().as_secs();

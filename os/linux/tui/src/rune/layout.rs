@@ -136,14 +136,16 @@ fn intrinsic(d: &Data, avail: Option<i32>) -> (i32, i32) {
     match &d.kind {
         Kind::Text(t) => {
             let lh = line_h(t.face);
-            let full = tw(t.face, &t.s);
             if t.wrap {
+                // as wide as its longest paragraph
+                let full = t.s.split('\n').map(|p| tw(t.face, p)).max().unwrap_or(0);
                 return match avail {
                     Some(0) => (0, lh),
                     Some(w) => (full.min(w), lh * crate::ui::wrap_px(t.face, &t.s, w).len().max(1) as i32),
                     None => (full, lh * t.s.split('\n').count() as i32),
                 };
             }
+            let full = tw(t.face, &t.s);
             if t.truncate {
                 return (avail.map_or(full, |w| full.min(w)), lh);
             }

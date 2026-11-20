@@ -102,7 +102,7 @@ impl Painter<'_> {
         }
         if let Some(c) = &n.d.comp {
             let v = if n.in_scene { self.tree.scene.get(NodeId(n.id), P_COMP) } else { None };
-            c.paint(g, t, r, v.or(c.anim()).unwrap_or(0.0));
+            c.paint(g, t, r, v.or(c.anim()).unwrap_or(0.0), alpha);
         }
         match &n.d.kind {
             Kind::Box => {}
@@ -110,9 +110,11 @@ impl Painter<'_> {
                 let c = x.color.of(t);
                 let base = r.y + x.face.ascent;
                 if x.wrap {
+                    // a right-to-left paragraph (Arabic) sits on the right
                     let lh = super::layout::line_h(x.face);
+                    let rtl = crate::gfx::rtl(&x.s);
                     for (k, l) in n.lines.iter().enumerate() {
-                        g.tx(x.face, r.x, base + k as i32 * lh, l, c);
+                        g.tx_para(x.face, r.x, r.w, base + k as i32 * lh, l, rtl, c);
                     }
                 } else {
                     g.tx(x.face, r.x, base, n.lines.first().map_or(&*x.s, |l| l), c);

@@ -1,11 +1,12 @@
 //! Messages: threads by number, a chat view with the reply typed in
 //! multi-tap below it, and a new-message screen.
 
-use super::{arrow, contacts, Field};
+use super::{arrow, contacts};
 use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{assets::*, Canvas, W};
 use crate::input::{Ev, Key};
 use crate::modem::{Event, Req, Sms};
+use crate::rune::kit::composer::{self, Composer, Typed};
 use crate::t9::Mode;
 use crate::ui::{self, List, BODY_H};
 use std::time::{Duration, Instant};
@@ -195,7 +196,7 @@ pub struct Chat {
     num: String,
     name: Option<String>,
     msgs: Vec<Sms>,
-    field: Field,
+    compose: Composer,
     scroll: i32,
     /// until when a message being sent may take (its parts, 60 s each, and the queue)
     sending: Option<Instant>,
@@ -209,7 +210,7 @@ const MAX_SMS: usize = 459;
 
 impl Chat {
     pub fn new(num: String) -> Self {
-        Chat { num, name: None, msgs: Vec::new(), field: Field::new(Mode::Lower, MAX_SMS), scroll: 0, sending: None, ask: None, drafted: false }
+        Chat { num, name: None, msgs: Vec::new(), compose: Composer::new(Mode::Lower, MAX_SMS, 1, "Message"), scroll: 0, sending: None, ask: None, drafted: false }
     }
 }
 
@@ -246,9 +247,9 @@ impl Screen for Chat {
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
         (
-            if self.field.s.is_empty() { "Call".into() } else { "Send".into() },
-            self.field.tap.label().into(),
-            if self.field.s.is_empty() { "Back".into() } else { "Del".into() },
+            if self.compose.is_empty() { "Call".into() } else { "Send".into() },
+            self.compose.mode().into(),
+            if self.compose.is_empty() { "Back".into() } else { "Del".into() },
         )
     }
     fn enter(&mut self, cx: &mut Cx) {
@@ -256,7 +257,7 @@ impl Screen for Chat {
         if !self.drafted {
             self.drafted = true;
             if let Some(d) = draft_of(cx, &self.num) {
-                self.field.s = d;
+                self.compose.set(d);
             }
         }
         cx.modem.send(Req::SmsList);
@@ -290,7 +291,7 @@ impl Screen for Chat {
                 None => {
                     self.sending = None;
                     self.msgs.pop();
-                    self.field.s = text;
+                    self.compose.set(text);
                 }
             }
         }
@@ -303,12 +304,11 @@ impl Screen for Chat {
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         match e {
-            Ev::Press(Key::SoftR) if self.field.s.is_empty() => return Nav::Pop,
-            Ev::Press(Key::SoftL) if self.field.s.is_empty() => return Nav::Push(Box::new(super::call::CallScreen::new(Some(self.num.clone())))),
-            Ev::Press(Key::SoftL) | Ev::Press(Key::Call) if self.sending.is_none() && !self.field.s.trim().is_empty() => {
-                let parts = crate::smspdu::count(&self.field.s).2 as u64;
+            Ev::Press(Key::SoftL) if self.compose.is_empty() => return Nav::Push(Box::new(super::call::CallScreen::new(Some(self.num.clone())))),
+            Ev::Press(Key::SoftL) | Ev::Press(Key::Call) if self.sending.is_none() && !self.compose.text().trim().is_empty() => {
+                let parts = crate::smspdu::count(self.compose.text()).2 as u64;
                 self.sending = Some(Instant::now() + Duration::from_secs(60 * parts.max(1) + 60));
-                let text = std::mem::take(&mut self.field.s);
+                let text = self.compose.take();
                 set_draft(cx, &self.num, "");
                 self.msgs.push(Sms { idx: 0, mine: true, num: self.num.clone(), date: String::new(), text: text.clone() });
                 if super::simcards::must_ask(cx, cx.prefs.sim_sms) {
@@ -322,7 +322,7 @@ impl Screen for Chat {
             }
             Ev::Press(Key::Ok) => {
                 // OK cycles the input mode like # does
-                let _ = self.field.key(Ev::Press(Key::Hash));
+                let _ = self.compose.key(Ev::Press(Key::Hash));
                 return Nav::Stay;
             }
             _ => {}
@@ -335,10 +335,11 @@ impl Screen for Chat {
             }
             return Nav::Stay;
         }
-        let had = self.field.s.clone();
-        self.field.key(e);
-        if self.field.s != had {
-            set_draft(cx, &self.num, &self.field.s);
+        // the right soft key with nothing typed goes back
+        match self.compose.key(e) {
+            Typed::Back => return Nav::Pop,
+            Typed::Changed => set_draft(cx, &self.num, self.compose.text()),
+            Typed::Used | Typed::Unused => {}
         }
         Nav::Stay
     }
@@ -386,19 +387,13 @@ impl Screen for Chat {
         if self.msgs.is_empty() {
             g.tx_center(&R13, W / 2, area_h / 2, "Say hello", t.dim);
         }
-        // the reply box: a field ringed in the accent, with the count
-        let by = BODY_H - 38;
-        g.rr(ui::GUTTER, by, W - 2 * ui::GUTTER, 32, ui::R_CARD, t.accent, 255);
-        g.rr(ui::GUTTER + 1, by + 1, W - 2 * ui::GUTTER - 2, 30, ui::R_CARD - 1, t.panel, 255);
-        // GSM text: 160 (153 per part); Arabic (UCS-2): 70 (67 per part)
-        let (n, lim, parts, _) = crate::smspdu::count(&self.field.s);
+        // the reply box (kit::composer): GSM text 160 (153 per part),
+        // Arabic (UCS-2) 70 (67 per part)
+        let (n, lim, parts, _) = crate::smspdu::count(self.compose.text());
         let cnt = if parts > 1 { format!("{n}/{lim} \u{00B7}{parts}") } else { format!("{n}/{lim}") };
-        let cw = g.tx_right(&R11, ui::CX1, by + 20, &cnt, t.dim);
-        if self.field.s.is_empty() {
-            g.tx(&R13, 26, by + 21, "Message", t.dim);
-        }
-        let cols = ((ui::CX1 - cw - 8 - 18) / 6).max(4) as usize;
-        self.field.draw(g, t, 18, by + 12, cols, super::blink());
+        let look = self.compose.look(W - 2 * ui::GUTTER, cnt);
+        let h = look.height();
+        composer::paint(g, t, crate::rune::R::new(ui::GUTTER, BODY_H - 6 - h, W - 2 * ui::GUTTER, h), &look);
     }
 }
 

@@ -101,8 +101,12 @@ pub fn tw(f: &Face, s: &str) -> i32 {
 pub fn rtl(s: &str) -> bool {
     crate::arabic::has_rtl(s) && crate::arabic::rtl_para(s)
 }
-/// `s` cut at its logical end with "…" to fit `maxw` px in `f`.
+/// `s` cut at its logical end with "…" to fit `maxw` px in `f` (as it is
+/// when it fits).
 pub fn fit(f: &Face, s: &str, maxw: i32) -> String {
+    if tw(f, s) <= maxw {
+        return s.to_string();
+    }
     let ell = f.adv('\u{2026}');
     let max4 = maxw * 4;
     let mut cut = String::new();

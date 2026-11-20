@@ -7,6 +7,12 @@
 //!
 //! Sizes are the halved mock-up values already in `ui.rs`.
 
+pub mod composer;
+pub mod overlay;
+
+pub use composer::Composer;
+pub use overlay::{dialog, dialog_button, menu, menu_item, radio};
+
 use super::el::{col, el, row, text, El, C, Tok};
 use super::layout::R;
 use crate::gfx::{assets, tw, Canvas, Face};
@@ -151,6 +157,12 @@ pub enum Comp {
     Dot(C),
     /// a small muted label in sentence case (`section`)
     Label(Cow<'static, str>),
+    /// the dim layer under a sheet or dialog (`ui::scrim`)
+    Scrim,
+    /// a radio mark, filled when chosen
+    Radio(bool),
+    /// the compose strip (`composer::paint`)
+    Composer(Box<composer::Look>),
 }
 
 impl Comp {
@@ -170,7 +182,9 @@ impl Comp {
             Comp::Avatar(_) => (28, 28),
             Comp::Dot(_) => (6, 6),
             Comp::Label(l) => (tw(m11, l), crate::rune::layout::line_h(m11)),
-            Comp::MsgBubble { .. } | Comp::Speech => (0, 0),
+            Comp::Radio(_) => (16, 16),
+            Comp::Composer(l) => (0, l.height()),
+            Comp::MsgBubble { .. } | Comp::Speech | Comp::Scrim => (0, 0),
         }
     }
     /// The value that glides (switch position, segment index).
@@ -195,11 +209,15 @@ impl Comp {
             Comp::MsgBubble { .. } | Comp::Speech => id.mix(6),
             Comp::Avatar(_) => id.mix(7),
             Comp::Dot(_) => id.mix(8),
+            Comp::Scrim => id.mix(9),
+            Comp::Radio(_) => id.mix(10),
+            Comp::Composer(l) => id.mix(11).mix(l.height() as u64),
         }
         .0
     }
-    /// Paint in `r`; `v` is `anim`'s value as it glides.
-    pub fn paint(&self, g: &mut Canvas, t: &Theme, r: R, v: f32) {
+    /// Paint in `r`; `v` is `anim`'s value as it glides, `alpha` the
+    /// element's opacity (colours in `t` are already faded by it).
+    pub fn paint(&self, g: &mut Canvas, t: &Theme, r: R, v: f32, alpha: f32) {
         let R { x, y, w, h } = r;
         match self {
             Comp::Switch { enabled, .. } => ui::switch(g, t, x, y, v as f64, *enabled),
@@ -218,6 +236,17 @@ impl Comp {
             Comp::Avatar(name) => ui::avatar(g, t, x, y, w.min(h), name),
             Comp::Dot(c) => g.disc(x + w / 2, y + h / 2, w.min(h) / 2, c.of(t)),
             Comp::Label(l) => ui::label(g, x, y + assets::M11.ascent, l, w, t.dim),
+            Comp::Scrim => ui::scrim_at(g, t, x, y, w, h, alpha),
+            Comp::Radio(on) => {
+                let (cx, cy) = (x + w / 2, y + h / 2);
+                let rad = w.min(h) / 2;
+                g.disc(cx, cy, rad, if *on { t.accent } else { t.line });
+                g.disc(cx, cy, rad - if *on { 2 } else { 1 }, t.panel);
+                if *on {
+                    g.disc(cx, cy, rad - 5, t.accent);
+                }
+            }
+            Comp::Composer(l) => composer::paint(g, t, r, l),
         }
     }
 }
@@ -272,7 +301,11 @@ pub fn pill(_k: &Kit, label: impl Into<Cow<'static, str>>, bg: C, fg: C) -> El {
 }
 /// The accent button.
 pub fn button(k: &Kit, label: impl Into<Cow<'static, str>>) -> El {
-    el().comp(Comp::Button { label: label.into(), bg: k.c.accent, fg: k.c.text_on_accent }).role("button").focusable()
+    button_with(label, k.c.accent, k.c.text_on_accent)
+}
+/// A button in other colours (a quiet one on `layer_raised`, a danger one).
+pub fn button_with(label: impl Into<Cow<'static, str>>, bg: C, fg: C) -> El {
+    el().comp(Comp::Button { label: label.into(), bg, fg }).role("button").focusable()
 }
 pub fn key_button(label: impl Into<Cow<'static, str>>, key: impl Into<Cow<'static, str>>, bg: C, fg: C, kc: C) -> El {
     el().comp(Comp::KeyButton { label: label.into(), key: key.into(), bg, fg, kc }).role("button")
@@ -321,10 +354,10 @@ mod tests {
     fn comps_paint_with_the_ui_routines() {
         let t = Theme::default_theme();
         let (mut a, mut b) = (Canvas::new(), Canvas::new());
-        Comp::Switch { on: true, enabled: true }.paint(&mut a, &t, R::new(10, 10, 28, 16), 1.0);
+        Comp::Switch { on: true, enabled: true }.paint(&mut a, &t, R::new(10, 10, 28, 16), 1.0, 1.0);
         ui::switch(&mut b, &t, 10, 10, 1.0, true);
         assert!(a.px == b.px);
-        Comp::Badge(7).paint(&mut a, &t, R::new(50, 50, 15, 15), 0.0);
+        Comp::Badge(7).paint(&mut a, &t, R::new(50, 50, 15, 15), 0.0, 1.0);
         ui::badge(&mut b, &t, 57, 57, 7);
         assert!(a.px == b.px);
     }
