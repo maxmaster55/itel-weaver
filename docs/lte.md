@@ -965,3 +965,45 @@ LTE test mode is LTE+GSM (21,254), which r15 showed falling back to GSM registra
   only right for in-order single jobs) and the mdm0 bridge on the LTE bearer.
 - 2..4 phone sessions, with real uncertainty at each step. Every failing run risks a GSM assert loop that needs a power
   cycle.
+
+#### 2026-11-20 (offline, untested on the phone): secbounce copies back per job
+
+The 2026-11-15 secbounce copied **every** busy bounce slot back on each SEC signal. With several PDCP jobs in flight,
+that copies an unfinished slot's zeroed output into stock's buffer and frees the slot while the engine may still write
+it. Found in the stock kernel image (decompile + disassembly of `dump/hello-20261106-092734/kernel.bin`); V = read
+from code, I = inferred.
+- (V) Each SEC module (0, 1; stock's channels A, B) has its own status FIFO: pop port 0x60813800 / 0x60813000,
+  entry count in bits 0..4 of 0x60810043 / 0x6081003F (`0x81840038`).
+- (V) The line-54 ISR `0x8183FA60` only acks 0x6081002C and sets event bits (0x0081 / 0x8100, one pair per module) on
+  the group at [0x826B5224]. The SEC HAL task `0x817EEC5C` (created at `0x817E90AE`) waits on it. While a module's
+  count is not 0 it does: `++0x81C5B6C4`, pop one entry with `0x8183FC0E(st, module)`, then call the callback at
+  [0x826B5230] = `0x8159ED9E(ok, module, st[0])` (set at `0x81681270` through `0x817E90F8`). These 4 call sites are
+  the only callers of `0x8183FC0E`. `sub_8183FB5C` (same decode, no fail check) has no callers.
+- (V) st[0] (status bits 24..31) is the job's context index: the callback asserts that it is < 0x80 and looks up the
+  job at 0x82664DF0 + ctx * 64. At submit (`0x815A0870` -> `0x817EEE86` -> `0x817EEEDE` -> `0x8183FCAE`), the
+  same ctx is at descriptor +36 and goes into command word bits 16..23. +36 of the context struct is the module.
+- (V) Completion is in submission order per channel. The callback asserts `ChannelA CB disorder!` /
+  `ChannelB CB disorder!` (hal.c 1691/1705) unless ctx equals the next expected one (0x82664D59 /
+  0x82664D89, advanced like the submit side). It also asserts that at most 6 jobs are in flight (hal.c 1849).
+- (I) The engine copies the command's ctx byte into the status entry. Stock's callback only works if it does.
+- (I) `0x8183FDBC` (command word without bit 31, no `++0x81C5B6C0`) gives no status entry. Otherwise the completed
+  count would overtake the submitted one and hal.c 1668 would assert. secbounce does not touch these commands.
+
+**Change (mocord.c).** `secbounce` records (module, ctx = descriptor +36) for each bounced job. A new hook on
+`0x8183FC0E` runs the original pop, then copies back and frees only the slot whose (module, ctx) matches st[0]. That
+happens in the HAL task just before stock's callback reads the output, and the ISR-time copy in `sec_check` is gone.
+This also fixes a race the old code had: a job that finished after `sec_check` could be popped by the task before
+its output was copied. Other changes:
+- A free slot is searched instead of plain round-robin.
+- A busy slot whose (module, ctx) comes up again (its status was never taken) is dropped with a log line.
+- A status with no matching slot is logged and counted as `unmatched` in the exit report.
+- `secbounce:all` keeps the old copy-all behaviour as the fallback.
+
+PC check: build OK; `txinit txtest` OK. A synthetic qemu run (`--fake`) did this: two jobs (ctx 5, 6) were submitted
+through the hooked `0x8183FCAE`, the bounce outputs and a status word for ctx 6 were written, and then `0x8183FC0E`
+was called. Only job 6's output was copied back. Job 5's followed on its own status, and ctx 9 was reported unmatched.
+
+**Phone test (when allowed):** the r19 attach recipe with plain `secbounce`. Expect `secbounce on: ... copy-back per
+job (status FIFO)`, one `slot K ctx C module M done` line after each `secbounce N: slot K ctx C ...` line,
+`0 unmatched` in the exit report, and the attach to reach ATTACH COMPLETE as in r19. If it fails where r19 passed,
+rerun with `secbounce:all` to tell this change apart from the other causes.
