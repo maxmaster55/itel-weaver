@@ -45,6 +45,8 @@ impl Core {
             .args(["--fake", "--host", "--data"])
             .arg(dir.join("data"))
             .env("WTUI_APPS_BIN", env!("CARGO_BIN_EXE_wtui-apps"))
+            // the wasm app folder on a PC (apps/wapps.rs)
+            .env("WTUI_APPS", dir.join("wapps-src"))
             .stdin(Stdio::null())
             .stderr(log)
             .spawn()
@@ -268,10 +270,15 @@ fn network_claude_opens_from_the_dock() {
 
 /// One HTTP/1.0 request to devlink: (status, body).
 fn http(port: u16, token: &str, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
+    http_body(port, token, method, path, b"")
+}
+
+fn http_body(port: u16, token: &str, method: &str, path: &str, body: &[u8]) -> Option<(u16, Vec<u8>)> {
     use std::io::Read;
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
-    write!(s, "{method} {path} HTTP/1.0\r\nX-Token: {token}\r\nContent-Length: 0\r\n\r\n").ok()?;
+    write!(s, "{method} {path} HTTP/1.0\r\nX-Token: {token}\r\nContent-Length: {}\r\n\r\n", body.len()).ok()?;
+    s.write_all(body).ok()?;
     let mut b = Vec::new();
     s.read_to_end(&mut b).ok()?;
     let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
@@ -307,6 +314,66 @@ fn devlink_is_a_service_of_the_core() {
     let (code, body) = http(port, &token, "GET", "/clock").expect("clock");
     assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
     assert!(!core.log().contains("panicked"), "{}", core.log());
+}
+
+/// The smallest weaver wasm app: a manifest in memory, and render and key
+/// functions that do nothing (no imports).
+fn tiny_wasm(manifest: &str) -> Vec<u8> {
+    assert!(manifest.len() < 64);
+    fn sec(id: u8, body: Vec<u8>) -> Vec<u8> {
+        assert!(body.len() < 128);
+        [vec![id, body.len() as u8], body].concat()
+    }
+    fn name(n: &str) -> Vec<u8> {
+        [vec![n.len() as u8], n.as_bytes().to_vec()].concat()
+    }
+    let types = sec(1, vec![3, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 0, 0x60, 1, 0x7f, 1, 0x7f]);
+    let funcs = sec(3, vec![4, 0, 0, 1, 2]);
+    let mem = sec(5, vec![1, 0, 1]);
+    let mut ex = vec![5];
+    for (n, kind, i) in [("memory", 2u8, 0u8), ("loom_manifest_ptr", 0, 0), ("loom_manifest_len", 0, 1), ("loom_render", 0, 2), ("loom_on_key", 0, 3)] {
+        ex.extend(name(n));
+        ex.extend([kind, i]);
+    }
+    let exports = sec(7, ex);
+    let code = sec(10, vec![4, 4, 0, 0x41, 0, 0x0b, 4, 0, 0x41, manifest.len() as u8, 0x0b, 2, 0, 0x0b, 4, 0, 0x41, 0, 0x0b]);
+    let data = sec(11, [vec![1, 0, 0x41, 0, 0x0b, manifest.len() as u8], manifest.as_bytes().to_vec()].concat());
+    [b"\0asm\x01\0\0\0".to_vec(), types, funcs, mem, exports, code, data].concat()
+}
+
+/// Batch (e), the wasm host: devlink stores a wasm app and the core opens it
+/// as a card app (`wtui-apps wasm FILE`); `wtui-apps wasm --index` writes the
+/// index the core can list wasm apps from without a wasm runtime.
+#[test]
+fn wasm_apps_run_in_wtui_apps() {
+    let port = 20000 + ((std::process::id() + 7) % 20000) as u16;
+    let core = Core::launch("wasm", Some(port));
+    let token = wait(Duration::from_secs(10), || {
+        let t = std::fs::read_to_string(core.dir.join("data/devlink.token")).ok()?;
+        std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        Some(t.trim().to_string())
+    })
+    .unwrap_or_else(|| panic!("devlink up; log:\n{}", core.log()));
+    let home = core.fb();
+    let app = tiny_wasm(r#"{"id":"hi","name":"Hello wasm"}"#);
+    let (code, reply) = http_body(port, &token, "PUT", "/run/hi.wasm", &app).expect("PUT /run");
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&reply));
+    let cmd = |p: i32| std::fs::read_to_string(format!("/proc/{p}/cmdline")).unwrap_or_default();
+    let pid = wait(Duration::from_secs(5), || core.apps().into_iter().find(|&p| cmd(p).split('\0').nth(1) == Some("wasm")))
+        .unwrap_or_else(|| panic!("wtui-apps wasm started; log:\n{}", core.log()));
+    assert!(cmd(pid).contains("hi.wasm"), "{}", cmd(pid));
+    wait(Duration::from_secs(5), || (body(&core.fb()) != body(&home)).then_some(())).expect("the app on screen");
+    // the index, from the stored file
+    let out = Command::new(env!("CARGO_BIN_EXE_wtui-apps"))
+        .args(["wasm", "--index"])
+        .arg(core.dir.join("data"))
+        .env("WTUI_APPS", core.dir.join("data/apps"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let idx = wtui::apps::wasmidx::read(&core.dir.join("data"));
+    assert_eq!(idx.iter().map(|e| (e.id.as_str(), e.name.as_str())).collect::<Vec<_>>(), vec![("hi", "Hello wasm")]);
+    assert!(!idx[0].stale());
 }
 
 /// A silent 16-bit mono WAV of `secs` seconds at 8 kHz.

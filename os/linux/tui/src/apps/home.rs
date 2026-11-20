@@ -45,7 +45,7 @@ pub fn open(i: usize, cx: &mut Cx) -> Nav {
         3 => Box::new(super::calllog::CallLog::new()),
         4 => return card_app(cx, &card::NETWORK),
         5 => return card_app(cx, &card::TERMINAL),
-        6 => Box::new(super::wapps::Wapps::new()),
+        6 => return card_app(cx, &card::WAPPS),
         7 => return card_app(cx, &card::FILES),
         8 => return card_app(cx, &card::CLOCK),
         9 => return card_app(cx, &card::TORCH),

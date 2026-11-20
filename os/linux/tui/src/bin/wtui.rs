@@ -14,7 +14,7 @@
 //! sockets are polled here with the keypad.
 
 use wtui::app::{self, Cx, Kind, Nav, Screen};
-use wtui::{apps, devreq, gfx, headset, incall, input, ipc, launcher, mascot, media, modem, motion, notif, rtc, sound, theme, ui, usbbanner, wifi};
+use wtui::{apps, devreq, gfx, headset, incall, input, ipc, launcher, mascot, modem, motion, notif, rtc, sound, theme, ui, usbbanner, wifi};
 use wtui::local_hm;
 use gfx::{Canvas, Rect, H, W};
 use input::{Ev, Input, Key};
@@ -518,7 +518,6 @@ fn main() {
         }
         // devlink runs while Settings > Developer has it on (and the card is in)
         cx.apps.devlink(cx.prefs.devlink, &fifo, &sock);
-        media::call_pause(!cx.calls.is_empty());
         // an incoming call takes the screen
         if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && !sh.has(Kind::Call) {
             // Light on now, also when the lock screen turned it off without
@@ -527,7 +526,6 @@ fn main() {
             wake(&mut cx, &mut lcd);
             swallow = false;
             // a voice take or a memo stops first: the call needs the codec
-            apps::mic::stop_for_call();
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
         } else if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && sh.top().kind() != Kind::Call && sh.top().title() == "Call with" {
@@ -879,7 +877,7 @@ fn main() {
 /// Music, an audiobook or the radio, playing (true) or paused: the note in
 /// the status bar. Players are card apps with background work (launcher).
 fn playing(cx: &Cx) -> Option<bool> {
-    cx.apps.media().or(media::indicator())
+    cx.apps.media()
 }
 
 /// What the mascot saw last frame, to react to changes.

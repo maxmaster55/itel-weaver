@@ -2,6 +2,7 @@
 //!
 //!   wtui-apps <app-id> [arg]
 //!   wtui-apps devlink KEYS          (a service of the core, devlink.rs)
+//!   wtui-apps wasm --index [DATA]   (the wasm app index, apps/wasmidx.rs)
 //!   wtui-apps play FILE.wav|.mp3 [VOL 0..8]
 //!
 //! Started by the core (`wtui`, launcher.rs) with the ipc socket on fd 3 and
@@ -21,6 +22,9 @@ fn main() {
     wtui::devrun::tools_env();
     if id == "play" {
         std::process::exit(play(&args[2..]));
+    }
+    if id == "wasm" && arg == "--index" {
+        std::process::exit(wtui::apps::wapps::index_cli(args.get(3).map(String::as_str)));
     }
     if id == "devlink" {
         std::process::exit(wtui::devlink::service(arg));

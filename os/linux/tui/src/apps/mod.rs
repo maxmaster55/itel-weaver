@@ -19,13 +19,17 @@ pub mod notifs;
 pub mod power;
 pub mod route;
 pub mod sims;
+pub mod wasmidx;
 
 // ---- still in the core, moving out in later batches of phase 2
-pub mod radio;
-pub mod mic;
-pub mod wapps;
 
 // ---- card apps (wtui-apps)
+#[cfg(feature = "apps")]
+pub mod mic;
+#[cfg(feature = "apps")]
+pub mod radio;
+#[cfg(feature = "apps")]
+pub mod wapps;
 #[cfg(feature = "apps")]
 pub mod agent;
 #[cfg(feature = "apps")]

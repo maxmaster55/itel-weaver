@@ -26,6 +26,9 @@ pub mod devrun;
 pub mod usbbanner;
 pub mod audio;
 pub mod pcm;
+#[cfg(feature = "apps")]
+pub mod pcmdec;
+#[cfg(feature = "apps")]
 pub mod media;
 pub mod headset;
 pub mod sound;
@@ -33,7 +36,9 @@ pub mod speech;
 pub mod apps;
 pub mod gfx;
 pub mod mascot;
+#[cfg(feature = "apps")]
 pub mod wasm;
+#[cfg(feature = "apps")]
 pub mod devapi;
 pub mod devreq;
 pub mod input;
@@ -44,6 +49,7 @@ pub mod apphost;
 pub mod modem;
 pub mod motion;
 pub mod incall;
+#[cfg(feature = "apps")]
 pub mod net;
 pub mod t9;
 pub mod theme;
