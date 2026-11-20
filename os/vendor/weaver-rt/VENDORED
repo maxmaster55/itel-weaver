@@ -1,1 +1,3 @@
 Vendored from github.com/maxmaster55/weaver-rt (private) at def496c118f03961e8b42ebd53629790ec602533; update by copying Cargo.toml, src/ and README.md.
+
+Local change: Cargo.toml depends on wasmi with default-features = false, features = ["std"] (drops the wasm text format from wtui; re-apply after updating).
