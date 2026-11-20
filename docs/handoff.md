@@ -15,7 +15,11 @@ Nothing was flashed, and no calls or SMS were made. Branch `claude/lte-20261120`
   (0x815564F6). `[0x81C49E5C]` is the per-SIM NAS context: its +8 is the GMM context, whose +2144 is the GMM main
   state. A fresh attach does not go through this handler. That would fit data dying only at a cell change. The
   trace watcher logs this byte (`psoff byte`) every 10 s. If it reads 0x1 (bit 0), this is the likely cause. Who
-  sets the byte is not found yet: there is no direct store in the decompile, so it probably comes from a block copy.
+  sets the byte: `0x81556358` copies 32 bytes from `[0x81C25D60]+17358` to `+4291` (on attach/PLMN set-up:
+  `mm_common_prim_handler`, `mnphone_api`, `mn_al_em_api`). `0x81C25D60`+17352..17358 are the NAS/EM feature-flag
+  bytes ("MN: nas feature flag" at +17355), with no runtime store found, so they are probably loaded from NV. If the
+  watcher logs `psoff byte 0x1 cfg 0x1`, the GSM PS-off is configuration: the fix is clearing bit 0 of the source
+  (from mocord, before attach), not a GMM race. A single `!get` of both, without a trace, settles it (00:10 round).
 - **LTE (offline):**
   - Current mocord build: `/mnt/data/agent-scratch/lte8/bin/mocord`. The older lte6 predates the 9caa591 review
     fix, so don't use it.

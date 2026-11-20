@@ -23,6 +23,9 @@ RR=0x81C3A988	# pointer to RR's context
 # PLMN's cell handler 0x81251022 clears the cell's PS flag (msg+28) on a GSM
 # cell when bit 0 of byte [[0x81C49E5C]]+4291 is set (0x815564F6): suspect 2
 PSOFF=0x81C49E5C
+# ...that byte is a copy (0x81556358, 32 bytes) of the config byte [0x81C25D60]+17358 (NAS feature flags,
+# probably NV), so the source is logged too: if both are 0x1 the flag is configuration, not runtime state
+CFG=0x81C25D60
 PHONED="sh /sdcard/.weaveros/mocord/phoned"	# the card copy, as init starts it
 
 at() { atc -q -t 10 "$@" 2>/dev/null; }
@@ -83,7 +86,8 @@ while :; do
     g=$(word $GMM); r=$(word $RR)
     p=$(word $PSOFF); [ -n "$p" ] && p=$(off 0 "$p")
     pb=$(off 4288 "$p"); [ -n "$pb" ] && pb=$(printf '0x%x' $(( pb >> 24 & 255 )))
-    st="$creg | $cgreg | $cgatt | gmm 2144=$(off 2144 $g) 2148=$(off 2148 $g) 2164=$(off 2164 $g) 2224=$(off 2224 $g) | rr 42280=$(off 42280 $r) 42308=$(off 42308 $r) | psoff byte $pb"
+    cb=$(off 17356 "$(word $CFG)"); [ -n "$cb" ] && cb=$(printf '0x%x' $(( cb >> 16 & 255 )))
+    st="$creg | $cgreg | $cgatt | gmm 2144=$(off 2144 $g) 2148=$(off 2148 $g) 2164=$(off 2164 $g) 2224=$(off 2224 $g) | rr 42280=$(off 42280 $r) 42308=$(off 42308 $r) | psoff byte $pb cfg $cb"
     # every change, and a heartbeat each minute
     if [ "$st" != "$last" ] || [ $(( (now - t0) % 60 )) -lt 10 ]; then log "$st"; last=$st; fi
     l=$(tail -n +$((n0 + 1)) /tmp/phoned.log 2>/dev/null | grep 'data lost' | head -1)
