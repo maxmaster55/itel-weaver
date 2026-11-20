@@ -396,6 +396,10 @@ impl Worker {
         }
         Self::call_result_ends(cmd) && FINAL.contains(&l)
     }
+    /// Commands after which stock's audio stack takes the codec: dial, answer.
+    fn opens_voice(cmd: &str) -> bool {
+        cmd.starts_with("ATD") || cmd.starts_with("ATA")
+    }
     /// Commands a call result (NO CARRIER, BUSY ...) ends: dial, answer, hold/swap.
     fn call_result_ends(cmd: &str) -> bool {
         cmd.starts_with("ATD") || cmd.starts_with("ATA") || cmd.starts_with("AT+CHLD")
@@ -526,6 +530,10 @@ impl Worker {
         self.drain_idle();
         if !self.select(sim) {
             return Err(if self.conn.is_some() { "this modem has one SIM channel".into() } else { "modem closed".into() });
+        }
+        if Self::opens_voice(cmd) {
+            // stock opens its voice path on this: our sounds let go of the codec first
+            crate::audio::call_audio(true);
         }
         let ok = self.conn.as_mut().map(|c| c.write_all(format!("{cmd}\r\n").as_bytes()).is_ok()).unwrap_or(false);
         if !ok {
@@ -712,6 +720,7 @@ impl Worker {
                 if self.conn.is_none() && e != "timeout" {
                     self.fast = false;
                     self.sh.lock().unwrap().calls.clear();
+                    Self::gate_audio(&[]);
                 }
                 return;
             }
@@ -727,7 +736,19 @@ impl Worker {
         };
         self.last_calls = Instant::now();
         self.fast = !calls.is_empty();
+        Self::gate_audio(&calls);
         self.sh.lock().unwrap().calls = calls;
+    }
+    /// Stock owns the codec while a call is dialled, up or held, and it is
+    /// ours again once every call has ended (crate::audio::call_audio). A
+    /// call that only rings changes nothing: it rings through our sound,
+    /// and from an ATA on it is stock's until the answer gives up.
+    fn gate_audio(calls: &[Call]) {
+        if calls.iter().any(|c| c.stat <= 3) {
+            crate::audio::call_audio(true);
+        } else if calls.is_empty() {
+            crate::audio::call_audio(false);
+        }
     }
     /// The calls of both SIMs (SIM 2 only when it is ready).
     fn clcc(&mut self) -> Result<Vec<Call>, String> {
@@ -907,6 +928,10 @@ impl Worker {
             if !calls.iter().any(|c| c.stat == 4 || c.stat == 5) || calls.iter().any(|c| c.stat == 0) {
                 return; // answered after all, or gone
             }
+        }
+        // still ringing, not answered: the ring may sound again
+        if !self.sh.lock().unwrap().calls.iter().any(|c| c.stat <= 3) {
+            crate::audio::call_audio(false);
         }
         self.push(Event::Done(0, false, format!("Could not answer: {why}")));
     }

@@ -8,14 +8,22 @@
 //! for the device's buffer. The device is opened for the first sound and
 //! closed again after `LINGER_MS` of silence, which powers the codec and
 //! the speaker amplifier down (the driver does that on close).
+//!
+//! In a call stock's audio stack (in mocord) owns the codec and the VBC
+//! (docs/42 "Calls"). The driver only guards capture against that: opening
+//! the playback PCM resets the VBC and the codec, and closing it resets the
+//! VBC again, powers the codec off and writes back the ADI registers it saw
+//! before. So nothing may hold or open the playback PCM from the moment a
+//! call is answered or dialled until every call has ended: [`call_audio`].
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::pcm::{PcmSource, StreamState};
 use crate::sound::{Sound, SoundKind, SAMPLE_RATE};
@@ -350,6 +358,79 @@ impl Drop for Pcm {
     }
 }
 
+// ------------------------------------------------------------ calls
+
+/// "A call owns the codec", and how many players hold the PCM open now.
+pub struct CallGate {
+    on: AtomicBool,
+    open: AtomicUsize,
+}
+
+impl CallGate {
+    pub const fn new() -> Self {
+        Self { on: AtomicBool::new(false), open: AtomicUsize::new(0) }
+    }
+    pub fn on(&self) -> bool {
+        self.on.load(Ordering::SeqCst)
+    }
+    /// On: every player closes the PCM at its next period and opens it no
+    /// more; this waits up to `wait` for that. Off: sounds play again.
+    fn set(&self, on: bool, wait: Duration) {
+        self.on.store(on, Ordering::SeqCst);
+        let end = Instant::now() + wait;
+        while on && self.open.load(Ordering::SeqCst) > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// The gate of this process (one interface, one sound thread).
+pub static CALL_GATE: CallGate = CallGate::new();
+
+/// How long a call waits for the sound thread to let go of the PCM: one
+/// period it may be writing plus the drain of its 4-period buffer (~110 ms).
+const CALL_WAIT_MS: u64 = 300;
+
+/// A call is answered, dialled or up (`true`), or every call has ended.
+/// `true` returns once no player holds the playback PCM (or after 300 ms),
+/// so call it before the ATA / ATD that makes stock open its voice path.
+pub fn call_audio(on: bool) {
+    CALL_GATE.set(on, Duration::from_millis(CALL_WAIT_MS));
+}
+
+/// The PCM a player holds, counted in its gate while it is open.
+struct Held<'a> {
+    sink: Sink,
+    gate: &'a CallGate,
+}
+
+impl<'a> Held<'a> {
+    /// None while a call has the codec. Counted before the device opens, so
+    /// a call that starts meanwhile waits for it (or this sees the call).
+    fn open(open: &mut Opener, gate: &'a CallGate) -> Option<io::Result<Self>> {
+        gate.open.fetch_add(1, Ordering::SeqCst);
+        if gate.on() {
+            gate.open.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(match open() {
+            Ok(sink) => Ok(Self { sink, gate }),
+            Err(e) => {
+                gate.open.fetch_sub(1, Ordering::SeqCst);
+                Err(e)
+            }
+        })
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        // close the device first (Pcm::drop drains it), then count it closed
+        drop(std::mem::replace(&mut self.sink, Box::new(io::sink())));
+        self.gate.open.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 // ------------------------------------------------------------ the player
 
 enum Cmd {
@@ -375,7 +456,7 @@ impl Player {
     /// the format (the codec stays off), then again for the first sound.
     pub fn new(device: &Path) -> Self {
         let path = device.to_path_buf();
-        let mut p = Self::with_opener(Box::new(move || Pcm::open(&path).map(|p| Box::new(p) as Sink)), LINGER_MS);
+        let mut p = Self::with_opener(Box::new(move || Pcm::open(&path).map(|p| Box::new(p) as Sink)), LINGER_MS, &CALL_GATE);
         p.device = Some(device.to_path_buf());
         if device.exists() {
             if let Err(e) = Pcm::configure(device) {
@@ -386,11 +467,11 @@ impl Player {
         p
     }
 
-    fn with_opener(open: Opener, linger_ms: u32) -> Self {
+    fn with_opener(open: Opener, linger_ms: u32, gate: &'static CallGate) -> Self {
         let (tx, rx) = mpsc::channel();
         let failed = Arc::new(AtomicBool::new(false));
         let flag = failed.clone();
-        let spawned = std::thread::Builder::new().name("sound".into()).spawn(move || run(rx, open, linger_ms, &flag));
+        let spawned = std::thread::Builder::new().name("sound".into()).spawn(move || run(rx, open, linger_ms, &flag, gate));
         if spawned.is_err() {
             failed.store(true, Ordering::Relaxed);
         }
@@ -441,8 +522,9 @@ fn apply(mixer: &mut Mixer, cmd: Cmd) {
 
 /// The sound thread: sleep until a sound is asked for, open the device,
 /// write period after period (the device's buffer paces the loop), and
-/// close after `linger_ms` of silence.
-fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool) {
+/// close after `linger_ms` of silence. While `gate` is on (a call) every
+/// sound is dropped and the device is closed at the next period.
+fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool, gate: &CallGate) {
     let mut mixer = Mixer::default();
     let linger_frames = (linger_ms as u64 * SAMPLE_RATE as u64 / 1000) as usize;
     let mut buf = [0u8; PERIOD_FRAMES * 2];
@@ -454,7 +536,13 @@ fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool)
         if mixer.idle() {
             continue;
         }
-        let mut sink = match open() {
+        let Some(opened) = Held::open(&mut open, gate) else {
+            // a call: what was asked for is dropped
+            mixer.end_stream();
+            mixer = Mixer::default();
+            continue;
+        };
+        let mut sink = match opened {
             Ok(s) => s,
             Err(e) => {
                 if !failed.swap(true, Ordering::Relaxed) {
@@ -474,9 +562,15 @@ fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool)
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
+            if gate.on() {
+                // a call: no linger, the device closes now (sink dropped)
+                mixer.end_stream();
+                mixer = Mixer::default();
+                break;
+            }
             silent = if mixer.idle() { silent + PERIOD_FRAMES } else { 0 };
             mixer.render(&mut buf);
-            if let Err(e) = sink.write_all(&buf) {
+            if let Err(e) = sink.sink.write_all(&buf) {
                 if !failed.swap(true, Ordering::Relaxed) {
                     eprintln!("weaveros: sound write: {e}");
                 }
@@ -643,7 +737,7 @@ mod tests {
         let data = Arc::new(Mutex::new(Vec::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let (d, c) = (data.clone(), closed.clone());
-        let player = Player::with_opener(Box::new(move || Ok(Box::new(Shared(d.clone(), c.clone())) as Sink)), 0);
+        let player = Player::with_opener(Box::new(move || Ok(Box::new(Shared(d.clone(), c.clone())) as Sink)), 0, Box::leak(Box::new(CallGate::new())));
         let s = sound(SoundKind::Message, 0);
         assert!(player.play(s));
         wait(|| closed.load(Ordering::SeqCst));
@@ -660,6 +754,64 @@ mod tests {
         assert!(player.play(sound(SoundKind::Keypad, 1)));
         wait(|| closed.load(Ordering::SeqCst));
         assert!(data.lock().unwrap().len() > bytes.len());
+    }
+
+    /// A sink paced like the device (one period takes its real time), so
+    /// the player is still writing when the call comes.
+    struct Paced(Arc<AtomicBool>);
+    impl Write for Paced {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            std::thread::sleep(Duration::from_micros((buf.len() / 2) as u64 * 1_000_000 / SAMPLE_RATE as u64));
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for Paced {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_call_closes_the_device_at_once_and_keeps_it_closed() {
+        let gate: &'static CallGate = Box::leak(Box::new(CallGate::new()));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let closed = Arc::new(AtomicBool::new(false));
+        let (o, c) = (opens.clone(), closed.clone());
+        let player = Player::with_opener(
+            Box::new(move || {
+                o.fetch_add(1, Ordering::SeqCst);
+                c.store(false, Ordering::SeqCst);
+                Ok(Box::new(Paced(c.clone())) as Sink)
+            }),
+            LINGER_MS,
+            gate,
+        );
+        // ringing: the ringtone and the ring buzz hold the device
+        assert!(player.play(sound(SoundKind::Ringtone, 0)));
+        player.buzz(crate::app::VIB_HZ, 250);
+        wait(|| gate.open.load(Ordering::SeqCst) == 1);
+        // answer: the ring stops; without the gate the device would stay
+        // open for LINGER_MS (2 s), past the moment stock opens the voice path
+        player.stop();
+        player.buzz(crate::app::VIB_HZ, 0);
+        let t = Instant::now();
+        gate.set(true, Duration::from_millis(CALL_WAIT_MS));
+        assert!(closed.load(Ordering::SeqCst), "device still open after {:?}", t.elapsed());
+        assert_eq!(gate.open.load(Ordering::SeqCst), 0);
+        assert!(t.elapsed() < Duration::from_millis(CALL_WAIT_MS));
+        // in the call: key buzz, a knock, a tone open nothing
+        player.buzz(crate::app::VIB_HZ, 40);
+        player.play(sound(SoundKind::Message, 0));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.open.load(Ordering::SeqCst), 0);
+        // the call ended: sounds play again
+        gate.set(false, Duration::ZERO);
+        assert!(player.play(sound(SoundKind::Message, 0)));
+        wait(|| opens.load(Ordering::SeqCst) == 2);
     }
 
     #[test]
