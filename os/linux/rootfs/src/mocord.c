@@ -1230,7 +1230,8 @@ static int sec_poll;			/* MOCORD_SECPOLL: LTE security engine (line 54) */
 static volatile uint32_t *sec_regs;	/* own mapping of 0x60810000 */
 static unsigned long sec_irqs, sec_polls;
 static volatile uint8_t *secb;		/* secbounce area (uncached /dev/mem) */
-static unsigned secb_next, secb_n, secb_back;
+static unsigned secb_next, secb_n, secb_back, secb_miss;
+static int secb_all;			/* secbounce:all: copy every busy slot back on each signal */
 /* adxwait (LTE command region, see h_adxwait) */
 static unsigned sim_coal_us, sim_services;	/* MOCORD_SIMCOAL, see sim_coal_check */
 static unsigned adxw_ms, adxw_calls, adxw_full, adxw_waited_max, adxw_last_out = 99;
@@ -1620,7 +1621,7 @@ static void tx_irq_report(void)
 	if (sec_poll)
 		printf(" sec engine (polled): %lu of %lu checks;", sec_irqs, sec_polls);
 	if (secb)
-		printf(" secbounce: %u bounced, %u copied back;", secb_n, secb_back);
+		printf(" secbounce: %u bounced, %u copied back, %u unmatched;", secb_n, secb_back, secb_miss);
 	if (sim_coal_us)
 		printf(" SIM lines serviced %u times (coalesced, %u us);", sim_services, sim_coal_us);
 	if (adxw_calls)
@@ -1757,7 +1758,7 @@ static void sec_check(int from_idle)
 	if (!st)
 		return;
 	sec_irqs++;
-	if (secb)
+	if (secb && secb_all)
 		secb_copy_back();
 	if (rtp)
 		rtp_log(EV_IRQ, 54, st);
@@ -3382,14 +3383,16 @@ static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t 
  * and data into a slot of a bounce area in physical memory nobody uses (the
  * first part of stock's kernel image as loaded by the boot, 0x80FF0000; mocord
  * runs a private copy of that code), points the command there, and copies the
- * output back when the engine signals (sec_check). */
+ * output back when stock takes the job's status (h_secstatus), or with
+ * secbounce:all on every engine signal (sec_check, the first version). */
 #define SECB_PHYS	0x80FF0000u
 #define SECB_SLOTS	8
 #define SECB_SLOT	0x1000u
 /* secb: uncached /dev/mem mapping of the bounce area (declared above) */
-static struct { uint32_t out_node, out_data, len; int busy; } secb_job[SECB_SLOTS];
-static uint8_t secb_orig[12];
+static struct { uint32_t out_node, out_data, len; uint8_t mod, ctx; int busy; } secb_job[SECB_SLOTS];
+static uint8_t secb_orig[12], secs_orig[12];
 static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e);
+static void secb_retire(int k);
 
 static int secb_node_ok(uint32_t node)
 {
@@ -3403,8 +3406,18 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 {
 	volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)d;
 	uint32_t in = w[7], out = w[8], ret, k = secb_next;
+	uint8_t ctx = ((volatile uint8_t *)w)[36];
 	int bounced = 0;
 
+	for (int j = 0; j < SECB_SLOTS; j++)
+		if (secb_job[j].busy && secb_job[j].mod == mod && secb_job[j].ctx == ctx) {
+			/* its status was never taken and stock reuses the context:
+			 * the old job is lost, do not hand its slot to the new one */
+			printf("  secbounce: slot %u ctx %u module %u still busy, dropped\n", j, ctx, mod);
+			secb_job[j].busy = 0;
+		}
+	for (int j = 0; j < SECB_SLOTS && secb_job[k].busy; j++)
+		k = (k + 1) % SECB_SLOTS;
 	if (secb && secb_node_ok(in) && secb_node_ok(out) && !secb_job[k].busy) {
 		volatile uint8_t *slot = secb + k * SECB_SLOT;
 		uint32_t pslot = SECB_PHYS + k * SECB_SLOT;
@@ -3419,6 +3432,8 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 		secb_job[k].out_node = out;
 		secb_job[k].out_data = no[2];
 		secb_job[k].len = no[3];
+		secb_job[k].mod = mod;
+		secb_job[k].ctx = ctx;
 		secb_job[k].busy = 1;
 		secb_next = (k + 1) % SECB_SLOTS;
 		w[7] = pslot;
@@ -3426,8 +3441,8 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 		bounced = 1;
 		secb_n++;
 		if (secb_n <= 16)
-			printf("  secbounce %u: slot %u in %#x(%u) out %#x(%u) -> %#x\n", secb_n, k,
-			       ni[2], ni[3], no[2], no[3], pslot);
+			printf("  secbounce %u: slot %u ctx %u module %u in %#x(%u) out %#x(%u) -> %#x\n",
+			       secb_n, k, ctx, mod, ni[2], ni[3], no[2], no[3], pslot);
 	} else if (secb_n < 16) {
 		printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
 	}
@@ -3440,6 +3455,50 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 		w[8] = out;
 		if (ret)	/* not queued (fifo full): free the slot */
 			secb_job[k].busy = 0;
+	}
+	return ret;
+}
+
+/* Per-job copy-back (docs/lte.md, 2026-11-20). Each SEC module (0, 1) has its own
+ * status FIFO (pop port 0x60813800 / 0x60813000, entry count in 0x60810043 /
+ * 0x6081003F). Stock's SEC HAL task (0x817EEC5C) pops one entry per finished job
+ * with 0x8183FC0E(st, module), counts it in 0x81C5B6C4 and calls the completion
+ * callback 0x8159ED9E(ok, module, st[0]). st[0] (status bits 24..31) is the
+ * job's context index, the byte stock put at descriptor +36 when it submitted
+ * the job (0x817EEEDE -> 0x8183FCAE), so the slot of (module, ctx) is copied back
+ * here, just before stock reads the output. Stock asserts that a channel
+ * completes in submission order (hal.c 1691/1705 "CB disorder"). */
+static uint32_t h_secstatus(uint32_t st, uint32_t mod, uint32_t c, uint32_t e)
+{
+	uint32_t ret;
+	uint8_t ctx;
+	int k, waiting;
+
+	/* the pop reads the port with no empty check (an empty FIFO reads as ctx 0):
+	 * retire a slot only when the module's entry count (0x81840038's second
+	 * byte) says an entry was there; read the way stock reads it */
+	waiting = mod == 0 ? (*(volatile uint8_t *)0x60810043u & 0x1f)
+		: mod == 1 ? (*(volatile uint8_t *)0x6081003Fu & 0x1f) : 0;
+	memcpy((void *)(uintptr_t)0x8183FC0Eu, secs_orig, 12);
+	__builtin___clear_cache((char *)0x8183FC0Eu, (char *)0x8183FC0Eu + 12);
+	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8183FC0Fu)(st, mod, c, e);
+	hook(0x8183FC0Eu, h_secstatus);
+	ctx = *(volatile uint8_t *)(uintptr_t)st;
+	if (!waiting) {
+		if (secb_miss++ < 16)
+			printf("  secbounce: status pop on module %u with an empty FIFO, no slot retired\n", mod);
+		return ret;
+	}
+	for (k = 0; k < SECB_SLOTS; k++)
+		if (secb_job[k].busy && secb_job[k].mod == mod && secb_job[k].ctx == ctx)
+			break;
+	if (k < SECB_SLOTS) {
+		if (secb_back < 16)
+			printf("  secbounce: slot %u ctx %u module %u done%s\n", k, ctx, mod,
+			       ret ? "" : " (engine reports a failure)");
+		secb_retire(k);
+	} else if (secb_miss++ < 16) {
+		printf("  secbounce: status ctx %u module %u matches no slot\n", ctx, mod);
 	}
 	return ret;
 }
@@ -3632,26 +3691,30 @@ static void adx_install(int drop)
 	}
 }
 
-/* engine signalled: copy finished outputs back (all busy slots: the engine
- * works in order, and a copy of an unfinished slot is repeated later) */
+/* copy slot k's output data and node back to stock's buffers and free it */
+static void secb_retire(int k)
+{
+	volatile uint8_t *slot = secb + k * SECB_SLOT;
+	volatile uint32_t *bo = (volatile uint32_t *)(slot + 0x20);
+	uint32_t *no = (uint32_t *)(uintptr_t)secb_job[k].out_node;
+
+	for (uint32_t j = 0; j < secb_job[k].len; j++)
+		((uint8_t *)(uintptr_t)secb_job[k].out_data)[j] = slot[0x800 + j];
+	for (int j = 3; j < 8; j++)
+		if (j != 6)
+			no[j] = bo[j];
+	secb_job[k].busy = 0;
+	secb_back++;
+}
+
+/* secbounce:all, the first version: on an engine signal copy every busy slot
+ * back. Right only while one job is in flight at a time (the attach); with
+ * several, an unfinished slot is copied too early and freed. */
 static void secb_copy_back(void)
 {
-	for (int k = 0; k < SECB_SLOTS; k++) {
-		volatile uint8_t *slot = secb + k * SECB_SLOT;
-		volatile uint32_t *bo = (volatile uint32_t *)(slot + 0x20);
-		uint32_t *no;
-
-		if (!secb_job[k].busy)
-			continue;
-		no = (uint32_t *)(uintptr_t)secb_job[k].out_node;
-		for (uint32_t j = 0; j < secb_job[k].len; j++)
-			((uint8_t *)(uintptr_t)secb_job[k].out_data)[j] = slot[0x800 + j];
-		for (int j = 3; j < 8; j++)
-			if (j != 6)
-				no[j] = bo[j];
-		secb_job[k].busy = 0;
-		secb_back++;
-	}
+	for (int k = 0; k < SECB_SLOTS; k++)
+		if (secb_job[k].busy)
+			secb_retire(k);
 }
 
 static void load_hooks(void)
@@ -3923,17 +3986,29 @@ static void run(char *cmd)
 				k++;
 			}
 		printf("  %u \"%s\" hooks removed: stock's own code runs there\n", k, f[1]);
-	} else if (n == 1 && !strcmp(f[0], "secbounce")) {	/* LTE SEC engine DMA bounce */
+	} else if ((n == 1 || (n == 2 && !strcmp(f[1], "all"))) && !strcmp(f[0], "secbounce")) {
+		/* LTE SEC engine DMA bounce; secbounce:all = the old copy-back */
 		void *m = mmap(NULL, SECB_SLOTS * SECB_SLOT, PROT_READ | PROT_WRITE, MAP_SHARED,
 			       memfd, (off_t)SECB_PHYS);
 
-		if (m == MAP_FAILED) {
+		if (secb) {
+			/* hooked already: a second snapshot would save the hook as the original */
+			if (m != MAP_FAILED)
+				munmap(m, SECB_SLOTS * SECB_SLOT);
+			printf("  secbounce: already on\n");
+		} else if (m == MAP_FAILED) {
 			printf("  secbounce: mmap %#x: %s\n", SECB_PHYS, strerror(errno));
 		} else {
 			secb = m;
+			secb_all = n == 2;
 			memcpy(secb_orig, (void *)(uintptr_t)0x8183FCAEu, 12);
 			hook(0x8183FCAEu, h_secbounce);
-			printf("  secbounce on: %u slots at phys %#x\n", SECB_SLOTS, SECB_PHYS);
+			if (!secb_all) {
+				memcpy(secs_orig, (void *)(uintptr_t)0x8183FC0Eu, 12);
+				hook(0x8183FC0Eu, h_secstatus);
+			}
+			printf("  secbounce on: %u slots at phys %#x, copy-back %s\n", SECB_SLOTS, SECB_PHYS,
+			       secb_all ? "of all slots on each signal" : "per job (status FIFO)");
 		}
 	} else if ((n == 1 || n == 2) && !strcmp(f[0], "adxwait")) {	/* LTE cmd region */
 		adxw_ms = n == 2 ? (unsigned)num(f[1]) : 0;
