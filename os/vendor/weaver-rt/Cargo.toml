@@ -6,7 +6,8 @@ license = "MIT"
 description = "Bounded background WebAssembly module preparation"
 
 [dependencies]
-wasmi = "0.47"
+# no `wat` feature (the default): the text format (wast, wat, wasm_encoder) is ~0.5 MB and wtui only loads binary .wasm
+wasmi = { version = "0.47", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 wat = "1.262.0"

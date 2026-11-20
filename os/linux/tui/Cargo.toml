@@ -22,7 +22,9 @@ serde_json = "1"
 libc = "0.2"
 miniz_oxide = "0.8"
 # wasm apps (src/wasm.rs): wasmi, with weaver-rt compiling modules off the UI thread
-wasmi = "0.47"
+# default-features off: no wasm text format (wast, wat, wasm_encoder: ~0.5 MB, unused). weaver-rt
+# (vendored, same change in its Cargo.toml) must not re-enable it: features unify.
+wasmi = { version = "0.47", default-features = false, features = ["std"] }
 weaver-rt = { path = "../../vendor/weaver-rt" }  # private repo, vendored (os/vendor/weaver-rt/VENDORED)
 # the system mascot (src/mascot.rs): the owner's no_std renderer, vendored
 mascot-core = { path = "vendor/mascot-core" }
