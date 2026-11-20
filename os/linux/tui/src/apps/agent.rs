@@ -20,7 +20,7 @@ use crate::t9::Mode;
 use crate::theme::Theme;
 use crate::ui::{self, List, BODY_H};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::motion::{tok, Anim};
 
 mod chat;
@@ -52,24 +52,16 @@ pub fn apps_dir_for(data: &Path, host: bool) -> PathBuf {
 }
 
 /// Every frame from the main loop: start the store once, try waiting sends
-/// as soon as mobile data is back, and when the Agent screen is not on top,
-/// tell the owner about replies with a notification.
+/// as soon as data is back, and when the Agent screen is not on top, tell
+/// the owner about replies with a notification.
 /// `top` is the title of the screen on top: the Terminal takes its own
 /// command answers.
 pub fn background(cx: &mut Cx, top: &str) {
     static STARTED: AtomicBool = AtomicBool::new(false);
-    static DATA: AtomicU8 = AtomicU8::new(0);
     if !STARTED.swap(true, Ordering::Relaxed) {
         store::init(&cx.data, &apps_dir(cx));
     }
-    let data = match cx.st.cgatt {
-        Some(true) => 2,
-        Some(false) => 1,
-        None => 0,
-    };
-    if DATA.swap(data, Ordering::Relaxed) == 1 && data == 2 {
-        store::nudge();
-    }
+    link_watch();
     if top == "Agent" || top == "Chat" {
         return;
     }
@@ -84,6 +76,29 @@ pub fn background(cx: &mut Cx, top: &str) {
             Event::Declined(msg) => ("Agent can't build it".to_string(), msg),
         };
         cx.notifs.post(crate::notif::NKind::Info, title, body, "");
+    }
+}
+
+/// Once a second: when the link comes up or is set up again (a default
+/// route appears, or its interface or address changes), waiting sends and
+/// failed reply checks go now instead of at the end of their backoff.
+/// GPRS attach (+CGATT) is not enough: phoned configures mdm0 seconds after
+/// it, its reconnect keeps attach as it was, and a modem restart can go from
+/// "no answer" straight to attached.
+fn link_watch() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref().is_some_and(|(t, _)| t.elapsed() < Duration::from_secs(1)) {
+        return;
+    }
+    let now = crate::net::link();
+    let back = now.is_some() && last.as_ref().is_some_and(|(_, was)| *was != now);
+    *last = Some((Instant::now(), now));
+    drop(last);
+    if back {
+        store::nudge();
     }
 }
 

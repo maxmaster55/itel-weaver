@@ -269,6 +269,8 @@ struct Worker {
     cur: u8,
     want: u8,
     last_status2: Instant,
+    /// AT+COPS=3,0 (operator as a name) was sent on this connection
+    cops_fmt: bool,
 }
 
 /// The phone's message store: one message per line, oldest first,
@@ -330,7 +332,7 @@ const STALE_FORGET: Duration = Duration::from_secs(70);
 impl Worker {
     fn new(sh: Arc<Mutex<Shared>>, rx: Receiver<Req>, addr: String, store: std::path::PathBuf) -> Worker {
         let long_ago = Instant::now() - Duration::from_secs(60);
-        Worker { sh, rx, addr, conn: None, buf: Vec::new(), pending: Default::default(), stale: 0, stale_at: long_ago, nested: false, last_calls: long_ago, fast: false, mref: 0, store, cur: 0, want: 0, last_status2: long_ago }
+        Worker { sh, rx, addr, conn: None, buf: Vec::new(), pending: Default::default(), stale: 0, stale_at: long_ago, nested: false, last_calls: long_ago, fast: false, mref: 0, store, cur: 0, want: 0, last_status2: long_ago, cops_fmt: false }
     }
     fn connect(&mut self) -> bool {
         if self.conn.is_none() {
@@ -342,6 +344,7 @@ impl Worker {
                 // a new connection owes us nothing, and starts on SIM 1
                 self.stale = 0;
                 self.cur = 0;
+                self.cops_fmt = false;
             }
         }
         self.conn.is_some()
@@ -647,7 +650,13 @@ impl Worker {
             s.csq = self.first("AT+CSQ", "+CSQ:").and_then(|v| v.split(',').next()?.trim().parse().ok());
             if let Some(v) = self.first("AT+COPS?", "+COPS:") {
                 let name = quoted(&v, 0).unwrap_or("").to_string();
-                if name.chars().next().is_some_and(|c| c.is_ascii_digit()) && self.at("AT+COPS=3,0", 2000, None).is_ok() {
+                // AT+COPS= is the network-selection command: sent once per
+                // connection, not on every poll. While stock kept answering
+                // the number ("60202"), the old code sent it every 6 s for
+                // good; if stock's ATC takes it as a new selection, that
+                // is a registration (and data) drop every 6 s.
+                let numeric = name.chars().next().is_some_and(|c| c.is_ascii_digit());
+                if numeric && !std::mem::replace(&mut self.cops_fmt, true) && self.at("AT+COPS=3,0", 2000, None).is_ok() {
                     s.oper = self.first("AT+COPS?", "+COPS:").and_then(|v| quoted(&v, 0).map(String::from)).unwrap_or(name);
                 } else {
                     s.oper = name;

@@ -160,11 +160,31 @@ fn resolve_cached(host: &str) -> Option<std::net::IpAddr> {
 /// one every request fails at once, so callers can say "no data" instead.
 pub fn data_route() -> bool {
     let Ok(s) = std::fs::read_to_string("/proc/net/route") else { return true };
-    s.lines().skip(1).any(|l| {
+    default_dev(&s).is_some()
+}
+
+/// The interface of the default route in /proc/net/route's text.
+fn default_dev(route: &str) -> Option<&str> {
+    route.lines().skip(1).find_map(|l| {
         let f: Vec<&str> = l.split_whitespace().collect();
         // destination 0.0.0.0 with RTF_UP
-        f.len() > 3 && f[1] == "00000000" && u32::from_str_radix(f[3], 16).is_ok_and(|fl| fl & 1 != 0)
+        (f.len() > 3 && f[1] == "00000000" && u32::from_str_radix(f[3], 16).is_ok_and(|fl| fl & 1 != 0)).then_some(f[0])
     })
+}
+
+/// Where requests go out now: the default route's interface and the address
+/// the kernel sends from ("mdm0 10.145.71.179"); None without a default
+/// route. It changes whenever the link is set up again: phoned's reconnect
+/// (a new address), a modem restart (mdm0 gone and back), Wi-Fi joining.
+/// No packet is sent (connecting a UDP socket only picks the route).
+pub fn link() -> Option<String> {
+    let Ok(s) = std::fs::read_to_string("/proc/net/route") else { return Some(String::new()) };
+    let dev = default_dev(&s)?;
+    let src = std::net::UdpSocket::bind(("0.0.0.0", 0))
+        .and_then(|u| u.connect(("8.8.8.8", 53)).and_then(|_| u.local_addr()))
+        .map(|a| a.ip().to_string())
+        .unwrap_or_default();
+    Some(format!("{dev} {src}"))
 }
 
 /// The host's IPv4 address: an IP literal, /etc/hosts, or an A query to the
@@ -380,6 +400,19 @@ mod tests {
         assert!(u.tls && u.port == 443 && u.path == "/repos/a/b");
         let u = parse("http://127.0.0.1:8080").unwrap();
         assert!(!u.tls && u.port == 8080 && u.path == "/");
+    }
+    #[test]
+    fn default_route() {
+        let head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+        // phoned's `ip route replace default dev mdm0` (no gateway)
+        let mobile = format!("{head}mdm0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n");
+        assert_eq!(default_dev(&mobile), Some("mdm0"));
+        // Wi-Fi's default via a gateway, after the link route
+        let wifi = format!("{head}wlan0\t0001A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\nwlan0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n");
+        assert_eq!(default_dev(&wifi), Some("wlan0"));
+        // no default route, or one that is down
+        assert_eq!(default_dev(head), None);
+        assert_eq!(default_dev(&format!("{head}mdm0\t00000000\t00000000\t0000\t0\t0\t0\t00000000\t0\t0\t0\n")), None);
     }
     /// Real network: DNS (our resolver) and a verified TLS handshake.
     /// cargo test --release net::tests::live -- --ignored

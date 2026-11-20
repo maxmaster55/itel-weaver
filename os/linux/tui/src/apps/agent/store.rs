@@ -106,7 +106,9 @@ pub struct Req {
     next: Option<Instant>,
     inflight: bool,
     polled: Option<Instant>,
-    /// the last reply check failed (the request itself is fine)
+    /// reply checks failed this many times in a row
+    check_fails: u32,
+    /// the reply checks keep failing (the request itself is fine)
     pub check_err: String,
 }
 
@@ -130,7 +132,26 @@ impl Req {
             next: None,
             inflight: false,
             polled: None,
+            check_fails: 0,
             check_err: String::new(),
+        }
+    }
+    /// A reply check's outcome. One failed check on GPRS is routine (a lost
+    /// DNS answer, a slow handshake, phoned setting the link up again): it is
+    /// shown only from the second in a row, so the chat does not say "reply
+    /// check failed" for a blip the next check gets through.
+    fn checked(&mut self, f: Option<Fail>) {
+        match f {
+            None => {
+                self.check_fails = 0;
+                self.check_err.clear();
+            }
+            Some(f) => {
+                self.check_fails += 1;
+                if self.check_fails >= 2 {
+                    self.check_err = f.why;
+                }
+            }
         }
     }
     /// The chat's title: what the agent understood, else what was typed.
@@ -314,11 +335,15 @@ pub fn events() -> Vec<Event> {
     lock().map_or(Vec::new(), |mut s| std::mem::take(&mut s.events))
 }
 
-/// Data came back: try waiting sends now.
+/// Data came back: try waiting sends now, and check again for replies
+/// whose last check failed.
 pub fn nudge() {
     if let Some(mut s) = lock() {
         for r in s.reqs.iter_mut().filter(|r| r.st == St::Sending && !r.inflight) {
             r.next = None;
+        }
+        for r in s.reqs.iter_mut().filter(|r| r.st.open() && !r.inflight && r.check_fails > 0) {
+            r.polled = None;
         }
         for c in s.closes.iter_mut() {
             c.next = Instant::now();
@@ -652,11 +677,11 @@ fn polled(id: &str, out: Polled) {
     let before = (r.st, r.msg.clone(), r.why.clone(), r.check_err.clone());
     let mut ev = None;
     match out {
-        Polled::Nothing => r.check_err.clear(),
+        Polled::Nothing => r.checked(None),
         // the request is fine; only this check failed
-        Polled::Err(f) => r.check_err = f.why,
+        Polled::Err(f) => r.checked(Some(f)),
         Polled::Got(st, got) => {
-            r.check_err.clear();
+            r.checked(None);
             if !st.en.is_empty() {
                 r.heard = st.en;
             }
@@ -938,6 +963,20 @@ mod tests {
         assert_eq!(r.line(), "Sent \u{b7} waiting for the agent");
         r.check_err = "Can't look up GitHub (DNS)".into();
         assert!(r.line().contains("(dns)"), "{}", r.line());
+    }
+
+    #[test]
+    fn one_failed_reply_check_is_not_shown() {
+        let mut r = Req::new("x".into(), "t".into(), 0.0);
+        r.st = St::Sent;
+        r.checked(Some(Fail::no_data()));
+        assert_eq!(r.line(), "Sent \u{b7} waiting for the agent");
+        r.checked(Some(Fail::no_data()));
+        assert!(r.line().contains("reply check failed: no data connection"), "{}", r.line());
+        // one good check clears it, and the count starts again
+        r.checked(None);
+        r.checked(Some(Fail::no_data()));
+        assert_eq!(r.line(), "Sent \u{b7} waiting for the agent");
     }
 
     #[test]

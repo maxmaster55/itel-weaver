@@ -462,18 +462,23 @@ run() {
                 say "data lost: $lostwhy"; plog "data lost: $lostwhy"
             fi
             [ $now -lt $next_try ] && continue
-            # cheap fix first: gaps 0, 30 s, 1, 2, 5 min, then every 10 min
+            # cheap fix first: gaps 0, 30 s, 1, 2, 5 min, then every 10 min. The
+            # gaps grow also after a reconnect that "worked" but the check still
+            # fails (lost_at stays until a check passes): every reconnect takes
+            # mdm0's address and route down and cuts every open connection, so
+            # repeating one every 30 s for a loss it does not fix (or a check
+            # that is wrong) is a data drop every 30 s
+            case $tries in 0) gap=30 ;; 1) gap=60 ;; 2) gap=120 ;; 3) gap=300 ;; *) gap=600 ;; esac
             if no_call; then
                 tries=$((tries + 1))
                 if reconnect; then
                     say "data: reconnected (try $tries)"; plog "data: reconnected without a restart (try $tries, lost: $lostwhy)"
                     bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
-                    next_try=$((now + 30))
+                    next_try=$((now + gap))
                     continue
                 fi
                 say "data: reconnect $tries failed ($lostwhy)"; plog "data: reconnect $tries failed ($lostwhy)"
             fi
-            case $tries in 0|1) gap=30 ;; 2) gap=60 ;; 3) gap=120 ;; 4) gap=300 ;; *) gap=600 ;; esac
             next_try=$((now + gap))
             # last resort: a full modem restart, within the budget and never in a call
             [ $((now - lost_at)) -ge $LOST_RESTART_AFTER ] || continue
