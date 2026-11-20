@@ -314,7 +314,7 @@ OK_RESET=${OK_RESET:-1800}	# s of working data that forget earlier restarts
 # work; only a fresh mocord attaches again. So when the reconnect fails for a
 # detach, restart at once instead of after LOST_RESTART_AFTER, still within
 # RST_MAX an hour, spread over the hour (RST_GAP_DETACH, not the growing gap).
-RST_GAP_DETACH=${RST_GAP_DETACH:-$((3600 / RST_MAX))}	# s between restarts for a detach
+RST_GAP_DETACH=${RST_GAP_DETACH:-$((3600 / (RST_MAX > 0 ? RST_MAX : 1)))}	# s between restarts for a detach
 
 calls_now() {	# calls stock's MN holds (any state); nothing from an older mocord
     at '!calls' | sed -n 's/^! calls: \([0-9]*\).*/\1/p'
