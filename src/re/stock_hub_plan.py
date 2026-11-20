@@ -2,7 +2,7 @@
 """Make a UserImg patch plan that points two stock menu shortcuts at your own site.
 
 The stock OS (not WeaverOS) has a few menu items that just open a fixed web
-address in the stock browser (docs/33). This script re-points the two that
+address in the stock browser (docs/history.md). This script re-points the two that
 are live in the phone build (sha256 efb33902...e8cf):
 
     menu item 0xa1  ->  URL table slot 0x13  (stock: transsion.mobi e-warranty)

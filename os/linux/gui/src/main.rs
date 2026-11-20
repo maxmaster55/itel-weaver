@@ -916,7 +916,7 @@ fn main() {
         if f.changed {
             screen.show(&fb.px, f.rows.0 as usize, f.rows.1 as usize);
         }
-        // Hitch hunting (docs/41): a slow frame, or an animation frame that
+        // Hitch hunting (docs/linux.md): a slow frame, or an animation frame that
         // came much later than asked, goes to the log with its timestamp.
         let took = work.elapsed().as_millis() as u32;
         if took > HITCH_MS {

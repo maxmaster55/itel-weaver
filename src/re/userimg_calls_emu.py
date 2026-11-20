@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end call check of the hosted WeaverOS image, on the PC (docs/43).
+"""End-to-end call check of the hosted WeaverOS image, on the PC (docs/calls-and-sms.md).
 
     nix develop .#kernel -c python3 src/re/userimg_calls_emu.py \\
         /mnt/data/agent-scratch/weaveros-userimg-host/user-host.bin [-v]

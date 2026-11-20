@@ -2,7 +2,7 @@
  *
  * Proven on the device (2026-11-07): WeaverOS boots, draws and navigates when
  * our code AND the standard library are built strict-aligned (the stock kernel
- * runs with alignment checking on; see docs/22). The stock UI task keeps
+ * runs with alignment checking on; see docs/history.md). The stock UI task keeps
  * running underneath: its screen update runs first on every pass (that is what
  * keeps the display path set up) but its flush is dropped once WeaverOS is
  * live, so only WeaverOS reaches the panel.
@@ -27,7 +27,7 @@
  * watchdog. Holding * and # for 3 s hands back to stock as well.
  *
  * Mobile data and HTTP(S) go through the stock PDP manager and HTTP client
- * (net.c, docs/35); their answer signals are taken here before stock.
+ * (net.c, docs/connectivity.md); their answer signals are taken here before stock.
  *
  * Modem/system signals are shown to WeaverOS first (wos_signal: calls, SMS,
  * network, battery) and then forwarded to stock, which keeps the radio state.
@@ -120,11 +120,11 @@ typedef struct {
     /* Device-test counters, shown in the top-left corner (diag strip). */
     uint32_t wakes, keys, esd_stops, esd_held, blends_dropped;
     uint32_t fault;                  /* tick of a Rust panic shown on our panel; 0 = none */
-    /* Signal census (docs/27): counts only, never changes routing. */
+    /* Signal census (docs/boot-flash-recovery.md): counts only, never changes routing. */
     struct { uint16_t code; uint8_t sender; uint8_t swallowed; uint32_t count; } census[CENSUS_N];
     uint32_t census_n, census_lost, census_total;
     WosNet net;                      /* mobile data + HTTP (net.c) */
-    /* USB debug link (os/usbdbg, docs/38). vbus is read on the UI task (ADI)
+    /* USB debug link (os/usbdbg, docs/boot-flash-recovery.md). vbus is read on the UI task (ADI)
      * and used by the 10 ms poll timer, which also answers the PC. */
     volatile uint32_t vbus;
     uint32_t vbus_checked;
@@ -151,7 +151,7 @@ static Host *host(void) {
     return NULL;
 }
 
-/* ---- USB debug link: log lines (docs/38) ----
+/* ---- USB debug link: log lines (docs/boot-flash-recovery.md) ----
  * wos_log("fmt", ...) from any hosted C code on the UI task. Lines land in
  * the debug ring the PC reads with `itel-debug log`; outside the UI task
  * (timer callbacks) there is no Host to find, so they are dropped. */
@@ -465,7 +465,7 @@ static size_t census_text(Host *h, char *buf, size_t cap) {
 
 size_t wos_census_text(char *buf, size_t cap) { return census_text(host(), buf, cap); }
 
-/* ---- USB debug link: the build's half of os/usbdbg (docs/38) ---- */
+/* ---- USB debug link: the build's half of os/usbdbg (docs/boot-flash-recovery.md) ---- */
 
 static Host *dbg_host(WosDbg *d) {
     return (Host *)(void *)((uint8_t *)d - offsetof(Host, dbg));
@@ -547,13 +547,13 @@ __attribute__((unused)) static void usb_cb(uint32_t param) {
     wos_usb_poll(&h->dbg, GET_TICK(), (int)h->vbus);
 }
 
-/* UI task, every pass: cable present? (charger status, docs/30). */
+/* UI task, every pass: cable present? (charger status, docs/device.md). */
 static void usb_vbus(Host *h, uint32_t now) {
     if (h->vbus_checked && now - h->vbus_checked < 250u) return;
     h->vbus_checked = now ? now : 1;
     h->chgr_raw = ADI_RD(FW_ADI_CHGR_STATUS);
     /* Device result 2026-11-10: with the cable in, the strip showed U0: the
-     * charger bit (docs/30, never verified) does not see the cable under
+     * charger bit (docs/device.md, never verified) does not see the cable under
      * stock. Without it, the USB layer asks the controller itself (DEVCTL
      * VBUS level, or stock already enumerated). WOS_USB_FORCE is kept as a
      * no-op so older build lines still work. */
@@ -655,7 +655,7 @@ int wos_entry_lcd_gate(int a, int b, int c, int d, int e, int f) {
 /* Stock widgets (lists, scrolling strings, menu layers) also blit layers
  * through ui_layer.c's blend+flush wrapper, which reaches LCD_InvalidateRect
  * without passing the GUILCD core: the stock UI flashing over WeaverOS
- * (docs/24). Drop it the same way while WeaverOS owns the screen. Both stock
+ * (docs/history.md). Drop it the same way while WeaverOS owns the screen. Both stock
  * callers ignore the return value. */
 #define STOCK_LAYER_BLEND ((int (*)(int, int, int, int, int))FW_STOCK_LAYER_BLEND)
 int wos_entry_layer_gate(int a, int b, int c, int d, int e) {

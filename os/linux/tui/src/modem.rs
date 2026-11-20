@@ -3,7 +3,7 @@
 //! reads the latest snapshot and sends requests; answers come back as events.
 //! `--fake` replaces the server with canned answers for PC tests.
 //!
-//! Dual SIM (docs/69-dual-sim.md): mocord sends a client's commands to the
+//! Dual SIM (docs/modem.md): mocord sends a client's commands to the
 //! SIM it picked with `!sim:N` (0 = SIM 1, 1 = SIM 2). The worker keeps one
 //! connection and switches it before each command whose SIM differs. SIM 1's
 //! state is `Shared::status`, SIM 2's `Shared::status2` (polled only while

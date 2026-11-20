@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run wtui on the PC (fake devices) and screenshot a list of screens (docs/67).
+# Run wtui on the PC (fake devices) and screenshot a list of screens (docs/ui-and-apps.md).
 #
 #   scripts/wtui-pc.sh BIN OUTDIR [STEPS_FILE]
 #   DATA_SEED=dir     optional files copied into the fake phone's data dir

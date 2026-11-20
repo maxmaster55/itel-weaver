@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # phone-notify.sh "message" : the phone calls its owner (number in
 # /sdcard/.weaveros/owner.number), shows the message on the call screen and
-# says it twice into the call (the phone renders it with wsay, docs/59), then
+# says it twice into the call (the phone renders it with wsay, docs/calls-and-sms.md), then
 # hangs up; after 45 s of ringing it gives up.
 # PC_TTS=1 renders the speech on this computer instead (espeak-ng from the
 # pinned nixpkgs, scripts/wav-to-8k.py) and sends it first (devlink PUT /say).

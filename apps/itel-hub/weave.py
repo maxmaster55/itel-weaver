@@ -1,6 +1,6 @@
 """Weave, the WeaverOS app language, in Python.
 
-This is the second implementation of docs/34-weave-apps.md (the phone's is
+This is the second implementation of docs/ui-and-apps.md (the phone's is
 os/shell/src/script). The app builder uses it to check that an app Claude
 wrote compiles and survives a test run before it is offered for the phone.
 Keep it in step with the Rust one: both test suites run apps/weave/*.wapp.

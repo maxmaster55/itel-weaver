@@ -20,7 +20,7 @@
  * through function 1 address 0x0f with an incrementing-address CMD53
  * (sdiom_dt_write 0x8869579e, sdiom_dt_read 0x88695b58).
  *
- * Stage 2 (docs/61-wcn-protocol.md): everything after the start lives in
+ * Stage 2 (docs/connectivity.md): everything after the start lives in
  * user space. /dev/wcn gives raw access: CMD52, CMD53 on functions 0 and 1
  * (direct transfer to the chip's memory and packet mode), the chip's
  * interrupt line (GPIO 18) as poll()/read() events, and chip power, CPU
@@ -66,7 +66,7 @@
 #define F1_DT_ADDR		0x0f
 #define F1_PT_ADDR		0x20		/* packet mode, fixed address */
 
-/* GPIO block (mainline gpio-sprd layout, docs/45): 16 lines per 0x80 bank */
+/* GPIO block (mainline gpio-sprd layout, docs/connectivity.md): 16 lines per 0x80 bank */
 #define GPIO_PHYS		0x40280000u
 #define GPIO_BANK		0x80
 #define GPIO_DATA		0x00
@@ -130,7 +130,7 @@ int mmc_io_rw_extended(struct mmc_card *card, int write, unsigned int fn,
 
 /*
  * One function-1 CMD53 transfer the way stock's host helper does it
- * (UserImg 0x886b7d94, docs/61 section 4): whole 512-byte blocks in block
+ * (UserImg 0x886b7d94, docs/connectivity.md section 4): whole 512-byte blocks in block
  * mode (at most 511 per command), then the rest in byte mode, all to the
  * SAME SDIO address. Linux's sdio_memcpy_toio/fromio differ twice: they move
  * the address of an incrementing transfer on by what was sent (the tail of a
@@ -584,7 +584,7 @@ static int wcn_irq_config(struct wcn *w, struct file *f, u32 mode)
 
 /* ---- chip power ---- */
 
-/* Stock power-up pulses (docs/45), then a new card start through the MMC core. */
+/* Stock power-up pulses (docs/connectivity.md), then a new card start through the MMC core. */
 static int wcn_power(struct wcn *w, u32 how)
 {
 	int ret;

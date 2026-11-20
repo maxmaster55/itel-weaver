@@ -10,12 +10,12 @@ The owner has confirmed that the hosted shell boots, draws and navigates on
 the real phone, including the screen-wake/key-ownership build `edc9189b`.
 Calls, SMS and other stock services are still being integrated and verified.
 Implemented bindings or passing emulator tests do not establish working
-modem, audio or storage features. See the [latest handoff](docs/18-handoff.md)
-and [Phase 2 continuation](docs/23-phase2-continuation.md).
+modem, audio or storage features. See the [latest handoff](docs/handoff.md)
+and [Phase 2 continuation](docs/calls-and-sms.md).
 
 The hosted image preserves the stock kernel and radio. Earlier boot loops
 were traced to strict alignment checking: both our code and Rust's standard
-library must be built with strict alignment. The [investigation](docs/22-hosted-reboot-findings.md)
+library must be built with strict alignment. The [investigation](docs/history.md)
 records device results and repeatable offline checks.
 
 ## Development
@@ -60,7 +60,7 @@ inputs/artifacts and are not included in this repository.
 Never write BOOT0, BOOT1 or KernelImg. The supported firmware experiment is
 UserImg-only, based on the phone's own backup. The owner runs
 `scripts/userimg-write.sh IMAGE` only after approving the exact image/hash;
-it verifies the write by readback. See [UserImg recovery](docs/14-userimg-recovery.md)
+it verifies the write by readback. See [UserImg recovery](docs/boot-flash-recovery.md)
 for the recovery evidence and procedure.
 
 Holding `*` while reconnecting enters the stock download listener; the

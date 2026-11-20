@@ -1,4 +1,4 @@
-# WeaverOS card tools (docs/57). Sourced by the shell; installed as
+# WeaverOS card tools (docs/phone-agent.md). Sourced by the shell; installed as
 # /sdcard/.weaveros/tools/env by scripts/build-tools.sh. Only sets variables
 # and aliases: nothing runs in the background and nothing is read until a
 # tool is started.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the WeaverOS UserImg patch plan (docs/15). Never touches the phone.
+"""Write the WeaverOS UserImg patch plan (docs/history.md). Never touches the phone.
 
 Reads only dump/backup-20261106-093440/user.bin (the phone's own UserImg) and
 writes, into OUTDIR (default /mnt/data/agent-scratch/weaveros-userimg):
@@ -59,7 +59,7 @@ SITES = [
     (0x2BAE30, "fff7f0fd", "lcd_gate", "GUILCD wrapper 0x882bae22 -> core"),
     (0x2BAE86, "fff7c5fd", "lcd_gate", "GUILCD full-screen wrapper 0x882bae4c -> core"),
     (0x2BAE9C, "fff7bafd", "lcd_gate", "GUILCD wrapper 0x882bae8e -> core"),
-    # The other route to the panel (docs/24): stock widgets (lists, scrolling
+    # The other route to the panel (docs/history.md): stock widgets (lists, scrolling
     # strings, menu layers) blit through this wrapper -> kernel blend 0x80fb83cd
     # -> LCD_InvalidateRect, bypassing the GUILCD core. Both callers ignore r0.
     (0xAF5228, "01f0bcfc", "layer_gate", "UILAYER blit 0x88af509e -> blend wrapper"),
@@ -197,7 +197,7 @@ def main(argv):
             "blob_va": hex(LOAD + BLOB_OFF),
             "blob_max": hex(blob_max),
             "blob_rw": "none: pages are reloaded from NAND on eviction; .data/.bss must live in "
-                       "SCI_ALLOC_APP memory (RWPI via r9, see docs/15)",
+                       "SCI_ALLOC_APP memory (RWPI via r9, see docs/history.md)",
             "entries": {n: hex(entry_va[n]) for n in entry_va},
             "app_task": "0x88a5fdee (Thumb), thread id 21 T_P_APP, stack 51200, prio 228, queue Q_P_APP 500",
         },
@@ -210,7 +210,7 @@ def main(argv):
             "APP_MN_CALL_START_IND": "41311 0xa15f",
             "APP_MN_SETUP_IND (incoming call)": "41317 0xa165 (by enum order, handler checks it)",
             "APP_MN_CALL_DISCONNECTED_IND / CALL_ERR_IND": "41315 / 41316 (by enum order)",
-            "APP_MN_SMS_IND": "41416 0xa1c8 (docs/11)",
+            "APP_MN_SMS_IND": "41416 0xa1c8 (docs/modem.md)",
             "signal_header": "u16 code @0, u16 size @2, prev @4, next @8, u32 sender @12, data @16",
         },
     }

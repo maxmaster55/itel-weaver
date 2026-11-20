@@ -33,7 +33,7 @@
  *
  * A second instance drives SDIO1 at 0x20400000 (compatible
  * "itel,ums9117-sdio-wcn"): the same controller, wired to the Marlin2
- * Wi-Fi/Bluetooth/FM chip (docs/45). It differs only in the SoC set-up
+ * Wi-Fi/Bluetooth/FM chip (docs/connectivity.md). It differs only in the SoC set-up
  * (struct ums_variant) and powers the chip up before the first scan.
  *
  * Module parameters mirror storage.c's fallback modes:
@@ -84,7 +84,7 @@ MODULE_PARM_DESC(debug, "Log every command and its status");
 
 /*
  * SDIO1 and the Marlin2 chip behind it. All from the stock firmware
- * (docs/45): clock_cfg.c for the AHB bits and the clock select, the WCN
+ * (docs/connectivity.md): clock_cfg.c for the AHB bits and the clock select, the WCN
  * platform code (marlin_power_wq, UserImg 0x883a7748) for the power-up.
  */
 #define AHB_SDIO1_EN		0x100

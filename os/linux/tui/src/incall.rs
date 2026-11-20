@@ -4,7 +4,7 @@
 //! call settings kept in <data>/calls.conf (volume, voicemail, speed dial,
 //! quick replies).
 //!
-//! Everything goes to the stock modem as AT commands (docs/65-calls-in-call.md):
+//! Everything goes to the stock modem as AT commands (docs/calls-and-sms.md):
 //!
 //! | what | command | notes |
 //! | --- | --- | --- |

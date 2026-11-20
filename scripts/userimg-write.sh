@@ -15,7 +15,7 @@
 # any image that does not pass `src/re/userimg_image.py check` (a stock-shaped
 # DHTB UserImg that fits the 0x1180000 partition).
 #
-# Why it is recoverable (docs/14-userimg-recovery.md): the hold-* listener is
+# Why it is recoverable (docs/boot-flash-recovery.md): the hold-* listener is
 # in KernelImg and runs before any UserImg code, so a broken UserImg still
 # lets this script (and the restore) reach download mode. Power the phone
 # fully off before plugging in again, and do not hold the red key.

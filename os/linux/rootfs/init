@@ -12,7 +12,7 @@ mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /tmp
 mount -t tmpfs tmpfs /run
 hostname it9220
-# microSD (ums9117-mmc, docs/40): the card answers a moment after boot.
+# microSD (ums9117-mmc, docs/linux.md): the card answers a moment after boot.
 # Mount it over the RAM seed in /sdcard; without a card the seed stays.
 # A card with a partition table shows mmcblk0 first and mmcblk0p1 a moment
 # later, so wait for p1 until the deadline; the whole disk is only tried
@@ -38,7 +38,7 @@ for d in /dev/mmcblk0p1 /dev/mmcblk0; do
 done
 echo "$status" >/run/sdcard
 cat /run/sdcard >/dev/kmsg 2>/dev/null
-# Swap file on the card, if the owner made one (docs/48: mocord's copy of
+# Swap file on the card, if the owner made one (docs/modem.md: mocord's copy of
 # stock's memory pools is bigger than the free RAM):
 #   dd if=/dev/zero of=/sdcard/.weaveros/swap bs=1M count=64; mkswap /sdcard/.weaveros/swap
 # Compressed swap in RAM first: stock's pools and thread stacks swapped to the

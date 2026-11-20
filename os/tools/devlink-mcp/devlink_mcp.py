@@ -15,7 +15,7 @@ notifications, audio, torch/lights/vibration, clock/alarm/timer, files on
 the card, app logs, settings, an opt-in Linux shell, and `run` for the
 command-line tools on the card). The list of
 features and their names on every surface (app import, SDK, PROMPT.md, this
-server) is os/tools/capabilities.json. See docs/57-phone-agent.md.
+server) is os/tools/capabilities.json. See docs/phone-agent.md.
 
 What changes something is logged on the phone (<data>/devlink.log). The
 owner limits agents in Settings > Developer: calls & SMS, writing files

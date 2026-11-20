@@ -2,7 +2,7 @@
 /*
  * wota: WeaverOS over-the-air update of the phone's own UserImg, through
  * /dev/userimg (kernel: os/linux/kernel/drivers/itel/ums9117-nand.c,
- * docs/62-nand-ota.md).
+ * docs/boot-flash-recovery.md).
  *
  *   wota info                 chip id, stock format record, bad-block map,
  *                             whether writes are built/allowed, counters

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux for the itel IT9220: build the flashable UserImg (docs/40-linux.md).
+# Linux for the itel IT9220: build the flashable UserImg (docs/linux.md).
 #
 #   scripts/build-linux.sh            -> $OUT/user-linux.bin (+ sha256)
 #
@@ -17,7 +17,7 @@
 #               (arm-linux-gnueabihf-); the GUI also needs
 #               `rustup target add armv7-unknown-linux-gnueabihf`
 #   dump/backup-20261106-093440/user.bin   the phone's own UserImg
-#   STOCK_KEY   dual boot (docs/43 route B): holding this stock key code in the
+#   STOCK_KEY   dual boot (docs/calls-and-sms.md route B): holding this stock key code in the
 #               first 8 s keeps the stock phone (calls, SMS, mobile data) for
 #               that boot. Default 0x30 = the 0 key; STOCK_KEY=none = Linux always
 #   LAUNCHER_ONLY=1  reuse $OUT/linux-ram.bin and redo only steps 6 and 7
@@ -87,15 +87,15 @@ cp "$rd/atc" "$out/card/.weaveros/bin/atc"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
 "${CROSS}strip" "$rd/gsmdspd"
 cp "$rd/gsmdspd" "$out/card/.weaveros/bin/gsmdspd"
-# wcnctl: raw access to the Marlin2 Wi-Fi/BT/FM chip through /dev/wcn (docs/61)
+# wcnctl: raw access to the Marlin2 Wi-Fi/BT/FM chip through /dev/wcn (docs/connectivity.md)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnctl" os/linux/rootfs/src/wcnctl.c
 "${CROSS}strip" "$rd/wcnctl"
 cp "$rd/wcnctl" "$out/card/.weaveros/bin/wcnctl"
-# wcnd: Wi-Fi daemon (TAP wlan0, WPA2-PSK, udhcpc) on the same chip (docs/63)
+# wcnd: Wi-Fi daemon (TAP wlan0, WPA2-PSK, udhcpc) on the same chip (docs/connectivity.md)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnd" os/linux/rootfs/src/wcnd.c
 "${CROSS}strip" "$rd/wcnd"
 cp "$rd/wcnd" "$out/card/.weaveros/bin/wcnd"
-# wota: read/verify (and, in a write-enabled kernel, rewrite) UserImg through /dev/userimg (docs/62)
+# wota: read/verify (and, in a write-enabled kernel, rewrite) UserImg through /dev/userimg (docs/boot-flash-recovery.md)
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wota" os/linux/rootfs/src/wota.c
 "${CROSS}strip" "$rd/wota"
 cp "$rd/wota" "$out/card/.weaveros/bin/wota"
@@ -141,7 +141,7 @@ list="$out/initramfs.list"
     echo "file /etc/net.conf $root/os/linux/rootfs/net.conf 0644 0 0"
     echo "file /etc/hosts $root/os/linux/rootfs/hosts 0644 0 0"
     echo "file /etc/nsswitch.conf $root/os/linux/rootfs/nsswitch.conf 0644 0 0"
-    # Marlin2 firmware for ums9117-wcn (docs/45): the phone's own WCNCODE
+    # Marlin2 firmware for ums9117-wcn (docs/connectivity.md): the phone's own WCNCODE
     # partition, cut to the 0x90c00 bytes stock downloads. Not in the repo;
     # without the backup the driver only reads the chip id. WCN_FW=none skips it.
     if [ "$wcn_fw" != none ] && [ -f "$wcn_fw" ]; then

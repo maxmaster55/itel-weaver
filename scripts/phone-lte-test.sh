@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One LTE experiment on the phone (docs/55), with the normal modem service
+# One LTE experiment on the phone (docs/lte.md), with the normal modem service
 # stopped only for its duration and restarted afterwards.
 #
 #   scripts/with-phone.sh scripts/phone-lte-test.sh NAME SECONDS [MOCORD_ARGS...]

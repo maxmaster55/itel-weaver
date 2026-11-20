@@ -1,5 +1,5 @@
 //! Wi-Fi and Bluetooth for wasm apps (module "loom"), on top of wcnd
-//! (crate::wifi, docs/63). Both permissions, "wifi" and "bluetooth", are
+//! (crate::wifi, docs/connectivity.md). Both permissions, "wifi" and "bluetooth", are
 //! sensitive: the owner answers a prompt once per app.
 //!
 //! dev_wifi_state() -> 0 off, 1 not connected, 2 scanning, 3 joining
@@ -13,7 +13,7 @@
 //!   dev_wifi_state), ERR with no such network / bad password length,
 //!   LIMIT more than 3 a minute. An empty password joins an open or a
 //!   saved network. The password is never stored, only the key.
-//! dev_bt_state() -> NONE: no Bluetooth stack yet (docs/63 section 6)
+//! dev_bt_state() -> NONE: no Bluetooth stack yet (docs/connectivity.md section 6)
 //! dev_bt_scan(), dev_bt_results(out, cap), dev_bt_paired(out, cap) -> NONE
 
 use super::{code, rate_ok, write_str, BUSY, ERR, LIMIT, NONE};

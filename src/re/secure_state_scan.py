@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does any stock boot stage leave the ARM Secure state? (docs/43, route C)
+"""Does any stock boot stage leave the ARM Secure state? (docs/calls-and-sms.md, route C)
 
     nix develop .#kernel -c python3 src/re/secure_state_scan.py IMAGE [IMAGE...]
 

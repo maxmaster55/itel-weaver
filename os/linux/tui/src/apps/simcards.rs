@@ -1,5 +1,5 @@
 //! Settings > SIM cards, and the SIM choice before a call or a message
-//! (docs/69-dual-sim.md). Logic only: the pages are the Settings page engine
+//! (docs/modem.md). Logic only: the pages are the Settings page engine
 //! (settings::Page) and the name editor is the APN editor's layout, so the
 //! restyle of those styles these too.
 //!

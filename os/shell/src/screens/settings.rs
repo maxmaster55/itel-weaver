@@ -1377,7 +1377,7 @@ impl Screen for BatteryScreen {
 
 // ----------------------------------------------------------- census
 
-/// Debug page for docs/27: which stock signals arrive, from which task, and
+/// Debug page for docs/boot-flash-recovery.md: which stock signals arrive, from which task, and
 /// how often. Loads on open; 5 reloads (so scrolling is not reset).
 pub struct Census {
     reader: Option<crate::screens::reader::Reader>,

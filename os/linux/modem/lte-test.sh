@@ -1,5 +1,5 @@
 #!/bin/sh
-# lte-test.sh SECONDS [EXTRA_MOCORD_ARGS...] (docs/55 section 0, 2026-11-15)
+# lte-test.sh SECONDS [EXTRA_MOCORD_ARGS...] (docs/lte.md section 0, 2026-11-15)
 # One LTE-mode run of the stock stack: phoned's mocord arguments without
 # AT+SPTESTMODEM=10,254, clean LTE DSP image ($D/ltedsp49.bin = first 0x49E000
 # bytes of ltedsp.bin) and chip id before start-up, SIM + power-on, then the LTE
@@ -29,12 +29,12 @@ sleep 2
 p=$(val 0x81C49948)
 at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
 sleep 5
-# LTE_MODE=21,254: network mode (+SPTESTMODEM, docs/53/55) after the SIM power-on, before the stack power-on
+# LTE_MODE=21,254: network mode (+SPTESTMODEM, docs/modem.md/55) after the SIM power-on, before the stack power-on
 [ -n "$LTE_MODE" ] && echo "mode: $(at "AT+SPTESTMODEM=$LTE_MODE" 'AT+SPTESTMODEM?' | tr '\n' ' ')"
 # MOCORD_UPAGES: pages that come in from here on are the hot set (mocord !upmark)
 [ -n "$MOCORD_UPAGES" ] && at '!upmark' >/dev/null
 # MOCORD_LTELOCK=1: lock the user image (on fault) and the stock thread stacks now, so no
-# SD-card read (evicted code, swap file) stops the stack once the LTE DSP runs (docs/55)
+# SD-card read (evicted code, swap file) stops the stack once the LTE DSP runs (docs/lte.md)
 [ -n "$MOCORD_LTELOCK" ] && echo "ltelock: $(at '!ltelock' | tr -d '\r')"
 at '!call:0x8150B3EE:0' >/dev/null
 t=0

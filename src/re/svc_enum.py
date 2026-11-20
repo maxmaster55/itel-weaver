@@ -1,5 +1,5 @@
 """Dump the APP_MN_* enum name list (user file 0xcc04e8) with codes,
-anchored on APP_MN_CALL_START_IND = 41311 (proven, docs/15)."""
+anchored on APP_MN_CALL_START_IND = 41311 (proven, docs/history.md)."""
 import sys; sys.path.insert(0, '/mnt/data/proj/itel/src/re'); import svc_lib as L
 o = 0xcc04e8; names = []
 # list may be a string table (NUL separated) or pointer table; detect

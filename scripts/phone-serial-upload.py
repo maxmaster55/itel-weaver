@@ -4,7 +4,7 @@
   scripts/phone-serial-upload.py SRC DST [CHUNK]
 
 Only sends USB packets of length 0 or 1 mod 4: until ums9117-musb tail_mode is
-proven, the phone reads the last byte of 2/3-mod-4 packets wrong (docs/44)."""
+proven, the phone reads the last byte of 2/3-mod-4 packets wrong (docs/gsm-dsp.md)."""
 import os,sys,time,tty,hashlib
 fd=os.open('/dev/ttyACM0',os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK); tty.setraw(fd)
 Q=b'\x1b[6n'; REPLY=b'\x1b[24;01R'          # 8 bytes

@@ -9,13 +9,13 @@
  *   leds white:kbd_backlight  keypad light, 1..15
  *   leds vibrator             vibration motor, drive 1..7, auto-off
  *   poweroff, reboot          PMIC power-down bit, PMIC watchdog
- *   watchdog (sysfs)          freeze watchdog, off at boot (docs/47 section 8)
+ *   watchdog (sysfs)          freeze watchdog, off at boot (docs/modem.md section 8)
  *   input "itel headset"      jack (SW_HEADPHONE_INSERT) and button (KEY_MEDIA),
  *                             polled from the PMIC EIC; sysfs "headset"
  *
  * Every sequence is the one the bare-metal WeaverOS build uses on this
- * phone: os/phone/pmic.c (RTC, ADC, efuse, charger; docs/30), torch.c
- * (docs/10), haptics.c (docs/36), fpdoom sys_wdg_reset (restart). Power off
+ * phone: os/phone/pmic.c (RTC, ADC, efuse, charger; docs/device.md), torch.c
+ * (docs/device.md), haptics.c (docs/device.md), fpdoom sys_wdg_reset (restart). Power off
  * is the end of stock POWER_PowerOff (sub_8107a326: ADI 0x40608c20 |= 1,
  * the SC27xx "power down" bit). ADI address = 0x40608000 + the offset
  * Linux's sc27xx drivers use.
@@ -741,7 +741,7 @@ static void outputs_off(struct upmic *p)
 }
 
 /*
- * Freeze watchdog. Modem bring-up can hang the whole phone (docs/46, docs/47);
+ * Freeze watchdog. Modem bring-up can hang the whole phone (docs/gsm-dsp.md, docs/modem.md);
  * with this armed the PMIC restarts it, and the stock boot chain brings Linux
  * back in about 17 s. Off at boot (the loader stops the watchdog), so a
  * broken feed can never make a boot loop:

@@ -52,7 +52,7 @@ pub struct CallScreen {
     hushed: bool,
     /// a message call (devlink /notify): the text shown, hang up by itself
     note: Option<String>,
-    /// ... and spoken to the far end (docs/59): the rendering, and when the
+    /// ... and spoken to the far end (docs/calls-and-sms.md): the rendering, and when the
     /// playback (twice) ends
     speech: Option<crate::speech::Speech>,
     spoken_by: Option<Instant>,
@@ -64,7 +64,7 @@ pub struct CallScreen {
     ssam_id: u32,
     /// answer pressed, the modem not connected yet (shown as "answering…")
     answering: Option<Instant>,
-    /// the SIM an outgoing call goes out on; None until known (docs/69)
+    /// the SIM an outgoing call goes out on; None until known (docs/modem.md)
     sim: Option<u8>,
     /// "ask each time": the SIM choice is open
     picking: bool,

@@ -65,7 +65,7 @@ def main():
                          "blits must be dropped and frames must reach the LCDC")
     ap.add_argument("--no-mem-hook", action="store_true",
                     help="skip the alignment hook: Unicorn's memory hooks break Thumb IT state "
-                         "(the fb.rs panic, docs/27), so use this to check the live path itself")
+                         "(the fb.rs panic, docs/boot-flash-recovery.md), so use this to check the live path itself")
     args = ap.parse_args()
 
     data = open(args.image, "rb").read()

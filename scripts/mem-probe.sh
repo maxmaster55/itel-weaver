@@ -8,7 +8,7 @@
 #
 #   SPD_NOSUDO=1 scripts/mem-probe.sh
 #
-# Addresses (docs/19 investigation, reset-reason agent):
+# Addresses (docs/history.md investigation, reset-reason agent):
 #   0x81C8E0A0  CPU registers saved by the data/prefetch/undef abort handler
 #   0x81C8E208  DFSR   0x81C8E20C IFSR   0x81C8E210 DFAR   0x81C8E214 IFAR
 # A faulting PC inside 0x88CDB000.. is WeaverOS's own blob.

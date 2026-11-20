@@ -7,7 +7,7 @@
  * does: physical blocks 0x160..0x1eb, a bad block replaced through the
  * stock bad-block map, 12-bit BCH in the controller. The register sequences
  * are the stock FDL2 loader's, checked write for write on the PC
- * (ums9117-nand-seq.h, src/re/nand_ota_check.py). docs/62-nand-ota.md.
+ * (ums9117-nand-seq.h, src/re/nand_ota_check.py). docs/boot-flash-recovery.md.
  *
  * Safety, in layers:
  *  - probe maps the registers and allocates DMA memory, nothing else. The

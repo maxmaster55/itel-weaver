@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """wav-to-8k.py IN.wav OUT.pcm : mono 8 kHz S16LE for the phone's call speech
-(mocord `!say`, docs/59). Any rate, 16-bit PCM, mono or stereo (left used).
+(mocord `!say`, docs/calls-and-sms.md). Any rate, 16-bit PCM, mono or stereo (left used).
 Windowed-sinc resampler with a 3.4 kHz cut-off (the GSM voice band), peak
 normalised to -3 dBFS. Pure Python: a few seconds of speech take a second.
 """

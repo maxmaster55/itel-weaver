@@ -1,4 +1,10 @@
-# 57. The phone agent: ask for an app, get it on the phone
+# The phone agent
+
+Ask for an app on the phone, get it built in the cloud; devlink and the MCP server.
+
+<a id="57-phone-agent"></a>
+
+## The phone agent: ask for an app, get it on the phone
 
 Two ways to have an agent make and run apps on the phone:
 
@@ -12,7 +18,7 @@ Two ways to have an agent make and run apps on the phone:
 
 Both use the same app format and template.
 
-## How a request travels
+### How a request travels
 
 ```
 phone (Agent screen)                         cloud                         GitHub (private repo)
@@ -56,12 +62,12 @@ Why this design:
   tailscale node), `phone-agent-deliver.sh` also PUTs the app to the phone.
   Not needed: the branch is the delivery path.
 
-## Owner setup (once)
+### Owner setup (once)
 
 Nothing here is done by the agent that wrote this; no token, routine or
 issue was created.
 
-### A. GitHub token for the phone (both modes)
+#### A. GitHub token for the phone (both modes)
 
 GitHub > Settings > Developer settings > Fine-grained tokens > Generate:
 repository access **only `maxmaster55/itel-weaver`**, permissions
@@ -69,7 +75,7 @@ repository access **only `maxmaster55/itel-weaver`**, permissions
 requests: **Contents: Read and write**, to put the recording on its own
 branch). Expiry as you like.
 
-### B1. Routine mode (recommended)
+#### B1. Routine mode (recommended)
 
 1. Merge this work into the repo's default branch: the routine checks out
    the default branch, and the agent needs `os/tools/phone-agent/`,
@@ -99,14 +105,14 @@ branch). Expiry as you like.
 
 Limits: 30 fires per hour per routine; every fire is a new session.
 
-### B2. Issue mode with the GitHub Action (alternative)
+#### B2. Issue mode with the GitHub Action (alternative)
 
 Copy `os/tools/phone-agent/phone-agent.yml` to `.github/workflows/`, add the
 repo secret `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) or
 `ANTHROPIC_API_KEY`. Uses GitHub Actions minutes. Only people who can open
 issues in the private repo can start it.
 
-### C. The phone
+#### C. The phone
 
 Write `/sdcard/.weaveros/agent.conf` (template:
 `os/tools/phone-agent/agent.conf.example`), e.g. over the USB link:
@@ -123,7 +129,7 @@ The file stays on the card, never in the image or the repo. The phone's
 clock must be roughly right (TLS checks certificate dates); `net` sets it
 at boot.
 
-## Using it on the phone
+### Using it on the phone
 
 Home > **Agent**. Type with the keypad (multi-tap; `#` or OK changes
 abc/ABC/123, right soft key deletes, hold to clear). **Send** (left soft
@@ -148,7 +154,7 @@ and the latest word in a line:
 | `declined` | the agent answered that it can't build it, and why |
 
 The Terminal asks the same backend for **one shell command** (green on an
-empty line; docs/70): such a chat starts with `Shell command:`, shows a
+empty line; docs/linux.md): such a chat starts with `Shell command:`, shows a
 terminal icon, and ends `done` with the command as its message (status
 `command` on the reply branch, PROMPT.md "Shell command requests").
 
@@ -188,7 +194,7 @@ devlink has the same: `GET /agent`, `POST /agent/ask {text}`,
 `agent_chats`, `agent_ask`, `agent_retry`, `agent_delete`. Apps do not get
 these (they would spend the owner's GitHub token).
 
-## Voice requests
+### Voice requests
 
 The owner can say the request instead of typing it, in any language;
 Egyptian Arabic is expected. Claude takes text, images and PDFs, not audio,
@@ -282,7 +288,7 @@ Measured (2026-11-15):
     `transcribe.py` sets `HF_HUB_DISABLE_XET=1` (plain HTTPS from
     huggingface.co and its `*.hf.co` CDN).
 
-## devlink MCP server (agent on a computer)
+### devlink MCP server (agent on a computer)
 
 `os/tools/devlink-mcp/devlink_mcp.py`: Python 3 standard library only,
 stdio MCP. Two groups of tools:
@@ -328,7 +334,7 @@ lets a cloud environment's network secret inject it).
 Key letters: `0-9 * #`, `o` OK, `u d l r` arrows, `[` `]` soft keys, `g`
 green, `e` red; a capital is a long press; `_` waits a second.
 
-### Phone services over devlink
+#### Phone services over devlink
 
 Every route needs the token. Arguments go in the query string or a JSON
 object body; answers are JSON (`{"error": ...}` with a 4xx/5xx code on
@@ -366,7 +372,7 @@ tools* (off) and *Agent: Linux shell* (off). While the shell is allowed the stat
 setting, alarm, data) to `<data>/devlink.log`; both open from Settings >
 Developer. devlink cannot change the scopes or the lock PIN.
 
-### Command-line tools on the card
+#### Command-line tools on the card
 
 The UserImg is full, so the tools are static armv7 (musl) binaries on the
 SD card in `/sdcard/.weaveros/tools/bin`, built by `scripts/build-tools.sh`
@@ -434,7 +440,7 @@ interpreters are not on it. Anything bigger goes through `/shell`.
 they work in the Terminal app, serial and telnet only. Example requests a
 phone user can send are in `os/tools/agent-examples.json`.
 
-### One list of features for every surface
+#### One list of features for every surface
 
 `os/tools/capabilities.json` names each feature once with its app imports
 (`dev_*`), SDK functions (`weaver_phone`), permission, PROMPT.md words,
@@ -467,7 +473,7 @@ misses a surface fails the tests. `--write` regenerates this table:
 | network: signal, operator, radio, registration, roaming, SIM; mobile data on/off | `dev_net_i32`, `dev_net_str`, `dev_data_set` | `net::*` | net | `GET /net`, `POST /net/data` | `network`, `set_mobile_data` |
 | contacts: list and add contacts | `dev_contacts_count`, `dev_contact_str`, `dev_contact_add` | `contacts::*` | contacts | `GET /contacts`, `POST /contacts` | `contacts_list`, `contact_add` |
 | fm: FM radio (the headset is the antenna) | `dev_fm_play`, `dev_fm_stop`, `dev_fm_i32` | `fm::*` | fm | - | - (not wired to devlink yet: the FM chip is owned by the Radio screen or an app while it plays; use push_app or press_keys) |
-| headset: the headset jack and its button (docs/64); sound and the FM radio follow the jack | `dev_headset_i32` | `headset::*` | audio | `GET /headset` | `headset` |
+| headset: the headset jack and its button (docs/device.md); sound and the FM radio follow the jack | `dev_headset_i32` | `headset::*` | audio | `GET /headset` | `headset` |
 | alarm: the Clock's alarm and timer | `dev_alarm_set`, `dev_timer_start` | `alarm::*` | alarm | `POST /alarm`, `POST /timer` | `alarm_set`, `timer_start`, `clock_get` |
 | notify: post to the notification list (and read it from devlink) | `dev_notify` | `notify` | notify | `GET /notifications`, `POST /notifications` | `notifications_list`, `notification_post` |
 | http: HTTP(S) over mobile data | `http_start`, `http_poll`, `http_status`, `http_read`, `http_error`, `dev_http_read_at`, `dev_http_len` | `http::*` | net | - | - (the computer has its own internet; to test the phone's own data path use the shell tool (wget) when the owner allows it) |
@@ -482,11 +488,11 @@ misses a surface fails the tests. `--write` regenerates this table:
 | logs: wtui's log, filtered by app | - | - | - | `GET /log` | `read_log`, `app_log` |
 | apps_and_screen: install, open and remove apps; keys; screenshots; home | - | - | - | `GET /`, `GET /apps`, `PUT /apps/NAME.wasm`, `PUT /run/NAME.wasm`, `POST /run/NAME`, `DELETE /apps/NAME.wasm`, `POST /keys`, `GET /screen`, `POST /home` | `phone_info`, `list_apps`, `push_app`, `run_app`, `delete_app`, `press_keys`, `screenshot`, `go_home` |
 | arabic: Arabic text: shaped, bidi-ordered drawing in every text call; the text field's Arabic keypad; right-to-left layout helpers | `dev_text_lang`, `dev_text_rtl`, `dev_text_fit` | `arabic::*` | - | - | - (drawing and typing happen on the phone; an agent sends and reads Arabic SMS with sms_send/sms_read (UTF-8, sent as UCS-2)) |
-| wifi: Wi-Fi: state, signal, scan, join a network (wcnd, docs/63) | `dev_wifi_state`, `dev_wifi_rssi`, `dev_wifi_info`, `dev_wifi_scan`, `dev_wifi_results`, `dev_wifi_connect` | `wifi::*` | wifi | - | - (not wired yet: devsvc routes would be thin wrappers over crate::wifi (status, scan, connect); Wi-Fi itself is not yet tested on the phone (docs/63)) |
-| bluetooth: Bluetooth: reserved, no stack yet (every call NONE) | `dev_bt_state`, `dev_bt_scan`, `dev_bt_results`, `dev_bt_paired` | `bt::*` | bluetooth | - | - (no Bluetooth stack yet (docs/63 section 6)) |
+| wifi: Wi-Fi: state, signal, scan, join a network (wcnd, docs/connectivity.md) | `dev_wifi_state`, `dev_wifi_rssi`, `dev_wifi_info`, `dev_wifi_scan`, `dev_wifi_results`, `dev_wifi_connect` | `wifi::*` | wifi | - | - (not wired yet: devsvc routes would be thin wrappers over crate::wifi (status, scan, connect); Wi-Fi itself is not yet tested on the phone (docs/connectivity.md)) |
+| bluetooth: Bluetooth: reserved, no stack yet (every call NONE) | `dev_bt_state`, `dev_bt_scan`, `dev_bt_results`, `dev_bt_paired` | `bt::*` | bluetooth | - | - (no Bluetooth stack yet (docs/connectivity.md section 6)) |
 <!-- capabilities:end -->
 
-## Making an app by hand
+### Making an app by hand
 
 ```sh
 scripts/wapp-new.sh stopwatch "Stopwatch"     # os/linux/wapps/src/stopwatch from the template
@@ -499,7 +505,7 @@ The template (`os/linux/wapps/src/template`) is a counter that keeps its
 count in prefs: grid text, a pixel-canvas number, soft keys, keys, prefs.
 It builds to about 7 KB.
 
-## The app ABI (wtui's wasm host)
+### The app ABI (wtui's wasm host)
 
 Host: `os/linux/tui/src/wasm.rs` (wasmi). SDK: `os/vendor/weaver-sdk`
 (crate `loom-app-sdk`, used as `weaver_sdk`). The import module is named
@@ -522,7 +528,7 @@ Host: `os/linux/tui/src/wasm.rs` (wasmi). SDK: `os/vendor/weaver-sdk`
 | Stubs | every other `loom` import links and returns 0 (Wi-Fi, Bluetooth, weaver-sdk's own audio/alarm/background/voice, `log`) |
 | Limits | 10 M wasm instructions per call (render, key, init); a trap or a loop stops the app with its error on screen |
 
-## The phone's hardware and services
+### The phone's hardware and services
 
 Added 2026-11-15 so an app the agent writes can use the phone itself ("flash
 the torch with a song's beat" and the like). Host: `os/linux/tui/src/devapi/`
@@ -547,8 +553,8 @@ reference for app authors, with examples, is in
 | Alarm | `dev_alarm_set`, `dev_timer_start` | `cx.clock` (the Clock app's alarm/timer, `alarm.txt`) |
 | Notify | `dev_notify` | `cx.notifs` |
 | HTTP | `http_start/poll/status/read/error` (weaver-sdk names), `dev_http_read_at`, `dev_http_len` | `net::request` on a worker thread; body <= 64 KB, response <= 256 KB |
-| Headset | `dev_headset_i32(which)` (perm `audio`): 0 bits, 1 plugged, 2 button presses, 3 sound on the headset | `crate::headset` (sysfs `40600000.pmic/headset`, route `40020000.audio/route`; docs/64); devlink `GET /headset` |
-| Wi-Fi | `dev_wifi_state/rssi/info/scan/results/connect` | `crate::wifi`: the `wcnd` socket `/run/wcnd.sock` (scan, connect on a thread) and its state file `/run/wcnd.state` (docs/63) |
+| Headset | `dev_headset_i32(which)` (perm `audio`): 0 bits, 1 plugged, 2 button presses, 3 sound on the headset | `crate::headset` (sysfs `40600000.pmic/headset`, route `40020000.audio/route`; docs/device.md); devlink `GET /headset` |
+| Wi-Fi | `dev_wifi_state/rssi/info/scan/results/connect` | `crate::wifi`: the `wcnd` socket `/run/wcnd.sock` (scan, connect on a thread) and its state file `/run/wcnd.state` (docs/connectivity.md) |
 | Bluetooth | `dev_bt_state/scan/results/paired` | none yet: permission checked, then `NONE` |
 | Platform | `dev_has(cap)`, `platform_i32` 5 and 20-39 | real presence checks (no notification LED, no sensors; 36 headset jack, 37 camera = no, 38 Wi-Fi (wcnd installed), 39 Bluetooth = no) |
 | Permissions | `dev_perm`, `dev_perm_request`, `dev_keep_awake` | manifest `"perms"`; owner prompt over the app; `<data>/wapps/perms.txt`; Settings > Apps |
@@ -576,7 +582,7 @@ at level 780. Device check
 tone, network, battery, contacts (52), call log, SMS inbox, HTTP 200 over
 EDGE, the permission prompts and an undeclared perm (-2).
 
-## Files
+### Files
 
 | Path | What |
 | --- | --- |
@@ -599,13 +605,13 @@ EDGE, the permission prompts and an undeclared perm (-2).
 | `scripts/wapp-new.sh`, `wapp-build.sh`, `wapp-push.sh` | make, build, push an app |
 | `scripts/phone-agent-deliver.sh` | the cloud agent's status/delivery step |
 
-## Cost on the phone
+### Cost on the phone
 
 The ARM wtui grows from 3.59 MB to 4.38 MB (rustls, ring, the Mozilla root
 list). Network work runs on one short-lived thread (256 KB stack) only
 while sending or polling; nothing runs when the Agent screen is closed.
 
-## Not done / open
+### Not done / open
 
 - Voice: no end-to-end run through a cloud session yet. The routine or
   Action is not set up, and master does not have os/tools/phone-agent yet.

@@ -16,7 +16,7 @@
  * and the kernel's (or its own) u16/u32/bool types.
  *
  * Stock addresses in the comments are in the phone's KernelImg
- * (dump/hello-20261106-092734/kernel.bin); docs/44-linux-gsm.md.
+ * (dump/hello-20261106-092734/kernel.bin); docs/gsm-dsp.md.
  */
 #ifndef UMS9117_GSMDSP_SEQ_H
 #define UMS9117_GSMDSP_SEQ_H
@@ -127,7 +127,7 @@ static inline void gd_hw_clear_shared(struct gd_hw *hw)
 	/*
 	 * l1c_clear_td2, called from 0x80f3f6b8: zero 0xb0ac bytes of shared
 	 * block B (second response queue at +0x1c9c, indices +0x1d14/+0x1d18).
-	 * Our 3 MB image load leaves the file's 0xff padding there (docs/46).
+	 * Our 3 MB image load leaves the file's 0xff padding there (docs/gsm-dsp.md).
 	 */
 	for (off = 0; off < GD_BLOCK_B_CLEAR; off += 2)
 		gd_w16(hw, GD_RAM, GD_BLOCK_B + off, 0);
@@ -144,7 +144,7 @@ static inline void gd_hw_clear_shared(struct gd_hw *hw)
 static inline void gd_hw_start(struct gd_hw *hw, u32 entry, bool cold)
 {
 	/*
-	 * Only the restart sets the ready word. On the phone (docs/47 section
+	 * Only the restart sets the ready word. On the phone (docs/modem.md section
 	 * 7.2) the DSP passes its boot stall when stock's cold start 0x8119941e
 	 * runs, and stalls when this word was set to 1 first.
 	 */

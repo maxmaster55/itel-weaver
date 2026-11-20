@@ -2,8 +2,8 @@
  * itel IT9220 / Unisoc UMS9117 — board definitions for our own kernel.
  *
  * Everything here was recovered by reverse engineering the stock bootloaders
- * (BOOT0 / BOOT1 / FDL1) — see docs/01-device-facts.md and
- * docs/03-modification-plan.md.
+ * (BOOT0 / BOOT1 / FDL1) — see docs/device.md and
+ * docs/history.md.
  */
 
 #ifndef BOARD_H

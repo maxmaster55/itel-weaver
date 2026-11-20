@@ -1,5 +1,5 @@
 # /sdcard/.weaveros/agent.conf on the phone (never commit a filled copy).
-# The Agent screen reads it each time it opens. See docs/57-phone-agent.md.
+# The Agent screen reads it each time it opens. See docs/phone-agent.md.
 
 # routine: POST to a Claude Code routine's API trigger (claude.ai subscription)
 # issue:   open a GitHub issue labelled phone-agent (a routine with an

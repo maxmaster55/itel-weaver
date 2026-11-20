@@ -636,8 +636,8 @@ pub fn platform(cap: i32) -> i32 {
         30 | 31 | 33 | 34 | 35 => true, // contacts, HTTP, audio analysis, alarm, notifications
         32 => false,                      // motion/light/proximity sensors: none
         36 => has(crate::headset::JACK),  // headset jack
-        37 => false,                      // camera: not in this build (docs/64)
-        38 => has(crate::wifi::WCND),      // Wi-Fi (wcnd, docs/63)
+        37 => false,                      // camera: not in this build (docs/device.md)
+        38 => has(crate::wifi::WCND),      // Wi-Fi (wcnd, docs/connectivity.md)
         39 => false,                      // Bluetooth: no stack yet
         _ => return 0,
     };

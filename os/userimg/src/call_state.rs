@@ -1,5 +1,5 @@
 //! Pure call-state logic of the hosted build; no firmware calls, so the
-//! host tests (tests/call_state.rs) can run it. Stock facts: docs/43.
+//! host tests (tests/call_state.rs) can run it. Stock facts: docs/calls-and-sms.md.
 use wp_shell::platform::CallPhase;
 
 /// Stock's own state of its current call (ccapp.c call context).

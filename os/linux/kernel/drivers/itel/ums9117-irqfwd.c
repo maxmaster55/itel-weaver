@@ -2,7 +2,7 @@
 /*
  * itel IT9220 (Unisoc UMS9117): hand modem interrupt lines to a process.
  *
- * mocord runs stock MOCOR's modem code in a Linux process (docs/47, docs/48).
+ * mocord runs stock MOCOR's modem code in a Linux process (docs/modem.md, docs/modem.md).
  * Stock's interrupt handlers must run there too, but the interrupt controller
  * belongs to Linux. This driver claims a line for the process that has
  * /dev/mocirq open; when it fires the line is masked, the process gets a

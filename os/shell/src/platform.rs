@@ -382,7 +382,7 @@ pub trait Platform {
     fn http_cancel(&mut self) {}
 
     /// Diagnostic text: counts of the stock signals this build has seen
-    /// (docs/27). None where the build has no stock OS underneath.
+    /// (docs/boot-flash-recovery.md). None where the build has no stock OS underneath.
     fn signal_census(&self) -> Option<String> { None }
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline check of the launcher's stock key (os/userimg/src/launch.c built
-with -DWOS_STOCK_KEY, docs/43). Never touches the phone.
+with -DWOS_STOCK_KEY, docs/calls-and-sms.md). Never touches the phone.
 
     nix develop .#kernel -c python3 src/re/userimg_dualboot_emu.py [WORKDIR]
 

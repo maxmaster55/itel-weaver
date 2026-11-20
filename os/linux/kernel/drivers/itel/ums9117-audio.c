@@ -4,7 +4,7 @@
  *
  *   card "IT9220", pcmC0D0p: S16_LE, mono, 8000..48000 Hz
  *
- * The sound path is the stock one (docs/42-linux-audio.md):
+ * The sound path is the stock one (docs/linux.md):
  *
  *   PCM buffer -> AP DMA (two channels, requests 30 and 29)
  *     -> VBC DA FIFOs 0x40021004 / 0x40021000
@@ -14,11 +14,11 @@
  * Every register write below is one the stock KernelImg makes when it plays
  * PCM on the loudspeaker; src/re/audio_trace_emu.py prints that sequence
  * with the stock code addresses, and the comments name them. What is NOT
- * taken from stock is listed in docs/42: both DMA channels read the same
+ * taken from stock is listed in docs/linux.md: both DMA channels read the same
  * mono buffer (stock keeps one buffer per channel), a period is re-armed
  * from the interrupt handler, and the speaker gain default.
  *
- * FM radio (docs/58): the Marlin2 chip sends the radio's audio digitally to
+ * FM radio (docs/linux.md): the Marlin2 chip sends the radio's audio digitally to
  * the VBC, which feeds the same DAC and speaker path straight from that
  * input, with no DMA. Stock's ARMVB_FM_Play (UserImg 0x8868270e) opens the
  * audio device with flags 0xC0000080 instead of the PCM's 0xC0001000; the
@@ -27,7 +27,7 @@
  * speaker on, "0" turns it off. While it is on the playback PCM cannot be
  * opened; the capture PCM can, and then records the radio itself: stock's
  * ARMVB_FMAd_Play (UserImg 0x88682f10) opens the AD side with 0x30000080
- * and no codec input, so the AD FIFOs carry the FM input (docs/58).
+ * and no codec input, so the AD FIFOs carry the FM input (docs/linux.md).
  *
  * Output route (sysfs "route": speaker or headphone) for the PCM and FM:
  * the headphone part is the stock route 4 sequence (audio_trace_emu.py hp):
@@ -37,7 +37,7 @@
  * the PMIC driver).
  *
  * Microphone (pcmC0D0c, S16_LE mono, 8000..48000 Hz in 4000 Hz steps), the
- * stock record sequence (flags 0x30001000, docs/42 "Microphone"): the ADC
+ * stock record sequence (flags 0x30001000, docs/linux.md "Microphone"): the ADC
  * and the main microphone bias in the SC2720, ADC rate and enables in the
  * codec digital part, the VBC's two AD FIFOs 0x40021014 / 0x40021010 read by
  * AP DMA channels 2 and 3 (requests 32 and 31). Both run, as in stock; the

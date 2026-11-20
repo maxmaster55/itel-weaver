@@ -267,7 +267,7 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
     let r = match route.as_str() {
         "GET /device" => device(ctx),
         "GET /battery" => ok(battery(ctx)),
-        // the headset jack (docs/64); read only
+        // the headset jack (docs/device.md); read only
         "GET /headset" => ok(match crate::headset::read() {
             Some((p, b, n)) => json!({ "plugged": p, "button": b, "presses": n, "headphone": crate::headset::routed_to_headphone() == Some(true) }),
             None => json!({ "plugged": null, "driver": false }),
@@ -294,7 +294,7 @@ pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> 
             }
             ok(json!({ "ok": true }))
         }
-        // in-call controls (crate::incall, docs/65)
+        // in-call controls (crate::incall, docs/calls-and-sms.md)
         "POST /call/speaker" | "POST /call/mute" | "POST /call/volume" | "POST /call/hold" | "POST /call/merge" | "POST /call/end" | "POST /call/reject" => call_ctl(ctx, &route, &a),
         "GET /sms" => sms_list(ctx, &a),
         "GET /sms/read" => sms_read(ctx, &a),

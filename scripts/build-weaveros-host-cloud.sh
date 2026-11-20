@@ -18,7 +18,7 @@ cc() { clang $T -c -mthumb -mfloat-abi=softfp -mfpu=vfpv3-d16 -O2 -ffreestanding
 clang $T -c -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 python3 src/re/fw_map_check.py >/dev/null
 cc -DWOS_DIAG ${FW_CFLAGS:-} os/userimg/src/glue.c -o "$out/glue.o"
-# USB debug link (os/usbdbg, docs/38); HOST_CFLAGS=-DWOS_NO_USBDBG leaves it off.
+# USB debug link (os/usbdbg, docs/boot-flash-recovery.md); HOST_CFLAGS=-DWOS_NO_USBDBG leaves it off.
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} -Ios/usbdbg os/userimg/src/host.c -o "$out/host.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/usbdbg/usbdbg_proto.c -o "$out/usbdbg_proto.o"
 cc -Wall -Wextra -Werror ${FW_CFLAGS:-} ${HOST_CFLAGS:-} os/usbdbg/usbdbg_musb.c -o "$out/usbdbg_musb.o"

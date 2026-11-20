@@ -4,7 +4,7 @@
  * Mentor MUSB core at 0x20200000 (drivers/usb/musb), peripheral only, PIO.
  *
  * The power-up is the stock kernel's plug-in path, read from its KernelImg
- * (docs/40-linux.md has the addresses of the stock code):
+ * (docs/linux.md has the addresses of the stock code):
  *
  *   AHB_EB bit 4 on (0x20e01000 = 0x10), 10 ms
  *   AHB_RST bits 4..6 pulsed (0x20e01004 = 0x70, 10 ms, 0x20e02004 = 0x70)
@@ -17,7 +17,7 @@
  * INTRTXE = 1, which is what the musb core does when a gadget connects.
  *
  * Any access to the MUSB registers while AHB_EB bit 4 is clear aborts the
- * CPU (docs/38). So the clock is switched on in probe, before the musb-hdrc
+ * CPU (docs/boot-flash-recovery.md). So the clock is switched on in probe, before the musb-hdrc
  * device exists, it is read back before the core may touch a register, and
  * it is only switched off after that device is gone. It stays on while the
  * driver is bound, cable or not.

@@ -1,6 +1,6 @@
 //! Settings > Operating system: switch the phone to the stock OS.
 //!
-//! The UserImg holds both systems (docs/66): the stock phone, unchanged, and
+//! The UserImg holds both systems (docs/boot-flash-recovery.md): the stock phone, unchanged, and
 //! the launcher that hands the phone to Linux. Nothing is written to flash
 //! here. The launcher reads one choice file on the card at power-on:
 //! present = stay in stock. In stock, dialling *#932837# ("WEAVER") deletes

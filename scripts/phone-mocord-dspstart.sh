@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run stock MOCOR's layer-1 init and its own GSM DSP start inside Linux on the
-# phone with mocord (docs/47 §7), reading the DSP's state right after the start.
+# phone with mocord (docs/modem.md §7), reading the DSP's state right after the start.
 # Output is live, so if the phone freezes the last line shows how far it got.
 #
 #   scripts/phone-mocord-dspstart.sh A   layer-1 init + DSP start only

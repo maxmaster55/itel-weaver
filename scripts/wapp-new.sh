@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wapp-new.sh NAME ["Display Name"]: start a phone app from the template in
 # os/linux/wapps/src/NAME (crate, manifest id and name set). Then edit
-# src/lib.rs and run scripts/wapp-build.sh NAME. See docs/57-phone-agent.md.
+# src/lib.rs and run scripts/wapp-build.sh NAME. See docs/phone-agent.md.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 name=${1:?usage: wapp-new.sh NAME [\"Display Name\"]}

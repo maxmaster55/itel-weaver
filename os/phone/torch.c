@@ -3,7 +3,7 @@
 
 /* ADI access is supplied by fpdoom's UMS9117 system layer. The board mapping,
  * clock gates and current setting are recovered from this phone's KernelImg;
- * see docs/10-torch.md. There is no GPIO number to guess here.
+ * see docs/device.md. There is no GPIO number to guess here.
  */
 extern uint32_t adi_read(uint32_t addr);
 extern void adi_write(uint32_t addr, uint32_t value);

@@ -3,7 +3,7 @@
 
 /* Vibration motor and keypad backlight: two PMIC (SC2720) current drivers,
  * reached over ADI like the flashlight (torch.c). Recovered from the stock
- * kernel's analog_phy.c, the same file and table docs/10-torch.md traces:
+ * kernel's analog_phy.c, the same file and table docs/device.md traces:
  *
  *   0x80f46e4c  analog init: module enable 0x40608c08 |= 0x200,
  *               RTC clock enable 0x40608c10 |= 0x80 and |= 0x1000
@@ -14,7 +14,7 @@
  *               "Vibrator vlaue = %d V,POWER_ON" with level + 28, i.e. tenths
  *               of a volt: level 1 = 2.9 V, 7 = 3.5 V.
  *
- * Verified in firmware only (docs/36). The motor and the LEDs still need the
+ * Verified in firmware only (docs/device.md). The motor and the LEDs still need the
  * owner's test on the phone. */
 extern uint32_t adi_read(uint32_t addr);
 extern void adi_write(uint32_t addr, uint32_t value);

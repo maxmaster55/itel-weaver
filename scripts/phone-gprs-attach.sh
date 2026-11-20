@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GPRS attach on a running mocord (scripts/phone-mocord-serve.sh start), with
 # the local gates that keep stock's GMM from sending the attach forced open
-# (2026-11-14, research/gprs/ in agent-scratch; docs/18):
+# (2026-11-14, research/gprs/ in agent-scratch; docs/handoff.md):
 #   - [[0x81C3B374]+12] (NV-loaded config, 424 bytes): must be 1, else
 #     0x81817AA4 only marks the attach pending (gmm+2164 = 4, trace 0x30002eb)
 #   - GMM byte +2225 "PS available from RR" = 1 and sub-state +2148 = 1: the

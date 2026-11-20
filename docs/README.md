@@ -1,106 +1,106 @@
-# Docs index
+# Docs
 
-Start with [../AGENTS.md](../AGENTS.md), then [../os/linux/README.md](../os/linux/README.md)
-(Quick start, drivers, programs). Linux is the current path; the hosted and
-RAM-mode docs (01-39) are the history and the hardware facts.
+Start with [../AGENTS.md](../AGENTS.md) (rules, setup, build), then
+[../os/linux/README.md](../os/linux/README.md) (Linux quick start, logs, health checks).
+Linux is the current path; the RAM-mode and hosted UserImg work is in history.md.
 
-**Duplicate numbers.** Four numbers are used twice: 19 (heap evidence, boot
-loop), 33 (Glowgrid design, stock cloud phone), 47 (Linux readiness, MOCOR
-compat layer) and 56 (GSM registration, SIM SMS and phonebook). The files are
-not renamed because other files link to them; always link the full file name.
-(Doc 35's title says 34; its file name is the one that counts.)
+| File | What |
+| --- | --- |
+| [handoff.md](handoff.md) | Latest state first. Older entries are in [history.md](history.md#handoff-log). |
+| [linux.md](linux.md) | The current path: Linux 6.12 started from the UserImg launcher. Drivers, audio, FM, terminal. |
+| [modem.md](modem.md) | The stock modem stack running as a Linux process: interfaces, scheduler, timers, SIM, registration, dual SIM. |
+| [calls-and-sms.md](calls-and-sms.md) | Call routes, in-call features, call speech, SMS and the SIM phonebook. |
+| [connectivity.md](connectivity.md) | Getting the phone online: GPRS data through mocord, the Marlin2 Wi-Fi/BT chip, HTTP(S). |
+| [phone-agent.md](phone-agent.md) | Ask for an app on the phone, get it built in the cloud; devlink and the MCP server. |
+| [ui-and-apps.md](ui-and-apps.md) | wtui and its Rune design, apps written in Weave, media, sounds. |
+| [gsm-dsp.md](gsm-dsp.md) | The GSM DSP under Linux: what drives it, and the hardware interface spec. |
+| [lte.md](lte.md) | The LTE power-on path in stock MOCOR and what mocord must provide. |
+| [device.md](device.md) | Facts about the itel IT9220 / UMS9117 and the stock MOCOR firmware that every route depends on. |
+| [boot-flash-recovery.md](boot-flash-recovery.md) | How images get onto the phone, how to always get back, and how WeaverOS boots. |
+| [history.md](history.md) | Superseded by Linux. Kept for the evidence and the reasoning behind today's design. |
 
-## Start here
+Research notes without a home are in [research/](research/).
 
-- [18-handoff.md](18-handoff.md): latest handoff notes (long; newest status is also in AGENTS.md)
-- [40-linux.md](40-linux.md): Linux on the IT9220: design, hardware facts, build
-- [41-linux-missing.md](41-linux-missing.md): what the Linux image is missing and where to start
-- [47-linux-readiness.md](47-linux-readiness.md): Linux readiness check, 2026-11-13
+## Old doc numbers
 
-## Device and hardware
+The docs used to be 76 numbered files (`docs/NN-name.md`). Code comments and old
+commits still say `docs/55` or `docs/47 §7`: find the number below. Each old doc
+is a section of the new file with an anchor named after its old file name
+(`lte.md#55-lte-path`), and its own section numbers (§7) are unchanged.
 
-- [01-device-facts.md](01-device-facts.md): the phone's facts
-- [04-hardware-map.md](04-hardware-map.md): UMS9117 hardware map
-- [10-torch.md](10-torch.md): flashlight
-- [36-vibration-keypad-light.md](36-vibration-keypad-light.md): vibration motor and keypad light
-- [30-pmic-rtc-battery-sd.md](30-pmic-rtc-battery-sd.md): SD card, RTC, battery
-- [64-headset-fm-camera.md](64-headset-fm-camera.md): headset jack, headphone output, camera, other hardware
-
-## Boot, flash and recovery
-
-- [02-flashing-runbook.md](02-flashing-runbook.md): flashing runbook
-- [03-modification-plan.md](03-modification-plan.md): plan for replacing the OS
-- [14-userimg-recovery.md](14-userimg-recovery.md): can UserImg-only flashing always be recovered
-- [19-userimg-bootloop.md](19-userimg-bootloop.md): a UserImg boot-loop and its fix
-- [20-boot-animation.md](20-boot-animation.md): boot-animation diagnostic
-- [21-startup-and-addresses.md](21-startup-and-addresses.md): startup sequence and addresses
-- [27-stock-free-boot.md](27-stock-free-boot.md): plan for booting without stock
-- [28-weaveros-only-boot.md](28-weaveros-only-boot.md): the launcher UserImg
-- [62-nand-ota.md](62-nand-ota.md): OTA, Linux rewrites its own UserImg (wota)
-- [66-stock-os-switch.md](66-stock-os-switch.md): switching between WeaverOS and stock
-- [38-usb-debug.md](38-usb-debug.md): USB debug link
-
-## Linux kernel drivers
-
-- [40-linux.md](40-linux.md): LCD, keypad, SD, USB, PMIC
-- [42-linux-audio.md](42-linux-audio.md): speaker and microphone
-- [44-linux-gsm.md](44-linux-gsm.md), [46-gsm-dsp-spec.md](46-gsm-dsp-spec.md): the GSM DSP
-- [47-mocor-compat-layer.md](47-mocor-compat-layer.md), [48-threadx-user-port.md](48-threadx-user-port.md): mocord's interrupts and scheduler
-- [61-wcn-protocol.md](61-wcn-protocol.md): the Wi-Fi/BT/FM chip protocol
-- [62-nand-ota.md](62-nand-ota.md): the NAND driver
-- [58-fm-radio.md](58-fm-radio.md): FM radio
-
-## Modem and GSM (mocord)
-
-- [05-mocor-interface.md](05-mocor-interface.md), [11-mocor-modem.md](11-mocor-modem.md), [17-mocor-services.md](17-mocor-services.md): the stock MOCOR interfaces
-- [47-mocor-compat-layer.md](47-mocor-compat-layer.md): running stock's modem stack in Linux
-- [49-stock-trace-decoding.md](49-stock-trace-decoding.md): stock trace functions
-- [50-control-interface.md](50-control-interface.md): the mocord AT/MN control interface
-- [51-modem-timers.md](51-modem-timers.md): modem timers and the frame start
-- [52-sim-poweron.md](52-sim-poweron.md): SIM power-on
-- [53-gsm-only-mode.md](53-gsm-only-mode.md): GSM-only power-on
-- [56-gsm-registration.md](56-gsm-registration.md): why layer 1 never saw the DSP's answers
-- [60-sim-toolkit.md](60-sim-toolkit.md): SIM Toolkit
-- [69-dual-sim.md](69-dual-sim.md): dual SIM, `!sim:N`, `!datasim:N`
-
-## LTE
-
-- [55-lte-path.md](55-lte-path.md): the LTE power-on path and what mocord must provide
-
-## Data, Wi-Fi and internet
-
-- [32-internet-and-browser.md](32-internet-and-browser.md): internet and browser research
-- [35-mobile-data-http.md](35-mobile-data-http.md): mobile data and HTTP(S) (hosted build)
-- [45-linux-wifi-and-data.md](45-linux-wifi-and-data.md): Wi-Fi hardware and mobile data under Linux
-- [54-data-and-audio.md](54-data-and-audio.md): mobile data to Linux, call audio designs
-- [63-wifi-bt.md](63-wifi-bt.md): Wi-Fi and Bluetooth under Linux
-
-## Calls, SMS and SIM
-
-- [29-calls-and-sms.md](29-calls-and-sms.md), [31-hosted-calls-sms.md](31-hosted-calls-sms.md), [23-phase2-continuation.md](23-phase2-continuation.md): calls and SMS in the hosted build
-- [43-calls.md](43-calls.md): the four call routes and what is proven
-- [56-sim-sms-phonebook.md](56-sim-sms-phonebook.md): SIM SMS and phonebook
-- [59-call-speech.md](59-call-speech.md): the phone speaks into a call (wsay)
-- [65-calls-in-call.md](65-calls-in-call.md): in-call controls, call waiting, emergency, voicemail
-- [69-dual-sim.md](69-dual-sim.md): dual SIM
-
-## UI, apps and media
-
-- [67-rune-design.md](67-rune-design.md): wtui in the Rune design (current)
-- [68-audiobooks.md](68-audiobooks.md): audiobooks
-- [07-sound-design.md](07-sound-design.md), [08-files-and-media.md](08-files-and-media.md), [39-hosted-sound-and-microphone.md](39-hosted-sound-and-microphone.md): sound and files (hosted)
-- [33-glowgrid-design.md](33-glowgrid-design.md): the older Glowgrid look
-- [34-weave-apps.md](34-weave-apps.md): WeaverOS apps and the voice app builder
-- [24-flicker-and-stock-removal.md](24-flicker-and-stock-removal.md): stock UI flicker, removing the stock MMI
-
-## Agent
-
-- [57-phone-agent.md](57-phone-agent.md): the phone agent, devlink, the MCP server, `/run` tools on the card
-
-## Hosted WeaverOS (history, replaced by Linux)
-
-- [06-weaveros-missing-features.md](06-weaveros-missing-features.md), [09-native-storage.md](09-native-storage.md), [12-library-plan.md](12-library-plan.md), [13-phone-test-checklist.md](13-phone-test-checklist.md), [15-userimg-integration.md](15-userimg-integration.md), [16-weaveros-standalone.md](16-weaveros-standalone.md), [22-hosted-reboot-findings.md](22-hosted-reboot-findings.md), [25-porting.md](25-porting.md), [37-hosted-sd-card-and-flashlight.md](37-hosted-sd-card-and-flashlight.md), [33-stock-cloud-phone-and-hub.md](33-stock-cloud-phone-and-hub.md)
-- [19-heap-evidence.md](19-heap-evidence.md): kernel heap evidence
-- [26-linux-feasibility.md](26-linux-feasibility.md): the feasibility study that led to Linux
-
-Research notes without a number are in [research/](research/).
+| Old | Now in |
+| --- | --- |
+| 01-device-facts | [device.md](device.md#01-device-facts) |
+| 02-flashing-runbook | [boot-flash-recovery.md](boot-flash-recovery.md#02-flashing-runbook) |
+| 03-modification-plan | [history.md](history.md#03-modification-plan) |
+| 04-hardware-map | [device.md](device.md#04-hardware-map) |
+| 05-mocor-interface | [device.md](device.md#05-mocor-interface) |
+| 06-weaveros-missing-features | [history.md](history.md#06-weaveros-missing-features) |
+| 07-sound-design | [ui-and-apps.md](ui-and-apps.md#07-sound-design) |
+| 08-files-and-media | [ui-and-apps.md](ui-and-apps.md#08-files-and-media) |
+| 09-native-storage | [history.md](history.md#09-native-storage) |
+| 10-torch | [device.md](device.md#10-torch) |
+| 11-mocor-modem | [modem.md](modem.md#11-mocor-modem) |
+| 12-library-plan | [history.md](history.md#12-library-plan) |
+| 13-phone-test-checklist | [history.md](history.md#13-phone-test-checklist) |
+| 14-userimg-recovery | [boot-flash-recovery.md](boot-flash-recovery.md#14-userimg-recovery) |
+| 15-userimg-integration | [history.md](history.md#15-userimg-integration) |
+| 16-weaveros-standalone | [history.md](history.md#16-weaveros-standalone) |
+| 17-mocor-services | [modem.md](modem.md#17-mocor-services) |
+| 18-handoff | [handoff.md](handoff.md#18-handoff) |
+| 19-heap-evidence | [history.md](history.md#19-heap-evidence) |
+| 19-userimg-bootloop | [history.md](history.md#19-userimg-bootloop) |
+| 20-boot-animation | [history.md](history.md#20-boot-animation) |
+| 21-startup-and-addresses | [device.md](device.md#21-startup-and-addresses) |
+| 22-hosted-reboot-findings | [history.md](history.md#22-hosted-reboot-findings) |
+| 23-phase2-continuation | [calls-and-sms.md](calls-and-sms.md#23-phase2-continuation) |
+| 24-flicker-and-stock-removal | [history.md](history.md#24-flicker-and-stock-removal) |
+| 25-porting | [device.md](device.md#25-porting) |
+| 26-linux-feasibility | [linux.md](linux.md#26-linux-feasibility) |
+| 27-stock-free-boot | [boot-flash-recovery.md](boot-flash-recovery.md#27-stock-free-boot) |
+| 28-weaveros-only-boot | [boot-flash-recovery.md](boot-flash-recovery.md#28-weaveros-only-boot) |
+| 29-calls-and-sms | [calls-and-sms.md](calls-and-sms.md#29-calls-and-sms) |
+| 30-pmic-rtc-battery-sd | [device.md](device.md#30-pmic-rtc-battery-sd) |
+| 31-hosted-calls-sms | [calls-and-sms.md](calls-and-sms.md#31-hosted-calls-sms) |
+| 32-internet-and-browser | [connectivity.md](connectivity.md#32-internet-and-browser) |
+| 33-glowgrid-design | [ui-and-apps.md](ui-and-apps.md#33-glowgrid-design) |
+| 33-stock-cloud-phone-and-hub | [history.md](history.md#33-stock-cloud-phone-and-hub) |
+| 34-weave-apps | [ui-and-apps.md](ui-and-apps.md#34-weave-apps) |
+| 35-mobile-data-http | [connectivity.md](connectivity.md#35-mobile-data-http) |
+| 36-vibration-keypad-light | [device.md](device.md#36-vibration-keypad-light) |
+| 37-hosted-sd-card-and-flashlight | [history.md](history.md#37-hosted-sd-card-and-flashlight) |
+| 38-usb-debug | [boot-flash-recovery.md](boot-flash-recovery.md#38-usb-debug) |
+| 39-hosted-sound-and-microphone | [history.md](history.md#39-hosted-sound-and-microphone) |
+| 40-linux | [linux.md](linux.md#40-linux) |
+| 41-linux-missing | [linux.md](linux.md#41-linux-missing) |
+| 42-linux-audio | [linux.md](linux.md#42-linux-audio) |
+| 43-calls | [calls-and-sms.md](calls-and-sms.md#43-calls) |
+| 44-linux-gsm | [gsm-dsp.md](gsm-dsp.md#44-linux-gsm) |
+| 45-linux-wifi-and-data | [connectivity.md](connectivity.md#45-linux-wifi-and-data) |
+| 46-gsm-dsp-spec | [gsm-dsp.md](gsm-dsp.md#46-gsm-dsp-spec) |
+| 47-linux-readiness | [linux.md](linux.md#47-linux-readiness) |
+| 47-mocor-compat-layer | [modem.md](modem.md#47-mocor-compat-layer) |
+| 48-threadx-user-port | [modem.md](modem.md#48-threadx-user-port) |
+| 49-stock-trace-decoding | [modem.md](modem.md#49-stock-trace-decoding) |
+| 50-control-interface | [modem.md](modem.md#50-control-interface) |
+| 51-modem-timers | [modem.md](modem.md#51-modem-timers) |
+| 52-sim-poweron | [modem.md](modem.md#52-sim-poweron) |
+| 53-gsm-only-mode | [modem.md](modem.md#53-gsm-only-mode) |
+| 54-data-and-audio | [connectivity.md](connectivity.md#54-data-and-audio) |
+| 55-lte-path | [lte.md](lte.md#55-lte-path) |
+| 56-gsm-registration | [modem.md](modem.md#56-gsm-registration) |
+| 56-sim-sms-phonebook | [calls-and-sms.md](calls-and-sms.md#56-sim-sms-phonebook) |
+| 57-phone-agent | [phone-agent.md](phone-agent.md#57-phone-agent) |
+| 58-fm-radio | [linux.md](linux.md#58-fm-radio) |
+| 59-call-speech | [calls-and-sms.md](calls-and-sms.md#59-call-speech) |
+| 60-sim-toolkit | [modem.md](modem.md#60-sim-toolkit) |
+| 61-wcn-protocol | [connectivity.md](connectivity.md#61-wcn-protocol) |
+| 62-nand-ota | [boot-flash-recovery.md](boot-flash-recovery.md#62-nand-ota) |
+| 63-wifi-bt | [connectivity.md](connectivity.md#63-wifi-bt) |
+| 64-headset-fm-camera | [device.md](device.md#64-headset-fm-camera) |
+| 65-calls-in-call | [calls-and-sms.md](calls-and-sms.md#65-calls-in-call) |
+| 66-stock-os-switch | [boot-flash-recovery.md](boot-flash-recovery.md#66-stock-os-switch) |
+| 67-rune-design | [ui-and-apps.md](ui-and-apps.md#67-rune-design) |
+| 68-audiobooks | [ui-and-apps.md](ui-and-apps.md#68-audiobooks) |
+| 69-dual-sim | [modem.md](modem.md#69-dual-sim) |
+| 70-terminal-typing | [linux.md](linux.md#70-terminal-typing) |

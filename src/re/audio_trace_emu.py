@@ -13,7 +13,7 @@ everything else outside the audio code returns 0 and is listed.
 Scenarios: play (default; speaker playback at 44100 Hz), ear, hp, rec,
 fm and fmhp (the FM open flags 0xC0000080 to the speaker or headphone),
 fmrec (FM recording, flags 0x30000080: the FM input into the AD FIFOs).
-docs/42-linux-audio.md is written from this output.
+docs/linux.md is written from this output.
 """
 import struct
 import sys
@@ -315,7 +315,7 @@ def main():
     rate = next((int(a) for a in sys.argv[3:] if a.isdigit()), 44100)
     if scenario in ("play", "ear", "hp", "fm", "fmhp"):
         # FM: ARMVB_FM_Play (UserImg 0x8868270e) opens the device with
-        # 0xC0000080 instead of the PCM's 0xC0001000 (docs/58)
+        # 0xC0000080 instead of the PCM's 0xC0001000 (docs/linux.md)
         flags = 0xC0000080 if scenario.startswith("fm") else 0xC0001000
         e.log("#### audio_hal open (0x81744f38): dai init, dai open, codec init, codec open")
         e.wr32(0x81E50214, rate)

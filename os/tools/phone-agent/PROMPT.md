@@ -41,7 +41,7 @@ is just `Shell command:` plus an optional note). Build nothing:
    (`jq sqlite3 curl socat rsync lua nano tmux htop strace file bc sox
    lame unzip xz`, scripts/build-tools.sh) and the phone's own programs
    (`phoned status|data on|off`, `atc AT...`, `wota info`, `wcnctl info`;
-   see docs/57 and the scripts in os/linux). One line, under 200
+   see docs/phone-agent.md and the scripts in os/linux). One line, under 200
    characters; pipes and `&&` are fine. The output scrolls on a 39-column
    screen, so cut it (`| tail -n 20`) when it could be long.
 3. `scripts/phone-agent-deliver.sh <request-id> command "<the command>"`.
@@ -440,7 +440,7 @@ fn render(_t: i32) {
 
 This is for an agent that can reach the phone (Claude Code on the owner's
 computer, or a cloud session on the tailnet) with the devlink MCP server
-(`os/tools/devlink-mcp/devlink_mcp.py`, docs/57). A routine session
+(`os/tools/devlink-mcp/devlink_mcp.py`, docs/phone-agent.md). A routine session
 usually cannot; then skip this section.
 
 - Test an app: `push_app` (opens it), `press_keys`, `screenshot`,

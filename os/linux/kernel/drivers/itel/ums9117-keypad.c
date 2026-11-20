@@ -6,7 +6,7 @@
  * raw event register is read: bits 0-3 are presses, 4-7 releases, and the
  * matching byte of key_status holds the key's position (bits 6:4, 2:0).
  * The (transposed) position indexes the stock kernel's own keymap (u16[64] at KernelImg
- * file offset 0xaeb940, see docs/40-linux.md), translated to Linux keys.
+ * file offset 0xaeb940, see docs/linux.md), translated to Linux keys.
  *
  * The red key is the PMIC power button: EIC debounced data bit 1, read over
  * the ADI bus (0 = pressed), as fpdoom does.

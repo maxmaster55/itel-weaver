@@ -16,7 +16,7 @@
 //! | `POST /keys` | press keys: body in the test letters (0-9 * # o u d l r [ ] g e, capitals = long, `_` = 1 s pause) |
 //! | `GET /screen` | PNG of the screen (240x320, the logical canvas; `?half` = 120x160) |
 //! | `GET /log` | the last 8 KB of wtui's log (app errors land here) |//! | `POST /home` | back to the home screen |
-//! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen; the text is spoken into the call (docs/59) |
+//! | `POST /notify` | call the owner (`<data>/owner.number`) and show the body text on the call screen; the text is spoken into the call (docs/calls-and-sms.md) |
 //! | `PUT /say` | the speech for the next `/notify` (raw 8 kHz mono S16LE, rendered on the computer); without it the phone renders the text itself |
 //! | `GET /log?app=NAME&lines=N` | the log, only lines that mention NAME, last N lines |
 //! | phone services | `/device`, `/battery`, `/net`, `/call`, `/sms`, `/contacts`, `/calllog`, `/notifications`, `/audio`, `/torch`, `/lights`, `/vibrate`, `/clock`, `/alarm`, `/timer`, `/files`, `/settings`, `/shell`: JSON, see devsvc.rs and os/tools/capabilities.json |

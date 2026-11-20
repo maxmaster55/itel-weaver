@@ -2,7 +2,7 @@
  *
  * Registers recovered from this phone's stock KernelImg (PAC build
  * 20240919) and matched against Linux's sc27xx drivers (sc2720 variant);
- * see docs/30-pmic-rtc-battery.md. ADI address = 0x40608000 + Linux offset.
+ * see docs/device.md (SD card, RTC and battery). ADI address = 0x40608000 + Linux offset.
  * Every wait is bounded; a failure returns -1 and the shell shows "--".
  */
 #include <stdint.h>

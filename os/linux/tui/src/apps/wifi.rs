@@ -1,6 +1,6 @@
 //! Settings > Wi-Fi: on/off, the networks around (scan), connect with a
 //! typed password, forget, and what the link is doing now. The work is
-//! done by `wcnd` (docs/63); this screen only talks to it (crate::wifi),
+//! done by `wcnd` (docs/connectivity.md); this screen only talks to it (crate::wifi),
 //! on a thread so a slow answer never stalls the interface.
 
 use super::{arrow, Field};

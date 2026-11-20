@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Readable lines for stock's compressed trace calls (docs/49). Included by mocord.c.
+/* Readable lines for stock's compressed trace calls (docs/modem.md). Included by mocord.c.
  * Tables: src/re/data/trace/ (made by src/re/trace/*.py), copied next to code.bin.
  * MOCORD_TRACE=all|none|76,96-111,-104 selects id modules (default none);
  * MOCORD_TRACE_RATE = lines per module per second (default 100). */

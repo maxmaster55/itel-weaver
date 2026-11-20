@@ -5,7 +5,7 @@
 #
 # Run the same command again to resume (it continues from the size of
 # OUT_FILE). Writes OUT_FILE.state: "done" or "failed". The server must
-# support Range requests. Then run scripts/convert-audiobook.sh (docs/68).
+# support Range requests. Then run scripts/convert-audiobook.sh (docs/ui-and-apps.md).
 set -u
 [ $# -eq 3 ] || { sed -n 2,8p "$0"; exit 2; }
 url=$1; out=$2; total=$3; step=$((10*1024*1024))

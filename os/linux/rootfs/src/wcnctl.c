@@ -2,7 +2,7 @@
 /*
  * wcnctl: talk to the Marlin2 Wi-Fi/Bluetooth/FM chip through /dev/wcn
  * (kernel: os/linux/kernel/drivers/itel/ums9117-wcn.c, protocol:
- * docs/61-wcn-protocol.md). Everything after "firmware started" is here.
+ * docs/connectivity.md). Everything after "firmware started" is here.
  *
  *   wcnctl probe [-v]          the first test after a flash: state, pin,
  *                              firmware load (if not running), handshake,
@@ -20,7 +20,7 @@
  *                              cycle, firmware from the card, handshake
  *   wcnctl fm open|close|tune MHZ|seek up|down|mute|unmute|ant long|short|raw CMD HEX
  *   wcnctl fm play MHZ [RATE]  up, FM open, tune, and the audio path to the
- *                              speaker (ums9117-audio sysfs "fm", docs/58)
+ *                              speaker (ums9117-audio sysfs "fm", docs/linux.md)
  *   wcnctl fm stop             audio path off, FM close
  *   wcnctl fm route 0|1|RATE   only the audio path
  *   wcnctl bt reset|version|addr|raw HEX
@@ -55,7 +55,7 @@
 #define TAG_START_CALI	0xaaaaaaaau
 #define TAG_CALI_SAVED	0xbbbbbbbbu
 
-/* function 0 registers of the chip's SDIO block (docs/61) */
+/* function 0 registers of the chip's SDIO block (docs/connectivity.md) */
 #define F0_INT_PENDING	0x05
 #define F0_AP_INT_EN	0x1c0
 #define F0_AP_INT_CLR	0x1d0
@@ -68,7 +68,7 @@
 #define INT_WAKE_ACK	0x02
 #define INT_ALLOW_SLEEP	0x04
 
-/* packet header types (docs/61) */
+/* packet header types (docs/connectivity.md) */
 #define PT_BT		0	/* subtype 0: BT HCI events in; BT commands go by direct transfer */
 #define PT_FM		1	/* subtype 0: FM (HCI vendor 0xfc8c) */
 #define PT_WIFI		2	/* subtype 0: command/event, 1: data */
@@ -272,7 +272,7 @@ static int wait_status(int mask, int timeout_ms)
 	}
 }
 
-/* The chip sleeps when idle: wake it (stock slp_mgr, docs/61). */
+/* The chip sleeps when idle: wake it (stock slp_mgr, docs/connectivity.md). */
 static int wake(void)
 {
 	int tries;
@@ -365,7 +365,7 @@ static void cmd_load(const char *file, int run)
 /*
  * The calibration block and the "ready" handshake, as stock does after the
  * start (marlin_write_cali_data 0x883a6370, marlin_read_cali_data
- * 0x883a5cfe, docs/61). cal: 3908 bytes (616 config + 3292 calibration).
+ * 0x883a5cfe, docs/connectivity.md). cal: 3908 bytes (616 config + 3292 calibration).
  */
 static int handshake(const char *cal, const char *save)
 {
@@ -657,7 +657,7 @@ static unsigned mhz10(const char *s)
 	return whole * 10 + tenth;
 }
 
-/* ---- FM (docs/61): HCI vendor command 0xfc8c on type 1 / subtype 0 ---- */
+/* ---- FM (docs/connectivity.md): HCI vendor command 0xfc8c on type 1 / subtype 0 ---- */
 
 static int fm_cmd(unsigned id, const uint8_t *pl, size_t n, uint8_t *resp, size_t *rn)
 {
@@ -719,7 +719,7 @@ static int chip_up(void)
 	return r ? -EIO : wake();
 }
 
-/* The FM audio path of ums9117-audio (docs/58): "0" off, "1" or a rate on. */
+/* The FM audio path of ums9117-audio (docs/linux.md): "0" off, "1" or a rate on. */
 #define FM_ROUTE "/sys/bus/platform/devices/40020000.audio/fm"
 
 static int fm_route(const char *how)
@@ -818,7 +818,7 @@ static int cmd_fm(int argc, char **argv)
 		unsigned f = 875;
 		struct want w = { .type = PT_FM, .sub = 0 };
 
-		pl[2] = !strcmp(argv[1], "up") ? 0 : 1;	/* direction byte: 0 up is a guess, see docs/61 */
+		pl[2] = !strcmp(argv[1], "up") ? 0 : 1;	/* direction byte: 0 up is a guess, see docs/connectivity.md */
 		if (argc > 2)
 			f = mhz10(argv[2]);
 		pl[0] = (f * 10) & 0xff;

@@ -44,10 +44,10 @@ plog() {
 }
 state() { echo "$*" > "$STATE"; say "state: $*"; }
 # restart steps on the card, synced: after a GSM DSP assert some restarts end in a
-# freeze-watchdog reset (docs/55); the last marker before the next boot names the step
+# freeze-watchdog reset (docs/lte.md); the last marker before the next boot names the step
 mark() { [ "${RESTARTS:-0}" -gt 0 ] && { plog "restart $RESTARTS: $*"; sync; }; return 0; }
 at() { atc -q -t "${T:-10}" "$@" 2>/dev/null; }
-# SIM 2 (docs/69-dual-sim.md): mocord sends a client's commands to the SIM it
+# SIM 2 (docs/modem.md): mocord sends a client's commands to the SIM it
 # chose with !sim:N (0 = SIM 1, 1 = SIM 2); a new connection starts on SIM 1
 # (an older mocord answers "! bad command" and would send them to SIM 1: refused)
 at2() {
@@ -63,7 +63,7 @@ netstat_of() { cat /sys/class/net/mdm0/statistics/${1}_packets 2>/dev/null || ec
 hex() { printf '0x%x' "$1"; }
 ip4() { v=$1; echo "$(( v & 255 )).$(( v >> 8 & 255 )).$(( v >> 16 & 255 )).$(( v >> 24 & 255 ))"; }
 
-# stock addresses (docs/18, research notes in agent-scratch)
+# stock addresses (docs/handoff.md, research notes in agent-scratch)
 MNC_CTX=0x81C49948	# MNC context; +0x74 = "SIM start" flag for 0x80F19004
 MNC_CTX2=0x81C4994C	# the same for SIM 2 (dual_sys 1)
 APP_FLAGS=0x81C26A54	# byte 0x81C26A56 = "app present" (must be 0 for PS auth)
@@ -86,12 +86,12 @@ start_mocord() {
     # 0x80EA7DC0 from a stock thread (it waits on the tick counter): CC/CV to
     # 4200 mV, 120 mA end current, temperature and OVP protection.
     # mailbox HAL slots (i=0 GSM, i=2 LTE) and the idle timer that stock's full
-    # boot sets up (docs/56); GSM-only mode at 3 s (LTE DSP is not up yet)
+    # boot sets up (docs/modem.md); GSM-only mode at 3 s (LTE DSP is not up yet)
     mbox="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665324:0x11D08 set:0x82665328:0x11D0C set:0x8266532C:0 set:0x82665330:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
     tun=""; [ "$DATA" = 1 ] && tun="tun:1"
     # SD card: stock's user image (user.bin) is paged from the card, and in GSM search,
     # registration and attach a mocord stall of 30 ms or more is a GSM DSP assert
-    # (dsp assert 0x1c20, docs/55 "GSM-only assert"). With no I/O scheduler a page fault
+    # (dsp assert 0x1c20, docs/lte.md "GSM-only assert"). With no I/O scheduler a page fault
     # waits behind every request already queued (64 KB = about 10 ms each at the card's
     # 13 MHz; 128 KB readahead = two). Small requests and readahead keep that wait short;
     # ionice -c1 puts mocord first once the kernel has a scheduler that honours it.
@@ -122,7 +122,7 @@ sim_and_radio_on() {
     at '!call:0x8150B3EE:0' >/dev/null		# protocol stack power-on
 }
 
-# SMS and SIM phonebook (docs/56-sim-sms-phonebook.md): stock's MNSIM file-init
+# SMS and SIM phonebook (docs/calls-and-sms.md): stock's MNSIM file-init
 # chain (EF SMS/SMSP/ADN ...) is started by the MMI at boot, which does not run
 # here. 0x8101CFEE(dual) is its entry: it posts step 19 to the MNSIM task, the
 # chain reads the SIM files and ends in 0x8101808E, which sets the status byte
@@ -248,7 +248,7 @@ data_down() {
 
 # Mobile data on SIM 2 (DATASIM=2, only when SIM 2 is ready): standard AT on
 # SIM 2's channel, and mocord's mdm0 uplink moved to SIM 2 (!datasim:1).
-# Not tried on a real SIM 2 yet (docs/69). SIM 1 is detached first: one SIM
+# Not tried on a real SIM 2 yet (docs/modem.md). SIM 1 is detached first: one SIM
 # carries packet data at a time (dual standby, one radio).
 data_up2() {
     at2 'AT+CGATT?' | grep -q 'CGATT: 1' || T=60 at2 'AT+CGATT=1' >/dev/null
@@ -384,7 +384,7 @@ run() {
             sleep $(( fails < 6 ? fails * 5 : 60 )); continue
         fi
         sleep 2
-        # SIM Toolkit (docs/60): the terminal profile must be set before the SIM is
+        # SIM Toolkit (docs/modem.md): the terminal profile must be set before the SIM is
         # started; the SIM then fetches its menu and the ATC emits +SPUSATPROCMDIND
         at "AT+SPUSATPROFILE=\"$STKPROFILE\"" >/dev/null
         mark "SIM and radio on"

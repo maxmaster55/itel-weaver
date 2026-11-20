@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Share this PC's internet with the phone over the USB cable (docs/40,
+# Share this PC's internet with the phone over the USB cable (docs/linux.md,
 # "Internet over the USB cable"). The phone runs the Linux image and shows
 # up as a USB network card (CDC ECM, USB ID 0525:a4aa).
 #

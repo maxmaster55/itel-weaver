@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""itel-debug: talk to WeaverOS on the phone over its USB cable (docs/38).
+"""itel-debug: talk to WeaverOS on the phone over its USB cable (docs/boot-flash-recovery.md).
 
 Plug the phone in normally (no key held) while a WeaverOS debug image runs.
 After about 20 s the phone shows up as "WeaverOS USB debug" (1782:4d57) and

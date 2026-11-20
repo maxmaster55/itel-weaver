@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * wrec: record from the phone's microphone PCM (ums9117-audio.c, docs/42)
+ * wrec: record from the phone's microphone PCM (ums9117-audio.c, docs/linux.md)
  * without alsa-utils, and print the level as it goes.
  *
  *   wrec [-r RATE] [-s SECONDS] [-d /dev/snd/pcmC0D0c] [FILE.wav]

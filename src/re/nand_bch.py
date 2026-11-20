@@ -2,7 +2,7 @@
 """The SPI-NAND controller's 12-bit BCH, as stored on the phone's chip (PC only).
 
 Found from a raw dump of UserImg blocks 0x160..0x161 (`wota rawdump`, ECC
-off, 2112-byte pages; docs/62-nand-ota.md), not from the hardware manual:
+off, 2112-byte pages; docs/boot-flash-recovery.md), not from the hardware manual:
 
   - one code word per 1024-byte sector, two per 2048-byte page
   - BCH over GF(2^14), field polynomial x^14 + x^13 + x^8 + x^4 + 1

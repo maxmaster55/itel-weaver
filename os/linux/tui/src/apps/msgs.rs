@@ -199,7 +199,7 @@ pub struct Chat {
     scroll: i32,
     /// until when a message being sent may take (its parts, 60 s each, and the queue)
     sending: Option<Instant>,
-    /// "ask each time": the text waiting for the SIM choice (docs/69)
+    /// "ask each time": the text waiting for the SIM choice (docs/modem.md)
     ask: Option<String>,
     drafted: bool,
 }

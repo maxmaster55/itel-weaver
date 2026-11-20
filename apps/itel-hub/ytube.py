@@ -1,6 +1,6 @@
 """YouTube for the phone: search, then get a small video or audio file that the
 stock media player can play (it decodes MPEG-4 part 2 / H.263, H.264 baseline,
-AAC and MP3; see docs/33).
+AAC and MP3; see docs/history.md).
 
 yt-dlp finds and downloads the video on the server; ffmpeg (bundled through
 imageio-ffmpeg) turns it into:

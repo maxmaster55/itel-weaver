@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Run the stock call app (ccapp.c in the phone's UserImg) under Unicorn and
-check every fact the hosted WeaverOS call path relies on (docs/43). Never
+check every fact the hosted WeaverOS call path relies on (docs/calls-and-sms.md). Never
 touches the phone; reads dump/backup-*/user.bin and dump/hello-*/kernel.bin.
 
     nix develop .#kernel -c python3 src/re/calls_emu.py [-v]
@@ -169,7 +169,7 @@ def main():
     p = Phone()
     p.signal("CALL_START_IND")                            # s_dial_method 0: "an AT command dialled"
     filtered = any(t and "FilterMsgFromATCmdCall" in t for t in p.traces)
-    check("CALL_START_IND without an MMI dial is filtered (docs/29: AT calls get no audio)",
+    check("CALL_START_IND without an MMI dial is filtered (docs/calls-and-sms.md: AT calls get no audio)",
           filtered and p.state() == 0)
 
     # --- incoming call

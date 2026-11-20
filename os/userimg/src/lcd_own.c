@@ -1,8 +1,8 @@
-/* WeaverOS's own panel path for the hosted build (docs/31).
+/* WeaverOS's own panel path for the hosted build (docs/calls-and-sms.md).
  *
  * The hosted build keeps the stock kernel and radio alive, but the stock
  * flush path (GUILCD / ui_layer / LCD_InvalidateRect) kept leaving the panel
- * black on flashed images (docs/27, docs/28). The WeaverOS-only boot proved
+ * black on flashed images (docs/boot-flash-recovery.md, docs/boot-flash-recovery.md). The WeaverOS-only boot proved
  * that fpdoom's UMS9117 LCD code drives this panel fine after the stock
  * kernel has set up the hardware, as long as the panel is reset first. This
  * file is that code, cut down to the one panel this phone has and rewritten

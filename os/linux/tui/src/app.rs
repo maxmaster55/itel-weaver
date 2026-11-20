@@ -102,7 +102,7 @@ pub struct Prefs {
     pub dev_shell: bool,
     /// POST /run: allowed tools only (devrun.rs)
     pub dev_run: bool,
-    /// Settings > SIM cards (apps/simcards.rs, docs/69): names, SIM 2 on,
+    /// Settings > SIM cards (apps/simcards.rs, docs/modem.md): names, SIM 2 on,
     /// default SIM for calls and messages (0 SIM 1, 1 SIM 2, 2 ask), data SIM (0, 1)
     pub sim1_name: String,
     pub sim2_name: String,

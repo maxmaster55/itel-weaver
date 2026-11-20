@@ -33,7 +33,7 @@ extern void wos_call_signal(void* os_ptr, uint16_t code, const uint8_t* sig);
 
 // 1. Voice Calls
 /* Prototypes read from the stock code and run under src/re/calls_emu.py
- * (docs/43). MakeCall returns 0 when it sent the call to the modem and 1
+ * (docs/calls-and-sms.md). MakeCall returns 0 when it sent the call to the modem and 1
  * when it showed an error instead; the sixth argument is the SIM choice
  * (0, 1, or 4 = stock picks), not an account. */
 typedef uint32_t (*mmiapicc_make_call_fn)(uint32_t dual_sys, const uint8_t* number_str, uint32_t number_len,
@@ -107,7 +107,7 @@ _Static_assert(offsetof(app_mn_setup_ind_t, calling_uri) == 132, "calling_uri of
 
 // 5. Glue wrappers called by Rust services module
 
-/* Radio status from the stock phone app (fw map, docs/31). out[0] bars 0..5,
+/* Radio status from the stock phone app (fw map, docs/calls-and-sms.md). out[0] bars 0..5,
  * out[1] plmn_status, out[2] sim_status, out[3] radio powered. */
 void wos_phone_status(uint32_t sim, uint32_t *out) {
     if (!out || sim > 1u) return;
@@ -498,7 +498,7 @@ void wos_c_fault(const uint8_t* p, size_t n) {
     for (;;) __asm__ __volatile__("" ::: "memory");
 }
 
-/* Signal census text for the shell (docs/27). host.c overrides it; builds
+/* Signal census text for the shell (docs/boot-flash-recovery.md). host.c overrides it; builds
  * without a host have no census. */
 __attribute__((weak))
 size_t wos_census_text(char* buf, size_t cap) {
@@ -535,7 +535,7 @@ int wos_keylight_set(uint32_t level) {
     return (rd(FW_ANA_KPLED_CTRL) & (0xf000u | FW_ANA_KPLED_PD)) == level << 12;
 }
 
-/* SD card through the stock file system (docs/37). Paths arrive as
+/* SD card through the stock file system (docs/history.md). Paths arrive as
  * NUL-terminated UTF-16 with the stock drive letter ("E:\apps\x.wapp").
  * Every call blocks in the caller (P_APP), the way stock's own apps use it. */
 typedef struct {
@@ -621,7 +621,7 @@ int wos_fs_remove(const uint16_t *path) {
     return ((uint32_t (*)(const uint16_t *))FW_SFS_DELETE_DIR)(path) == 0 ? 0 : 1;
 }
 
-/* Flashlight: the same PMIC register os/phone/torch.c drives (docs/10).
+/* Flashlight: the same PMIC register os/phone/torch.c drives (docs/device.md).
  * Stock has already enabled the LED module and its clock. */
 int wos_torch_get(void) {
     uint32_t (*rd)(uint32_t) = (uint32_t (*)(uint32_t))FW_ADI_READ;
@@ -636,7 +636,7 @@ int wos_torch_set(uint32_t on) {
     return wos_torch_get() == (on != 0);
 }
 
-/* Sound and microphone through the stock audio service (docs/39). The
+/* Sound and microphone through the stock audio service (docs/history.md). The
  * stock kernel owns the codec and the audio DSP, so WeaverOS asks the same
  * service the stock ringer, TTS and recorder use. UI task only.
  *
@@ -711,7 +711,7 @@ __attribute__((weak)) void wos_http_cancel(void) {}
 #ifndef WOS_DIAG /* the bisect image (diag.c) supplies its own hooks */
 // ------------------------------------------------------------ hooks
 /*
- * Device history (docs/19-userimg-bootloop.md):
+ * Device history (docs/history.md):
  * - images that started WeaverOS on the first hook (power-on logo) looped;
  * - the bisect image (diag.c) ran every step without a reset: stock
  *   untouched, one step per MMI update, starting ~44 s after boot;

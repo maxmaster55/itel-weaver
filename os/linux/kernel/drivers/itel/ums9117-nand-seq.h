@@ -6,7 +6,7 @@
  * file and src/re/nand_ota_check.py compares what it writes with what the
  * stock FDL2 (work/loaders/fdl2.bin, the loader that wrote every UserImg so
  * far) writes for the same operation, run in Unicorn by
- * src/re/nand_ota_emu.py. docs/62-nand-ota.md.
+ * src/re/nand_ota_emu.py. docs/boot-flash-recovery.md.
  *
  * The includer provides
  *   u32  un_r(struct un_hw *hw, u32 off);          controller 0x21a00000

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Convert an audiobook file to the phone's format and folder layout (docs/68).
+# Convert an audiobook file to the phone's format and folder layout (docs/ui-and-apps.md).
 #
 #   scripts/convert-audiobook.sh INPUT TITLE [AUTHOR] [DURATION_S]
 #   OUT=dir      where the book folder goes (default ./audiobooks-out)

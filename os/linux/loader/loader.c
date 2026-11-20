@@ -1,7 +1,7 @@
 /* WeaverOS Linux loader for the itel IT9220 (UMS9117).
  *
  * Runs at 0x81000000 after the WeaverOS-only launcher has stopped the stock
- * kernel (docs/28). MMU and caches are off, so every access is uncached and
+ * kernel (docs/boot-flash-recovery.md). MMU and caches are off, so every access is uncached and
  * must be aligned (built with -mno-unaligned-access).
  *
  *  1. stop the PMIC and AP watchdogs (fpdoom sys_wdg_stop);

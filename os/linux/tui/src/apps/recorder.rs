@@ -1,6 +1,6 @@
 //! Voice recorder. Recordings are WAV files in <card>/Recordings, listed
 //! here and played through the music engine. `AlsaMic` records from the
-//! phone's capture PCM (ums9117-audio.c, /dev/snd/pcmC0D0c, docs/42) on its
+//! phone's capture PCM (ums9117-audio.c, /dev/snd/pcmC0D0c, docs/linux.md) on its
 //! own thread (a 4 Hz screen tick would overrun the buffer); without that
 //! device (older kernel, PC) the backend is `NoMic`, which says so.
 

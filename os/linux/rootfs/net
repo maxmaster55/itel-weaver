@@ -1,5 +1,5 @@
 #!/bin/sh
-# Network set-up and checks for the Linux image (docs/40).
+# Network set-up and checks for the Linux image (docs/linux.md).
 #   net up       address, default route and /etc/resolv.conf from net.conf
 #   net status   what is configured and what answers (cable, PC, internet, names)
 #   net probe    one line: "online", or "offline: <why>"; exit 0 when online

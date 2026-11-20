@@ -1,4 +1,4 @@
-//! devlink `POST /run`: run one allowed tool with a time limit (docs/57).
+//! devlink `POST /run`: run one allowed tool with a time limit (docs/phone-agent.md).
 //!
 //! Unlike `/shell` (a full `sh -c`, owner-gated), this takes a program and
 //! arguments, never a shell line: no pipes, redirects, globbing or `;`, so

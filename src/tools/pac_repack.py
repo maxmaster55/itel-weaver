@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild a Unisoc .pac firmware archive, optionally replacing partition images.
 
-The .pac layout (see docs/01-device-facts.md) is simply:
+The .pac layout (see docs/device.md) is simply:
 
     0x000            PAC_HEADER_T            2124 bytes
     0x84C            file table              nFileCount * 2580 bytes

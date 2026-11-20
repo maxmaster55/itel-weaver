@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * wsay: text to speech for phone calls (docs/59). eSpeak NG (linked in
+ * wsay: text to speech for phone calls (docs/calls-and-sms.md). eSpeak NG (linked in
  * statically, data on the card) speaks the text; the samples are resampled
  * from eSpeak's 22050 Hz to 8 kHz mono S16LE (the GSM voice band), peak
  * normalised, and written to a raw file that mocord's `!say` plays into the

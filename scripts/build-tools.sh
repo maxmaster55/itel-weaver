@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the phone's command-line tools: static armv7 hard-float musl binaries
 # from the pinned nixpkgs (pkgsCross.armv7l-hf-multiplatform.pkgsStatic), for
-# /sdcard/.weaveros/tools (docs/57). Nothing goes in the UserImg (it is full).
+# /sdcard/.weaveros/tools (docs/phone-agent.md). Nothing goes in the UserImg (it is full).
 #
 #   scripts/build-tools.sh [OUT_DIR [ATTR...]]   default OUT_DIR /mnt/data/agent-scratch/tools-out
 #   PUSH=1 scripts/build-tools.sh                also install on the phone (takes the phone lock)

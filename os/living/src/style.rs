@@ -2,7 +2,7 @@
 //! theme, packed into one `usize` (bits 0-3 size, bits 4-7 theme).
 //!
 //! This is the only mutable state in `wp-living`/`wp-shell`. The MOCOR
-//! UserImg blob is demand-paged read-only memory (docs/15), so it may hold
+//! UserImg blob is demand-paged read-only memory (docs/history.md), so it may hold
 //! no writable section at all. With the `ext-state` feature the value lives
 //! in the host's state block instead: the host defines
 //! `wp_text_size_slot`, returning a pointer to one `usize` inside that

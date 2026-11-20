@@ -1,6 +1,6 @@
 //! FM radio: the interface (dial, seek, presets, headset hint) and a backend
 //! trait. The radio is a function of the Marlin2 combo chip
-//! (docs/58-fm-radio.md, docs/61). `Wcn` drives it with `wcnctl` over
+//! (docs/linux.md, docs/connectivity.md). `Wcn` drives it with `wcnctl` over
 //! /dev/wcn and turns on the kernel's FM audio path to the speaker
 //! (ums9117-audio, sysfs "fm"); `NoDriver` is used when either is missing.
 //! Presets and the last station are kept in <data>/radio.txt.
@@ -180,7 +180,7 @@ impl FmBackend for Wcn {
         Ok(())
     }
     fn seek(&mut self, _: u32, _: bool) -> Result<u32, String> {
-        // the chip's seek event is not proven (docs/61 section 9): step instead
+        // the chip's seek event is not proven (docs/connectivity.md section 9): step instead
         Err("seek: not in this build".into())
     }
     fn mute(&mut self, on: bool) {

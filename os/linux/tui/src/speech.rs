@@ -1,4 +1,4 @@
-//! Speech into a call (docs/59): a message call (devlink `/notify`) says its
+//! Speech into a call (docs/calls-and-sms.md): a message call (devlink `/notify`) says its
 //! text to the person who answers.
 //!
 //! - `wsay` (eSpeak NG, on the card) renders the text to 8 kHz mono S16 PCM

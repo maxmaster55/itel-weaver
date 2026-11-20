@@ -9,7 +9,7 @@
 # FATERR=<count> ASSERT=<count> BAT=<percent>". ok=1 needs wtui running and
 # the modem registered (CREG stat 1). FATERR counts FAT errors and read-only
 # remounts in dmesg (run scripts/fixcard.sh when it grows); ASSERT counts
-# "assert" lines in /tmp/mocord.log (docs/44, docs/56).
+# "assert" lines in /tmp/mocord.log (docs/gsm-dsp.md, docs/modem.md).
 # Every check goes through scripts/with-phone.sh (the phone lock). It only reads.
 set -u
 cd "$(dirname "$0")/.."

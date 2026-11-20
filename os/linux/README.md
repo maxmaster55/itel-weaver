@@ -2,7 +2,7 @@
 
 Linux 6.12 on the Unisoc UMS9117, started from the WeaverOS launcher in the
 UserImg partition. The stock kernel's boot partitions are never changed.
-Design and hardware facts: [docs/40-linux.md](../../docs/40-linux.md). All
+Design and hardware facts: [docs/linux.md](../../docs/linux.md). All
 docs by topic: [docs/README.md](../../docs/README.md).
 
 ## Quick start
@@ -18,7 +18,7 @@ docs by topic: [docs/README.md](../../docs/README.md).
 2. **Install**, UserImg only (never BOOT0, BOOT1, KernelImg or NV):
    - USB download mode: `scripts/userimg-write.sh out/user-linux.bin` (you
      type the image's sha256). Only the owner runs this.
-   - Without USB, on the running phone (docs/62): copy the image to
+   - Without USB, on the running phone (docs/boot-flash-recovery.md): copy the image to
      `/sdcard/ota/`, then
 
          echo 1 > /sys/module/ums9117_nand/parameters/allow_write
@@ -33,7 +33,7 @@ docs by topic: [docs/README.md](../../docs/README.md).
 3. **First boot**: the launcher draws the boot picture, Linux starts, init
    mounts the card, starts `phoned` (the modem) and `wtui` (the interface).
    Calls and mobile data need the card files from step 2 and a SIM.
-   The OS select app switches to the stock OS; dialling `*#932837#` in stock comes back (docs/66).
+   The OS select app switches to the stock OS; dialling `*#932837#` in stock comes back (docs/boot-flash-recovery.md).
 
 4. **Shell access**: plug in USB. The phone is `192.168.7.2` (usb0), your PC
    `192.168.7.1`. Run commands with `scripts/phone-sh.py 'uname -a'`, copy
@@ -113,7 +113,7 @@ Headers: `ums9117-adi.h` (ADI bus helpers), `ums9117-gsmdsp.h`,
 ### Modem commands (`atc`, TCP 4750)
 
 Plain AT commands, and mocord's live `!` commands. The ones for dual SIM
-(docs/69):
+(docs/modem.md):
 
 | Command | Does |
 | --- | --- |
@@ -123,7 +123,7 @@ Plain AT commands, and mocord's live `!` commands. The ones for dual SIM
 Other `!` commands (`!calls`, `!get`, `!set`, `!call`, ...) are listed in the header of
 `rootfs/src/mocord.c`. `phoned sim2 [on]` shows or starts SIM 2.
 
-### Tools on the SD card (`/sdcard/.weaveros/tools`, docs/57)
+### Tools on the SD card (`/sdcard/.weaveros/tools`, docs/phone-agent.md)
 
 Static armv7 musl builds from nixpkgs, nothing in the UserImg (it is full).
 `scripts/build-tools.sh` builds them (`PUSH=1` also installs); install with
@@ -135,10 +135,10 @@ sets PATH and the CA bundle (`source /sdcard/.weaveros/tools/env`).
 | `busybox-full` | all the applets the image's busybox lacks |
 | `jq`, `sqlite3`, `curl`, `rsync`, `socat`, `file`, `bc` | data, network, files |
 | `lua`, `nano`, `tmux`, `htop`, `strace` | scripting and debugging |
-| `sox`, `lame` | audio conversion (docs/68) |
+| `sox`, `lame` | audio conversion (docs/ui-and-apps.md) |
 | `unzip`, `xz` | archives |
 
-### Agent access (docs/57)
+### Agent access (docs/phone-agent.md)
 
 wtui's devlink server (`src/devlink.rs`, `devsvc.rs`, `devapi/`) lets a
 computer or a cloud agent push apps, press keys and take screenshots.
@@ -153,12 +153,12 @@ side: `os/tools/devlink-mcp/devlink_mcp.py` (MCP server),
 ### wtui apps (`tui/src/apps`)
 
 Home, All apps, Menu, Dial, Call, Call settings, Call log, Contacts,
-Messages, SIM cards (dual SIM, docs/69), SIM tools (STK, docs/60), Music,
-Audiobooks (docs/68, books in `/sdcard/Audiobooks`), Radio (FM, docs/58),
+Messages, SIM cards (dual SIM, docs/modem.md), SIM tools (STK, docs/modem.md), Music,
+Audiobooks (docs/ui-and-apps.md, books in `/sdcard/Audiobooks`), Radio (FM, docs/linux.md),
 Recorder, Files (+ viewers), Reader, Browser, Notes, Calendar, Clock, World
 clock, Calculator, Units, Games, Torch, Wi-Fi, Mobile data, USB (HID),
-Notifications, Lock, Power, OS select (docs/66), Appearance (Rune design,
-docs/67), App permissions, Wapps (wasm apps), Agent (docs/57), Terminal,
+Notifications, Lock, Power, OS select (docs/boot-flash-recovery.md), Appearance (Rune design,
+docs/ui-and-apps.md), App permissions, Wapps (wasm apps), Agent (docs/phone-agent.md), Terminal,
 Settings (incl. Developer). Docs: 67 for the look, 65 for in-call screens.
 
 ## PC helpers (`scripts/`)
@@ -167,8 +167,8 @@ Settings (incl. Developer). Docs: 67 for the look, 65 for in-call screens.
 | --- | --- |
 | `soak.sh` | overnight health check, one log line every 10 min |
 | `fixcard.sh` | repair the SD card's FAT after it went read-only (runs on the phone) |
-| `fetch-audiobook.sh`, `convert-audiobook.sh` | download and convert an audiobook to `/sdcard/Audiobooks/<title>/book.mp3` (docs/68) |
-| `wtui-pc.sh`, `wtui-shot.py` | run wtui on the PC with fake devices and screenshot screens (docs/67) |
+| `fetch-audiobook.sh`, `convert-audiobook.sh` | download and convert an audiobook to `/sdcard/Audiobooks/<title>/book.mp3` (docs/ui-and-apps.md) |
+| `wtui-pc.sh`, `wtui-shot.py` | run wtui on the PC with fake devices and screenshot screens (docs/ui-and-apps.md) |
 | `phone-screenshot.py` | screenshot of the real phone's LCD |
 | `with-phone.sh`, `phone-sh.py`, `phone-push.py`, `phone-at.py` | the phone lock, shell, file copy, AT over USB |
 | `phone-notify.sh`, `alert-flash.sh` | the phone calls the owner; a loud alert on the PC |
@@ -181,6 +181,6 @@ Settings (incl. Developer). Docs: 67 for the look, 65 for in-call screens.
 ## Safety
 
 Never write BOOT0, BOOT1, KernelImg or NV. Some register reads freeze the
-phone (docs/41 and the project notes). The NAND driver can only ever write
+phone (docs/linux.md and the project notes). The NAND driver can only ever write
 UserImg, and only in a build with `CONFIG_ITEL_UMS9117_NAND_WRITE`. Use
 `poweroff -f`, not `reboot -f`, while the modem is up (a slow reboot stalls mocord and the GSM side asserts).

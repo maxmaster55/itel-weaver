@@ -303,7 +303,7 @@ extern "C" {
 }
 
 // ----------------------------------------------------------------------------
-// 5b. Mobile data and HTTP(S) (net.c, docs/35)
+// 5b. Mobile data and HTTP(S) (net.c, docs/connectivity.md)
 // ----------------------------------------------------------------------------
 
 /// Vibration motor: 0 = off, 1..=7 drive strength.

@@ -1,5 +1,5 @@
 //! Internet for the interface on Linux: the USB cable to a PC that shares
-//! its connection (docs/40, scripts/usb-share-internet.sh).
+//! its connection (docs/linux.md, scripts/usb-share-internet.sh).
 //!
 //! The link is `usb0` (g_cdc's network function). "Online" is never
 //! assumed from the cable alone: `/bin/net probe` pings the PC and then an

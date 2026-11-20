@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build wsay (os/linux/rootfs/src/wsay.c: text -> 8 kHz PCM for call speech,
-# docs/59) for the phone: eSpeak NG from the pinned nixpkgs source, compiled
+# docs/calls-and-sms.md) for the phone: eSpeak NG from the pinned nixpkgs source, compiled
 # into one static armv7 binary, plus the English eSpeak data.
 #   scripts/build-wsay.sh [OUTDIR]     default /mnt/data/agent-scratch/wsay
 # Result: OUTDIR/wsay and OUTDIR/tts/espeak-ng-data/ (copy both to the card:

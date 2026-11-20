@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# phone-lte-iso.sh NAME "PRE-RELEASE CMDS" ["POST CMDS"] (docs/55): LTE DSP release with stock's own
+# phone-lte-iso.sh NAME "PRE-RELEASE CMDS" ["POST CMDS"] (docs/lte.md): LTE DSP release with stock's own
 # calls but without the protocol stack (no InitInterface, no NV copy). Success = 0xE478 ring
 # index 1, 0x80467E14 = 0xAAAAAAAA, PMU 0x402B0028 rewritten by the DSP. Env PRE0 (before
 # start-up 0x80F33EF2) and PRE1 (before the power-on) add mocord commands.

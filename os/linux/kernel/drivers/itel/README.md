@@ -25,12 +25,12 @@ Some register reads freeze the phone before the radio is on: see "Safety" in
 Notes:
 
 - **Wi-Fi network** is not in the kernel: `wcnd` (rootfs/src) makes a TAP
-  interface `wlan0` on top of `/dev/wcn` (docs/63).
+  interface `wlan0` on top of `/dev/wcn` (docs/connectivity.md).
 - **Calls, SMS, mobile data** have no kernel driver of their own: they run
   in `mocord` on top of `gsmdsp` and `mocirq` (see `os/linux/modem/README.md`).
 - **Vibration motor**: the PMIC driver has a `vibrator` LED, but this phone
-  has no motor fitted (docs/36).
+  has no motor fitted (docs/device.md).
 - The NAND driver can only ever write UserImg, and only when built with
   `CONFIG_ITEL_UMS9117_NAND_WRITE` and loaded with `allow_write=1`.
 - Never read the ADI window, `0xE0020000`, or `0xE0101xxx`/`0xD15E` before the
-  radio is powered on: the phone freezes (docs/41).
+  radio is powered on: the phone freezes (docs/linux.md).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stock's radio power-on (0x8106469a, docs/46 §14.4) replayed on the phone's
+"""Stock's radio power-on (0x8106469a, docs/gsm-dsp.md §14.4) replayed on the phone's
 Linux through gsmdspd, then the GSM DSP loaded and started, in one boot.
 
   scripts/phone-radio-on.py            power-on only, prints every step
@@ -9,7 +9,7 @@ Linux through gsmdspd, then the GSM DSP loaded and started, in one boot.
 Order and read-modify-write steps follow stock exactly; the WTL die block
 (0xE0101000) and D15E clocks are touched only where stock touches them, after
 the PMU / 0x60830044 steps that power them. A read of 0xE010102C BEFORE those
-steps froze the phone (docs/46 hazard), so do not reorder this list.
+steps froze the phone (docs/gsm-dsp.md hazard), so do not reorder this list.
 """
 import importlib.util
 import sys

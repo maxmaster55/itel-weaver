@@ -8,7 +8,7 @@
     "devlink = 'METHOD /path' service routes in os/linux/tui/src/devsvc.rs; devlink_native = routes devlink.rs serves itself;",
     "mcp = tools in os/tools/devlink-mcp/devlink_mcp.py; when an agent on a computer has no use for it, mcp is [] and mcp_why says why.",
     "os/tools/check_capabilities.py checks every surface against this file (cargo test in os/linux/tui runs it) and",
-    "--write regenerates the table in docs/57-phone-agent.md. Adding a feature: add its entry here, then make the check pass."
+    "--write regenerates the table in docs/phone-agent.md. Adding a feature: add its entry here, then make the check pass."
   ],
   "features": [
     {
@@ -200,7 +200,7 @@
     },
     {
       "id": "headset",
-      "what": "the headset jack and its button (docs/64); sound and the FM radio follow the jack",
+      "what": "the headset jack and its button (docs/device.md); sound and the FM radio follow the jack",
       "imports": ["dev_headset_i32"],
       "sdk": ["headset::state", "headset::plugged", "headset::presses", "headset::on_headset"],
       "perm": "audio",
@@ -367,14 +367,14 @@
     },
     {
       "id": "wifi",
-      "what": "Wi-Fi: state, signal, scan, join a network (wcnd, docs/63)",
+      "what": "Wi-Fi: state, signal, scan, join a network (wcnd, docs/connectivity.md)",
       "imports": ["dev_wifi_state", "dev_wifi_rssi", "dev_wifi_info", "dev_wifi_scan", "dev_wifi_results", "dev_wifi_connect"],
       "sdk": ["wifi::state", "wifi::rssi", "wifi::info", "wifi::scan", "wifi::results", "wifi::connect"],
       "perm": "wifi",
       "prompt": ["wifi::state", "wifi::scan", "wifi::results", "wifi::connect"],
       "devlink": [],
       "mcp": [],
-      "mcp_why": "not wired yet: devsvc routes would be thin wrappers over crate::wifi (status, scan, connect); Wi-Fi itself is not yet tested on the phone (docs/63)"
+      "mcp_why": "not wired yet: devsvc routes would be thin wrappers over crate::wifi (status, scan, connect); Wi-Fi itself is not yet tested on the phone (docs/connectivity.md)"
     },
     {
       "id": "bluetooth",
@@ -385,7 +385,7 @@
       "prompt": ["bt::*"],
       "devlink": [],
       "mcp": [],
-      "mcp_why": "no Bluetooth stack yet (docs/63 section 6)"
+      "mcp_why": "no Bluetooth stack yet (docs/connectivity.md section 6)"
     }
   ]
 }

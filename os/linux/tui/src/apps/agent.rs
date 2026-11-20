@@ -10,7 +10,7 @@
 //! the network work live in [`store`] for the whole run of wtui (sending,
 //! retrying with backoff, following replies, closing a deleted chat's
 //! issue); one chat opens in [`chat`]. Setup lives in <data>/agent.conf
-//! (never in the image); see docs/57-phone-agent.md.
+//! (never in the image); see docs/phone-agent.md.
 
 use super::{arrow, Field};
 use crate::app::{Cx, Nav, Screen};
@@ -550,7 +550,7 @@ impl Screen for Agent {
             g.tx(&M11, x + 5, top - 4, &n, t.dim);
         }
         if self.reqs.is_empty() {
-            let (a, b) = if self.conf.is_err() { ("Put agent.conf in /sdcard/.weaveros", "see docs/57 for the keys") } else { ("No chats yet", "apps the agent builds land here") };
+            let (a, b) = if self.conf.is_err() { ("Put agent.conf in /sdcard/.weaveros", "see docs/phone-agent.md for the keys") } else { ("No chats yet", "apps the agent builds land here") };
             g.tx_center(&M13, W / 2, top + 30, a, t.ink);
             g.tx_center(&R11, W / 2, top + 46, b, t.dim);
             // the way to the examples: "OK  Ideas for what to ask" (OK

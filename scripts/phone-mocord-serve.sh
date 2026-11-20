@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start stock MOCOR's modem stack in mocord on the phone and leave it running,
-# with AT commands on TCP port 4750 (scripts/phone-at.py). docs/48, docs/50.
+# with AT commands on TCP port 4750 (scripts/phone-at.py). docs/modem.md, docs/modem.md.
 #
 #   scripts/phone-mocord-serve.sh start [extra mocord commands]   (returns after start-up)
 #   scripts/phone-mocord-serve.sh log                              (tail of /tmp/mocord.log)
@@ -29,12 +29,12 @@ start)
     [ "$tr" = none ] || python3 "$here/phone-push.py" "$M/trace_ids.bin" /tmp/trace_ids.bin \
         "$M/trace_files.txt" /tmp/trace_files.txt "$M/trace_mods.txt" /tmp/trace_mods.txt >/dev/null
     sim=""; [ "${SIM_AT:-1000}" = 0 ] || sim="later:${SIM_AT:-1000}:0x80F19004:0:0"
-    # GSM only until the LTE DSP answers (docs/53, docs/55); MODE= overrides, MODE=none skips
+    # GSM only until the LTE DSP answers (docs/modem.md, docs/lte.md); MODE= overrides, MODE=none skips
     mode=""; [ "${MODE:-10,254}" = none ] || mode="at:${MODE_AT:-3000}:AT+SPTESTMODEM=${MODE:-10,254}"
     ps=""; [ "${PS_AT:-6000}" = 0 ] || ps="later:${PS_AT:-6000}:0x8150B3EE:0"
     # what stock's mailbox HAL init 0x812BA320 and the "DoIdleOnPage" timer creation
 # 0x8121566C do in the full boot function 0x80F4E31C, which mocord does not run
-# (docs/56): without them the GSM DSP's responses are never read. Slots are
+# (docs/modem.md): without them the GSM DSP's responses are never read. Slots are
 # 0x826652F4+16*i+16: i=0 GSM (core 2), i=1 unused, i=2 LTE (core 3)
 MBOXHAL="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665324:0x11D08 set:0x82665328:0x11D0C set:0x8266532C:0 set:0x82665330:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
 PARK=${PARK-park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG park:T_AUDIO}

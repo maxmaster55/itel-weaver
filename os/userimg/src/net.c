@@ -1,7 +1,7 @@
-/* Mobile data and HTTP(S) for WeaverOS on the stock kernel (docs/35).
+/* Mobile data and HTTP(S) for WeaverOS on the stock kernel (docs/connectivity.md).
  *
  * The 2G/3G/4G stack, TCP/IP and TLS all live in the stock images and need
- * the stock kernel running (docs/29). This file drives them the way stock's
+ * the stock kernel running (docs/calls-and-sms.md). This file drives them the way stock's
  * own background clients do:
  *
  *   data link   MMIAPIPDP_Active, exactly as the sales client fills it in

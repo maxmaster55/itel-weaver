@@ -14,7 +14,7 @@ Scenarios (default: all): load ptrs shm boot reboot wait mbox irq lte wtlcp
 plot resp.
 `--json FILE` also writes the register sequences, which
 src/re/gsmdsp_driver_check.py compares with the Linux driver.
-docs/44-linux-gsm.md is written from this output.
+docs/gsm-dsp.md is written from this output.
 """
 import json
 import struct
@@ -298,7 +298,7 @@ class Emu:
             return self.ret(0)
         if name in ("isr_reg", "isr_reg2"):
             self.log(f"  {self.lr():08x}  ISR register: interrupt {self.r(0)} "
-                     f"(GIC SPI {self.r(0)}, docs/40) -> {self.r(1) & ~1:#x}")
+                     f"(GIC SPI {self.r(0)}, docs/linux.md) -> {self.r(1) & ~1:#x}")
             self.events.append(("ISR", self.r(0), self.r(1) & ~1, self.lr()))
             return self.ret(0)
         if name in ("irq_enable", "irq_disable"):
@@ -457,7 +457,7 @@ def main():
     if "radioon" in wanted:
         # Not in the default list: stock's full radio power-on (0x8106469a, called
         # first from the layer-1 init 0x8104b65e), every write in order, so a
-        # replay on the phone is not limited to the subset in docs/46 §14.
+        # replay on the phone is not limited to the subset in docs/gsm-dsp.md §14.
         e.log("#### 0x8106469a: radio power-on (HU3G, WTL die, D15E clocks)")
         for base, size in ((0xE0101000, 0x1000), (0xD15E0000, 0x3000),
                            (0x404D0000, 0x1000), (0x40040000, 0x1000),
@@ -494,7 +494,7 @@ def main():
             e.uc.mem_map(0x40070000, 0x1000)
         except Exception:
             pass
-        e.wr32(0x40070248, 0x747)        # RF chip id as the phone answers (docs/46 §14.3)
+        e.wr32(0x40070248, 0x747)        # RF chip id as the phone answers (docs/gsm-dsp.md §14.3)
         # NV item 0xaa2 ("MULT".."MODE", 0xd08 bytes), read by stock 0x811f8f7a into
         # g_multimode_common_reg_params (0x81fbc938: has_load, size, data at +8).
         nv = Path("dump/backup-20261106-093440/nv.trimmed.bin").read_bytes()

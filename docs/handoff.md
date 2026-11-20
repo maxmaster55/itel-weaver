@@ -1,0 +1,114 @@
+# Handoff
+
+Latest state first. Older entries are in [history.md](history.md#handoff-log).
+
+<a id="18-handoff"></a>
+
+## Latest handoff — 2026-11-14 (late night), RT kernel + wasm apps, image 57c74343 awaiting flash (supersedes c7af0b2d/0803cd4c: app services + LTE hand-off snapshot)
+
+- **Image c7af0b2d** (`/mnt/data/agent-scratch/linux/user-linux-c7af0b2d.bin`, sha256
+  c7af0b2d581eefca35ebab639f5132fe1d5294cd56a477c0fe09afcda479c181), alert sounded, NOT yet
+  flashed. PREEMPT_RT kernel (v6.12 + 6.12.8-rt7, `scripts/linux-rt-tree.sh`, HZ 250), mocirq
+  IRQ thread at FIFO 80, raw LCD lock, ADI with preemption off; USB modes (`usbmode`); LCD
+  shadow buffer + wake-on-dirty + FBIO_WAITFORVSYNC; wtui runs wasm apps itself (wasmi +
+  weaver-rt, vendored); old `/bin/weaveros` removed.
+- **Modem drops:** `dsp assert 0x1c20` (GSM DSP deadline) recurred, partly from the LTE agent's
+  tests (stopped), but also without them. Two fixes: the RT kernel (above) and mocord now
+  locks its own code and the touched part of user.bin (both file-backed from the SD card),
+  installed on the card (`mocord` 3d55c587, `.bak` kept). After the flash, watch
+  `grep stopped /tmp/phoned.log` for asserts over 30+ min.
+- **Memory:** stock's pool region 0x826B7000..0x83FE0000 is 25 MB, almost all touched (a
+  free-list pointer in every page); it sits in zram (fast). MemAvailable ~3-6 MB.
+- **LTE snapshot (image 57c74343):** the launcher copies the LTE power/clock registers,
+  0x80467E00..FFF and 0xE400.. to 0x83FFF000 at hand-off (reads only). After boot:
+  `scripts/with-phone.sh python3 scripts/lte-snapshot.py --live` shows hand-off vs Linux values.
+- **LTE:** PMU 0xC0 is read-only status (closed); the DSP still writes nothing. Next: a
+  control run to see whether any 0xE400 ring bytes are LTE's (docs/lte.md).
+- Wasm app host: `os/linux/tui/src/wasm.rs`; services the old host had (Wi-Fi, BT, media,
+  agent, power/USB status) are stubs returning 0. Bundled apps: os/linux/wapps.
+
+## Latest handoff — 2026-11-14 (late night), CALLS AND MOBILE DATA WORK on image 1bad9998
+
+- **Image 1bad9998 is flashed** (zram, TUN, line 93). Its init's `swapon -p` failed (busybox has
+  no -p); fixed in bcd53c8 (next image). Until then, after boot: `swapon /dev/zram0; swapon
+  /sdcard/.weaveros/swap` (zram first = higher priority).
+- **Data:** `EXTRA=tun:1` session (mocord `tun:1`), then `scripts/phone-gprs-data.sh`: attach,
+  stock helper `0x815E01F8(0, apn, 0)` (defines + activates context 1), address/DNS from stock's
+  tcpip record 0x81E70BEC, mdm0 up, default route. Result: ping 8.8.8.8 4/4 (265-765 ms),
+  nslookup and `wget http://example.com` work.
+- **Attach fix:** the SIM-ready replay set MNC's app-present byte 0x81C26A56; while set, the SIM
+  layer's GMM auth entry 0x80F177E0 fails every PS authentication (signal 0x244A). The attach
+  script now restores it; attach succeeds every time.
+- **ATC quirks:** AT+CGACT=1,<cid> becomes MN_GPRS_PDP_DEACTIVATE_REQ; cid 1 and 11 rejected by
+  the parameter check (sub_88B4112C, "AT command type mismatch"); the AT side never shows the
+  address. Hence the direct calls.
+- **Stability:** mocord now runs stock at SCHED_FIFO 50 (`MOCORD_RT`, 0 = off). Before that the
+  DSP deadline assert (`dsp assert 0x1c20`, dspintisr.c:0x24b) hit under load even with zram
+  (logging, a 39 MB /proc/pid/mem read). Also don't run MOCORD_TRACE=92 unlimited (100% CPU).
+- **Call 5** (AUDIO=1, test number, alert first): dialled, alerting, connected at 8 s, held 30 s,
+  ATH, "normal clearing", no assert. Voice opened with `!call:0x8174EA48:0` at alerting.
+  **Owner answered: voice was good.** Log: 1528 downlink / 1527 uplink speech frames through
+  stock's voice processing (Handset, volume 4), main mic + line out, 8 kHz.
+
+## Latest handoff — 2026-11-14 (night), GPRS attached once; PDP context defined on cid 2
+
+- **GPRS attach worked once** without a flash (+CGATT: 1, CGREG 2,1 on cell 8BF5, ARFCN 70):
+  mocord polls the GEA cipher engine on the tick (857c7e3), and the attach script replays MNC's
+  SIM-init handler so the AT side reports +CPIN: READY. Not reliable: later runs camped on ARFCN
+  878 (cell 8C76), where GMM auth runs but LLC ciphering never starts and T3310 keeps expiring.
+- **CGDCONT:** cid 1 (stock's IPV4V6 default) and cid 11 (IMS) are rejected by the ATC
+  parameter check (sub_88B4112C in user, code 3 "AT command type mismatch", found by logging
+  the caller of stock's Error printf). Use **cid 2**: `AT+CGDCONT=2,"IP","internet.vodafone.net"`
+  gives OK, then `AT+CGACT=1,2` (answers ^CEND ...,29 "PDP deactive" while not attached).
+- **Sessions die** to `dsp assert 0x1c20` (stock pages in the SD swap file) and once to an ADI
+  read assert in "NVM Idle task" (adi_phy.c, likely a race with Linux's PMIC driver). Testing
+  `swapoff -a` before start: DON'T. Mocord plus stock don't fit in 42 MB without swap, and the phone
+  hung off USB (the watchdog didn't recover it; it needed a power-cycle). Flash 1bad9998 (zram).
+- IDA: headless analysed DB /mnt/data/agent-scratch/ida-work/fresh/user.elf.i64 (bin/q). The ida
+  MCP needs `/mcp` reconnect (uv path fixed in .mcp.json).
+
+## Latest handoff — 2026-11-14 (late), GPRS goes over the air, image 1bad9998 awaiting flash
+
+- **Image 1bad9998** (`/mnt/data/agent-scratch/linux-blockb/user-linux-1bad9998.bin`, sha256
+  1bad99980c70ad75cfeb18774e3f988992830fedf087822540c4959d77fff9f9), alert sounded, NOT yet
+  flashed: CONFIG_TUN, zram swap first (init; card swap file as overflow), interrupt line 93
+  (GPRS LLC GEA cipher engine 0x21C00000) in the mocirq node and claimed by mocord, wtui as
+  the default screen UI (`ui=gui` for the old GUI; `touch /tmp/wtui.off; killall wtui` frees
+  the screen and mocord's single AT client slot), TZ=EET-2.
+- **Why zram:** during a session 12.9 MB of stock's pools/thread stacks (826b7000-83fe0000)
+  sat in the SD-card swap file; a cold page touched in a layer-1/audio path is a slow SD read,
+  past the GSM DSP's 4.6 ms deadline (call 4 died with `dsp assert 0x1c20` right when the
+  voice path opened). Not enough RAM to mlock it all (7 MB available).
+- **GPRS:** `scripts/phone-gprs-attach.sh` forces GMM's local gates (comments in the script:
+  config byte `[[0x81C3B374]+12]`, GMM PS-available/sub-state, RAT field). With them the attach
+  goes out: PACKET_CHAN_REQ, TBF, PACKET_TRANSFER, Authentication & Ciphering Request/Response
+  (traces MOCORD_TRACE=48,92). Then ciphered (GEA3) downlink frames fail: the cipher engine's
+  completion interrupt 93 was never forwarded (research/gprs/stall.md). Next: flash 1bad9998,
+  run `scripts/phone-gprs-attach.sh`, then `AT+CGDCONT=1,"IP","internet.vodafone.net"`,
+  `AT+CGACT=1,1`, mocord `tun:1`. Root cause of the gates (first cell info sent while the SIM is
+  still busy) is a workaround only.
+- **LTE:** mailbox core-3 slot fixed (i=2, 0x82665324; was the unused i=1 slot). LTE DSP still
+  silent (no memory writes). research/lte/power.md: no Linux-side gating found; next is a
+  read-only PMU 0xC0/AON 0x244 snapshot diff around the LTE power-on, then a stock-call-only
+  LTE release test.
+- **Calls:** ATD works; audio path opens with AUDIO=1 (PROD_InitProdParam + audio init). Call 4
+  died at the DSP deadline (see zram). Retest on 1bad9998 (alert first, test number only).
+- **wtui** checked on the phone from RAM: home screen draws correctly at 240x320.
+
+## Latest handoff — 2026-11-14 (evening), DSP crash fixed, SIM ready, attach blocked in GMM
+
+- **DSP assert fixed (4/4 starts clean):** the GSM DSP's own assert (`dspintisr.c:0x24B`,
+  `dsp assert 0x1c20,...`) followed ~27 major page faults right after stack power-on (RAM:
+  mocord needs ~35 MB of 43). mocord now mlock2(ONFAULT)s CODE_VA..DATA_HI (e347682);
+  mlockall OOM-kills it. Owner allows stopping the WeaverOS GUI during modem tests.
+- **Live commands** on the AT socket: `scripts/phone-at.py '!call:ADDR:A..' '!get:A' '!set:A:V'`.
+- **SIM ready reaches the AT layer:** set MNC field `[[0x81C49948]+0x74]=1` before
+  `0x80F19004(0,0)` -> `+CPIN: READY`, IMSI readable (start with `SIM_AT=0 PS_AT=0`, then
+  the live calls, then `!call:0x8150B3EE:0`). IMEI in NV is valid.
+- **GPRS attach:** `!call:0x8150A118:0:0` reaches GMM (MM msg 0x2410, handler 0x817B217C) but
+  GMM is in main state `[gmm+2144]=5`, sub-state `[gmm+2148]=7` (gmm=[0x81C49E40]) and
+  0x81816F48 refuses (case 7). PS enabled (+2229=1), IMSI cached, cell-PS byte 1. Next: what
+  moves sub-state 7 on (agent researching; suspect missing RR/GRR "GPRS cell" indication / SI13).
+  Research: /mnt/data/agent-scratch/research/gprs/.
+- **Calls:** `AUDIO=1 scripts/phone-mocord-serve.sh start` runs stock audio init (user 0x88B738C5)
+  and un-parks T_AUDIO; starts and registers cleanly. Plan: /mnt/data/agent-scratch/research/calls/report.md.

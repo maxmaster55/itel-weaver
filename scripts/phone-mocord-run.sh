@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run stock MOCOR's modem start-up and its tasks in mocord on the phone
-# (docs/48). Needs a Linux image with /dev/mocirq (e8c24538 or later).
+# (docs/modem.md). Needs a Linux image with /dev/mocirq (e8c24538 or later).
 #
 #   scripts/phone-mocord-run.sh [MS] [extra mocord commands before txrun]
 #
@@ -22,10 +22,10 @@ python3 "$here/phone-sh.py" "chmod +x /tmp/mocord; umount /sdcard/.weaveros/moco
 # stock threads Linux must not run: the phone's own apps, keypad, serial diagnostics
 # what stock's mailbox HAL init 0x812BA320 and the "DoIdleOnPage" timer creation
 # 0x8121566C do in the full boot function 0x80F4E31C, which mocord does not run
-# (docs/56): without them the GSM DSP's responses are never read
+# (docs/modem.md): without them the GSM DSP's responses are never read
 MBOXHAL="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665314:0x11D08 set:0x82665318:0x11D0C set:0x8266531C:0 set:0x82665320:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
 PARK=${PARK-park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG park:T_AUDIO}
-# MOCORD_TRACE=96 (GSM layer 1), =all, =76,96-111 ...: stock's compressed traces (docs/49)
+# MOCORD_TRACE=96 (GSM layer 1), =all, =76,96-111 ...: stock's compressed traces (docs/modem.md)
 tr=${MOCORD_TRACE:-none}
 if [ "$tr" != none ]; then
     python3 "$here/phone-push.py" "$M/trace_ids.bin" /tmp/trace_ids.bin "$M/trace_files.txt" /tmp/trace_files.txt "$M/trace_mods.txt" /tmp/trace_mods.txt >/dev/null

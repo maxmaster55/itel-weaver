@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 /*
  * /dev/userimg: the phone's own UserImg partition on the SPI NAND
- * (ums9117-nand.c, docs/62-nand-ota.md). Root only.
+ * (ums9117-nand.c, docs/boot-flash-recovery.md). Root only.
  *
  * read(2)/pread(2): the partition as stock reads it (ECC on, bad blocks
  * through the stock remap table), 0x1180000 bytes. The first open does the

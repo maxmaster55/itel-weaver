@@ -8,7 +8,7 @@
  * releases its reset; after that the AP's layer 1 feeds it one "frame
  * instruction" per TDMA frame through a queue in the chip's internal RAM,
  * gets answers through a second queue, and the two sides wake each other
- * through the Unisoc mailbox. docs/44-linux-gsm.md has the evidence.
+ * through the Unisoc mailbox. docs/gsm-dsp.md has the evidence.
  *
  * This driver gives user space exactly that and no policy:
  *
@@ -562,7 +562,7 @@ static int gdsp_probe(struct platform_device *pdev)
 	g->irq_rx = platform_get_irq(pdev, 1);
 	if (g->irq_tx < 0 || g->irq_rx < 0)
 		return -ENODEV;
-	/* the mailbox lines are requested at open: mocord (/dev/mocirq, docs/48)
+	/* the mailbox lines are requested at open: mocord (/dev/mocirq, docs/modem.md)
 	 * takes them when stock's own mailbox driver runs instead of this one */
 	g->mbox_depth = (gd_r32(&g->hw, GD_MBO, GD_MB_FIFO_DEPTH) & 0xff) + 1;
 

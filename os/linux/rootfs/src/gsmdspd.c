@@ -36,7 +36,7 @@
  *
  * The ADI window (0x40600000..0x4060ffff, the PMIC bus) and the modem GPTA
  * block (0xe0020000..0xe0020fff) are refused for
- * prd32/pwr32: a plain read there froze the phone once (docs/18).
+ * prd32/pwr32: a plain read there froze the phone once (docs/handoff.md).
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * mocord: run stock MOCOR code inside the phone's Linux, at stock's own
- * addresses (docs/47, milestone M1). Single-threaded, no ThreadX yet: it calls
+ * addresses (docs/modem.md, milestone M1). Single-threaded, no ThreadX yet: it calls
  * stock functions one by one, with a handful of OS functions replaced.
  *
  *   mocord [--fake FILE] [-d DIR] CMD...
@@ -20,13 +20,13 @@
  *           physsum:PHYS:LEN     checksum physical memory per MiB (who still writes there?)
  *           chain:ADDR:OFF:OFF.. print 4 words at ADDR, then at [ADDR]+OFF, ...
  *           native:NAME          remove the hooks called NAME (hooks.txt)
- *           txinit               start stock's ThreadX kernel (docs/48)
+ *           txinit               start stock's ThreadX kernel (docs/modem.md)
  *           txrun:MS             run stock's threads for MS milliseconds (0 = until killed)
- *           tun:CID              bridge PDP context CID to the Linux interface mdm0 (docs/54)
+ *           tun:CID              bridge PDP context CID to the Linux interface mdm0 (docs/connectivity.md)
  *           serve:PORT           AT commands over TCP while stock runs (scripts/phone-at.py)
  *           later:MS:ADDR[:ARG..] call a stock function from a stock thread, MS into txrun
  *           at:MS:COMMAND        send an AT command line to stock's AT task, MS into txrun;
- *                                answers are printed as "AT< ..." (docs/50)
+ *                                answers are printed as "AT< ..." (docs/modem.md)
  *           threads              list stock's threads
  *           park:NAME            never run that thread (spaces written as +)
  *           irqfwd               take stock's interrupt lines from Linux (/dev/mocirq)
@@ -52,7 +52,7 @@
  *   other I/O below 0xC0000000: mapped page by page on first touch
  *   I/O at 0xC0000000 and up (modem blocks): each access is emulated in the
  *   SIGSEGV handler through a /dev/mem alias (Linux user space ends there).
- * Hazards (docs/46): never call stock code that reads 0xE0020000, 0xE0101000
+ * Hazards (docs/gsm-dsp.md): never call stock code that reads 0xE0020000, 0xE0101000
  * or 0xD15Exxxx before the radio power-on 0x8106469a has run in this boot.
  */
 #define _GNU_SOURCE
@@ -231,7 +231,7 @@ static uint32_t io_pages[512];
 static unsigned n_io_pages;
 
 /*
- * Real-time profile (MOCORD_RTPROF=1, docs/55 "real time"): where mocord's time
+ * Real-time profile (MOCORD_RTPROF=1, docs/lte.md "real time"): where mocord's time
  * goes while LTE runs. Per stock thread: run time, longest run; interrupts:
  * service time and how long they waited behind the interrupt lock or a hook;
  * timer lateness; interrupt-off stretches; emulated I/O per stock pc; major
@@ -298,7 +298,7 @@ static void emu_count(uint32_t pc)
 }
 
 /*
- * MOCORD_IOTRAP=1 | LO-HI[,LO-HI...] (LTE, docs/55 r49+): device pages in these
+ * MOCORD_IOTRAP=1 | LO-HI[,LO-HI...] (LTE, docs/lte.md r49+): device pages in these
  * physical ranges are never mapped, so every stock access to them traps and is
  * emulated here. Each real access is timed with CLOCK_MONOTONIC (writes end
  * with a DSB, so a held posted write shows on its own access). An access of
@@ -364,7 +364,7 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 	if (a >= 0x20000u && (a & (size - 1))) {
 		/* an unaligned access to device memory faults on the real chip
 		 * too: it is a garbage pointer (stock's NVM Idle task once read
-		 * 0xE0010002 that way and mocord died of SIGBUS, docs/55). Reads
+		 * 0xE0010002 that way and mocord died of SIGBUS, docs/lte.md). Reads
 		 * give 0, writes are dropped. */
 		if (unaligned_io++ < 8)
 			printf("  unaligned I/O %s at %#x (pc %#lx): %s\n", load ? "read" : "write", a,
@@ -623,7 +623,7 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		if (mmap((void *)(fa & ~(PG - 1)), PG, PROT_READ | PROT_WRITE,
 			 MAP_SHARED | MAP_FIXED, memfd, (off_t)(fa & ~(PG - 1))) != MAP_FAILED) {
 			mapped_pages++;
-			if (rtp)	/* which device pages stock touches, and when (docs/55) */
+			if (rtp)	/* which device pages stock touches, and when (docs/lte.md) */
 				printf("  io page %#x mapped at t=%llu ms, pc %#lx lr %#lx\n", fa & ~(PG - 1),
 				       (unsigned long long)(rtp_now() / 1000), mc->arm_pc, mc->arm_lr);
 			return;
@@ -864,7 +864,7 @@ static void hook_backtrace(void)
 }
 
 /*
- * MOCORD_UPAGES=FILE (docs/55): stock's user image (0x88000000) is mapped from
+ * MOCORD_UPAGES=FILE (docs/lte.md): stock's user image (0x88000000) is mapped from
  * the SD card, and the first touch of a page there costs a 7..20 ms card read
  * during which the whole stock system stands (no interrupt is serviced). In LTE
  * mode the DSP's per-subframe command region (6 slots) overflows then, or the
@@ -1063,7 +1063,7 @@ static int cli[NCLI] = { -1, -1, -1, -1 };
 #include "mocord_at.h"
 static struct at_route atr = AT_ROUTE_INIT;	/* the AT command in flight */
 
-/* Dual SIM (docs/69-dual-sim.md): stock's AT task runs in MUX mode here, and
+/* Dual SIM (docs/modem.md): stock's AT task runs in MUX mode here, and
  * every command goes to the SIM in ATC's "current SIM" word (dual_sys 0 or 1;
  * the link-to-SIM function 0x88B3D912 returns it for any link). Each client
  * picks its SIM with !sim:N (default 0) and the word is set before each of
@@ -1187,7 +1187,7 @@ static uint32_t h_isr_reg(uint32_t irq, uint32_t handler, uint32_t c, uint32_t d
 static uint32_t h_irq_enable(uint32_t irq);
 static uint32_t h_irq_disable(uint32_t irq);
 
-/* ---- stock's scheduler (ThreadX) in this process: docs/48 ----
+/* ---- stock's scheduler (ThreadX) in this process: docs/modem.md ----
  *
  * Stock's port layer switches tasks with privileged instructions. Here a task
  * switch happens inside a signal handler: the handler's ucontext is swapped
@@ -1257,7 +1257,7 @@ static struct txctx tx_idle, tx_slots[160], *tx_now = &tx_idle;
  * takes from tgkill to its handler. On PREEMPT_RT both sides take the
  * sighand lock, a sleeping lock the mocirq threads (FIFO 80) also take. */
 /* stock's LTE DSP deep-sleep status (layer1_adx_api.c skips the DSP interrupt while
- * it is set); DRAM, safe to read. Logged with system-wide stalls (docs/55 r44..r47). */
+ * it is set); DRAM, safe to read. Logged with system-wide stalls (docs/lte.md r44..r47). */
 #define DSP_SLEEP_FLAG (*(volatile uint32_t *)0x80467C40u)
 static uint64_t sw_t0;
 static uint32_t idle_over_n, idle_over_max;
@@ -1419,7 +1419,7 @@ void tx_dump_threads(void)
 }
 
 /*
- * MOCORD_LTELOCK=1 (docs/55 2026-11-18), acted on by "!ltelock" (lte-test.sh,
+ * MOCORD_LTELOCK=1 (docs/lte.md 2026-11-18), acted on by "!ltelock" (lte-test.sh,
  * right before the stack power-on). The 10..20 ms T_P_ATC blocks of r48..r51
  * (0 us CPU, 5..6 voluntary sleeps, no counted fault, pc at the push of a
  * user-image function with a large frame) are SD-card reads on a fault: a
@@ -1716,13 +1716,13 @@ static void run_line(uint32_t line)
 		((void (*)(uint32_t))HISR_QUEUE)(index);
 }
 
-/* MOCORD_SECPOLL=1 (LTE mode, docs/55): the LTE security engine "SEC"
+/* MOCORD_SECPOLL=1 (LTE mode, docs/lte.md): the LTE security engine "SEC"
  * (0x60810000, sec_phy.c) does NAS/PDCP integrity and ciphering for stock's
  * LRRC HAL. Its completion interrupt is line 54 (ISR 0x8183FA61, registered at
  * 0x817f4dfe), which is not in the mocirq node. (Measured 2026-11-15: the engine
  * does not complete even its first job, so this poll found nothing yet; the
  * integrity-protected SECURITY MODE COMPLETE never comes back and the attach
- * stops after the NAS SECURITY MODE COMMAND, docs/55.) While jobs are
+ * stops after the NAS SECURITY MODE COMMAND, docs/lte.md.) While jobs are
  * outstanding (stock's submit counter 0x81C5B6C0 != completion counter
  * 0x81C5B6C4) mocord reads the engine's interrupt status (0x60810028, bits
  * 8/6/4/2/0, acknowledged by stock's ISR through 0x6081002C) on each tick and
@@ -1776,7 +1776,7 @@ static void sec_check(int from_idle)
 static uint32_t raised_line[14];
 
 /*
- * MOCORD_SIMCOAL=US (docs/55): coalesce the SIM controllers' interrupts (lines
+ * MOCORD_SIMCOAL=US (docs/lte.md): coalesce the SIM controllers' interrupts (lines
  * 10/13). A fast SIM byte stream raised line 10 about 25 times in 2 ms, and each
  * forwarded interrupt costs mocord 30..60 us plus a HISR turn: the SIM HISR held
  * the LTE threads off for 7..10 ms. Stock's SIM LISR (0x80F318CA -> 0x80F31782)
@@ -1836,7 +1836,7 @@ static void tx_service(uint32_t bits)
 			/* 113/115 (3G searcher, sleep-clock measurement) are claimed so
 			 * Linux keeps them quiet, but never serviced or unmasked:
 			 * unmasking 113 after start-up froze the phone, and stock's
-			 * handler asserts during start-up (docs/51). GSM does not
+			 * handler asserts during start-up (docs/modem.md). GSM does not
 			 * need them. */
 			if (fwd_line[n] == 113 || fwd_line[n] == 115) {
 				fwd_held++;
@@ -2237,7 +2237,7 @@ static void tx_init(void)
 static void later_start(void);
 
 /*
- * MOCORD_LTEPOLL=1 (LTE mode, docs/55): the LTE DSP's responses (subframe
+ * MOCORD_LTEPOLL=1 (LTE mode, docs/lte.md): the LTE DSP's responses (subframe
  * indications, one per 1 ms in connected mode) reach stock through mailbox
  * core 3 on line 69. Under mocord that interrupt sometimes does not come for
  * 20..40 ms while the DSP keeps filling its 12-slot response ring; the next
@@ -2377,7 +2377,7 @@ static void tx_run(unsigned ms)
  * One helper thread, made with stock's tx_thread_create; calls run in the
  * order given.
  */
-#define ATC_RECEIVE	0x88B3E52Fu	/* user image: ATC receive callback (link, len, data), docs/50 */
+#define ATC_RECEIVE	0x88B3E52Fu	/* user image: ATC receive callback (link, len, data), docs/modem.md */
 static struct { uint32_t ms, fn, a[4]; char at[100]; } later[40];
 static unsigned n_later;
 
@@ -2447,7 +2447,7 @@ static int pty_slot = -1, pty_sl = -1;	/* cli[] index of /dev/ttyMODEM0's master
 static uint32_t num(const char *s);
 
 /*
- * Speech into a call (docs/59): stock's layer-1 "uplink PCM" path, the one
+ * Speech into a call (docs/calls-and-sms.md): stock's layer-1 "uplink PCM" path, the one
  * its UPLINK_CODEC (user uplink_codec_adp.c, 0x88688F30..0x886899C4) drives.
  *   UL_START 0x80FC338E(mode, cb, a, b): stores cb in the L1 audio context
  *     (0x81C277A8 + 0x58) and sends DSP audio command 11 (a, b, mode)
@@ -2567,7 +2567,7 @@ static int say_start(const char *path, unsigned repeat, unsigned gap_ms, uint32_
 }
 
 /*
- * Incoming calls: ALERTING to the network (docs/43, "Incoming calls:
+ * Incoming calls: ALERTING to the network (docs/calls-and-sms.md, "Incoming calls:
  * confirming to the network"). On a mobile-terminated SETUP the kernel's MN
  * layer answers CALL CONFIRMED by itself, puts the call in state 4 and posts
  * APP_MN_SETUP_IND and APP_MN_ALERTING_IND (type 1 = "alert the user") to the
@@ -2670,7 +2670,7 @@ static unsigned mn_calls_in_use(void)
  *   !sim[:N]              this client's AT commands go to SIM N (0, 1)
  *   !datasim[:N]          mobile data (mdm0 uplink) on SIM N
  *   !say:FILE[:REPEAT[:GAPMS[:A:B]]]  play 8 kHz S16 mono PCM to the far end
- *                         of the call (docs/59); !say:stop, !say:status
+ *                         of the call (docs/calls-and-sms.md); !say:stop, !say:status
  * The result goes to the log and back to that client as "! ..." text.
  */
 static void serve_cmd(char *s, int who)
@@ -2689,7 +2689,7 @@ static void serve_cmd(char *s, int who)
 		virq_off = 0;
 		deliver_pending();
 		snprintf(out, sizeof(out), "! upmark %s\r\n", upages_mark ? "taken" : "failed");
-	} else if (n == 1 && !strcmp(f[0], "ltelock")) {	/* MOCORD_LTELOCK, docs/55 */
+	} else if (n == 1 && !strcmp(f[0], "ltelock")) {	/* MOCORD_LTELOCK, docs/lte.md */
 		const char *r;
 
 		virq_off = 1;
@@ -2709,7 +2709,7 @@ static void serve_cmd(char *s, int who)
 		virq_off = 0;
 		deliver_pending();
 		snprintf(out, sizeof(out), "! rtprof %s\r\n", rtp ? "written to the log" : "off (MOCORD_RTPROF=1)");
-	} else if (n == 1 && !strcmp(f[0], "sec")) {	/* LTE security engine state (docs/55) */
+	} else if (n == 1 && !strcmp(f[0], "sec")) {	/* LTE security engine state (docs/lte.md) */
 		static const uint16_t offs[] = { 0x10, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x210 };
 		volatile uint32_t v[11] = { 0 }, ahb = 0, rst = 0;
 		volatile int ok = 0;
@@ -2999,7 +2999,7 @@ static void serve_start(unsigned port)
 }
 
 /*
- * Mobile data: stock's DSM layer <-> a Linux TUN interface (docs/54). Stock's
+ * Mobile data: stock's DSM layer <-> a Linux TUN interface (docs/connectivity.md). Stock's
  * own TCP/IP stack is bypassed: uplink IP packets read from the TUN device go
  * into 0x80faae24(sim, buf, len, cid) from a stock thread; downlink packets,
  * which all radio technologies deliver through 0x80fa89b4 (and 0x81063566),
@@ -3199,7 +3199,7 @@ extern void hook_common(void);
 
 /* hook_common calls every non-raw hook through here: with MOCORD_RTPROF, a
  * hook that runs 3 ms or more (interrupts are held meanwhile) is logged with
- * its address and the stock caller (docs/55: a 22 ms stretch killed the LTE DSP) */
+ * its address and the stock caller (docs/lte.md: a 22 ms stretch killed the LTE DSP) */
 uint32_t hook_fn;
 uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 static unsigned long hook_slow_n;
@@ -3278,7 +3278,7 @@ static void hook(uint32_t at, void *fn)
 
 /* spy:ADDR (up to 4): log a stock function's arguments, then run it unchanged
  * (the entry is unpatched for the call and patched again after). Made for the
- * LTE security engine's command writers 0x8183FCAE / 0x8183FDBC (docs/55):
+ * LTE security engine's command writers 0x8183FCAE / 0x8183FDBC (docs/lte.md):
  * r0 = the 40-byte job descriptor; the dump says for each pointer field
  * whether it is physical memory the engine can reach (/dev/mem, below
  * 0x80E65000) or mocord-private memory (stock code/data/pool: the engine
@@ -3375,7 +3375,7 @@ static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t 
 	return ret;
 }
 
-/* secbounce (LTE, docs/55): the SEC engine is a DMA master. Stock hands it
+/* secbounce (LTE, docs/lte.md): the SEC engine is a DMA master. Stock hands it
  * link-list nodes {0, 0, data, len, len, 0, ctx, 0} and data in its heap, which
  * under mocord is private memory: physically those addresses are Linux's RAM,
  * and the engine never completes. This hook copies each command's input node
@@ -3444,7 +3444,7 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 	return ret;
 }
 
-/* adxwait[:MS] (LTE, docs/55): the ARM -> LTE DSP command region is 6 slots of
+/* adxwait[:MS] (LTE, docs/lte.md): the ARM -> LTE DSP command region is 6 slots of
  * 440 bytes in on-chip RAM; the header at [0x81C8E4B4] (= 0xE444) holds
  * usInIndex (ARM writes) and usOutIndex (DSP writes). Stock's slot allocator
  * 0x812C8952 asserts "LTE_ADX: CMD REGION IS FULL" when in + 1 == out. This
@@ -3453,7 +3453,7 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
  * MS (default 0 = measure only), then returns the slot as stock does or falls
  * through to stock's assert.
  *
- * MOCORD_ADXDROP=N (LTE flow control, docs/55 2026-11-18): in steady state the
+ * MOCORD_ADXDROP=N (LTE flow control, docs/lte.md 2026-11-18): in steady state the
  * DSP has taken the previous command before LGRANT asks for the next slot
  * (0 pending). After a mocord stand-still LGRANT works off the backlog of
  * subframe indications in one burst, 5..6 commands within 1 ms, for subframes
@@ -3778,7 +3778,7 @@ static void setup(const char *fake)
 		printf("user image mapped at 0x88000000 (%#llx bytes)\n", (long long)st.st_size);
 	}
 	/* stock's memory pools (INFRA, STACK, OSA: 0x8276d000 up), used once its
-	 * own memory managers are initialised (docs/48); pages come on first use */
+	 * own memory managers are initialised (docs/modem.md); pages come on first use */
 	map_fixed(DATA_HI, 0x83FE0000u - DATA_HI, PROT_READ | PROT_WRITE | PROT_EXEC,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	map_fixed(POOL_VA, POOL_SIZE, PROT_READ | PROT_WRITE,
@@ -3994,7 +3994,7 @@ static void run(char *cmd)
 		 * preempted here). LTE mode: LGRANT (13) above the ADX task (12), so
 		 * each subframe indication the ADX task queues is taken at once;
 		 * a burst of 8 from the DSP otherwise overflows stock's 8-slot
-		 * ring (docs/55) */
+		 * ring (docs/lte.md) */
 		uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head, old = 0;
 		char want[24];
 		unsigned k = 0;

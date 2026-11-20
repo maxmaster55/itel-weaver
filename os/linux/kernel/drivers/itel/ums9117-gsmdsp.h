@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 /*
  * /dev/gsmdsp: the GSM DSP of the itel IT9220 (Unisoc UMS9117).
- * Shared by the driver (ums9117-gsmdsp.c) and user space; docs/44-linux-gsm.md.
+ * Shared by the driver (ums9117-gsmdsp.c) and user space; docs/gsm-dsp.md.
  */
 #ifndef UMS9117_GSMDSP_H
 #define UMS9117_GSMDSP_H
@@ -9,7 +9,7 @@
 #include <linux/ioctl.h>
 #include <linux/types.h>
 
-/* The DSP's RAM as the stock kernel lays it out (docs/44). */
+/* The DSP's RAM as the stock kernel lays it out (docs/gsm-dsp.md). */
 #define GSMDSP_RAM_BASE		0x80100000u	/* shared block A */
 #define GSMDSP_RAM_SIZE		0x00320000u	/* up to the LTE DSP's RAM */
 #define GSMDSP_IMAGE_OFFSET	0x00020000u	/* gsmdsp.bin goes here */

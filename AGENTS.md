@@ -2,8 +2,8 @@
 
 This repo builds **WeaverOS**, the owner's own OS for an itel IT9220 feature
 phone (Unisoc UMS9117, Cortex-A7, 64 MB RAM, 240x320 LCD, stock MOCOR OS).
-Read this first, then `docs/06-weaveros-missing-features.md` for what is
-left to do.
+Read this first, then `docs/README.md` (the doc map) and `docs/handoff.md`
+(the latest state).
 
 ## Rules the owner set
 
@@ -24,7 +24,7 @@ left to do.
   recovery path first, and **write nothing until the owner approves the
   exact flash step**. Never package a KernelImg replacement
   (`scripts/build-weaveros-pac.sh` refuses on purpose).
-  - Recovery is analysed in `docs/14-userimg-recovery.md`.
+  - Recovery is analysed in `docs/boot-flash-recovery.md`.
   - `scripts/userimg-readback.sh` (read-only) re-reads UserImg and compares
     it with the backup.
   - `scripts/userimg-write.sh IMAGE` writes **only** UserImg and needs the
@@ -72,7 +72,7 @@ os/                WeaverOS
   ramtest/         the first C animation test; also builds host tools
   vendor/          fpdoom (public domain), weave-core (owner's spring engine)
   linux/           Linux 6.12 for the phone: drivers, device tree, loader,
-                   busybox userland (docs/40, scripts/build-linux.sh)
+                   busybox userland (docs/linux.md, scripts/build-linux.sh)
 firmware/ dump/ work/ tools/   gitignored: stock firmware, phone dumps,
                    extracted images and IDA databases, third-party tools
 ```
@@ -123,7 +123,7 @@ Start the script, then ask the owner to plug the phone in **holding `*`**
 and release it once loading starts. Loading takes about a minute.
 `libc_server` stays attached and prints the phone's log: key codes, fps,
 panics. Unplugging returns the stock phone.
-The owner's hand-test list for a RAM run is `docs/13-phone-test-checklist.md`.
+The owner's hand-test list for a RAM run is in `docs/history.md` (Phone test checklist).
 
 - Without `--verbose 1`, loading the image failed twice with
   `LIBUSB_ERROR_IO`; with it, it worked. The cause is not known yet.
@@ -142,7 +142,7 @@ How the phone build fits together:
   changed frames.
 - In RAM mode and the WeaverOS-only build there is no modem, audio or FM.
   The SD card, PMIC RTC and battery ADC are driven bare-metal
-  (os/phone/storage.c, os/phone/pmic.c, docs/30); the clock falls back to
+  (os/phone/storage.c, os/phone/pmic.c, docs/device.md); the clock falls back to
   the build time if the RTC is unreadable.
 
 ## Device facts that cost time
@@ -160,7 +160,7 @@ How the phone build fits together:
   the power button, not in the matrix.
 - MOCOR: KernelImg code at 0x80E66000; UserImg file offset 0 at 0x88000000.
   UserImg calls the kernel through ~2000 ARM veneers. See
-  `docs/05-mocor-interface.md`. IDA databases are in
+  `docs/device.md`. IDA databases are in
   `/mnt/data/agent-scratch/itel-ida`.
 - Full read-only backup: `dump/backup-20261106-093440`
   (`scripts/phone-backup.sh`). This is what to restore from.
@@ -169,7 +169,7 @@ How the phone build fits together:
 
 Never hard-code a stock address in `host.c` or `glue.c`: add it to the
 firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
-`src/re/fw_map_check.py`. See `docs/25-porting.md`.
+`src/re/fw_map_check.py`. See `docs/device.md`.
 
 ## Working on the shell
 
@@ -179,7 +179,7 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
   Return a `Nav`. Register apps in `os/shell/src/screens/mod.rs` (the
   launcher shows 12).
 - **New app for users:** write it in Weave (`apps/itel-hub/weave_spec.md`,
-  `docs/34-weave-apps.md`), not Rust; check it with
+  `docs/ui-and-apps.md`), not Rust; check it with
   `python3 apps/itel-hub/weave.py app.wapp`. Built-ins are listed in
   `screens/apps.rs`. A language change goes into both
   `os/shell/src/script/` and `apps/itel-hub/weave.py`, with a line in
@@ -196,7 +196,7 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
   while something moves, because idle frames are skipped on the LCD.
 - **Look:** the UI follows the Glowgrid design system
   (github.com/maxmaster55/pixal_design_system); see
-  `docs/33-glowgrid-design.md`. Dark world, hard pixels, hard black
+  `docs/ui-and-apps.md`. Dark world, hard pixels, hard black
   shadows, stepped corners, one glowing thing per screen.
 - **Text:** fonts are proportional. Measure with `text::width()` and
   `text::line()`; cut long strings with `text::fit()`; `text::adv()` is only
@@ -211,22 +211,22 @@ firmware map (`os/userimg/src/fw/*.h`, selected by `fw.h`) and check it with
 
 ## Where to pick up
 
-Linux on the phone (separate track, 2026-11-13): `docs/40-linux.md`.
-Internet under Linux (2026-11-13): USB cable sharing in `docs/40-linux.md`
+Linux on the phone (separate track, 2026-11-13): `docs/linux.md`.
+Internet under Linux (2026-11-13): USB cable sharing in `docs/linux.md`
 ("Internet over the USB cable", `scripts/usb-share-internet.sh`); Wi-Fi
 hardware, driver stage 1 and the mobile data analysis in
-`docs/45-linux-wifi-and-data.md`.
+`docs/connectivity.md`.
 Calls under Linux by the custom route (GSM DSP driver, stage 3 plan):
-`docs/44-linux-gsm.md`.
-Calls (2026-11-13): `docs/43-calls.md` (routes, the hosted call path, the
+`docs/gsm-dsp.md`.
+Calls (2026-11-13): `docs/calls-and-sms.md` (routes, the hosted call path, the
 PC checks `src/re/calls_emu.py` and `src/re/userimg_calls_emu.py`, the
 owner's test list).
 
-**Start with `docs/18-handoff.md`**: the latest state (what is on the phone,
+**Start with `docs/handoff.md`** (map of all docs: `docs/README.md`): the latest state (what is on the phone,
 the flash commands, the open blocker, and which agents were running).
 
-`docs/06-weaveros-missing-features.md` holds the full list and the order
-of work. Next on the owner's list:
+The RAM-mode/hosted feature list (`docs/history.md`, "WeaverOS: missing
+features") is history now; its last open items were:
 
 1. Notification sounds and ringtones (futuristic, game-like).
 2. Compare against the stock settings menu (strings in the UserImg backup)

@@ -4,7 +4,7 @@
  * file in fw/ with the same FW_* names, then building with
  *   HOST_CFLAGS='-DWOS_FW_MAP="fw/<name>.h"'
  * (plus the patch sites in src/re/userimg_patch_plan.py and the blob address
- * in userimg.ld; see docs/25-porting.md). Nothing outside fw/ may hard-code
+ * in userimg.ld; see docs/device.md). Nothing outside fw/ may hard-code
  * a firmware address. */
 #ifndef WOS_FW_H
 #define WOS_FW_H

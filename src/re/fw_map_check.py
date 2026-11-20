@@ -60,9 +60,9 @@ FUNCS = {
 # disassembly in that build.
 HAND_CHECKED = {
     "FW_STOCK_LCD_IS_ON",   # leaf: ldr r0, =state; ldr r0, [r0, #0x24]; ... (device-proven)
-    "FW_MMI_HANG_UP_CALL",  # mov r2, r0; ... tail-calls 0x880e184a (docs/23)
-    "FW_CC_CALL_STATE",     # leaf: ldr r1, =ctx; ldrb r0, [r1, #5]; cmp r0, #7; ... (docs/43)
-    # sfs_api.c public stubs: a single b.w to the file-task wrapper (docs/37)
+    "FW_MMI_HANG_UP_CALL",  # mov r2, r0; ... tail-calls 0x880e184a (docs/calls-and-sms.md)
+    "FW_CC_CALL_STATE",     # leaf: ldr r1, =ctx; ldrb r0, [r1, #5]; cmp r0, #7; ... (docs/calls-and-sms.md)
+    # sfs_api.c public stubs: a single b.w to the file-task wrapper (docs/history.md)
     "FW_SFS_CREATE_FILE", "FW_SFS_DELETE_FILE", "FW_SFS_CLOSE_FILE", "FW_SFS_GET_FILE_SIZE",
 }
 # FM_* entries are ARM import veneers (ldr pc, [pc, #-4]), not Thumb functions.

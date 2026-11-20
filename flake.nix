@@ -89,7 +89,7 @@
             '';
           };
 
-          # Linux for the phone (scripts/build-linux.sh, docs/40): armhf
+          # Linux for the phone (scripts/build-linux.sh, docs/linux.md): armhf
           # cross gcc + static glibc for the kernel, t9keys and the GUI's
           # linker, arm-none-eabi for the loader/launcher, and kbuild's tools.
           # CROSS=armv7l-unknown-linux-gnueabihf- is exported.

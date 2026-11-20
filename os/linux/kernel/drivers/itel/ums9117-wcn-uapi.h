@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
 /*
  * /dev/wcn: raw access to the Marlin2 Wi-Fi/Bluetooth/FM chip on SDIO1
- * (ums9117-wcn.c, docs/61-wcn-protocol.md). Root only; no policy in the
+ * (ums9117-wcn.c, docs/connectivity.md). Root only; no policy in the
  * kernel, the protocol lives in user space (tools/wcnctl).
  *
  * read(2) returns one u32: the number of chip interrupt events (GPIO 18)
@@ -24,7 +24,7 @@
  * 1  function-1 transfers went through sdio_memcpy_toio/fromio: a length
  *    that is not a multiple of 512 sent its tail to address + blocks, and
  *    exactly 512 bytes went in byte mode. User space split and padded.
- * 2  as stock (docs/61 section 4): whole 512-byte blocks in block mode,
+ * 2  as stock (docs/connectivity.md section 4): whole 512-byte blocks in block mode,
  *    then the rest in byte mode, all to the same SDIO address (CMD53 on
  *    function 1, WCN_IOC_DT, WCN_IOC_PT). The GPIO 18 interrupt is
  *    requested only by WCN_IOC_IRQ and given back by WCN_IRQ_OFF or the

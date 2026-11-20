@@ -25,7 +25,7 @@ A client picks its SIM with the live command `!sim:N` (0 = SIM 1, 1 = SIM 2;
 each connection starts on SIM 1): `atc '!sim:1' 'AT+CPIN?' 'AT+CREG?'`.
 phoned starts SIM 2 after SIM 1 has data (`SIM2=1` in modem.conf, `phoned
 sim2 [on]`), and `DATASIM=2` puts mobile data on SIM 2 when it is ready.
-Details, the stock addresses and limits: docs/69-dual-sim.md.
+Details, the stock addresses and limits: docs/modem.md.
 
 ## Mobile data watcher
 
@@ -74,7 +74,7 @@ Copy `mocord`, `hooks.txt` and `phoned` to `/sdcard/.weaveros/mocord/`, keeping
   call app nobody sent ALERTING for an incoming call, so the caller heard
   silence and the network dropped it after ~7 s. mocord now sends it for
   every call in MN state 4 and logs `incoming call: alert request`
-  (docs/43, "Incoming calls: confirming to the network").
+  (docs/calls-and-sms.md, "Incoming calls: confirming to the network").
 - `adi_read` (stock 0x8102F91E): stock's raw analog-die read asserts
   (`ANA Read: addr = ...`) when the kernel's own ADI access interleaves with
   it. mocord retries the read up to 50 times instead. Without this hook,
@@ -100,5 +100,5 @@ USB drive. `usbmode net` mounts it again and restarts phoned.
 
 ## Not yet
 
-LTE: the LTE DSP does not start yet (docs/55-lte-path.md). The modem runs
+LTE: the LTE DSP does not start yet (docs/lte.md). The modem runs
 2G only (GSM/GPRS/EDGE).

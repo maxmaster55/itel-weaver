@@ -16,7 +16,7 @@ The list is os/tools/capabilities.json. This checks, against the sources:
   every tool there belongs to a feature, and a feature without tools says
   why (`mcp_why`);
 - every devlink service route a feature names is served (devsvc.rs);
-- the feature table in docs/57-phone-agent.md is up to date
+- the feature table in docs/phone-agent.md is up to date
   (`--write` regenerates it).
 
 Run: python3 os/tools/check_capabilities.py [--write]. `cargo test` in
@@ -38,7 +38,7 @@ HOST = os.path.join(ROOT, "os/linux/tui/src")
 SDK = os.path.join(ROOT, "os/linux/wapps/weaver-phone/src")
 PROMPT = os.path.join(ROOT, "os/tools/phone-agent/PROMPT.md")
 MCP = os.path.join(ROOT, "os/tools/devlink-mcp/devlink_mcp.py")
-DOC = os.path.join(ROOT, "docs/57-phone-agent.md")
+DOC = os.path.join(ROOT, "docs/phone-agent.md")
 BEGIN, END = "<!-- capabilities:begin (os/tools/check_capabilities.py --write) -->", "<!-- capabilities:end -->"
 
 
@@ -216,22 +216,22 @@ def main():
             if r not in routes:
                 errs.append(f"feature {f['id']}: devlink route '{r}' is not served in os/linux/tui/src/devsvc.rs")
 
-    # 7. the table in docs/57
+    # 7. the table in docs/phone-agent.md
     doc = read(DOC)
     want = BEGIN + "\n" + table(features) + "\n" + END
     m = re.search(re.escape(BEGIN) + r".*?" + re.escape(END), doc, re.S)
     if write:
         new = doc.replace(m.group(0), want) if m else doc
         if not m:
-            errs.append(f"docs/57: no {BEGIN} ... {END} block to write into")
+            errs.append(f"docs/phone-agent.md: no {BEGIN} ... {END} block to write into")
         elif new != doc:
             with open(DOC, "w", encoding="utf-8") as fh:
                 fh.write(new)
-            print("docs/57-phone-agent.md: table written")
+            print("docs/phone-agent.md: table written")
     elif not m:
-        errs.append("docs/57-phone-agent.md has no capabilities table block")
+        errs.append("docs/phone-agent.md has no capabilities table block")
     elif m.group(0) != want:
-        errs.append("docs/57-phone-agent.md: the capabilities table is out of date (run os/tools/check_capabilities.py --write)")
+        errs.append("docs/phone-agent.md: the capabilities table is out of date (run os/tools/check_capabilities.py --write)")
 
     return report(errs, len(features), len(owner), len(tools))
 

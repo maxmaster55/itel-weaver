@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Files for the Marlin2 chip that live on the SD card, not in the RAM disk
-# (docs/61): the firmware (WCNCODE partition, first 0x90c00 bytes) and the
+# (docs/connectivity.md): the firmware (WCNCODE partition, first 0x90c00 bytes) and the
 # phone's own Wi-Fi configuration + calibration block from NV items 409 and
 # 417 (616 + 3292 bytes). Both come from the phone's backup and are never in
 # the repo.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Stock MOCOR's radio power-on and layer-1 init through mocord (docs/47 §7),
+# Stock MOCOR's radio power-on and layer-1 init through mocord (docs/modem.md §7),
 # then the GSM DSP started by Linux's own gsmdsp driver, whose mailbox handlers
 # are live. On 2026-11-14 this combination gave the first mailbox messages from
-# the DSP under Linux without a freeze (docs/47 §7.1); stock's own DSP start
+# the DSP under Linux without a freeze (docs/modem.md §7.1); stock's own DSP start
 # with nobody serving the mailbox froze the phone.
 #
 #   scripts/phone-mocord-driverstart.sh

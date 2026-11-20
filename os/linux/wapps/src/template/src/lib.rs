@@ -1,6 +1,6 @@
 //! Template WeaverOS app: a tap counter that remembers its count.
 //!
-//! What the phone gives an app (full list: docs/57-phone-agent.md):
+//! What the phone gives an app (full list: docs/phone-agent.md):
 //! - a 40x26 text grid (`draw_text`, `draw_bar`, `Column`), each cell 6x11 px;
 //! - a 480x480 pixel canvas (`px::*`) drawn at half size on the 240 px screen;
 //! - keys through `on_key` (`key::*`; digits are `key::DIGIT + n`);

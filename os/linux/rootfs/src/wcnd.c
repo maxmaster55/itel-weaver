@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * wcnd: Wi-Fi on the Marlin2 chip, in user space (docs/63-wifi-bt.md).
+ * wcnd: Wi-Fi on the Marlin2 chip, in user space (docs/connectivity.md).
  *
  * Owns /dev/wcn while it runs. Speaks the chip's Wi-Fi protocol (Unisoc
- * sprdwl as in the phone's stock UserImg, docs/61 section 8 and docs/63),
+ * sprdwl as in the phone's stock UserImg, docs/connectivity.md section 8 and docs/connectivity.md),
  * gives Linux a network interface "wlan0" through a TAP device, does the
  * WPA2-PSK 4-way handshake itself (stock ran wpa_supplicant for that), and
  * runs busybox udhcpc. Controlled over /run/wcnd.sock, one line per

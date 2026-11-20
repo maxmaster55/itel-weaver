@@ -9,7 +9,7 @@
  *     does not map and the modem (CP) side uses;
  *   - it busy-waited on the kernel tick inside the very first UI update to
  *     blink the backlight, which may never advance that early;
- *   - it was built before the strict-alignment rule (docs/22).
+ *   - it was built before the strict-alignment rule (docs/history.md).
  * Now:
  *   1. on the first stock UI update (T_P_APP, kernel alive), allocate two
  *      blocks from the stock app pool: one for the image, one for the
@@ -79,7 +79,7 @@ static int identity_mapped(uint32_t start, uint32_t len) {
 }
 
 /*
- * LTE bring-up evidence (docs/55): at the moment of hand-off, while the
+ * LTE bring-up evidence (docs/lte.md): at the moment of hand-off, while the
  * stock kernel still owns the hardware, copy the LTE power/clock registers
  * (research/lte/power.md section 3, minus the unsafe 0x878 and memory
  * controller blocks), the shared handshake words 0x80467E00..0x80467FFF and
@@ -142,10 +142,10 @@ static uint32_t *app_thread(void) {
 
 /* One try per boot. The blob has no writable data, so the "tried" mark goes
  * in T_P_APP's entry-parameter word, which ThreadX reads once at thread
- * creation and never again (docs/16; host.c keeps its state pointer there). */
+ * creation and never again (docs/history.md; host.c keeps its state pointer there). */
 #define TRIED_MARK 0x574f5346u   /* 'WOSF' */
 
-/* Dual boot (docs/43 route B, docs/66), only in builds with
+/* Dual boot (docs/calls-and-sms.md route B, docs/boot-flash-recovery.md), only in builds with
  * -DWOS_STOCK_KEY=<stock key code>, e.g. 0x30 for the 0 key. The image holds
  * both systems: the stock phone (this UserImg, unchanged) and Linux (the
  * blob). Which one runs is decided here, once per boot, after the kernel has

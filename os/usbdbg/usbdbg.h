@@ -1,4 +1,4 @@
-/* WeaverOS USB debug link (docs/38-usb-debug.md).
+/* WeaverOS USB debug link (docs/boot-flash-recovery.md).
  *
  * The phone's own USB port, driven bare-metal and polled: no interrupts, no
  * DMA, so it can run under the stock kernel (hosted build) without handing

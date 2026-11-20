@@ -1,4 +1,4 @@
-//! Wi-Fi through `wcnd` (os/linux/rootfs/src/wcnd.c, docs/63): a client of
+//! Wi-Fi through `wcnd` (os/linux/rootfs/src/wcnd.c, docs/connectivity.md): a client of
 //! its control socket, a cheap status read for the status bar, and the
 //! saved "Wi-Fi on" choice. SSIDs and passwords travel in hex.
 

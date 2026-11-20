@@ -25,7 +25,7 @@
 //!
 //! Ask (green on an empty line): say what the command should do, typed in
 //! multi-tap or spoken (green or Speak). The Agent's backend (apps/agent,
-//! docs/57) answers with one command, which lands on the line to check and
+//! docs/phone-agent.md) answers with one command, which lands on the line to check and
 //! edit; nothing runs until OK. A strip above the keys says where the
 //! request is; without data it waits on the phone and goes when data is back.
 
