@@ -60,7 +60,7 @@ SIM2STATE=/tmp/phoned.sim2	# off | absent | pin | puk | ready | searching ...
 # took every zero for no answer (the watcher's "mocord not answering for
 # 3 min" ~266 s after a boot whose data attempt failed: NETIF stayed 0).
 word() {
-    v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)\r*$/\1/p')
+    v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)[[:space:]]*$/\1/p')
     [ -n "$v" ] && echo $((v))
 }
 val() { v=$(word "$1"); echo "${v:-0}"; }	# the same, 0 if unreadable

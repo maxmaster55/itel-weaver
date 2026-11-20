@@ -15,6 +15,8 @@
 # takes the whole CPU, so the rate limit stays at its default.
 MAX_S=${1:-2700}
 LOG=/tmp/gprs-trace.log
+START=/tmp/gprs-trace.start	# its time: the run's start
+PIDF=/tmp/gprs-trace.pid
 OUT=/sdcard/.weaveros/log
 GMM=0x81C49E40	# pointer to GMM's context
 RR=0x81C3A988	# pointer to RR's context
@@ -22,34 +24,48 @@ PHONED="sh /sdcard/.weaveros/mocord/phoned"	# the card copy, as init starts it
 
 at() { atc -q -t 10 "$@" 2>/dev/null; }
 word() {	# same parser as phoned: a zero comes back as "0"
-    v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)\r*$/\1/p')
+    v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)[[:space:]]*$/\1/p')
     [ -n "$v" ] && printf '0x%x' "$v"
 }
 off() { [ -n "$2" ] && [ "$2" != 0x0 ] && word "$(printf '0x%x' $(($2 + $1)))"; }
 log() { echo "$(date +%T) up $(cut -d' ' -f1 /proc/uptime) $*" >> "$LOG"; }
+# no mocord restart while stock holds a call (or when that is unknown): wait up to 10 min
+no_call() {
+    c=$(at '!calls' | sed -n 's/^! calls: \([0-9]*\).*/\1/p'); [ "$c" = 0 ] || return 1
+    l=$(at 'AT+CLCC') || return 1; ! echo "$l" | grep -q '^+CLCC'
+}
+wait_no_call() { for _ in $(seq 1 60); do no_call && return 0; sleep 10; done; log "a call for 10 min, restarting anyway"; }
 memavail() { sed -n 's/^MemAvailable: *\([0-9]*\).*/\1/p' /proc/meminfo; }
 
 stop_trace() {
+    trap - EXIT INT TERM HUP
     log "stop: $1"
     stamp=$(date +%Y%m%d-%H%M%S)
     mkdir -p "$OUT"
     cp /tmp/mocord.log "$OUT/mocord-gprs-trace-$stamp.log" 2>/dev/null
-    [ /tmp/mocord.last.log -nt "$LOG" ] && cp /tmp/mocord.last.log "$OUT/mocord-gprs-trace-$stamp.prev.log"
+    [ /tmp/mocord.last.log -nt "$START" ] && cp /tmp/mocord.last.log "$OUT/mocord-gprs-trace-$stamp.prev.log"
     tail -n +$((n0 + 1)) /tmp/phoned.log > "$OUT/phoned-gprs-trace-$stamp.log" 2>/dev/null
     cp "$LOG" "$OUT/gprs-trace-$stamp.log"
     sync
+    wait_no_call
     $PHONED stop; sleep 2; MOCORD_TRACE=none $PHONED start
+    rm -f "$PIDF"
     log "phoned restarted without tracing; logs in $OUT/*-$stamp.log"
     cp "$LOG" "$OUT/gprs-trace-$stamp.log"; sync
     exit 0
 }
 
-: > "$LOG"
-log "start (max $MAX_S s)"
+[ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null && { echo "gprs-trace already running"; exit 1; }
 for f in trace_ids.bin trace_files.txt trace_mods.txt; do
-    [ -s /tmp/$f ] || { log "missing /tmp/$f, not starting"; exit 1; }
+    [ -s /tmp/$f ] || { echo "missing /tmp/$f, not starting" >> "$LOG"; exit 1; }
 done
+echo $$ > "$PIDF"; touch "$START"; : > "$LOG"
+log "start (max $MAX_S s)"
+# killed or failing: never leave phoned traced with data restarts held
+trap 'stop_trace "watcher ended early"' EXIT
+trap 'exit 1' INT TERM HUP
 n0=$(wc -l < /tmp/phoned.log 2>/dev/null || echo 0)	# phoned's log lines before this run
+wait_no_call
 $PHONED stop; sleep 2
 # RST_MAX=0: no modem restart for data during the trace, so the state after
 # the loss stays to be read (calls and the hung-mocord restart still work)
