@@ -138,6 +138,10 @@ impl Sink {
         if host || !Path::new(DEVICE).exists() {
             return if host { Ok(Sink::Null) } else { Err("No sound device in this kernel".into()) };
         }
+        if crate::audio::CALL_GATE.on() {
+            // stock's voice path has the codec (crate::audio::call_audio)
+            return Err("Not during a call".into());
+        }
         let mut last = String::new();
         // the earcon player may still hold the device for its linger time
         for _ in 0..40 {
