@@ -97,6 +97,27 @@ Branch `claude/lte-20261120`.
 
 <a id="18-handoff"></a>
 
+## Latest handoff — 2026-11-20 (late), image c49fc300 INSTALLED by OTA; data still failing
+
+- **On the phone now:** image c49fc300 (fcb64e6: phases 0-4, 6, 7, card I/O policy, GPRS detach
+  restart) by OTA from rocky-Vostro: 20 of 140 blocks rewritten (2 with a 1-bit error ECC
+  corrected), partition MATCH. Card: `wtui-apps` a93051d2, `phoned` 7f0fc511 (e8ad9813 md5);
+  backups `*.bak-d25077e2`. `/sdcard/ota/user-linux-c49fc300.bin` kept. Boot: kernel 20:49,
+  core 2,714,392 B locked (VmRSS 2.9 MB), card mounted without `flush`, registered in ~20 s,
+  no dsp asserts in the first 7 min, MemAvailable ~11 MB.
+- **Data still fails:** after this boot the *first* attach failed twice (18:53:45, 18:56:00
+  "data failed"), then "GPRS detached"; the detach restart waits RST_GAP_DETACH = 3600/RST_MAX =
+  20 min. So a fresh mocord does not always attach either (contradicts the earlier "always
+  attaches"). Next: the traced run (`scripts/phone-gprs-trace.sh`, docs/handoff.md 1b) on a
+  fresh boot, comparing a failing first attach with a good one.
+- **Not merged yet:** phase 5 (app drawer) runs as a cloud agent and pushes
+  `claude/phase5-drawer`; merge, rebuild, OTA next time. LTE `secbounce` mocord is merged in the
+  source but the phone still runs the Nov 18 mocord.
+- **Temporary, gone on reboot:** phone `/etc/hosts` entry + route for api.anthropic.com via usb0;
+  on rocky-Vostro the USB sharing (`WAN_IF=tailscale0`, the PC uses a Tailscale exit node) and
+  `nmcli dev set <phone if> managed no` (NetworkManager otherwise wipes 192.168.7.1).
+- Rotate the Claude API key in `/sdcard/.weaveros/claude.conf` (it was pasted in a session).
+
 ## Latest handoff — 2026-11-20 (night), image d25077e2 INSTALLED by OTA (core in RAM, apps on the card)
 
 - **Installed 2026-11-20 ~17:43 phone time** with `wota write` from the running phone (first full
