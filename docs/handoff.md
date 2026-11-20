@@ -2,6 +2,38 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-20 (night, unattended on max-l5), phoned: detach restart + the 266 s "not answering" bug (not phone-tested)
+
+The phone was not connected to max-l5 in this session, so nothing below has run on the device.
+Branch `claude/lte-20261120`.
+
+- **1a, workaround (da40edd):** when data is lost with "GPRS detached" (SIM 1 or SIM 2) and the
+  cheap reconnect fails, phoned restarts mocord **at once** instead of after 10 min. Still never in a
+  call, still at most `RST_MAX` (3) restarts per rolling hour, spaced by `RST_GAP_DETACH` (default
+  3600/RST_MAX = 20 min) instead of the growing gap. Expected effect: data back ~15-30 s after each
+  detach, until the hour's budget is used. Other losses keep the 10 min rule.
+- **1c, cause found (proven from code, f49c461):** mocord prints `!get` with `%#x`, so a zero
+  word is `= 0`, not `= 0x0`. phoned's `word()` only parsed `0x...`, so **every zero read counted
+  as "mocord did not answer"**. After a boot whose first data attempt failed, NETIF (0x81E70BEC)
+  stays 0. The watcher's mute check then counts 18 failed checks (~180 s) and kills mocord:
+  ~86 s start-up + 180 s = the ~266 s seen in the logs. It also explains the repeat 260 s after a
+  restart (2026-11-18 06:10 -> 06:14). The same bug meant the "no address" loss was never
+  detected. Fixed: one parser for `word`/`val`. `data_check` now names a detach before a missing
+  address, so the 1a restart also covers a failed first attach.
+- **1b, ready to run (75ad147):** `scripts/with-phone.sh scripts/phone-gprs-trace.sh` pushes the
+  trace tables, this tree's phoned (to `/sdcard/.weaveros/mocord/phoned`) and `gprs-trace.sh`, then
+  starts one traced run on the phone: `MOCORD_TRACE=48,56,76,80,92`, data restarts held
+  (`RST_MAX=0`) so the post-loss GMM state stays readable, and CREG/CGREG/CGATT + GMM
+  2144/2148/2164/2224 + RR 42280/42308 logged every 10 s to `/tmp/gprs-trace.log`. It stops
+  itself 3 min after the first "data lost" (or 45 min, mocord.log > 8 MB, MemAvailable < 6 MB),
+  copies the logs to `/sdcard/.weaveros/log/*gprs-trace*-STAMP.log` and restarts phoned without
+  tracing.
+- **Phone tests, in order (when the phone is on max-l5):**
+  1. `scripts/with-phone.sh scripts/phone-gprs-trace.sh`, wait for the stop line in
+     `/tmp/gprs-trace.log` (it also deploys the new phoned), then pull the card logs.
+  2. Then 30 min of normal use: `grep -E "data lost|reconnect|restarting|held back|not answering" /tmp/phoned.log`.
+     Expect no "not answering" at ~266 s, and "restarting the modem" ~30 s after a detach.
+
 ## Latest handoff — 2026-11-20 (18:10 phone time), mobile data: GPRS lost at a cell change (diagnosis, no fix yet)
 
 - **Not a regression in phoned or mocord.** phoned's attach/data_up code has not changed since 719a0c4 (Nov 18 03:26).
