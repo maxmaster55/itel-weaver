@@ -4,6 +4,27 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 <a id="18-handoff"></a>
 
+## Latest handoff — 2026-11-20 (evening), Rune layer, Claude app, size guard (PC only)
+
+- **Plan:** docs/design-rune-drawer-claude.md (owner decisions in section 0: native Rune layer on
+  `rune-taffy` + `rune-motion::Scene`; phases 0-7; card apps blocked during calls; dock Phone,
+  Messages, Claude, Apps).
+- **Done (merged, host tests 175 pass):** phase 0 (`scripts/wtui-size.sh`, gate on x86-64
+  text+data; wasmi without the text format, -743 KB x86-64 / -579 KB armv7), phase 4 (`src/rune/*`:
+  views, keypad focus roles, taffy layout, Scene motion, kit; Power and Alerts ported,
+  pixel-identical), phase 6 (Claude core: claude.conf, Messages API + SSE over `net::stream`,
+  store, worker, `scripts/claude-mock.py`), phase 7 (Claude screens as views, shared
+  `kit::composer` used by Messages too, overlays, Claude on the dock).
+- **Size gate is interim:** 7.30 MB now; drops to the core target (2.4 MB ceiling) once phase 2
+  moves apps into `wtui-apps`.
+- **Running:** phase 1 (core / `wtui-apps` split, Calculator first).
+- **Not done on the phone:** nothing from today ran on the device; no armv7 link here (no ARM
+  C cross compiler for `ring`). To try the Claude app: put `api_key=...` in `claude.conf` next to
+  `agent.conf` on the card.
+- **Open source (public, MIT OR Apache-2.0 / GPL-2.0 for the kernel):** github.com/maxmaster55/
+  ums9117-linux, unisoc-pac-tools, featurephone-kit, itel-it9220-docs (fresh history, scrubbed).
+  The UserImg launcher was not published (it embeds stock bytes).
+
 ## Latest handoff — 2026-11-20, network and data drops; the agent and flaky data (not phone-tested)
 
 - **Log (plog 11-15..17, `work/laptop-logs/modem-fix/phoned.log.raw`):** 11-15 had 45
