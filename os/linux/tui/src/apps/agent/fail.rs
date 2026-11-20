@@ -24,7 +24,7 @@ pub struct Fail {
 }
 
 impl Fail {
-    fn new(why: &str, raw: &str, again: bool, wait: u64) -> Fail {
+    pub(crate) fn new(why: &str, raw: &str, again: bool, wait: u64) -> Fail {
         Fail { why: why.into(), raw: raw.into(), again, wait, before: false }
     }
     fn early(self) -> Fail {

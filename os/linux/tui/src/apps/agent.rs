@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::motion::{tok, Anim};
 
 mod chat;
-mod fail;
+pub(crate) mod fail;
 mod ideas;
 pub mod link;
 mod remote;
