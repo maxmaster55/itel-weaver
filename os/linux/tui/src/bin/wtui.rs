@@ -569,7 +569,7 @@ fn main() {
             wake(&mut cx, &mut lcd);
             swallow = false;
             // a voice take or a memo stops first: the call needs the codec
-            apps::recorder::stop_for_call();
+            apps::mic::stop_for_call();
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
         } else if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && sh.top().kind() != Kind::Call && sh.top().title() == "Call with" {

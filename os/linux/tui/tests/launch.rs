@@ -234,6 +234,55 @@ fn a_call_stops_the_app_until_it_ends() {
     assert_eq!(core.apps(), vec![app], "the same process");
 }
 
+/// A silent 16-bit mono WAV of `secs` seconds at 8 kHz.
+fn wav(secs: u32) -> Vec<u8> {
+    let data = secs * 8000 * 2;
+    let mut h = wtui::apps::mic::wav_header(8000, data).to_vec();
+    h.resize(44 + data as usize, 0);
+    h
+}
+
+/// Batch (c), media: Music plays a song, goes on playing after Home (the
+/// process stays, background work), is stopped through a call and runs
+/// again after it, and opening Music again re-attaches the same process.
+#[test]
+fn media_music_keeps_playing_off_screen() {
+    let mut core = Core::start("music");
+    let songs = core.dir.join("data/sdcard/Music");
+    std::fs::create_dir_all(&songs).unwrap();
+    std::fs::write(songs.join("quiet.wav"), wav(60)).unwrap();
+    // (its first frame shows the scan of this card: not the fresh reference)
+    let (row, col) = wtui::apps::menu::cell_of("Music").unwrap();
+    core.press("]");
+    core.press(&("d".repeat(row) + &"r".repeat(col)));
+    core.press("o");
+    let app = wait(Duration::from_secs(5), || core.apps().first().copied()).expect("wtui-apps music started");
+    // wait for the card scan, then All songs, the first song: it plays
+    std::thread::sleep(Duration::from_millis(1000));
+    core.press("oo");
+    std::thread::sleep(Duration::from_millis(600));
+    // red: Home, but the player stays (background work), not stopped
+    core.press("e");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(core.apps(), vec![app], "Music kept running after Home; log:\n{}", core.log());
+    assert!(matches!(Core::state(app), Some('S' | 'R')), "running, not stopped");
+    // a call: the player is stopped for it, and runs again after
+    std::fs::write(core.dir.join("data/fake-ring"), "").unwrap();
+    wait(Duration::from_secs(5), || (Core::state(app) == Some('T')).then_some(())).unwrap_or_else(|| panic!("SIGSTOP in the call; log:\n{}", core.log()));
+    core.press("e");
+    wait(Duration::from_secs(5), || matches!(Core::state(app), Some('S' | 'R')).then_some(())).unwrap_or_else(|| panic!("SIGCONT after the call: {:?}, core {:?}; log:\n{}", Core::state(app), Core::state(core.pid()), core.log()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(core.apps(), vec![app], "still the one player after the call");
+    // opened again: the same process, shown again
+    let (row, col) = wtui::apps::menu::cell_of("Music").unwrap();
+    core.press("e]");
+    core.press(&("d".repeat(row) + &"r".repeat(col)));
+    core.press("o");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(core.apps(), vec![app], "re-attached, not started again; log:\n{}", core.log());
+    assert!(!core.log().contains("ended:"), "{}", core.log());
+}
+
 /// Batch (b): Settings opens as a card app, a page inside it opens in the
 /// same process, Back twice closes it.
 #[test]

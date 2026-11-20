@@ -80,6 +80,12 @@ pub fn make(id: &str, arg: &str) -> Option<(Box<dyn crate::app::Screen>, Option<
         "settings" => (Box::new(settings::main_page()), None),
         "simtools" => (Box::new(simtools::SimTools::new()), None),
         "network" => (Box::new(data::Data::new()), None),
+        "music" => (Box::new(music::Music::new()), Some(crate::media::background)),
+        "audiobooks" => (Box::new(audiobooks::Library::new()), Some(crate::media::background)),
+        "radio" => (Box::new(radio::Radio::new()), Some(radio::background)),
+        "recorder" => (Box::new(recorder::Recorder::new()), None),
+        // Files plays songs in place (fview): the same work as Music
+        "files" => (Box::new(files::Files::new()), Some(crate::media::background)),
         _ => return None,
     })
 }

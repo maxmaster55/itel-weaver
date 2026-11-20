@@ -32,7 +32,7 @@ pub struct Mic {
 }
 
 fn open() -> std::io::Result<std::fs::File> {
-    let f = std::fs::OpenOptions::new().read(true).open(crate::apps::recorder::MIC_DEVICE)?;
+    let f = std::fs::OpenOptions::new().read(true).open(crate::apps::mic::MIC_DEVICE)?;
     let mut p = crate::audio::hw_params(RATE, FRAMES, 8);
     // SAFETY: `p` is a live, correctly sized snd_pcm_hw_params.
     if unsafe { libc::ioctl(f.as_raw_fd(), crate::audio::ioctl_hw_params() as _, &mut p as *mut crate::audio::HwParams) } < 0 {
@@ -48,7 +48,7 @@ fn open() -> std::io::Result<std::fs::File> {
 fn finish(w: &mut Option<(std::fs::File, u32)>) {
     if let Some((mut f, len)) = w.take() {
         let _ = f.seek(std::io::SeekFrom::Start(0));
-        let _ = f.write_all(&crate::apps::recorder::wav_header(RATE, len));
+        let _ = f.write_all(&crate::apps::mic::wav_header(RATE, len));
     }
 }
 
@@ -63,7 +63,7 @@ fn run(mut pcm: std::fs::File, sh: &Shared) -> std::io::Result<()> {
                 sh.recording.store(false, Ordering::Relaxed);
                 if let Some(p) = req {
                     let mut f = std::fs::File::create(&p)?;
-                    f.write_all(&crate::apps::recorder::wav_header(RATE, 0))?;
+                    f.write_all(&crate::apps::mic::wav_header(RATE, 0))?;
                     wav = Some((f, 0));
                     sh.written.store(0, Ordering::Relaxed);
                     sh.recording.store(true, Ordering::Relaxed);
@@ -107,7 +107,7 @@ fn run(mut pcm: std::fs::File, sh: &Shared) -> std::io::Result<()> {
 
 impl Mic {
     pub fn available() -> bool {
-        std::path::Path::new(crate::apps::recorder::MIC_DEVICE).exists()
+        std::path::Path::new(crate::apps::mic::MIC_DEVICE).exists()
     }
     pub fn start() -> Result<Mic, String> {
         if !Self::available() {

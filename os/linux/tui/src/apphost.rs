@@ -425,7 +425,7 @@ const BG_POLL_MS: i32 = 500;
 fn call_audio(on: bool, gate: bool) {
     crate::media::call_pause(on);
     if on {
-        crate::apps::recorder::stop_for_call();
+        crate::apps::mic::stop_for_call();
     }
     if gate {
         crate::audio::call_audio(on);
@@ -434,7 +434,7 @@ fn call_audio(on: bool, gate: bool) {
 
 /// The headset button: play/pause what plays here.
 fn media_key(pause_only: bool) {
-    match crate::media::indicator() {
+    match crate::media::state() {
         Some(true) => crate::media::toggle_pause(),
         Some(false) if !pause_only => crate::media::toggle_pause(),
         _ => {}

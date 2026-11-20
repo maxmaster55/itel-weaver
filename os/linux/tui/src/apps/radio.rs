@@ -49,6 +49,15 @@ impl FmBackend for NoDriver {
 }
 
 const WCNCTL: &str = "/bin/wcnctl";
+
+/// The radio plays (the chip is up and tuned); cleared when it stops.
+static ON_AIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The FM radio app's background work: on air keeps it playing after Home
+/// (its screen stays in the app); Back closes the screen and stops it.
+pub fn background(_cx: &mut Cx, _shown: bool) -> Option<super::card::Bg> {
+    ON_AIR.load(std::sync::atomic::Ordering::Relaxed).then(|| super::card::Bg { label: "FM radio on".into(), playing: Some(true) })
+}
 const FM_ROUTE: &str = "/sys/bus/platform/devices/40020000.audio/fm";
 
 /// What the worker last heard from the chip.
@@ -133,6 +142,7 @@ impl Wcn {
                         set(&|g| match &r {
                             Ok(t) => {
                                 g.playing = true;
+                                ON_AIR.store(true, std::sync::atomic::Ordering::Relaxed);
                                 g.snr = snr_of(t);
                                 g.err = None;
                             }
@@ -148,6 +158,7 @@ impl Wcn {
                     WcnCmd::Stop => {
                         let _ = wcnctl(&["fm", "stop"]);
                         set(&|g| g.playing = false);
+                        ON_AIR.store(false, std::sync::atomic::Ordering::Relaxed);
                         return;
                     }
                 }
