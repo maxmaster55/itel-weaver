@@ -30,7 +30,10 @@ pub mod torch;
 pub mod usbhid;
 pub mod wapps;
 pub mod browser;
+/// card app (wtui-apps): see card.rs
+#[cfg(feature = "apps")]
 pub mod calc;
+pub mod card;
 pub mod claude;
 pub mod calendar;
 pub mod games;

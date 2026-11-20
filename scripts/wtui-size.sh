@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Size report and gate for wtui (docs/design-rune-drawer-claude.md, phase 0).
+# Size report and gate for wtui (docs/design-rune-drawer-claude.md, phases 0-1).
 #
 #   scripts/wtui-size.sh [--check] [--no-arm] [--no-rss] [--top N]
 #   scripts/wtui-size.sh --initramfs [LIST]
 #
-# Builds wtui (release, unstripped, own target dirs under os/linux/tui/target)
-# and prints, per crate and per wtui module, the KB of code+data symbols from
-# `nm -S`, for x86-64 and armv7, plus the `--host --fake` RSS at Home.
-#   --check      exit 1 when x86-64 text+data exceeds PC_GATE_BYTES
+# Builds the core `wtui` (`--no-default-features --bin wtui`, so no app-only
+# module) and the card apps `wtui-apps` (feature `apps`), release, unstripped,
+# own target dirs under os/linux/tui/target, and prints, per crate and per wtui
+# module, the KB of code+data symbols from `nm -S`: the core for x86-64 and
+# armv7, wtui-apps for x86-64. Then the `--host --fake` RSS of the core at
+# Home, and of the core and Calculator's process with Calculator open.
+#   --check      exit 1 when the core's x86-64 text+data exceeds PC_GATE_BYTES
 #   --no-arm     skip armv7;  --no-rss  skip the RSS run;  --top N  rows shown (20)
 #   --initramfs  list the files of an initramfs.list by size (default list:
 #                $OUT/initramfs.list, the one build-linux.sh writes) and exit
@@ -25,14 +28,16 @@
 # Host builds on the owner's NixOS machine need RUSTFLAGS="-Clinker-features=-lld".
 set -uo pipefail
 
-# PC gate: x86-64 `size` text+data of wtui, in bytes. Today's number (the core
-# split has not happened, so this only stops regressions). Raised from 6510000
+# PC gate: x86-64 `size` text+data of the core (wtui), in bytes. Today's number (the core
+# is not yet emptied, so this only stops regressions). Raised from 6510000
 # to 7080000 on 2026-11-20 for the Rune layer (rune-taffy + Scene, +575 KB,
-# accepted by the owner), then to 7300000 for the Claude app's screens (+213 KB;
-# they move to wtui-apps in phase 2). The design's ceiling
-# is 2.4 MB (target 2.1 MB), section 0 of docs/design-rune-drawer-claude.md:
-# lower this to 2400000 when phase 2 lands.
-PC_GATE_BYTES=7300000
+# accepted by the owner), then for the Claude app's screens (+213 KB; they move
+# to wtui-apps in phase 2) and the phase-1 split (+119 KB: launcher, ipc and
+# RemoteScreen ~23 KB, the rest LTO inlining that moved when the code became a
+# library shared by two binaries). The design's ceiling is 2.4 MB (target
+# 2.1 MB), section 0 of docs/design-rune-drawer-claude.md: lower this to 2400000
+# when phase 2 lands.
+PC_GATE_BYTES=7450000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tui=$root/os/linux/tui
@@ -44,7 +49,7 @@ while [ $# -gt 0 ]; do
     --no-rss) rss=0 ;;
     --top) shift; top=${1:-20} ;;
     --initramfs) mode=initramfs; if [ $# -gt 1 ]; then shift; list=$1; fi ;;
-    *) sed -n 2,13p "$0"; exit 2 ;;
+    *) sed -n 2,16p "$0"; exit 2 ;;
   esac
   shift
 done
@@ -87,32 +92,46 @@ group_nm() {
 total_td() { size "$1" | awk 'NR==2{print $1+$2}'; }
 fail=0
 
-echo "== x86-64 =="
-cargo build -q --release --target-dir target/size 2> target/size.log || { tail -20 target/size.log; echo "x86-64 build failed"; exit 1; }
+echo "== x86-64: core (wtui) =="
+cargo build -q --release --no-default-features --bin wtui --target-dir target/size 2> target/size.log || { tail -20 target/size.log; echo "x86-64 core build failed"; exit 1; }
+cargo build -q --release --bin wtui-apps --target-dir target/size 2> target/size.log || { tail -20 target/size.log; echo "x86-64 wtui-apps build failed"; exit 1; }
 bin=target/size/release/wtui
+apps=target/size/release/wtui-apps
 td=$(total_td "$bin")
 size "$bin" | sed 's/^/  /'
 group_nm "$bin"
-printf '\n  PC gate: text+data %d B (%.2f MB), limit %d B (%.2f MB): ' "$td" "$(echo "$td/1048576" | bc -l)" "$PC_GATE_BYTES" "$(echo "$PC_GATE_BYTES/1048576" | bc -l)"
+printf '\n  PC gate (core): text+data %d B (%.2f MB), limit %d B (%.2f MB): ' "$td" "$(echo "$td/1048576" | bc -l)" "$PC_GATE_BYTES" "$(echo "$PC_GATE_BYTES/1048576" | bc -l)"
 if [ "$td" -gt "$PC_GATE_BYTES" ]; then echo "OVER"; fail=1; else echo "ok"; fi
 echo "  wast/wat/wasm_encoder symbols: $(nm -C "$bin" | grep -cE '(^| |<)(wast|wat|wasm_encoder)::')"
 
+echo; echo "== x86-64: card apps (wtui-apps) =="
+size "$apps" | sed 's/^/  /'
+group_nm "$apps"
+printf '\n  text+data %d B (%.2f MB), no gate\n' "$(total_td "$apps")" "$(echo "$(total_td "$apps")/1048576" | bc -l)"
+
 if [ $rss = 1 ]; then
-  echo; echo "== --host --fake RSS at Home =="
+  echo; echo "== --host --fake RSS =="
   run=$(mktemp -d "${TMPDIR:-/tmp}/wtui-size.XXXX")
   mkfifo "$run/keys"; mkdir "$run/data"
-  "$bin" --fbout "$run/fb.raw" --keys "$run/keys" --fake --host --data "$run/data" 2> "$run/err.log" &
+  WTUI_APPS_BIN=$PWD/$apps "$bin" --fbout "$run/fb.raw" --keys "$run/keys" --fake --host --data "$run/data" 2> "$run/err.log" &
   pid=$!
   exec 3> "$run/keys"      # keep the fifo from reading EOF
   sleep 3
+  st() { grep -E '^(VmRSS|RssAnon|RssFile|Threads)' "/proc/$1/status" | tr -s ' \t' ' ' | tr '\n' ' ' | sed 's/^/  /'; echo; }
   if kill -0 $pid 2> /dev/null; then
-    grep -E '^(VmRSS|RssAnon|RssFile|Threads)' /proc/$pid/status | tr -s ' \t' ' ' | sed 's/^/  /'
+    echo "  core at Home:"; st $pid
+    # Menu, down five rows, right one, OK: Calculator in its own process
+    for k in ']' d d d d d r o; do printf '%s' "$k" >&3; sleep 0.3; done
+    sleep 2
+    app=$(pgrep -P $pid -x wtui-apps | head -1)
+    echo "  core with Calculator open:"; st $pid
+    if [ -n "$app" ]; then echo "  wtui-apps calc:"; st "$app"; else echo "  wtui-apps calc did not start: $(tail -2 "$run/err.log")"; fi
   else echo "  wtui exited early: $(tail -2 "$run/err.log")"; fi
   exec 3>&-; kill $pid 2> /dev/null; wait $pid 2> /dev/null; rm -rf "$run"
 fi
 
 if [ $arm = 1 ]; then
-  echo; echo "== armv7-unknown-linux-gnueabihf =="
+  echo; echo "== armv7-unknown-linux-gnueabihf: core (wtui) =="
   tgt=armv7-unknown-linux-gnueabihf
   if ! rustup target list --installed 2> /dev/null | grep -qx $tgt; then
     echo "  skipped: target not installed (rustup target add $tgt)"
@@ -121,7 +140,7 @@ if [ $arm = 1 ]; then
     armflags="-C target-feature=+crt-static -C relocation-model=static"
     if command -v "${CROSS}gcc" > /dev/null; then
       RUSTFLAGS="$armflags" CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
-        cargo build -q --release --target $tgt --target-dir target/size-arm 2> target/size-arm.log \
+        cargo build -q --release --no-default-features --bin wtui --target $tgt --target-dir target/size-arm 2> target/size-arm.log \
         || { tail -20 target/size-arm.log; echo "  armv7 build failed"; exit 1; }
       obj=target/size-arm/$tgt/release/wtui; echo "  (real static binary)"
     else
@@ -132,7 +151,7 @@ if [ $arm = 1 ]; then
       rm -rf target/size-arm/$tgt/release/build/ring-* target/size-arm/$tgt/release/.fingerprint/ring-*
       touch "$stub/stamp"
       RUSTFLAGS="$armflags" CC_armv7_unknown_linux_gnueabihf="$stub/cc" AR_armv7_unknown_linux_gnueabihf="$stub/ar" \
-        cargo rustc -q --release --target $tgt --target-dir target/size-arm --bin wtui -- --emit=obj > target/size-arm.log 2>&1
+        cargo rustc -q --release --no-default-features --target $tgt --target-dir target/size-arm --bin wtui -- --emit=obj > target/size-arm.log 2>&1
       obj=$(find target/size-arm/$tgt/release/deps -name 'wtui-*.o' ! -name '*rcgu*' -newer "$stub/stamp" | head -1)
       [ -n "$obj" ] || { tail -20 target/size-arm.log; echo "  armv7 object build failed"; exit 1; }
       echo "  (no ${CROSS}gcc: object file only, ring's C/asm missing, link skipped)"

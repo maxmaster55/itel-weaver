@@ -120,7 +120,7 @@ impl Chat {
 
 impl Screen for Chat {
     fn title(&self) -> String {
-        // main.rs keys the Agent's foreground on this title
+        // bin/wtui.rs keys the Agent's foreground on this title
         "Chat".into()
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {

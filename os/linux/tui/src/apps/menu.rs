@@ -33,9 +33,9 @@ fn entry(i: usize) -> (&'static str, &'static [u8]) {
         }
     }
 }
-fn open(i: usize, cx: &Cx) -> Box<dyn Screen> {
+fn open(i: usize, cx: &mut Cx) -> Nav {
     match home_items().nth(i) {
-        Some((k, _)) => super::home::open(k),
+        Some((k, _)) => Nav::Push(super::home::open(k)),
         None => (super::allapps::APPS[i - home_items().count()].open)(cx),
     }
 }
@@ -93,7 +93,7 @@ impl Screen for Menu {
             return Nav::Stay;
         }
         match e {
-            Ev::Press(Key::Ok) => Nav::Push(open(self.sel, cx)),
+            Ev::Press(Key::Ok) => open(self.sel, cx),
             Ev::Press(Key::SoftR) => Nav::Pop,
             Ev::Press(Key::Digit(d)) if d >= 1 && (d as usize) <= self.n => {
                 self.sel = d as usize - 1;

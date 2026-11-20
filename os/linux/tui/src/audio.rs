@@ -373,6 +373,19 @@ impl CallGate {
     pub fn on(&self) -> bool {
         self.on.load(Ordering::SeqCst)
     }
+    /// Some player holds the PCM open now.
+    pub fn held(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+    }
+    /// Count a holder outside this process (a card app asked to let go of
+    /// the PCM, launcher.rs): a call's `call_audio(true)` waits for it too.
+    /// Every `hold` is matched by one `release`.
+    pub fn hold(&self) {
+        self.open.fetch_add(1, Ordering::SeqCst);
+    }
+    pub fn release(&self) {
+        self.open.fetch_sub(1, Ordering::SeqCst);
+    }
     /// On: every player closes the PCM at its next period and opens it no
     /// more; this waits up to `wait` for that. Off: sounds play again.
     fn set(&self, on: bool, wait: Duration) {
@@ -464,6 +477,14 @@ impl Player {
                 p.failed.store(true, Ordering::Relaxed);
             }
         }
+        p
+    }
+
+    /// No sound device: the PC in `--host` mode, whose sound card is not the
+    /// phone's (opening a busy ALSA device there blocks until it is free).
+    pub fn none() -> Self {
+        let p = Self::with_opener(Box::new(|| Err(io::Error::new(io::ErrorKind::NotFound, "no sound device"))), LINGER_MS, &CALL_GATE);
+        p.failed.store(true, Ordering::Relaxed);
         p
     }
 

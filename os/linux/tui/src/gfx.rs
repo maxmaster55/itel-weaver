@@ -325,6 +325,21 @@ impl Canvas {
             }
         }
     }
+    /// Opaque RGB565 rows (`w` x `h`, `stride` pixels apart in `px`) with
+    /// their top left at local (x, y): a card app's frame (launcher.rs).
+    pub fn blit(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[u16], stride: usize) {
+        let (x0, y0, x1, y1) = self.clipped(x, y, w, h);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let (sx, sy) = (x + self.ox, y + self.oy);
+        for yy in y0..y1 {
+            let src = (yy - sy) as usize * stride + (x0 - sx) as usize;
+            let n = (x1 - x0) as usize;
+            let Some(row) = px.get(src..src + n) else { break };
+            self.px[(yy * W + x0) as usize..(yy * W + x1) as usize].copy_from_slice(row);
+        }
+    }
     pub fn pixel(&mut self, x: i32, y: i32, c: Rgb) {
         self.put(x, y, c565(c));
     }

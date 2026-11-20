@@ -65,12 +65,19 @@ rm -rf "$rd"; mkdir -p "$rd"
 # theme, weaver-icons baked at build time. The C version in rootfs/src/wtui keeps
 # the console fonts (font.h) the Rust build reads.
 # CC_/AR_: ring (rustls' crypto, for the Agent screen's HTTPS) has C and asm parts.
-(cd os/linux/tui &&
-    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
-    CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
-    RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
-    cargo build -q --release --target armv7-unknown-linux-gnueabihf)
+# Two programs (docs/design-rune-drawer-claude.md, section 1): the core `wtui`,
+# built without the `apps` feature so it cannot reach an app-only module, and
+# `wtui-apps`, the card apps it starts (found beside it, or in the card's bin/).
+wtui_cargo() {
+    (cd os/linux/tui &&
+        CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
+        CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
+        RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
+        cargo build -q --release --target armv7-unknown-linux-gnueabihf "$@")
+}
+wtui_cargo --no-default-features --bin wtui
 cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
+wtui_cargo --bin wtui-apps
 # The rootfs is a RAM disk: every file in it stays in RAM. wtui runs from the
 # card (/bin/wtui is a launcher, rootfs/wtui-launch); the image carries it
 # xz-compressed only as the no-card fallback. Card files: $out/card/
@@ -79,6 +86,7 @@ cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
 xz --lzma2=preset=9e,lc=2,lp=2,pb=2,nice=273 -T1 --check=crc32 -c "$rd/wtui" > "$rd/wtui.xz"
 mkdir -p "$out/card/.weaveros/bin"
 cp "$rd/wtui" "$out/card/.weaveros/bin/wtui"
+cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui-apps "$out/card/.weaveros/bin/wtui-apps"
 # atc: AT command client for the modem service's AT server (phoned, port 4750)
 "${CROSS}gcc" -static -Os -Wall -Wextra -o "$rd/atc" os/linux/rootfs/src/atc.c
 "${CROSS}strip" "$rd/atc"

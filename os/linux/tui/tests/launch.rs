@@ -1,0 +1,217 @@
+//! The core (`wtui --fbout --keys --fake --host`) opens Calculator as a card
+//! app (`wtui-apps calc`) and this drives it through the key FIFO, reading
+//! the frame file: what the core shows must equal Calculator drawn in
+//! process, and the app process must go away with the screen, also when it
+//! is stopped, killed or pre-empted by a call
+//! (docs/design-rune-drawer-claude.md, section 7, phase 1).
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use wtui::app::{Cx, Screen};
+use wtui::gfx::{Canvas, Rect, H, W};
+use wtui::input::{key_of_letter, Ev};
+use wtui::ui::{BODY_H, BODY_Y};
+
+struct Core {
+    child: Child,
+    dir: PathBuf,
+    keys: std::fs::File,
+}
+
+impl Core {
+    fn start(name: &str) -> Core {
+        let dir = std::env::temp_dir().join(format!("wtui-launch-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let fifo = dir.join("keys");
+        let log = std::fs::File::create(dir.join("err.log")).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_wtui"))
+            .arg("--fbout")
+            .arg(dir.join("fb.raw"))
+            .arg("--keys")
+            .arg(&fifo)
+            .args(["--fake", "--host", "--data"])
+            .arg(dir.join("data"))
+            .env("WTUI_APPS_BIN", env!("CARGO_BIN_EXE_wtui-apps"))
+            .stdin(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        // the core makes the FIFO; then its first frame
+        let keys = wait(Duration::from_secs(10), || {
+            use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+            let fifo_ok = std::fs::metadata(&fifo).is_ok_and(|m| m.file_type().is_fifo());
+            let fb_ok = dir.join("fb.raw").exists();
+            (fifo_ok && fb_ok).then(|| std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).ok()).flatten()
+        })
+        .expect("the core started");
+        Core { child, dir, keys }
+    }
+    fn pid(&self) -> i32 {
+        self.child.id() as i32
+    }
+    /// Test letters, one at a time as a person would.
+    fn press(&mut self, letters: &str) {
+        for c in letters.chars() {
+            self.keys.write_all(&[c as u8]).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    fn fb(&self) -> Vec<u16> {
+        let b = std::fs::read(self.dir.join("fb.raw")).unwrap_or_default();
+        b.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect()
+    }
+    /// The core's wtui-apps children (processes whose parent is the core).
+    fn apps(&self) -> Vec<i32> {
+        let core = self.pid().to_string();
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| {
+                let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                // pid (comm) state ppid ...
+                let (comm, rest) = stat.split_once(") ")?;
+                let ppid = rest.split(' ').nth(1)?;
+                (comm.ends_with("(wtui-apps") && ppid == core).then_some(pid)
+            })
+            .collect()
+    }
+    fn state(pid: i32) -> Option<char> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.split_once(") ")?.1.chars().next()
+    }
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("err.log")).unwrap_or_default()
+    }
+    /// Home, the menu, down five rows and right one: Calculator.
+    fn open_calc(&mut self) -> i32 {
+        self.press("]");
+        self.press("dddddr");
+        self.press("o");
+        let app = wait(Duration::from_secs(5), || self.apps().first().copied()).expect("wtui-apps calc started");
+        // its first frame is up (the placeholder is gone)
+        let first = calc_frame("");
+        wait(Duration::from_secs(5), || (body(&self.fb()) == body(&first)).then_some(())).unwrap_or_else(|| panic!("Calculator's first frame; log:\n{}", self.log()));
+        app
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn wait<T>(limit: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(v) = f() {
+            return Some(v);
+        }
+        if Instant::now() > end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Calculator drawn in this process after `letters`, as the core would
+/// draw it in its body (the pre-split path: the same code, no ipc).
+fn calc_frame(letters: &str) -> Vec<u16> {
+    let dir = std::env::temp_dir().join(format!("wtui-launch-ref-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cx = Cx::new(dir, true, wtui::modem::Modem::proxy().0, wtui::notif::Store::memory());
+    let mut calc = wtui::apps::calc::Calc::new();
+    for c in letters.chars() {
+        let (k, _) = key_of_letter(c).unwrap();
+        calc.key(Ev::Press(k), &mut cx);
+        calc.key(Ev::Release(k), &mut cx);
+    }
+    let mut g = Canvas::new();
+    g.clear(cx.t.ground);
+    g.view(0, BODY_Y, Rect::new(0, BODY_Y, W, BODY_H));
+    calc.draw(&mut g, &cx);
+    g.px
+}
+
+fn body(px: &[u16]) -> &[u16] {
+    let w = W as usize;
+    px.get(BODY_Y as usize * w..(BODY_Y + BODY_H) as usize * w).unwrap_or(&[])
+}
+
+#[test]
+fn calculator_opens_from_the_core_and_types() {
+    let mut core = Core::start("types");
+    let app = core.open_calc();
+    // 12 + 3 = (the operator key is *, OK is equals)
+    core.press("12*3o");
+    let want = calc_frame("12*3o");
+    wait(Duration::from_secs(5), || (body(&core.fb()) == body(&want)).then_some(())).unwrap_or_else(|| panic!("12+3= drawn as in process; log:\n{}", core.log()));
+    // the status bar title and the soft keys are the core's, from the app's chrome
+    assert_eq!(core.fb().len(), (W * H) as usize);
+    // red: Home, and the process is gone (Quit, exit, reaped)
+    core.press("e");
+    wait(Duration::from_secs(3), || core.apps().is_empty().then_some(())).expect("app exited");
+    assert!(Core::state(app).is_none(), "reaped, not a zombie");
+    // Back on an empty calculator closes it from the app's side (Exit)
+    let app = core.open_calc();
+    core.press("]");
+    wait(Duration::from_secs(3), || core.apps().is_empty().then_some(())).expect("app exited on Back");
+    assert!(Core::state(app).is_none());
+    assert!(!core.log().contains("ended:"), "{}", core.log());
+}
+
+#[test]
+fn a_stopped_app_does_not_hold_the_core() {
+    let mut core = Core::start("stopped");
+    let app = core.open_calc();
+    unsafe { libc::kill(app, libc::SIGSTOP) };
+    let calc = calc_frame("");
+    let t = Instant::now();
+    core.press("e");
+    // Home at once: the core never waits for the app
+    wait(Duration::from_millis(600), || (body(&core.fb()) != body(&calc)).then_some(())).expect("Home within a frame");
+    assert!(t.elapsed() < Duration::from_millis(800));
+    // Quit is not read; killed at 500 ms and reaped
+    wait(Duration::from_secs(3), || Core::state(app).is_none().then_some(())).expect("killed and reaped");
+    assert!(core.apps().is_empty());
+}
+
+#[test]
+fn a_crashed_app_returns_home() {
+    let mut core = Core::start("crash");
+    let app = core.open_calc();
+    unsafe { libc::kill(app, libc::SIGKILL) };
+    let calc = calc_frame("");
+    wait(Duration::from_secs(2), || (body(&core.fb()) != body(&calc)).then_some(())).expect("Home");
+    wait(Duration::from_secs(2), || Core::state(app).is_none().then_some(())).expect("reaped");
+    assert!(core.log().contains("calc") && core.log().contains("Crash"), "{}", core.log());
+    // and it opens again
+    core.press("e");
+    core.open_calc();
+}
+
+#[test]
+fn a_call_stops_the_app_until_it_ends() {
+    let mut core = Core::start("call");
+    let app = core.open_calc();
+    core.press("7");
+    // a call comes in (the fake modem): call screen, the app stopped
+    std::fs::write(core.dir.join("data/fake-ring"), "").unwrap();
+    wait(Duration::from_secs(5), || (Core::state(app) == Some('T')).then_some(())).unwrap_or_else(|| panic!("SIGSTOP in the call; log:\n{}", core.log()));
+    // card apps do not open during a call (but the call screen has the keys)
+    // red rejects the call: the app runs again and is back on top
+    core.press("e");
+    wait(Duration::from_secs(5), || matches!(Core::state(app), Some('S' | 'R')).then_some(())).expect("SIGCONT after the call");
+    let want = calc_frame("7");
+    wait(Duration::from_secs(5), || (body(&core.fb()) == body(&want)).then_some(())).unwrap_or_else(|| panic!("Calculator back after the call; log:\n{}", core.log()));
+    core.press("8");
+    let want = calc_frame("78");
+    wait(Duration::from_secs(5), || (body(&core.fb()) == body(&want)).then_some(())).unwrap_or_else(|| panic!("typing again after the call; log:\n{}", core.log()));
+    assert_eq!(core.apps(), vec![app], "the same process");
+}
