@@ -4,6 +4,23 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 <a id="18-handoff"></a>
 
+## Latest handoff — 2026-11-20 (night), image d25077e2 built, NOT yet flashed (core in RAM, apps on the card)
+
+- **Image** `user-linux.bin` from 77e8e40, built on max-l5 in `/mnt/data/agent-scratch/rocky-build`
+  (worktree of branch `rocky/next`), output `/mnt/data/agent-scratch/rocky-build-out/`, sha256
+  d25077e2025f7eafd403fd20e931b93f46981868226a95c3a14b22c1144d5841. Launcher blob 3,547,812 B
+  (limit 0x4a5000, 1.32 MB margin; the previous build overflowed by 205 KB). Passes
+  `src/re/userimg_image.py check`.
+- **What changed for the phone:** phase 2: `/bin/wtui` is the core only (2,702,056 B armv7 static,
+  uncompressed in the initramfs, mlockall ONFAULT, oom_score_adj -500; over the design's 2.1 MB
+  target because of static glibc). Everything else is `wtui-apps` on the card (protocol 2: an
+  older card copy will not start). `wtui.xz` and `wtui-launch` are gone.
+- **Card files** to copy with the image: `rocky-build-out/card/.weaveros/` (bin/wtui-apps, tools,
+  wcn files, and mocord/phoned with the reconnect backoff fix).
+- **First boot checks:** core boots to Home with and without the card; `dmesg`/`/tmp/wtui.log`
+  for the mlockall line; calls with the ring on (answer-crash fix); `grep -E "data lost|reconnected"`
+  in phoned's log (network fix); Claude from the dock with `claude.conf`.
+
 ## Latest handoff — 2026-11-20 (evening), Rune layer, Claude app, size guard (PC only)
 
 - **Plan:** docs/design-rune-drawer-claude.md (owner decisions in section 0: native Rune layer on

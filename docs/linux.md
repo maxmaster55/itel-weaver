@@ -724,7 +724,7 @@ both (playback 2026-11-13, capture 2026-11-15). Recording has **not been
 tried on a phone yet**: first image with it **8bcdc4da**
 (`/sdcard/ota/user-linux-8bcdc4da.bin`, NAND write build kept); its wtui
 with the Recorder backend is staged as `/sdcard/ota/wtui-3547d3eb` (the
-card's `.weaveros/bin/wtui` is what runs); `wrec` is on the card.
+card's `.weaveros/bin/wtui` was what ran then; since image d25077e2 the core `/bin/wtui` is in the image and the card holds `wtui-apps`); `wrec` is on the card.
 
 ### How the sequence was obtained
 
