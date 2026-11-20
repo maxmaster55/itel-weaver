@@ -1,0 +1,726 @@
+# Design: a small resident core, Rune as the UI model, the app drawer, the Claude app
+
+2026-11-20. Design only; nothing here is built. Scope: `os/linux/tui` (wtui) and its
+build/launch scripts. Four linked pieces, in build order:
+
+1. [A small resident core and apps loaded on demand](#1-core) (the owner's hard requirement)
+2. [Rune fully, not a reskin](#2-rune)
+3. [The app drawer](#3-drawer)
+4. [The Claude app](#4-claude)
+
+then [module layout](#5-layout), [phases](#6-phases), [acceptance checks](#7-checks),
+[open questions](#8-open).
+
+## 0. Decisions in one page
+
+| Question | Decision | Status |
+|---|---|---|
+| Can wtui run on the real `rune` crate? | **No.** GPU-only renderer, 31 MB for a one-switch app (measured). | decided, evidence in 2.1 |
+| What does "Rune fully" mean here? | Rune's model (`view(state) -> El`, keys, roles, focus groups, kit components and tokens, motion tokens on `rune-motion`) as a small native layer in wtui, painted by `gfx.rs`. | decided; **owner should confirm** (2.4) |
+| `rune-taffy` and `rune-motion::Scene` in that layer? | **No**: +365 KB and +138 KB (measured, x86-64). A ~350-line flex subset and keyed tracks on `rune_motion::Animated` (+14 KB, already linked). | decided; owner may overrule at that cost |
+| How do apps load on demand? | Separate native processes from one multi-call binary on the card (`wtui-apps <app>`); the core owns LCD, keys and modem; apps draw into shared memory. | decided |
+| wasm for built-in apps? dlopen? | No and no (1.2). wasm stays for third-party apps, its host moves out of the core. | decided |
+| Where does the core live? | Uncompressed in the initramfs (`/bin/wtui`), locked in RAM; `wtui.xz` (2.17 MB of RAM today) goes away. | decided; validate on the phone |
+| Claude app transport | `net.rs` plus one additive streaming entry point (`net::stream`); SSE parsed in the app. | needs the net.rs owner (4.3) |
+
+Owner decisions needed: 2.4 (accept the native Rune layer; whether to fund migrating
+all ~45 screens), 1.5 (no card apps during a call), 4.8 (voice input needs a
+transcription service), 3.4 (default dock).
+
+Measured for this design (host x86-64, this repo at `322dfe5`, Rune at `10a3958`;
+armv7 was not measurable on the machine used, the target is not installed there):
+
+| What | Number |
+|---|---|
+| wtui today, armv7 (docs/ui-and-apps.md) | 6,389,060 B, xz 2,171,776 B |
+| wtui today, x86-64 `size` | text 7,109,872 + data 134,624 |
+| wtui today, `--host --fake` at Home, hot cache | VmRSS 6.8 MB = 0.8 MB anon + 6.0 MB file, 4 threads |
+| of which wasm (wasmi, wasmparser, wast, wat, wasm_encoder, wasmi_ir, wtui::wasm) | ~1.33 MB (`wast`+`wat`+`wasm_encoder` = 0.53 MB is the text-format parser, unused) |
+| rustls + ring + webpki | ~0.46 MB |
+| devlink (devapi, devsvc, devlink, devrun, serde_json) | ~0.38 MB |
+| decoders (jpeg, png, mp3, vorbis, deflate) | ~0.32 MB |
+| `wtui::gfx` (code + font atlases + icons) | 0.30 MB |
+| Rune `examples/hello`, release, stripped | 30,954,376 B (xz 9,515,720 B) |
+| `rune-taffy` LayoutStore (flex + grid + block) | +364,768 B |
+| `rune-motion::Scene` vs `Animated` | +138,368 B vs +14,344 B |
+
+<a id="1-core"></a>
+
+## 1. A small resident core, everything else on demand
+
+### 1.1 Why
+
+The main modem killer is `dsp assert 0x1c20`: mocord stalls past the GSM DSP's 4.6 ms
+deadline when one of its page faults waits on the SD card (docs/handoff.md). wtui makes
+that worse in three ways today:
+
+- It is one 6.4 MB binary run from the card (`rootfs/wtui-launch`) so its pages can be
+  dropped; with 3-6 MB available they are dropped, and every re-read is card I/O
+  queued in front of mocord's.
+- Its fallback copy `wtui.xz` (2.17 MB) sits in the initramfs, which is RAM, for good.
+- Everything is in one address space: the TLS stack, wasm interpreter, decoders and
+  the devlink server share the process that must answer a call.
+
+Goal: in steady state (idle, ringing, in a call, SMS in or out) the UI **never reads or
+writes the card**. Card I/O happens only when the user opens a card app or saves
+something, at idle I/O priority, and never during a call.
+
+### 1.2 How apps load: three options
+
+| | wasm (wasmi + weaver-rt) | native process (chosen) | dlopen module |
+|---|---|---|---|
+| Works for music, TLS, files, terminal | No: interpreted (mp3 and TLS far too slow on a Cortex-A7), no sockets, files or audio in the ABI | Yes: today's Rust code as is | Yes |
+| Cost in the core | the interpreter (~0.8 MB after dropping `wat`) would have to be resident | ~15 KB (launcher, IPC, `RemoteScreen`) | loader + glibc dynamic linking; wtui is `crt-static`, where `dlopen` is not supported |
+| Memory back on exit | instance heap only; fragmentation stays in the host | all of it, by the kernel | not reliably: heap fragments, TLS, statics stay |
+| A crash or leak | host survives (fuel, traps) | app dies, core and calls unaffected | takes the core down |
+| Pre-emption by a call | host must cooperate | core just stops showing it; `SIGSTOP`/`SIGKILL` always work | same thread, must cooperate |
+| Effort | rewrite every app against a new ABI | mechanical: `Screen`s keep their code | Rust has no stable ABI; a C shim per call |
+
+Decision: **native processes**. wasm remains what it is good at (small third-party and
+agent-built apps, sandboxed); its host becomes one more on-demand process
+(`wtui-apps wasm FILE`), so wasmi leaves the core.
+
+One multi-call binary `wtui-apps` (on the card, ~5 MB) rather than one binary per app:
+demand paging already loads only the pages an app touches, a single file shares page
+cache between two running apps (music in the background plus another), in-process
+hand-offs keep working (Files opening a picture or a song), and the build stays one
+crate. Split it by dependency group later only if the cold-start measurement (7) says so.
+
+### 1.3 What is in the core
+
+| In the core (`wtui`, in RAM) | On demand (`wtui-apps`, on the card) |
+|---|---|
+| frame loop, LCD, keypad, status bar, soft-key bar, screen stack and transitions | Music, Audiobooks, FM radio, Recorder, Reader, media/pcm decoders |
+| lock, home, **app drawer**, dialer, incoming/in-call (`call.rs`, `incall.rs`), call log, contacts, messages (`msgs.rs`, `smspdu.rs`), notifications, power | Files and viewers (`fview`), Browser, Terminal |
+| modem worker (`modem.rs`), `notif.rs`, alarm/timer state and the ringing sheet, battery, headset, RTC | Agent, **Claude**, `net.rs`, rustls |
+| synth tones and the audio thread (`sound.rs`, `audio.rs`), T9/multi-tap, Arabic shaping, fonts, core icons, theme, `rune-motion`, the Rune layer (2.3), mascot | Settings and all its pages, Appearance, SIM tools, Call settings, Wi-Fi, Data, USB, OS select |
+| launcher: spawn, IPC, `RemoteScreen`, low-memory and call policy | Calculator, Calendar, Notes, Clock/World clock UI, Converter, Games, Torch |
+| settings load (`weaver-settings`) | wasm host (`wasm.rs`, wasmi, weaver-rt), devlink server (`devlink`, `devsvc`, `devapi`, `devrun`, serde_json) |
+
+Rules for the core: no TLS, no wasm, no decoders, no serde_json, no HTTP; at most three
+threads (main, modem, audio while a tone plays).
+
+**Budgets**
+
+| | Today | Ceiling | Target |
+|---|---|---|---|
+| core binary, armv7 static stripped | 6.39 MB (all in one) | 1.6 MB | 1.3 MB |
+| PC gate: x86-64 `size` text+data of `wtui` | 7.24 MB | 1.9 MB | 1.6 MB |
+| core RSS on the phone at Home | not measured | 3.0 MB (binary all resident + <= 1.2 MB anon) | 2.6 MB |
+| PC gate: `--host` RssAnon at Home / after a fake call | 0.8 MB | 1.2 MB | 0.9 MB |
+| RAM pinned by the UI in the initramfs | 2.17 MB (`wtui.xz`) | the core itself, nothing else | |
+| card reads/writes by the core while idle, ringing or in a call | unbounded | 0 | 0 |
+
+Estimate behind the ceiling, from the x86-64 symbol table: std/core/alloc ~0.65 MB,
+gfx with fonts 0.30, main loop + modem 0.19, core screens ~0.25, mascot 0.07,
+settings (toml, weaver-settings) 0.12, the rest (theme, ui, motion, audio, sound,
+notif, input, t9, arabic) ~0.15, new launcher + Rune layer + drawer ~0.10: about
+1.8 MB on x86-64, where the whole program is 0.88 of that on armv7.
+
+**Where it lives.** `scripts/build-linux.sh` puts the core uncompressed at `/bin/wtui`
+in the initramfs (it is executed in place: the rootfs pages are the page cache, no
+second copy) and stops making `wtui.xz`; `wtui-launch` goes away. At start (not
+`--host`) the core calls `mlockall(MCL_CURRENT | MCL_FUTURE)` so its pages can never go
+to the card swap file, and sets its own `oom_score_adj` to -500. `wtui-apps` goes to
+`/sdcard/.weaveros/bin/`. Without a card the core still does calls and SMS; card apps
+show greyed in the drawer ("needs the memory card").
+
+Quick wins that need no redesign (phase 0): build wasmi without its text-format
+support (`wast`, `wat`, `wasm_encoder`: ~0.53 MB, validate the feature name against
+wasmi 0.47), and audit `initramfs.list` for other large files held in RAM (the bundled
+wasm apps move to the card).
+
+### 1.4 Hand-off protocol: how an app gets keys and the screen
+
+The core stays the only owner of `/dev/fb0`, the keypad and mocord's single AT client
+slot. An app never opens them.
+
+- **Spawn:** `wtui-apps <app-id> [args]` (found beside the core's own binary in
+  `--host` mode), with two inherited descriptors: fd 3 a `socketpair` (SOCK_SEQPACKET),
+  fd 4 a `memfd` of 240 x 320 x 2 bytes (RGB565, the same layout as `Canvas`).
+  Children run at `nice 5`, idle I/O class, `oom_score_adj` +500.
+- **In the core** an app is one ordinary entry on the screen stack: `RemoteScreen`
+  implements `Screen`; `key` forwards, `draw` blits the shared buffer, `keys`/`title`
+  return what the app last reported. Push/pop transitions, the status bar and the
+  soft-key bar are drawn by the core, so a card app looks and moves like a core
+  screen. Until the first frame arrives it draws a placeholder (the app's tile and
+  name), so OK-to-visible is one frame whatever the card does.
+- **In the app** `apphost::run(root: Box<dyn Screen>)` runs the same `Screen` stack
+  code as the core against a `Cx` whose modem is a proxy over the socket. Existing
+  screens keep their code; only `Cx` construction differs.
+- **Frames are lock-step, the core is the clock:** core sends `Draw{dt_ms}`; the app
+  advances, draws into the memfd and answers `Frame{y0, y1, more}`; the core copies
+  rows `y0..y1` to the LCD and asks again next frame only while `more`. No tearing, no
+  timer in an idle app. The core never blocks on the socket (it is one more fd in its
+  poll); a late frame just means the last one stays up. No answer for 5 s with a key
+  pending: "App not responding", End closes it.
+
+Messages (hand-rolled framing `u16 len, u8 tag, payload`, no serde; one round-trip
+test per message):
+
+| core -> app | app -> core |
+|---|---|
+| `Hello{proto, body_y, body_h, host}` | `Ready{title, soft_l, soft_c, soft_r, bare, kind}` |
+| `Key(Ev)` (press, repeat, long, release; End is never sent) | `Frame{y0, y1, more}` |
+| `Draw{dt_ms}` | `Chrome{title, soft_l, soft_c, soft_r}` |
+| `Status{modem snapshot x2, calls, batt}` on change | `Modem(Req)` (every `modem::Req` variant) |
+| `ModemEvent(Event)` (answers to this app's requests, SMS list) | `Toast(text)`, `Notify{kind, title, body, arg}`, `Mascot(Ev)` |
+| `PrefsChanged`, `LookChanged` (the app re-reads the files) | `PrefsChanged`, `LookChanged`, `Clock{alarm, timer}` (the app wrote; core reloads) |
+| `Pause`, `Resume` | `Open{target, args}` (a core screen such as Dial(number), or another app) |
+| `CallAudio{on}` (release the PCM now) | `AudioReleased` |
+| `Quit` (save and exit within 500 ms) | `Background{on, label}`, `KeepAwake(bool)`, `Exit` |
+
+The old blocking `run_external` / `Cx::ext` path is removed (nothing sets it).
+
+### 1.5 Life cycle
+
+- **Start-up.** Cold: the kernel reads the touched pages of `wtui-apps` from the card.
+  Target on the phone: first frame within 700 ms cold and 200 ms warm; placeholder at
+  once. PC proxy: file-backed RSS of the app at its first frame <= 600 KB for a simple
+  app (7).
+- **Exit.** Back from the root screen, or End (Home): the core sends `Quit`, waits
+  500 ms, then `SIGKILL`. The process is gone, with all its memory. There is no
+  "resume from memory"; apps persist where they were. Recents in the drawer are launch
+  history only.
+- **Background.** An app that still has work says `Background{on, label}`: music or an
+  audiobook playing, FM on, an Agent request waiting, a Claude reply streaming. It
+  keeps running without the screen, the drawer and Home show its label, opening the
+  app again re-attaches the same process. When the work ends it posts a `Notify` and
+  exits. One instance per app id.
+- **A call pre-empts.** The core pushes the call screen itself; no app is asked for
+  anything first. Then: `Pause` to every app; `CallAudio{on}` to any app holding the
+  playback PCM, which must answer `AudioReleased` within 250 ms or is killed (closing
+  the fd is what frees the codec, `audio.rs`); then `SIGSTOP` to every app until the
+  last call ends (`SIGCONT`, `Resume`). A stopped process faults no pages, so apps
+  cause zero card I/O during a call.
+- **In a call, card apps do not open** (drawer shows "after the call"); core screens
+  (contacts, messages, dial pad) do. **Owner decision**: the alternative is to allow
+  it and accept card reads during voice.
+- **Low memory.** The core reads `/proc/meminfo` every 5 s (procfs, not the card).
+  MemAvailable under 2 MB: `Quit` to background apps, oldest first, with a toast.
+- **Notifications** from an app (`Notify`) land in the core's store and open the app
+  with `arg` when chosen (for example the Claude conversation id).
+- **devlink** becomes `wtui-apps devlink`, started at boot only while Settings >
+  Developer has it on. Keys, screenshots, Home and `/notify` go to the core over a
+  Unix socket `/run/wtui.sock` (tmpfs) speaking the same framing.
+
+### 1.6 Card I/O that is not the UI
+
+| Source today | Change |
+|---|---|
+| Agent voice takes: raw PCM to the card at 32 KB/s (`voice.rs`, 45 s max) | encode IMA ADPCM while recording (8 KB/s, the format already uploaded), keep it in RAM (<= 360 KB), write the file once at Stop |
+| Recorder (long takes) | ADPCM on the fly, written in 64 KB blocks (one write per 8 s) |
+| `flush` on the FAT mount (`rootfs/init`) | remove it; important saves already write-then-rename, add `fsync` to that one helper; `sync` on power-off, on screen-off and when a call ends |
+| `phoned` log on the card (`PLOG`) | write to `/tmp`, copy to the card every 10 min and never while a call is up |
+| wtui state saves (recents, drafts, wasm app data every 2 s) | one helper `cardq`: queue in RAM, write at most once a minute per file, at exit, and never during a call (messages and call log excepted: small, and losing them is worse) |
+| music/audiobook reads | read 256 KB at a time (about once a minute at 40 kbit/s) instead of trickling; paused in calls anyway |
+| card swap file as overflow after zram | not changed here; the measure of success for this whole section is that it stays unused (`cat /proc/swaps` during a soak) |
+
+To validate: the kernel config names no I/O scheduler; the idle I/O class only has an
+effect under BFQ (`CONFIG_IOSCHED_BFQ`), so either enable it or rely on `SIGSTOP` in
+calls plus `nice`.
+
+<a id="2-rune"></a>
+
+## 2. Rune fully, not a reskin
+
+### 2.1 Option A, wtui on the real Rune crates: not possible on this phone
+
+Evidence from Rune's source (`maxmaster55/rune` at `10a3958`):
+
+- **The renderer is wgpu.** `crates/rune/Cargo.toml` depends unconditionally on `wgpu`,
+  `winit`, `parley`, `swash`, `skrifa`, `fontique`, `icu_properties`/`icu_segmenter`
+  (compiled data), `image`, `blake3`, `arboard`; 96 of the crate's 902 source files
+  name `wgpu::` types. The platforms are macOS, Win32, X11, Wayland and the web
+  (`src/platform/`); there is no fbdev or DRM one.
+- **Headless is GPU too.** `tooling/headless.rs` renders into `render::Offscreen`, a
+  wgpu texture with buffer read-back, from a real adapter. On a PC without a GPU that
+  adapter is lavapipe (LLVM). The phone has no GPU driver and no room for Mesa.
+- **There is a CPU painter, `render/cpu_boot/`** (14 files, ~150 KB of source): it paints
+  a frame's instance list into a BGRA8 buffer in 64 x 32 tiles, mirroring the shader,
+  and refuses frames with blur, layers or effects (`NeedsGpu`). It exists to show a
+  first frame before a GPU device is up (Win32, web). It is the one hook a framebuffer
+  backend could use, but it lives inside the `rune` crate and takes that crate's
+  instance stream, text atlases and runtime: it cannot be used without all of the above.
+- **Size.** `examples/hello` (one switch): 30,954,376 B stripped on x86-64, xz
+  9,515,720 B (release, default features, no LTO). LTO and trimmed features might
+  halve it. The core ceiling is 1.6 MB; the card image and RAM cannot take 15 MB.
+- **RAM.** Not measured (the release build has no `--snap`). By construction: 32-bit
+  frame buffers, glyph and image atlas pages, shaping caches, ICU tables, TTF fonts
+  shaped at run time. wtui's whole anonymous memory is 0.8 MB.
+- **Fork cost.** A framebuffer backend means carrying a fork that feature-gates wgpu
+  out of 96 files, adds a platform, and replaces the text stack; upstream takes no
+  pull requests. `rune` pins toolchain 1.99.1; a clean build took 8 minutes.
+- **`rune-kit`, `rune-fx`, `rune-light`** depend on `rune` or on wgpu directly:
+  unusable for the same reason. `rune-fx`/`rune-light` effects (glow, lighting,
+  blur) have no CPU form at 33 ms on a Cortex-A7.
+- **Keypad focus.** Rune's focus (`runtime/input/focus.rs`) is Tab between groups and
+  arrows inside a group, by role (`list`, `menu`, `grid`, ...). Usable as a model,
+  but there is no Tab key here: it would need d-pad rules either way.
+
+What is usable as real code: `rune-motion` (no dependencies; wtui already links it)
+and `rune-taffy` (depends only on taffy).
+
+### 2.2 Option B and the hybrids
+
+| | A: real `rune` | Hybrid: B + `rune-taffy` + `rune-motion::Scene` | **B: native Rune layer (chosen)** |
+|---|---|---|---|
+| Size | ~31 MB per binary | +0.5 MB (measured: 365 KB + 138 KB, x86-64) in the core and in every app's touched pages | ~60 KB estimated; +14 KB for `Animated`, already paid |
+| RAM | tens of MB | +~50 KB tables | negligible |
+| Speed | CPU painter untested on ARM, 32-bit target | taffy re-layout per change, f32 | integer layout, today's 3 ms draw |
+| Effort | fork + backend + text stack: months | layer + an adapter to `LayoutStore`'s commit API (needs a direct `taffy` dependency too: the prelude does not export `LayoutOutput`) | layer: ~1,500 lines |
+| Fidelity to Rune | exact, minus blur/fx | same as B, CSS-grade layout | Rune's structure, tokens, kit specs and springs; no blur, no sub-pixel text, fixed font sizes |
+
+`rune-taffy`'s extra power (CSS grid, block layout, intrinsic sizing, baselines) buys
+nothing on a 240 x 320 keypad screen whose layouts are stacks, rows, an equal-column
+grid and wrapped text. `Scene` (presence, layout animation, matched geometry) is the
+part worth having; the layer implements the three behaviours the phone uses (enter,
+exit, glide-to-new-frame) on `Animated` for a tenth of the code. Under the owner's rule
+"reuse before building", this is the stated exception: the dependency costs more than
+it is worth, by measurement, against a resident-core budget.
+
+### 2.3 The native Rune layer (`src/rune/`)
+
+"Fully Rune" then means screens are **written as Rune views**, not hand-drawn:
+
+```rust
+// a screen is state + a view; no draw code, no Anim fields, no focus arithmetic
+impl View for Power {
+    fn view(&self, cx: &Cx) -> El {
+        let k = cx.kit();
+        col().w_full().h_full().padding(k.pad).gap(k.gap).fill(k.c.bg_base)
+            .child(kit::card(k).role("list").focus_group()
+                .child(kit::row(k, ICON_POWER, "Power off").key("off").on_press(act(OFF, 0)))
+                .child(kit::row(k, ICON_RESTART, "Restart").key("restart").on_press(act(RESTART, 0))))
+    }
+    fn on(&mut self, a: Act, cx: &mut Cx) -> Nav { /* state changes only */ }
+    fn keys(&self, cx: &Cx) -> SoftKeys { /* labels */ }
+}
+```
+
+Names follow Rune (`el`, `row`, `col`, `text`, `icon`, `spacer`, `grid`, `.key`,
+`.role`, `.label`, `.focusable`, `.focus_group`, `.size`, `.w_full`, `.grow`, `.gap`,
+`.padding`, `.items_center`, `.justify_between`, `.absolute`, `.fill`, `.radius`,
+`.motion`, `.transition`, `.animate_layout`, `.on_press`, `.checked`), so a view reads
+like one in Rune's README and a Rune example ports by hand almost line for line.
+
+| File | Contract |
+|---|---|
+| `rune/el.rs` | `El`: a plain struct (kind, style, key, role, action, children). **Not generic**: handlers are `Act` values (`u32`: tag << 16 or argument), delivered to `View::on`. Rune uses closures over the state type; here that would compile the runtime once per screen (the `List::draw` lesson in docs/ui-and-apps.md, 2.8 KB x 40 screens). `canvas(id)` is a leaf the view paints itself (clock digits, mascot, a wasm app). |
+| `rune/layout.rs` | Flex subset in integer pixels: row/col, gap, padding, fixed/auto/grow, min/max, align, justify, `grid(cols)` with equal columns, absolute children, one scrolling axis, text measured with `gfx::tw`/`ui::wrap_px`. `virtual_list(count, row_h, f)` builds only visible rows; `virtual_rows` for variable heights (chat). |
+| `rune/tree.rs` | Retained nodes keyed like Rune (parent path + key, or index). Reconciles a new `El` tree: new key = enter, missing key = exit (stays drawn until its exit settles), same key = retarget. Per node only what it asked for: frame tracks (`Animated<f32>` x 4) for `.animate_layout`, opacity/scale for `.transition`, fill for `.motion` (OKLab, as `theme::Fade` does). `advance(dt) -> bool` so the loop still sleeps when nothing moves. Reduce-motion makes all of it jump. |
+| `rune/focus.rs` | Focus is a key. D-pad moves spatially among focusables inside the innermost `focus_group`; the group's role sets the rule, taken from Rune's tables: `list`/`tree` Up/Down only and clamped, `menu` wraps, `grid` four-way clamped; leaving a group's edge moves to the nearest focusable outside. OK presses. The focused node is revealed (scroll glides on GLIDE). One shared highlight node glides between targets on SNAP (Rune's `focus_highlight`). |
+| `rune/paint.rs` | Walks the laid-out tree into `gfx::Canvas` calls. No allocation per frame. |
+| `rune/kit.rs`, `rune/kit/*.rs` | rune-kit's components by name, as functions returning `El`: `button`, `switch`, `segmented`, `card`, `list`/`row`, `badge`, `toast`, `dialog`, `menu` (the options sheet), `text_input`, `search`, `checkbox`, `radio`; phone-only: `app_tile`, `msg_bubble`, `keycap`, `key_button`. `Kit` carries rune-kit's token names (`c.bg_base`, `c.layer`, `c.border_base`, `c.text_base`, `c.text_muted`, `c.accent`, `c.border_focus`, `radius.xs..xl`, `motion.control/overlay/disclosure`), built from `Theme`. Sizes are the halved mock-up values already in `ui.rs`. `ui.rs` drawing functions become the paint routines behind these; nothing is drawn twice. |
+| `rune/host.rs` | `ViewScreen(Box<dyn View>)` implements today's `Screen`, so views and legacy screens share one stack and migrate one at a time. `view()` runs after a key, tick or event that changed state, not per frame. |
+
+Motion table (Rune's tokens, unchanged): focus highlight and controls SNAP; scroll and
+page push GLIDE / GLIDE_EXIT; layout reflow SETTLE; entering nodes POP, leaving
+SNAP_EXIT; sheets and toasts POP / POP_EXIT; theme change SETTLE.
+
+Budget: the layer adds <= 60 KB to the armv7 core and keeps draw + layout under 6 ms
+on the phone for a 12-tile grid mid-animation (today ~3 ms).
+
+### 2.4 What the owner should decide
+
+- **Accept B as the meaning of "Rune fully".** A is not a cost question; it does not
+  fit the device. The loss against real Rune is blur, lighting and effects, sub-pixel
+  and any-size text, and CSS grid.
+- **How far to migrate.** New work (drawer, home, Claude) is written as views from
+  the start (phases 4-7). Rewriting the other ~45 screens (~20,000 lines) as views is
+  phase 8: mechanical for lists and settings pages, real work for call, terminal,
+  files, media. It can stop at any batch; old and new screens coexist. Recommended:
+  approve phases 0-7 now, decide phase 8 after seeing the drawer and Claude on the
+  phone.
+
+<a id="3-drawer"></a>
+
+## 3. The app drawer
+
+One screen, `apps/drawer.rs` (core), replaces `menu.rs` (grid), `allapps.rs` (list) and
+the list half of `wapps.rs`. It is the first screen built as a Rune view.
+
+### 3.1 Registry (`apps/registry.rs`, core)
+
+One table replaces `home::ITEMS`, `home::open`, `allapps::APPS` and `menu`'s merging.
+
+```rust
+pub struct AppDef { pub id: &'static str, pub name: &'static str, pub keywords: &'static str,
+                    pub icon: &'static [u8], pub section: Section, pub launch: Launch }
+pub enum Launch { Core(fn(&Cx) -> Box<dyn Screen>), Card(&'static str /* wtui-apps id */) }
+pub enum Section { Phone, Media, Tools, Apps, System }
+pub struct Entry { pub id: String, pub name: String, pub icon: Icon, pub section: Section,
+                   pub t9: Vec<u8> /* digit string per word of name + keywords */, pub how: How }
+pub enum Icon { Mask(&'static [u8]), Letter(char, u8 /* TILE_HUES index from the id's hash */) }
+pub enum How { Core(fn(&Cx) -> Box<dyn Screen>), Card(&'static str), Wasm(PathBuf) }
+pub fn entries(cx: &Cx) -> Vec<Entry>   // built-ins + wasm index, built when the drawer opens
+```
+
+wasm apps appear beside built-ins (section Apps, letter icon, id `wasm:<stem>`). The
+core has no wasmi, so names come from `<data>/wapps/index.tsv` (`path, mtime, size, id,
+name`), written by `wtui-apps wasm --index`. A file missing from the index, or changed,
+shows under its file name and triggers one background index run (not in a call).
+
+State in `<data>/drawer.conf` (KEY=value, through `cardq`): `pinned=` ordered ids,
+`recent=` last 6 launched, `view=grid|list`.
+
+### 3.2 Layout at 240 x 320 (body 240 x 274)
+
+```
+ status bar (18)                         core chrome
+ ┌──────────────────────────────────┐
+ │ [abc] cla_            3 apps     │  search strip, 24 px: mode chip, typed letters, count
+ │ Recent                           │  section label, 16 px (11 SemiBold, dim)
+ │  [tile]    [tile]    [tile]      │  one row, the 3 latest
+ │ Pinned                           │
+ │  [tile]    [tile]    [tile]      │  3 columns, cell 76 x 62: 40 px squircle + 11 px label
+ │ Phone                            │
+ │  ...                             │  then Media, Tools, Apps, System
+ └──────────────────────────────────┘
+ Options        Open           Back    soft keys (26)
+```
+
+Four tile rows are visible. List view (`#`): 28 px rows, 20 px icon, name and keywords
+line, 9 rows. Badges: unread on Messages, count on Alerts, a dot with the label on an
+app running in the background (`Background{label}`), "card" greyed when the card is out.
+
+### 3.3 Keys
+
+| Key | Does |
+|---|---|
+| d-pad | spatial focus in the grid (`role("grid")`, clamped; Down past a section's last row enters the next section, same column); repeats while held |
+| OK | open |
+| 2-9 | T9 filter: each press adds a digit; an app matches when a word of its name or keywords starts with letters on those keys (`t9::key_of`). Names first, then keywords, recents first within each. Sections collapse to one "Results" grid; focus goes to the first; OK opens |
+| right soft | clear the last digit while filtering, else Back |
+| left soft, or long OK | Options sheet: Pin / Unpin, Move left / right (pinned), Jump to section, Grid / List, Remove (wasm apps on the card) |
+| `*` | focus jumps to the next section |
+| `#` | grid / list |
+| 0, 1 | 0 clears the filter; 1 is unused (no letters) |
+| green | call log (as on Home) |
+
+From Home: Up, Down or the right soft key open the drawer; digits on Home still dial.
+
+### 3.4 Home and the dock
+
+Home keeps the clock, mascot and status card. The dock is the first three pinned apps
+plus "Apps"; default pins Phone, Messages, Claude (Agent moves into Tools; **owner's
+call**). Soft keys: Lock / Open / Apps.
+
+### 3.5 Motion
+
+- Open: the drawer rises 24 px and fades in on GLIDE over Home; close on GLIDE_EXIT.
+- Focus: the shared highlight glides on SNAP; the focused tile's icon takes the accent.
+- Scroll: GLIDE, driven by reveal-focused.
+- Filter: tiles are keyed by app id, so those that stay glide to their new cells
+  (SETTLE), new ones scale in from 0.9 (POP), dropped ones fade (SNAP_EXIT). At most
+  the 12 visible tiles animate.
+- Launch: the tile dips to 0.94 (SNAP), then the page pushes on GLIDE; a card app's
+  placeholder is that same tile, centred, until its first frame.
+
+<a id="4-claude"></a>
+
+## 4. The Claude app
+
+A chat with Claude over the Messages API, separate from Agent (which stays). It is a
+card app: `wtui-apps claude [conversation-id]`, section Tools, pinned by default.
+
+### 4.1 Modules (in `wtui-apps` only)
+
+| File | Contract |
+|---|---|
+| `apps/claude.rs` | conversation list screen; setup card when there is no key |
+| `apps/claude/conf.rs` | `<data>/claude.conf`, KEY=value like `agent.conf` |
+| `apps/claude/api.rs` | pure: `body(&Conf, &[Msg]) -> String`, `Sse` parser, `Ev`, error mapping. No I/O |
+| `apps/claude/store.rs` | conversations on the card, trimming |
+| `apps/claude/worker.rs` | the one request thread and its state, retries |
+| `apps/claude/chat.rs` | the chat view |
+
+### 4.2 Configuration and the key
+
+`claude.conf`: `api_key=` (required), `model=claude-opus-5-5`, `effort=low`,
+`max_tokens=4096`, `history_kb=12`, `api_url=https://api.anthropic.com` (tests; plain
+http accepted only for 127.0.0.1). The file is copied to the card or pushed over
+devlink, as `agent.conf` is; a 100-character key is not typed on a keypad.
+
+The key is never logged or shown: `Conf` has no `Debug`; error text is built from the
+status and the API's `error.message` only; devlink's file service refuses
+`claude.conf` and `agent.conf` as it already refuses `devlink.token` (`devsvc.rs`).
+Options > Model offers Opus 5.5 (default), Sonnet 5.5, Haiku 5.5 and rewrites only the
+`model=` line. The KEY=value read/modify/write now in `Cx::modem_conf` moves to one
+shared helper used by all three files.
+
+### 4.3 Request and stream
+
+```
+POST {api_url}/v1/messages
+x-api-key: ...            anthropic-version: 2023-06-01
+content-type: application/json
+anthropic-beta: server-side-fallback-2026-07-01
+
+{"model":"claude-opus-5-5","max_tokens":4096,"stream":true,
+ "output_config":{"effort":"low"},"fallbacks":"default",
+ "cache_control":{"type":"ephemeral"},
+ "system":"You are Claude on a small keypad phone (240x320 screen, slow mobile data). Answer briefly, in plain text, in the user's language. No tables; code only when asked.",
+ "messages":[{"role":"user","content":"..."},{"role":"assistant","content":"..."}, ...]}
+```
+
+No `thinking` field (adaptive, cannot be turned off on Opus 5.5; `effort` bounds it),
+no assistant prefill, the last message is always the user's. Consecutive user turns
+(after a failed reply) are joined into one. The body is built with `serde_json`.
+
+**`net.rs` today cannot stream**: `exchange` reads to end of stream into one `Vec`
+(4 MB cap) and only then parses. With `"stream": false` nothing arrives until the
+whole answer is done, which can pass the 45 s read timeout. So the app needs one
+additive entry point, to be added by whoever owns `net.rs` after the GPRS work lands:
+
+```rust
+pub struct Head { pub code: u16, pub retry_after: Option<u64> }
+pub struct StreamErr { pub msg: String, pub head: Option<Head>, pub got: usize }
+/// One request; the de-chunked body goes to `sink` as it arrives. `sink` returns
+/// false to stop. Idle timeout 60 s (the API sends pings); the socket read timeout is
+/// 5 s so a cancel is seen quickly. A non-2xx body is delivered the same way.
+pub fn stream(method: &str, url: &str, headers: &[(&str, String)], body: &[u8],
+              sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<Head, StreamErr>
+```
+
+Until it exists, `worker.rs` runs behind the same interface on `net::request` with
+`"stream": false` (whole reply at once); the UI is identical apart from the typing.
+
+`api::Sse::feed(&[u8]) -> Vec<Ev>` buffers to blank lines, reads `event:`/`data:`,
+decodes with serde:
+
+| SSE event | `Ev` | The app does |
+|---|---|---|
+| `message_start` | `Start{model}` | note the answering model (shown if the fallback changed it) |
+| `content_block_start` | `Block{thinking: bool}` | |
+| `content_block_delta` `thinking_delta` | `Thinking` | status "Thinking..."; the text is neither shown nor stored |
+| `content_block_delta` `text_delta` | `Text(String)` | append to the live bubble |
+| `message_delta` | `Stop{reason}` | see below |
+| `message_stop` | `End` | finish the turn |
+| `error` | `Error{kind, message}` | fail the turn (`overloaded_error` is retryable) |
+| `ping`, unknown | none | ignored |
+
+`stop_reason`: `end_turn` done. `max_tokens`: kept, marked "cut short", Options >
+Continue sends the user turn "Please continue." `refusal`: the partial text is dropped,
+a note bubble says "Claude declined to answer that.", and that exchange is left out of
+later requests. Anything else: kept, with the reason under it. Stream ended without
+`message_delta`: interrupted (4.5).
+
+### 4.4 Worker state
+
+```rust
+pub enum Phase { Idle, Waiting /* no route */, Sending { kb: u32, try_n: u8 }, Thinking,
+                 Writing, Done, Interrupted, Failed(Fail) }
+pub struct Live { pub conv: String, pub phase: Phase, pub text: String, pub model: String, pub gen: u64 }
+pub fn snapshot() -> Live;   pub fn generation() -> u64;
+pub fn send(conv: &str, text: &str) -> Result<(), String>;   pub fn retry();   pub fn stop();
+```
+
+Same shape as `agent/store.rs` (one worker thread with a 256 KB stack, a mutex, a
+generation counter the screen polls); the worker also wakes the app loop so new text is
+drawn promptly, at most five redraws a second while writing. `Fail` and its wording
+come from `agent/fail.rs`, reused.
+
+While a reply is in flight the app holds `Background{on, "Claude is answering"}`: End
+does not lose it; when it finishes off-screen the app posts `Notify{"Claude replied",
+arg: conv}` and exits.
+
+### 4.5 Flaky GPRS
+
+| Situation | Behaviour |
+|---|---|
+| no default route (`net::data_route`) | `Waiting`; sends when the route watch (`net::link`) sees one; after 2 min `Failed("No data connection")` with Retry |
+| failed before any response head (DNS, connect, TLS, write) | automatic: 3 more tries after 3, 10, 30 s |
+| 429 / 529 / 5xx | automatic: wait `retry-after` or 5, 15, 45 s; then Retry by hand |
+| 401, 403 | "The API key was not accepted: check claude.conf"; no retry |
+| 400, 404 | the API's message; no retry. 413: halve the history once, resend |
+| dropped mid-reply (head received) | keep what arrived, mark "Connection lost"; **no automatic retry** (it would pay for the prompt and answer again): Retry resends, Keep stores the part as the answer |
+| user presses Stop | the sink returns false; the part is kept as cut short |
+
+The Messages API cannot resume a reply; Retry always asks again from the last user turn.
+
+### 4.6 Storage and limits
+
+`<data>/claude/` on the card:
+
+- `index.tsv`: `id, updated, model, n, title` (the first 40 characters of the first
+  user turn); rewritten whole, write-then-rename.
+- `<id>.jsonl`, id `YYYYMMDD-HHMMSS`: one line per message,
+  `{"r":"u"|"a"|"n","t":"...","ts":1,"stop":"end_turn","model":"..."}` (`n` is the
+  phone's own note). The user line is appended when sent, the assistant line once per
+  finished turn: two small appends per exchange, none while text streams.
+
+Limits: 50 conversations (the oldest is removed when the 51st starts, after a
+confirm); a conversation file is compacted to its last 64 KB when it passes 96 KB;
+only the open conversation is in memory; one reply is at most ~16 KB (4096 tokens);
+wrapped lines are cached for the visible rows and the growing paragraph only.
+
+What is sent: the newest turns within `history_kb` (default 12 KB, about 3,000
+tokens; the uplink, not the model, is the limit: the status shows "Sending 9 KB").
+When the history passes the budget the oldest turns are dropped down to half of it,
+not one at a time, so the prefix stays byte-identical for several turns and the prompt
+cache can hit. At this size the cache will often be under the model's minimum; it costs
+nothing to ask. Options > "Long memory" sets 48 KB for Wi-Fi.
+
+### 4.7 Screens
+
+- **Conversations**: a kit card list, 30 px rows (title, then time and the last line,
+  dim), "New chat" first. Soft keys Options / Open / Back. Options: New chat, Model,
+  Delete, Delete all.
+- **Chat**: `kit::msg_bubble` rows in a `virtual_rows` list (mine on the accent at
+  the right, Claude's on a surface at the left, up to 200 px wide), a status chip
+  under the last bubble ("Waiting for network", "Sending 9 KB", "Thinking...",
+  "Writing..."), and the compose strip at the bottom (one line, grows to three).
+  Digits type at once, as in Messages: multi-tap, `#` changes mode (abc / Abc / 123 /
+  Arabic), `*` symbols. Up/Down scroll the transcript; it follows the reply unless
+  the user scrolled up (then a "new text" pill). OK sends, or stops a reply in
+  flight. Left soft: Options (Retry, Continue, Copy to Notes, New chat, Model). Right
+  soft: delete a character, Back when empty.
+- Text is plain: paragraphs, `- ` bullets, fenced blocks in the mono face; other
+  Markdown is shown as written. Right-to-left paragraphs use the existing
+  `tx_para`/`tx_dir` paths.
+- The compose strip is one component, `kit::composer`, taken out of `msgs.rs` so
+  Messages, Agent and Claude share it.
+
+### 4.8 Voice
+
+Not in this version, and not faked. Agent's voice path records and uploads audio to
+GitHub for the cloud agent to transcribe (`agent/voice.rs`); the phone has no
+speech-to-text and the Messages API does not take audio. Voice input needs a
+transcription service the phone can POST a 8 KB/s ADPCM take to (for example an
+endpoint on the owner's hub). **Owner decision** whether to add one; the recorder
+(`voice::Rec`, with the RAM change in 1.6) is ready for it.
+
+<a id="5-layout"></a>
+
+## 5. Module layout
+
+One Cargo package, a library and two binaries; the boundary is a feature, so a core
+build fails to compile if it reaches into an app module.
+
+```
+os/linux/tui/Cargo.toml     [lib] wtui;  [[bin]] wtui (core);  [[bin]] wtui-apps (required-features = ["apps"])
+                            features: apps = [rustls, webpki-roots, wasmi, weaver-rt, serde_json, png, jpeg-decoder,
+                                              gif, flate2, miniz_oxide, nanomp3, lewton, libsonic]  (all optional deps)
+src/lib.rs                  module list; app-side modules are #[cfg(feature = "apps")]
+src/bin/wtui.rs             today's main.rs: the core loop
+src/bin/wtui-apps.rs        argv[1] -> root Screen -> apphost::run
+src/ipc.rs                  messages and framing (1.4), shared
+src/launcher.rs             core: spawn, RemoteScreen, background set, call and memory policy
+src/apphost.rs              apps: the Screen stack over ipc, Cx with the modem proxy
+src/cardq.rs                batched card writes (1.6)
+src/conf.rs                 KEY=value read / set-one-line (from Cx::modem_conf)
+src/rune/{el,layout,tree,focus,paint,host}.rs, src/rune/kit.rs, src/rune/kit/*.rs
+src/apps/registry.rs        core: the app table (3.1)
+src/apps/drawer.rs          core: the drawer
+src/apps/claude.rs, src/apps/claude/{conf,api,store,worker,chat}.rs      apps
+removed: src/apps/menu.rs, src/apps/allapps.rs, rootfs/wtui-launch, the list in wapps.rs
+scripts/wtui-size.sh        size and RSS report with the gates of section 7
+scripts/claude-mock.py      a local Messages API for tests (normal, slow, drop, 529, refusal, max_tokens)
+```
+
+Build: `cargo build --release --bin wtui` (no default features) and
+`cargo build --release --features apps --bin wtui-apps`. Note: the build script targets
+`armv7-unknown-linux-gnueabihf` with `crt-static`.
+
+<a id="6-phases"></a>
+
+## 6. Phases
+
+Each phase builds and passes its checks on its own. Suggested agent in brackets.
+
+**0. Measure and guard** [implementer]
+`scripts/wtui-size.sh`: per-crate and per-module size from an unstripped build (`nm -S
+--size-sort`, grouped by path prefix), x86-64 and armv7; `--host` RSS at Home. Record
+the baseline here. wasmi without the text format. List `initramfs.list` by size.
+No behaviour change.
+
+**1. Split and hand-off** [deep-implementer]
+lib + two bins + the `apps` feature; `ipc.rs`, `launcher.rs`, `apphost.rs`,
+`RemoteScreen`; `Cx` built in both processes (modem proxy, status mirror). Move one
+app end to end (Calculator). Everything else still compiles into the core for now.
+Risks: `Cx` is a god object (list what each moved screen touches first); the lock-step
+frame exchange must never block the core loop.
+
+**2. Empty the core** [implementer, deep-implementer for 2c-2d]
+Move apps in batches, each batch a commit: (a) tools: calendar, notes, units, world
+clock, games, torch, clock UI, reader; (b) settings and its pages (prefs/look/clock
+messages); (c) media: music, audiobooks, radio, recorder, files and viewers
+(`Background`, `CallAudio`); (d) network: browser, agent (its store becomes the app's
+background work), terminal; (e) the wasm host and the index; (f) devlink as a service
+with `/run/wtui.sock`. Then turn the feature boundary on for the core, switch
+`build-linux.sh` to the initramfs core + card `wtui-apps`, add `mlockall`, delete
+`wtui-launch`. Risk: the codec hand-over on answering a call (250 ms rule).
+
+**3. Card I/O policy** [implementer]
+`cardq`; voice takes and Recorder in ADPCM from RAM; `flush` off with `fsync` in the
+save helper and the three `sync` points; phoned log to `/tmp` with batched copies;
+`SIGSTOP` in calls; "after the call" in the launcher.
+
+**4. The Rune layer** [deep-implementer]
+`src/rune/*` with unit tests; `ViewScreen`; `ui.rs` functions become kit paint
+routines. Port Power and Alerts as the proof.
+
+**5. Drawer and Home** [ui-engineer]
+`registry.rs`, `drawer.rs`, the dock from pins, the wasm index in the list; remove
+`menu.rs`, `allapps.rs`.
+
+**6. Claude, no UI** [implementer]
+`conf`, `api` (body, SSE, errors), `store`, `worker` on the interface of 4.3;
+`scripts/claude-mock.py`; `net::stream` if the net.rs work has landed, else the
+non-streaming path.
+
+**7. Claude screens** [ui-engineer]
+List, chat, options, setup card; `kit::composer` out of `msgs.rs`; registry entry,
+icon (`sparkles` in `build.rs`), default pin.
+
+**8. Migrate the remaining screens to views** [implementer, in batches; owner go-ahead]
+Core first (lock, dial, call log, contacts, messages, call), then the apps.
+
+Order rationale: 0-3 are the modem-stability work and come first; 4 is needed by 5 and
+7; 6 is independent of 4-5 and can run beside them.
+
+<a id="7-checks"></a>
+
+## 7. Acceptance checks on the PC
+
+Run from `os/linux/tui`. Host tests: `cargo test` (the owner's NixOS machine needs
+`RUSTFLAGS="-Clinker-features=-lld"`), and `cargo test --features apps` once the split
+exists. Screens: `scripts/wtui-pc.sh target/release/wtui OUT steps.txt` (it runs
+`wtui --fbout --keys --fake --host`); look at the PNGs.
+
+| Phase | Check |
+|---|---|
+| 0 | `scripts/wtui-size.sh` prints the table; no `wast::`, `wat::` symbols in the binary; tests still pass |
+| 1 | ipc round-trip test for every message; `wtui-pc.sh` opens Calculator, types `12+3=`, PNG equals the pre-split one; `kill -STOP` the app: Home key still returns Home within a frame and the app is reaped; after exit `pgrep wtui-apps` is empty |
+| 2 | gate in `wtui-size.sh`: core x86-64 text+data <= 1.9 MB, and `nm` finds no `rustls`, `ring`, `wasmi`, `serde_json`, `jpeg_decoder`, `nanomp3` symbols in `wtui`; `--host` at Home: RssAnon <= 1.2 MB, threads <= 3; `strace -f -e trace=openat,write,fsync -p <core>` for 60 s idle plus a fake incoming call (`--fake`) shows no path under `--data`; every app in the drawer opens and closes (scripted steps), fake call during Music: the app answers `AudioReleased` or is killed within 250 ms (test with a stub app that ignores it) |
+| 2, cold start | drop the file from cache (`dd of=wtui-apps oflag=nocache conv=notrunc,fdatasync count=0`), launch an app, read the binary's `Rss` in `/proc/<pid>/smaps` at first frame: <= 600 KB for Calculator, recorded for the others |
+| 3 | unit tests: `cardq` coalesces and holds writes while "in call"; ADPCM stream encoder equals `adpcm_wav` on the same samples; strace during a fake call shows no write under `--data` from any wtui process |
+| 4 | unit tests: layout (row/col/grid/absolute/grow/wrap), reconcile (enter, exit kept until settled, retarget), focus tables per role, reveal-on-focus, "nothing animating -> `advance` false"; Power and Alerts PNGs equal the old ones within the highlight |
+| 5 | steps: Home `d` opens the drawer; `252` (c-l-a) leaves Claude, `225` (c-a-l) leaves Calculator and Calendar with the more recent first; `o` opens; `]` clears; pin/unpin survives a restart; a `.wasm` in `WTUI_APPS` appears after one index run; PNGs in dark and light; `every_combination_reads` still passes; frame log (`WTUI_DEBUG=1`) shows draw <= 1 ms on the PC during a filter |
+| 6 | SSE parser fed a recorded stream split at every byte offset gives the same events; body golden test (headers and JSON exactly as 4.3, no `thinking`, last role user); trimming keeps a stable prefix across 5 turns; `stop_reason` table; 401 error text and the log never contain the key; against `claude-mock.py`: normal, 529-then-ok, drop mid-stream (Interrupted, no second request seen by the mock), refusal, max_tokens |
+| 7 | steps with `api_url` on the mock: setup card without a key; new chat, type, send, PNGs at "Sending", "Writing", done; End during a reply then a notification arrives and opens the conversation; restart shows the stored chat |
+| 8 | per batch: PNGs before/after, tests, the size gate |
+
+On the phone (owner, after 2 and 3): `cat /proc/<wtui>/status` (VmRSS, VmSwap 0),
+`cat /proc/swaps` (card swap unused) and the `dsp assert` count over a `scripts/soak.sh`
+night against the 11-15 log; cold and warm start times of three apps; a call arriving
+while Music plays.
+
+<a id="8-open"></a>
+
+## 8. Open questions and things to validate
+
+- armv7 sizes: every size here is x86-64 except today's totals. Phase 0 measures the
+  real ones; the 1.6 MB ceiling is the gate, the split of it is an estimate.
+- Is the initramfs rootfs tmpfs or ramfs on this kernel, and does `mlockall` of a
+  ~3 MB process hold with mocord running (it was fatal for mocord at 35 MB)?
+- I/O priority: enable BFQ or not (1.6).
+- Which `modem::Event` variants app-side screens need (Settings pages, SIM tools);
+  whether SIM tools and Call settings are small enough to stay in the core instead.
+- wasmi 0.47's feature for the text format, and whether weaver-rt needs it.
+- The mascot is 70 KB of code and the main draw cost; it stays in the core as the
+  face of the phone. If the core misses its budget it is the first candidate to trim
+  (flat renderer only).
+- Model minimum for prompt caching on Opus 5.5, and the `retry-after` header on 429.
+- Owner decisions: 2.4, 1.5 (card apps during a call), 3.4 (dock), 4.8 (voice).

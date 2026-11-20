@@ -17,6 +17,7 @@ Linux is the current path; the RAM-mode and hosted UserImg work is in history.md
 | [lte.md](lte.md) | The LTE power-on path in stock MOCOR and what mocord must provide. |
 | [device.md](device.md) | Facts about the itel IT9220 / UMS9117 and the stock MOCOR firmware that every route depends on. |
 | [boot-flash-recovery.md](boot-flash-recovery.md) | How images get onto the phone, how to always get back, and how WeaverOS boots. |
+| [design-rune-drawer-claude.md](design-rune-drawer-claude.md) | Plan (2026-11-20): small RAM-resident core with apps loaded on demand, a native Rune layer, the app drawer, the Claude app. |
 | [history.md](history.md) | Superseded by Linux. Kept for the evidence and the reasoning behind today's design. |
 
 Research notes without a home are in [research/](research/).
