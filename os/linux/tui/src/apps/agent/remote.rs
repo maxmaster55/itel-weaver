@@ -87,12 +87,43 @@ impl Conf {
 }
 
 /// One HTTP request, with "no data" said up front and transport errors
-/// put in words.
+/// put in words. Over GPRS a step often fails once and works a moment later
+/// (a lost DNS answer, the link being set up again by phoned's data
+/// watcher), so a transport failure that is safe to repeat is tried once
+/// more here, and a missing route is waited for briefly, before the step
+/// fails and the store's backoff takes over.
 pub fn call(method: &str, url: &str, h: &[(&str, String)], body: &[u8]) -> Result<Resp, Fail> {
-    if !net::data_route() {
-        return Err(Fail::no_data());
+    let mut tried = false;
+    loop {
+        if !route_soon() {
+            return Err(Fail::no_data());
+        }
+        let f = match net::request(method, url, h, body) {
+            Ok(r) => return Ok(r),
+            Err(e) => fail::net(&e),
+        };
+        if tried || !fail::retry_now(method, &f) {
+            return Err(f);
+        }
+        eprintln!("agent: {method} {}: {} ({}), once more", url.split('?').next().unwrap_or(url), f.why, f.raw);
+        tried = true;
+        std::thread::sleep(std::time::Duration::from_secs(3));
     }
-    net::request(method, url, h, body).map_err(|e| fail::net(&e))
+}
+
+/// A default route now, or within ROUTE_WAIT s: phoned's reconnect takes
+/// the address and route down and puts them back a few seconds later.
+fn route_soon() -> bool {
+    const ROUTE_WAIT: u32 = 15;
+    for i in 0..=ROUTE_WAIT {
+        if net::data_route() {
+            return true;
+        }
+        if i < ROUTE_WAIT {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+    false
 }
 
 /// A recorded request on its voice branch: (branch, seconds).

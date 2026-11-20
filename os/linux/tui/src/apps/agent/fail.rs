@@ -82,6 +82,15 @@ pub fn http(what: &str, code: u16, body: &str) -> Fail {
     }
 }
 
+/// Whether a failed request may go again at once (once, a few seconds
+/// later): only when the failure can pass by itself and repeating it cannot
+/// make a second copy, that is it failed before a byte reached the server
+/// (DNS, no route, refused) or it only reads (GET). A timeout is not
+/// repeated here: it already took 20-45 s, and the backoff waits longer.
+pub fn retry_now(method: &str, f: &Fail) -> bool {
+    f.again && f.wait < 60 && !f.why.contains("timed out") && (f.before || method == "GET")
+}
+
 /// Seconds to wait before try `n` (1 = the first retry): 5 s doubling to
 /// five minutes, never under the failure's own wait.
 pub fn backoff(n: u32, f: &Fail) -> u64 {
@@ -121,6 +130,21 @@ mod tests {
         assert!(!http("issue", 403, r#"{"message":"Resource not accessible by personal access token"}"#).again);
         assert!(http("issue", 502, "").again);
         assert_eq!(http("issue", 422, r#"{"message":"Validation Failed"}"#).raw, "issue: HTTP 422 Validation Failed");
+    }
+
+    #[test]
+    fn what_goes_again_at_once() {
+        let dns = net("api.github.com: no DNS answer");
+        // never reached the server: safe for a POST too
+        assert!(retry_now("POST", &dns) && retry_now("GET", &dns));
+        // cut off mid-answer: a GET reads again, a POST may have made an issue
+        let cut = net("Connection reset by peer (os error 104)");
+        assert!(retry_now("GET", &cut) && !retry_now("POST", &cut));
+        // slow, refused for good, or a clock problem: left to the backoff
+        assert!(!retry_now("GET", &net("connection timed out")));
+        assert!(!retry_now("GET", &net("Resource temporarily unavailable (os error 11)")));
+        assert!(!retry_now("GET", &net("invalid peer certificate: NotValidYet")));
+        assert!(!retry_now("GET", &http("issue", 401, "")));
     }
 
     #[test]
