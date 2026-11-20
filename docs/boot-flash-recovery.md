@@ -1364,6 +1364,18 @@ all 140 blocks "spare = model". Then, with `allow_write=1` only for the duration
 The Linux write path writes exactly what stock FDL2 writes, parity included. The next step is a real OTA:
 `wota write IMAGE SHA256` with a new image (rewrites only blocks that differ).
 
+### First full OTA, 2026-11-20 (image d25077e2 over 8bcdc4da)
+
+From the running phone, battery 98%, `phoned stop` and mocord killed first (a DSP-assert
+watchdog reset mid-write is the main risk), the image on the card with its sha256 checked:
+`echo 1 > allow_write; wota write /sdcard/ota/user-linux-d25077e2.bin d25077e2...(full);
+echo 0 > allow_write`, run detached (`setsid`) with the log on the card
+(`/sdcard/ota/wota-write-20261120.log`). Result: **39 of 140 blocks differed and were rewritten**
+(erase, program, read back ok, raw = model each), then the whole partition: sha256 d25077e2...,
+**MATCH**, rc=0. `reboot` alone did not restart this image (its init ignores busybox's signal);
+`sync; reboot -f` did, and the phone came up on the new kernel. OTA is now the normal way to
+install an image; USB download mode stays the recovery path.
+
 <a id="66-stock-os-switch"></a>
 
 ## Switching between WeaverOS (Linux) and the stock OS

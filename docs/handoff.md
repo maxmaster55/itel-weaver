@@ -4,7 +4,13 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 <a id="18-handoff"></a>
 
-## Latest handoff — 2026-11-20 (night), image d25077e2 built, NOT yet flashed (core in RAM, apps on the card)
+## Latest handoff — 2026-11-20 (night), image d25077e2 INSTALLED by OTA (core in RAM, apps on the card)
+
+- **Installed 2026-11-20 ~17:43 phone time** with `wota write` from the running phone (first full
+  OTA; boot-flash-recovery.md). First boot: kernel #1 Nov 20 18:14, core `/bin/wtui` 2,702,056 B,
+  mlockall ok (VmLck 9.7 MB, VmRSS 3.3 MB), MemAvailable ~14 MB (was ~8.7), registered in ~20 s,
+  SIM files read; first data attempt failed (watcher retries); card apps start (devlink, network).
+  `reboot` does not restart this image from a shell: use `sync; reboot -f`.
 
 - **Image** `user-linux.bin` from 77e8e40, built on max-l5 in `/mnt/data/agent-scratch/rocky-build`
   (worktree of branch `rocky/next`), output `/mnt/data/agent-scratch/rocky-build-out/`, sha256
