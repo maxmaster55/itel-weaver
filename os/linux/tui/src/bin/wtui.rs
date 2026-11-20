@@ -14,8 +14,8 @@
 //! sockets are polled here with the keypad.
 
 use wtui::app::{self, Cx, Kind, Nav, Screen};
-use wtui::{apps, devlink, devsvc, devrun, gfx, headset, incall, input, launcher, mascot, media, modem, motion, notif, pcm, rtc, sound, theme, ui, usbbanner, wifi};
-use wtui::{audio, local_hm};
+use wtui::{apps, devreq, gfx, headset, incall, input, ipc, launcher, mascot, media, modem, motion, notif, rtc, sound, theme, ui, usbbanner, wifi};
+use wtui::local_hm;
 use gfx::{Canvas, Rect, H, W};
 use input::{Ev, Input, Key};
 use std::fs::{File, OpenOptions};
@@ -272,8 +272,7 @@ fn draw_status(g: &mut Canvas, cx: &Cx, title: &str, face: bool) {
     }
     // Settings > Developer > Agent: Linux shell is on: a $ (bright for 10 s after a command)
     if shell {
-        let fresh = (unsafe { libc::time(std::ptr::null_mut()) } as u64).saturating_sub(devsvc::SHELL_LAST.load(std::sync::atomic::Ordering::Relaxed)) < 10;
-        g.tx(m11, x, base, "$", if fresh { t.warn } else { t.bar_dim });
+        g.tx(m11, x, base, "$", t.bar_dim);
         x += 9;
     }
     // headset in: a small pair of headphones
@@ -336,36 +335,7 @@ fn battery(host: bool) -> (Option<u8>, bool) {
 }
 
 fn main() {
-    devrun::tools_env();
     let args: Vec<String> = std::env::args().collect();
-    // `wtui play FILE.wav|.mp3 [VOL 0..8]`: play one file and exit (scripts,
-    // hardware tests). The device must be free (wtui closes it 2 s after its
-    // last sound).
-    if args.get(1).map(String::as_str) == Some("play") {
-        let Some(f) = args.get(2) else {
-            eprintln!("wtui play FILE [VOL]");
-            std::process::exit(2)
-        };
-        let p = std::path::Path::new(f);
-        let (src, _) = pcm::open(p, f.to_ascii_lowercase().ends_with(".mp3")).unwrap_or_else(|e| {
-            eprintln!("wtui play: {e}");
-            std::process::exit(1)
-        });
-        let st = pcm::StreamState::new();
-        if let Some(v) = args.get(3).and_then(|v| v.parse().ok()) {
-            st.vol.store(v, std::sync::atomic::Ordering::Relaxed);
-        }
-        let snd = audio::Player::new(std::path::Path::new("/dev/snd/pcmC0D0p"));
-        if !snd.stream(src, st.clone()) {
-            eprintln!("wtui play: no sound device");
-            std::process::exit(1)
-        }
-        while !st.done.load(std::sync::atomic::Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        return;
-    }
     // `wtui mascot-bench`: time the mascot renders on this CPU and exit
     if args.get(1).map(String::as_str) == Some("mascot-bench") {
         mascot::bench();
@@ -402,9 +372,13 @@ fn main() {
         rtc::load();
         wifi::boot();
     }
-    let dev_apps = if host { cx.data.join("apps") } else { std::path::PathBuf::from(apps::wapps::DIRS[1]) };
-    let dev = devlink::start(&cx.data, dev_apps, fifo.clone(), "/tmp/wtui.log".into(), Some(cx.modem.clone()), host);
-    let mut shots: Vec<std::sync::mpsc::Sender<Vec<u16>>> = Vec::new();
+    // services (devlink) connect here; on a PC the socket is in the data dir
+    let sock = if host && std::env::var_os("WTUI_SOCK").is_none() { cx.data.join("wtui.sock") } else { ipc::sock_path() };
+    if let Err(e) = cx.apps.listen(&sock, &cx.data, host) {
+        eprintln!("wtui: {}: {e}", sock.display());
+    }
+    // screenshots asked for by a service: (service, request id)
+    let mut shots: Vec<(u32, u32)> = Vec::new();
     apps::alarm::load_alarm(&mut cx);
     cx.apply_display();
 
@@ -498,36 +472,24 @@ fn main() {
             if let modem::Event::SmsSent(false, t) = &e {
                 cx.say(format!("Message not sent: {t}"));
             }
-            devsvc::on_event(&e);
+            cx.apps.to_services(&e);
             sh.top().event(&e, &mut cx);
         }
-        // devlink: apps pushed from a computer or an agent
-        devsvc::sync(&cx);
-        while let Some(r) = dev.as_ref().and_then(|d| d.rx.try_recv().ok()) {
-            match r {
-                devlink::Dev::Run(p) => {
+        // devlink (a service on the core's socket): what it asks of the core
+        for (svc, id, req) in cx.apps.devs() {
+            let mut body = b"200 {}".to_vec();
+            match req {
+                ipc::DevReq::Run(p) => {
                     if cx.asleep {
                         wake(&mut cx, &mut lcd);
                     }
-                    match apps::wapps::open_file(&p, &cx) {
-                        Ok(s) => {
-                            if sh.top().kind() != Kind::Call {
-                                // a fresh copy replaces the app it updates
-                                if sh.stack.len() > 1 && sh.top().title() == s.title() {
-                                    sh.apply(Nav::Replace(s), &mut cx);
-                                } else {
-                                    sh.apply(Nav::Push(s), &mut cx);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("devlink: {}: {e}", p.display());
-                            cx.say(e);
-                        }
+                    if sh.top().kind() != Kind::Call {
+                        let nav = launcher::open_fresh(&mut cx, &apps::card::WASM, &p);
+                        sh.apply(nav, &mut cx);
                     }
                 }
-                devlink::Dev::Home => sh.apply(Nav::Home, &mut cx),
-                devlink::Dev::Notify(num, text) => {
+                ipc::DevReq::Home => sh.apply(Nav::Home, &mut cx),
+                ipc::DevReq::CallMe { num, text } => {
                     cx.notifs.post(notif::NKind::Info, "From your computer", text.clone(), "");
                     // a text too, so the message can be read later
                     cx.modem.send(modem::Req::SmsSend(num.clone(), text.clone()));
@@ -542,24 +504,20 @@ fn main() {
                         sh.apply(Nav::Push(Box::new(apps::call::CallScreen::notify(num, text))), &mut cx);
                     }
                 }
-                devlink::Dev::Shot(tx) => {
+                ipc::DevReq::Shot => {
                     if cx.asleep {
                         wake(&mut cx, &mut lcd);
                     }
-                    shots.push(tx);
+                    // answered with the next frame
+                    shots.push((svc, id));
+                    continue;
                 }
-                devlink::Dev::Svc(route, args, tx) => {
-                    let (answer, nav) = devsvc::main_req(&mut cx, &route, &args);
-                    if !matches!(nav, Nav::Stay) {
-                        if cx.asleep {
-                            wake(&mut cx, &mut lcd);
-                        }
-                        sh.apply(nav, &mut cx);
-                    }
-                    let _ = tx.send(answer);
-                }
+                r => body = devreq::answer(&mut cx, &r).into_bytes(),
             }
+            cx.apps.answer(svc, id, body);
         }
+        // devlink runs while Settings > Developer has it on (and the card is in)
+        cx.apps.devlink(cx.prefs.devlink, &fifo, &sock);
         media::call_pause(!cx.calls.is_empty());
         // an incoming call takes the screen
         if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && !sh.has(Kind::Call) {
@@ -587,6 +545,9 @@ fn main() {
         // core screens an app asked for (a number to call, the lock, ...)
         for nav in launcher::opens(&mut cx) {
             if sh.top().kind() != Kind::Call {
+                if cx.asleep {
+                    wake(&mut cx, &mut lcd);
+                }
                 sh.apply(nav, &mut cx);
             }
         }
@@ -893,8 +854,9 @@ fn main() {
         let drawn = t_draw.elapsed();
         let was_animating = animating;
         lcd.show(&g.px);
-        for tx in shots.drain(..) {
-            let _ = tx.send(g.px.clone());
+        for (svc, id) in shots.drain(..) {
+            let px: Vec<u8> = g.px.iter().flat_map(|v| v.to_le_bytes()).collect();
+            cx.apps.answer(svc, id, px);
         }
         animating = moving || sh.trans.is_active();
         if debug && animating {

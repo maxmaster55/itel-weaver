@@ -1,6 +1,7 @@
 //! wtui-apps: the card apps of WeaverOS, one per process.
 //!
 //!   wtui-apps <app-id> [arg]
+//!   wtui-apps devlink KEYS          (a service of the core, devlink.rs)
 //!   wtui-apps play FILE.wav|.mp3 [VOL 0..8]
 //!
 //! Started by the core (`wtui`, launcher.rs) with the ipc socket on fd 3 and
@@ -15,15 +16,20 @@ use wtui::apps::card;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let id = args.get(1).map(String::as_str).unwrap_or("");
+    let arg = args.get(2).map(String::as_str).unwrap_or("");
+    // the card's tools on PATH for what apps start (Terminal, /shell)
+    wtui::devrun::tools_env();
     if id == "play" {
         std::process::exit(play(&args[2..]));
     }
-    if card::make(id, "").is_none() {
+    if id == "devlink" {
+        std::process::exit(wtui::devlink::service(arg));
+    }
+    if card::info(id).is_none() {
         let ids: Vec<&str> = card::ALL.iter().map(|a| a.id).collect();
-        eprintln!("wtui-apps: no app {id:?} (apps: {}, play)", ids.join(" "));
+        eprintln!("wtui-apps: no app {id:?} (apps: {}, devlink, play)", ids.join(" "));
         std::process::exit(2);
     }
-    let arg = args.get(2).map(String::as_str).unwrap_or("");
     std::process::exit(wtui::apphost::run(id, arg));
 }
 

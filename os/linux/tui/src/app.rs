@@ -107,6 +107,8 @@ pub struct Prefs {
     pub dev_shell: bool,
     /// POST /run: allowed tools only (devrun.rs)
     pub dev_run: bool,
+    /// the devlink service runs (`wtui-apps devlink`, port 4760)
+    pub devlink: bool,
     /// Settings > SIM cards (apps/simcards.rs, docs/modem.md): names, SIM 2 on,
     /// default SIM for calls and messages (0 SIM 1, 1 SIM 2, 2 ask), data SIM (0, 1)
     pub sim1_name: String,
@@ -154,6 +156,7 @@ impl Default for Prefs {
             dev_files: true,
             dev_shell: false,
             dev_run: false,
+            devlink: true,
             sim1_name: String::new(),
             sim2_name: String::new(),
             sim2: true,

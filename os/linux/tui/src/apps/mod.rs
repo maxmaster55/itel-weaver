@@ -19,16 +19,17 @@ pub mod notifs;
 pub mod power;
 pub mod route;
 pub mod sims;
-// what a setting does: also devlink's (core until devlink moves out)
-pub mod setfx;
 
 // ---- still in the core, moving out in later batches of phase 2
-pub mod agent;
 pub mod radio;
 pub mod mic;
 pub mod wapps;
 
 // ---- card apps (wtui-apps)
+#[cfg(feature = "apps")]
+pub mod agent;
+#[cfg(feature = "apps")]
+pub mod setfx;
 #[cfg(feature = "apps")]
 pub mod browser;
 #[cfg(feature = "apps")]

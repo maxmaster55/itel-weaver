@@ -14,6 +14,10 @@
 //!
 //! Descriptors a card app is started with: `FD_SOCK` (the socket) and `FD_FB`
 //! (a memfd of `FB_BYTES`: 240 x 320 RGB565, the layout of `gfx::Canvas`).
+//!
+//! A service without a screen (devlink, `wtui-apps devlink`) connects to the
+//! core's socket `SOCK` instead and speaks the same messages, plus `Dev`
+//! requests that the core answers with `DevAnswer`.
 
 use crate::gfx::{H, W};
 use crate::app::ClockSnap;
@@ -31,6 +35,35 @@ pub const FD_FB: RawFd = 4;
 pub const FB_BYTES: usize = (W * H) as usize * 2;
 /// Largest frame accepted (fits the default unix socket buffer, ~208 KB).
 pub const MAX_MSG: usize = 192 * 1024;
+/// The core's socket for services (tmpfs); `$WTUI_SOCK` overrides it (a PC).
+pub const SOCK: &str = "/run/wtui.sock";
+
+/// The service socket's path: `$WTUI_SOCK`, else `SOCK`.
+pub fn sock_path() -> std::path::PathBuf {
+    std::env::var_os("WTUI_SOCK").map_or_else(|| SOCK.into(), Into::into)
+}
+
+/// What a service asks of the core (`FromApp::Dev`); answered with
+/// `ToApp::DevAnswer` carrying JSON text (or the screen's pixels).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DevReq {
+    /// back to the home screen
+    Home,
+    /// call this number and show (and speak) the text on the call screen
+    CallMe { num: String, text: String },
+    /// the next frame, RGB565 little-endian W x H
+    Shot,
+    /// open the wasm app at this path
+    Run(String),
+    /// an in-call control (crate::incall): `what` is speaker, mute, volume,
+    /// hold, merge, end, reject or answer
+    CallCtl { what: String, on: Option<bool>, value: Option<i64>, step: Option<i64>, idx: Option<i64>, held: bool, reply: i64 },
+    /// the calls with the in-call state (speaker, mute, volume)
+    CallState,
+    /// a tone or a buzz from the core's speaker (it knows about calls)
+    Tone { hz: u32, ms: u32 },
+    Vibrate { ms: u32 },
+}
 
 /// What the core shows around an app's body: the status-bar title, the
 /// soft keys, and whether the key bar is hidden (`Screen::bare`).
@@ -79,6 +112,8 @@ pub enum ToApp {
     /// The headset button: pause or play what it plays (`pause_only`: the
     /// headset was pulled out, pause only).
     Media { pause_only: bool },
+    /// The answer to a service's `Dev` request with this id.
+    DevAnswer { id: u32, body: Vec<u8> },
 }
 
 /// app -> core
@@ -108,6 +143,8 @@ pub enum FromApp {
     Background { on: bool, label: String, playing: Option<bool> },
     /// The app changed the alarm, timer or stopwatch (the core keeps them).
     Clock(ClockSnap),
+    /// A service's request (devlink); `id` comes back in `DevAnswer`.
+    Dev { id: u32, req: DevReq },
 }
 
 #[derive(Debug, PartialEq)]
@@ -182,6 +219,26 @@ impl Wr {
     }
     fn status(&mut self, s: &Status) -> &mut Self {
         self.bool(s.up).opt_u8(s.csq).str(&s.oper).opt_u8(s.act).opt_u8(s.creg).opt_u8(s.cgreg).opt_bool(s.cgatt).opt_bool(s.sim).str(&s.apn)
+    }
+    fn bytes(&mut self, b: &[u8]) -> &mut Self {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+        self
+    }
+    fn opt_i64(&mut self, v: Option<i64>) -> &mut Self {
+        self.opt_u64(v.map(|v| v as u64))
+    }
+    fn dev(&mut self, r: &DevReq) -> &mut Self {
+        match r {
+            DevReq::Home => self.u8(0),
+            DevReq::CallMe { num, text } => self.u8(1).str(num).str(text),
+            DevReq::Shot => self.u8(2),
+            DevReq::Run(p) => self.u8(3).str(p),
+            DevReq::CallCtl { what, on, value, step, idx, held, reply } => self.u8(4).str(what).opt_bool(*on).opt_i64(*value).opt_i64(*step).opt_i64(*idx).bool(*held).u64(*reply as u64),
+            DevReq::CallState => self.u8(5),
+            DevReq::Tone { hz, ms } => self.u8(6).u32(*hz).u32(*ms),
+            DevReq::Vibrate { ms } => self.u8(7).u32(*ms),
+        }
     }
     fn opt_u64(&mut self, v: Option<u64>) -> &mut Self {
         match v {
@@ -436,6 +493,26 @@ impl<'a> Rd<'a> {
             apn: self.str()?,
         })
     }
+    fn bytes(&mut self) -> R<Vec<u8>> {
+        let n = self.u32()? as usize;
+        Ok(self.take(n)?.to_vec())
+    }
+    fn opt_i64(&mut self) -> R<Option<i64>> {
+        Ok(self.opt_u64()?.map(|v| v as i64))
+    }
+    fn dev(&mut self) -> R<DevReq> {
+        Ok(match self.u8()? {
+            0 => DevReq::Home,
+            1 => DevReq::CallMe { num: self.str()?, text: self.str()? },
+            2 => DevReq::Shot,
+            3 => DevReq::Run(self.str()?),
+            4 => DevReq::CallCtl { what: self.str()?, on: self.opt_bool()?, value: self.opt_i64()?, step: self.opt_i64()?, idx: self.opt_i64()?, held: self.bool()?, reply: self.u64()? as i64 },
+            5 => DevReq::CallState,
+            6 => DevReq::Tone { hz: self.u32()?, ms: self.u32()? },
+            7 => DevReq::Vibrate { ms: self.u32()? },
+            _ => return Err(crate::ipc::Error::Bad("dev request")),
+        })
+    }
     fn opt_u64(&mut self) -> R<Option<u64>> {
         Ok(if self.bool()? { Some(self.u64()?) } else { None })
     }
@@ -585,6 +662,7 @@ impl ToApp {
             ToApp::Quit => Wr::new(11).done(),
             ToApp::Shown(on) => Wr::new(12).bool(*on).done(),
             ToApp::Media { pause_only } => Wr::new(13).bool(*pause_only).done(),
+            ToApp::DevAnswer { id, body } => Wr::new(14).u32(*id).bytes(body).done(),
         }
     }
     pub fn decode(frame: &[u8]) -> Result<ToApp, Error> {
@@ -611,6 +689,7 @@ impl ToApp {
             11 => ToApp::Quit,
             12 => ToApp::Shown(r.bool()?),
             13 => ToApp::Media { pause_only: r.bool()? },
+            14 => ToApp::DevAnswer { id: r.u32()?, body: r.bytes()? },
             _ => return Err(Error::Bad("tag")),
         };
         r.end()?;
@@ -635,6 +714,7 @@ impl FromApp {
             FromApp::Open { target, arg } => Wr::new(0x8c).str(target).str(arg).done(),
             FromApp::Background { on, label, playing } => Wr::new(0x8d).bool(*on).str(label).opt_bool(*playing).done(),
             FromApp::Clock(c) => Wr::new(0x8e).clock(c).done(),
+            FromApp::Dev { id, req } => Wr::new(0x8f).u32(*id).dev(req).done(),
         }
     }
     pub fn decode(frame: &[u8]) -> Result<FromApp, Error> {
@@ -654,6 +734,7 @@ impl FromApp {
             0x8c => FromApp::Open { target: r.str()?, arg: r.str()? },
             0x8d => FromApp::Background { on: r.bool()?, label: r.str()?, playing: r.opt_bool()? },
             0x8e => FromApp::Clock(r.clock()?),
+            0x8f => FromApp::Dev { id: r.u32()?, req: r.dev()? },
             _ => return Err(Error::Bad("tag")),
         };
         r.end()?;
@@ -776,6 +857,7 @@ mod tests {
             ToApp::Shown(false),
             ToApp::Shown(true),
             ToApp::Media { pause_only: true },
+            ToApp::DevAnswer { id: 7, body: b"{\"ok\":true}".to_vec() },
         ]
     }
     fn from_app() -> Vec<FromApp> {
@@ -804,6 +886,14 @@ mod tests {
             FromApp::Background { on: true, label: "Music · playing".into(), playing: Some(true) },
             FromApp::Background { on: false, label: String::new(), playing: None },
             FromApp::Clock(ClockSnap { sw_start: Some(u64::MAX), ..Default::default() }),
+            FromApp::Dev { id: 1, req: DevReq::Home },
+            FromApp::Dev { id: 2, req: DevReq::CallMe { num: "+20".into(), text: "hi".into() } },
+            FromApp::Dev { id: 3, req: DevReq::Shot },
+            FromApp::Dev { id: 4, req: DevReq::Run("/sdcard/apps/x.wasm".into()) },
+            FromApp::Dev { id: 5, req: DevReq::CallCtl { what: "volume".into(), on: None, value: Some(-3), step: Some(1), idx: None, held: true, reply: 2 } },
+            FromApp::Dev { id: 6, req: DevReq::CallState },
+            FromApp::Dev { id: 7, req: DevReq::Tone { hz: 880, ms: 300 } },
+            FromApp::Dev { id: 8, req: DevReq::Vibrate { ms: 400 } },
         ]
         .into_iter()
         .chain(every_mood().into_iter().map(FromApp::Mascot))
@@ -831,6 +921,10 @@ mod tests {
         for m in from_app() {
             assert_eq!(FromApp::decode(&m.encode()), Ok(m.clone()), "{m:?}");
         }
+        // a screenshot fits in one message
+        let shot = ToApp::DevAnswer { id: 8, body: vec![0xa5; FB_BYTES] };
+        assert!(shot.encode().len() <= MAX_MSG + 4);
+        assert_eq!(ToApp::decode(&shot.encode()), Ok(shot));
     }
 
     #[test]

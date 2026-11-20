@@ -30,13 +30,20 @@
 //!   process (`Shown(true)`). Its label shows in the status bar and on Home;
 //!   it ends by itself when the work does. One process per app id.
 //!
+//! - **Services.** A program without a screen (devlink, `wtui-apps devlink`)
+//!   connects to the core's socket (`ipc::SOCK`, /run/wtui.sock) and speaks
+//!   the same messages: it gets `Hello`, the status, every modem event and
+//!   the answers to its requests, and asks for core things with `Dev`
+//!   (answered by the core's loop, `devs`/`answer`). It is not stopped in a
+//!   call: it has no screen and plays no sound of its own.
+//!
 //! The rules live in `Machine`, which does no I/O (unit-tested with made-up
 //! times); `Proc` carries them out on a real process.
 
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{Canvas, W};
 use crate::input::{Ev, Key};
-use crate::ipc::{self, Chrome, FromApp, Recv, Snapshot, ToApp};
+use crate::ipc::{self, Chrome, DevReq, FromApp, Recv, Snapshot, ToApp};
 use crate::modem::{Event, Req};
 use crate::ui::{BODY_H, BODY_Y};
 use std::cell::RefCell;
@@ -51,6 +58,8 @@ pub struct AppInfo {
     pub id: &'static str,
     pub name: &'static str,
     pub icon: &'static [u8],
+    /// one process per argument rather than per app (a wasm file each)
+    pub multi: bool,
 }
 
 pub const START_MS: u64 = 5000;
@@ -318,6 +327,8 @@ impl Drop for Fb {
 
 pub struct Proc {
     pub info: &'static AppInfo,
+    /// its argument (`wtui-apps <id> <arg>`)
+    pub arg: String,
     pub pid: i32,
     sock: OwnedFd,
     fb: Fb,
@@ -400,6 +411,7 @@ impl Proc {
         drop((theirs, mfd, s_hi, m_hi));
         let mut p = Proc {
             info,
+            arg: arg.into(),
             pid,
             sock: mine,
             fb,
@@ -501,11 +513,44 @@ impl Drop for Proc {
 
 // ------------------------------------------------------------ the set
 
+/// Who asked for a modem request: an app, or a service (by its key).
+enum Asker {
+    App(Weak<RefCell<Proc>>),
+    Svc(u32),
+}
+
+/// A service on the core's socket (devlink).
+struct Svc {
+    key: u32,
+    sock: OwnedFd,
+    status: Option<Snapshot>,
+    gone: bool,
+}
+
+impl Svc {
+    fn send(&mut self, m: &ToApp) {
+        if let Err(e) = ipc::send(self.sock.as_raw_fd(), &m.encode(), false) {
+            eprintln!("wtui: service {}: send: {e}", self.key);
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Launcher {
     procs: Vec<Rc<RefCell<Proc>>>,
-    /// modem requests in flight: (the core's id, the app, the app's id)
-    ids: Vec<(u32, Weak<RefCell<Proc>>, u32)>,
+    /// modem requests in flight: (the core's id, who asked, their id)
+    ids: Vec<(u32, Asker, u32)>,
+    /// the services' socket (`listen`), its connections, the next key
+    listener: Option<OwnedFd>,
+    svcs: Vec<Svc>,
+    next_svc: u32,
+    /// what services asked of the core's loop: (service, request id, request)
+    devs: Vec<(u32, u32, DevReq)>,
+    /// data dir and host flag for a service's Hello
+    hello: Option<(String, bool)>,
+    /// the devlink service's process, and when it was last started
+    devlink: Option<std::process::Child>,
+    devlink_at: Option<Instant>,
     in_call: bool,
     buf: Vec<u8>,
     /// core screens apps asked for (ipc Open), for the core's loop: `opens`
@@ -550,7 +595,93 @@ impl Launcher {
     }
     /// Sockets for the core's poll.
     pub fn fds(&self) -> Vec<RawFd> {
-        self.procs.iter().map(|p| p.borrow().sock.as_raw_fd()).collect()
+        let procs = self.procs.iter().map(|p| p.borrow().sock.as_raw_fd());
+        procs.chain(self.listener.as_ref().map(|l| l.as_raw_fd())).chain(self.svcs.iter().map(|s| s.sock.as_raw_fd())).collect()
+    }
+    /// Take connections from services on `path` (ipc::SOCK; a PC passes its
+    /// own). The socket is the core's: an old one is replaced, mode 0600.
+    pub fn listen(&mut self, path: &std::path::Path, data: &std::path::Path, host: bool) -> std::io::Result<()> {
+        use std::os::fd::FromRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        sa.sun_family = libc::AF_UNIX as _;
+        let b = path.as_os_str().as_bytes();
+        if b.len() >= sa.sun_path.len() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "socket path too long"));
+        }
+        for (d, s) in sa.sun_path.iter_mut().zip(b) {
+            *d = *s as _;
+        }
+        let _ = std::fs::remove_file(path);
+        let old = unsafe { libc::umask(0o077) };
+        let r = unsafe { libc::bind(fd.as_raw_fd(), &sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_un>() as u32) };
+        unsafe { libc::umask(old) };
+        if r != 0 || unsafe { libc::listen(fd.as_raw_fd(), 4) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        self.listener = Some(fd);
+        self.hello = Some((data.to_string_lossy().into_owned(), host));
+        Ok(())
+    }
+    /// A modem event no app asked for, to every service (devlink keeps the
+    /// SMS list and the send results).
+    pub fn to_services(&mut self, e: &Event) {
+        for s in &mut self.svcs {
+            s.send(&ToApp::ModemEvent(e.clone()));
+        }
+    }
+    /// devlink (`wtui-apps devlink KEYS`, a service on `sock`) runs while
+    /// `on` (Settings > Developer) and wtui-apps is there (the card); if it
+    /// ends it is started again, at most every 30 s. Every turn: cheap.
+    pub fn devlink(&mut self, on: bool, keys: &str, sock: &std::path::Path) {
+        if let Some(c) = &mut self.devlink {
+            if let Ok(Some(st)) = c.try_wait() {
+                eprintln!("wtui: devlink ended: {st}");
+                self.devlink = None;
+            }
+        }
+        if !on {
+            if let Some(mut c) = self.devlink.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            return;
+        }
+        if self.devlink.is_some() || self.devlink_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        self.devlink_at = Some(Instant::now());
+        let Some(bin) = apps_bin() else { return };
+        use std::os::unix::process::CommandExt;
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(["devlink", keys]).env("WTUI_SOCK", sock).stdin(std::process::Stdio::null());
+        // SAFETY: only async-signal-safe calls between fork and exec
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                libc::setpriority(libc::PRIO_PROCESS, 0, 5);
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(c) => self.devlink = Some(c),
+            Err(e) => eprintln!("wtui: devlink: {}: {e}", bin.display()),
+        }
+    }
+    /// What services asked of the core's loop since the last turn.
+    pub fn devs(&mut self) -> Vec<(u32, u32, DevReq)> {
+        std::mem::take(&mut self.devs)
+    }
+    /// The answer to a service's request (`devs`).
+    pub fn answer(&mut self, svc: u32, id: u32, body: Vec<u8>) {
+        if let Some(s) = self.svcs.iter_mut().find(|s| s.key == svc) {
+            s.send(&ToApp::DevAnswer { id, body });
+        }
     }
     /// Milliseconds to the next deadline (for the poll timeout).
     pub fn timeout_ms(&self) -> Option<i32> {
@@ -565,11 +696,21 @@ impl Launcher {
     pub fn route(&mut self, e: Event) -> Option<Event> {
         let Event::Done(id, ok, text) = e else { return Some(e) };
         let Some(i) = self.ids.iter().position(|(core, _, _)| *core == id) else { return Some(Event::Done(id, ok, text)) };
-        let (_, p, app_id) = self.ids.swap_remove(i);
-        if let Some(p) = p.upgrade() {
-            let mut p = p.borrow_mut();
-            if p.m.alive() {
-                p.send(&ToApp::ModemEvent(Event::Done(app_id, ok, text)));
+        let (_, who, their) = self.ids.swap_remove(i);
+        let m = ToApp::ModemEvent(Event::Done(their, ok, text));
+        match who {
+            Asker::App(p) => {
+                if let Some(p) = p.upgrade() {
+                    let mut p = p.borrow_mut();
+                    if p.m.alive() {
+                        p.send(&m);
+                    }
+                }
+            }
+            Asker::Svc(k) => {
+                if let Some(s) = self.svcs.iter_mut().find(|s| s.key == k) {
+                    s.send(&m);
+                }
             }
         }
         None
@@ -604,7 +745,7 @@ pub fn open_with(cx: &mut Cx, info: &'static AppInfo, arg: &str) -> Nav {
     }
     let running = cx.apps.procs.iter().find(|p| {
         let p = p.borrow();
-        p.info.id == info.id && p.m.phase == Phase::Live
+        p.info.id == info.id && (!info.multi || p.arg == arg) && p.m.phase == Phase::Live
     });
     if let Some(p) = running.cloned() {
         let mut q = p.borrow_mut();
@@ -632,6 +773,19 @@ pub fn open_with(cx: &mut Cx, info: &'static AppInfo, arg: &str) -> Nav {
     }
 }
 
+/// Open a card app afresh: an instance with the same argument (an older
+/// copy of a wasm app devlink just stored) is closed first.
+pub fn open_fresh(cx: &mut Cx, info: &'static AppInfo, arg: &str) -> Nav {
+    for p in &cx.apps.procs {
+        let mut p = p.borrow_mut();
+        if p.info.id == info.id && p.arg == arg && p.m.alive() {
+            let acts = p.m.quit(Instant::now());
+            p.run(acts);
+        }
+    }
+    open_with(cx, info, arg)
+}
+
 /// Once a turn of the core's loop: messages from the apps, call pre-emption,
 /// time limits, the status mirror, reaping.
 pub fn pump(cx: &mut Cx) {
@@ -649,6 +803,7 @@ pub fn opens(cx: &mut Cx) -> Vec<Nav> {
 
 fn step(l: &mut Launcher, cx: &mut Cx) {
     let (prefs, look) = (std::mem::take(&mut cx.outbox.prefs), std::mem::take(&mut cx.outbox.look));
+    services(l, cx, prefs, look);
     if l.procs.is_empty() {
         l.in_call = !cx.calls.is_empty();
         return;
@@ -699,7 +854,87 @@ fn step(l: &mut Launcher, cx: &mut Cx) {
         let p = p.borrow();
         p.m.alive() || !p.reaped
     });
-    l.ids.retain(|(_, p, _)| p.strong_count() > 0);
+    l.ids.retain(|(_, p, _)| !matches!(p, Asker::App(p) if p.strong_count() == 0));
+}
+
+/// The services: new connections, their messages, the status mirror.
+fn services(l: &mut Launcher, cx: &mut Cx, prefs: bool, look: bool) {
+    use std::os::fd::FromRawFd;
+    if let (Some(lfd), Some((data, host))) = (&l.listener, &l.hello) {
+        loop {
+            let fd = unsafe { libc::accept4(lfd.as_raw_fd(), std::ptr::null_mut(), std::ptr::null_mut(), libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) };
+            if fd < 0 {
+                break;
+            }
+            l.next_svc += 1;
+            let mut s = Svc { key: l.next_svc, sock: unsafe { OwnedFd::from_raw_fd(fd) }, status: None, gone: false };
+            s.send(&ToApp::Hello { proto: ipc::PROTO, body_y: BODY_Y as i16, body_h: BODY_H as i16, host: *host, data: data.clone() });
+            l.svcs.push(s);
+        }
+    }
+    if l.svcs.is_empty() {
+        return;
+    }
+    let snap = Snapshot { st: cx.st.clone(), st2: cx.st2.clone(), calls: cx.calls.clone(), batt: cx.batt, clock: cx.clock.snap() };
+    let mut buf = std::mem::take(&mut l.buf);
+    for i in 0..l.svcs.len() {
+        if prefs {
+            l.svcs[i].send(&ToApp::PrefsChanged);
+        }
+        if look {
+            l.svcs[i].send(&ToApp::LookChanged);
+        }
+        loop {
+            let (key, fd) = (l.svcs[i].key, l.svcs[i].sock.as_raw_fd());
+            let m = match ipc::recv(fd, &mut buf, false) {
+                Ok(Recv::Msg) => FromApp::decode(&buf),
+                Ok(Recv::Empty) => break,
+                Ok(Recv::Eof) | Err(_) => {
+                    l.svcs[i].gone = true;
+                    break;
+                }
+            };
+            let Ok(m) = m else {
+                eprintln!("wtui: service {key}: a message that makes no sense; closed");
+                l.svcs[i].gone = true;
+                break;
+            };
+            match m {
+                FromApp::Modem(mut r) => {
+                    if let Req::Raw(id, ..) | Req::RawOn(_, id, ..) = &mut r {
+                        if *id != 0 {
+                            let core = cx.next_id();
+                            l.ids.push((core, Asker::Svc(key), *id));
+                            *id = core;
+                        }
+                    }
+                    cx.modem.send(r);
+                }
+                FromApp::Toast(t) => cx.say(t),
+                FromApp::Notify { kind, title, body, arg } => cx.notifs.post(kind, title, body, arg),
+                FromApp::PrefsChanged => {
+                    cx.reload_prefs();
+                    l.broadcast(ToApp::PrefsChanged, None);
+                }
+                FromApp::LookChanged => {
+                    cx.reload_look();
+                    l.broadcast(ToApp::LookChanged, None);
+                }
+                FromApp::Mascot(e) => cx.mascot.react(e),
+                FromApp::Open { target, arg } => l.pending.push((target, arg)),
+                FromApp::Clock(c) => cx.clock.apply(&c, false),
+                FromApp::Dev { id, req } => l.devs.push((key, id, req)),
+                _ => {}
+            }
+        }
+        let s = &mut l.svcs[i];
+        if !s.gone && s.status.as_ref() != Some(&snap) {
+            s.send(&ToApp::Status(snap.clone()));
+            s.status = Some(snap.clone());
+        }
+    }
+    l.buf = buf;
+    l.svcs.retain(|s| !s.gone);
 }
 
 /// Read and act on everything an app sent.
@@ -753,7 +988,7 @@ fn handle(l: &mut Launcher, cx: &mut Cx, rc: &Rc<RefCell<Proc>>, m: &FromApp) {
             if let Req::Raw(id, ..) | Req::RawOn(_, id, ..) = &mut r {
                 if *id != 0 {
                     let core = cx.next_id();
-                    l.ids.push((core, Rc::downgrade(rc), *id));
+                    l.ids.push((core, Asker::App(Rc::downgrade(rc)), *id));
                     *id = core;
                 }
             }
@@ -773,7 +1008,8 @@ fn handle(l: &mut Launcher, cx: &mut Cx, rc: &Rc<RefCell<Proc>>, m: &FromApp) {
         FromApp::Open { target, arg } => l.pending.push((target.clone(), arg.clone())),
         FromApp::Background { on, label, playing } => rc.borrow_mut().bg = on.then(|| (label.clone(), *playing)),
         FromApp::Clock(c) => cx.clock.apply(c, false),
-        FromApp::AudioReleased | FromApp::Exit { .. } => {}
+        // a card app is not a service: it has no Dev requests
+        FromApp::AudioReleased | FromApp::Exit { .. } | FromApp::Dev { .. } => {}
     }
 }
 
@@ -853,7 +1089,9 @@ impl Screen for RemoteScreen {
         let why = match end {
             End::Exit { home: false } => return Nav::Pop,
             End::Exit { home: true } => return Nav::Home,
-            End::Quit => return Nav::Stay,
+            // closed by the core while still on the stack (a fresh copy
+            // replaced it, power off): its screen goes too
+            End::Quit => return Nav::Pop,
             End::Crash => "stopped",
             End::Hang => "was not responding and was closed",
             End::NoStart => "did not start",
@@ -1089,7 +1327,7 @@ mod tests {
         assert_eq!(l.route(Event::Done(7, true, "OK".into())), Some(Event::Done(7, true, "OK".into())));
         assert_eq!(l.route(Event::NewSms), Some(Event::NewSms));
         // an app that is gone: its answer is dropped, not given to the core
-        l.ids.push((8, Weak::new(), 1));
+        l.ids.push((8, Asker::App(Weak::new()), 1));
         assert_eq!(l.route(Event::Done(8, true, "OK".into())), None);
         assert!(l.ids.is_empty());
     }

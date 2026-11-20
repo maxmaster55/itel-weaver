@@ -17,8 +17,11 @@ pub mod conf;
 pub mod arabic;
 pub mod smspdu;
 pub mod notif;
+#[cfg(feature = "apps")]
 pub mod devlink;
+#[cfg(feature = "apps")]
 pub mod devsvc;
+#[cfg(feature = "apps")]
 pub mod devrun;
 pub mod usbbanner;
 pub mod audio;
@@ -32,6 +35,7 @@ pub mod gfx;
 pub mod mascot;
 pub mod wasm;
 pub mod devapi;
+pub mod devreq;
 pub mod input;
 pub mod ipc;
 pub mod launcher;

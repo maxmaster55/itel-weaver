@@ -163,32 +163,7 @@ impl Host {
     /// What this turn changed that the core must hear: modem requests,
     /// toast, notification, saved files, new chrome.
     fn flush(&mut self, cx: &mut Cx) {
-        while let Ok(r) = self.reqs.try_recv() {
-            self.send(&FromApp::Modem(r));
-        }
-        if let Some(t) = cx.toast.take() {
-            self.send(&FromApp::Toast(t));
-        }
-        if let Some(n) = cx.notifs.fresh.take() {
-            self.send(&FromApp::Notify { kind: n.kind, title: n.title, body: n.body, arg: n.num });
-        }
-        if std::mem::take(&mut cx.outbox.prefs) {
-            self.send(&FromApp::PrefsChanged);
-        }
-        if std::mem::take(&mut cx.outbox.look) {
-            self.send(&FromApp::LookChanged);
-        }
-        for (target, arg) in std::mem::take(&mut cx.outbox.open) {
-            self.send(&FromApp::Open { target, arg });
-        }
-        for e in cx.mascot.out.as_mut().map(std::mem::take).unwrap_or_default() {
-            self.send(&FromApp::Mascot(e));
-        }
-        let c = cx.clock.snap();
-        if c != self.clock {
-            self.send(&FromApp::Clock(c));
-            self.clock = c;
-        }
+        flush(self.sock, &self.reqs, cx, &mut self.clock);
         if let Some(s) = self.stack.last() {
             let c = chrome(s.as_ref(), cx);
             if c != self.sent {
@@ -217,7 +192,7 @@ impl Host {
         self.shown = true;
         self.exit = None;
         if self.stack.is_empty() {
-            match card::make(&self.id, &self.arg) {
+            match card::make(&self.id, &self.arg, cx) {
                 Some((root, _)) => self.stack.push(root),
                 None => return,
             }
@@ -230,8 +205,45 @@ impl Host {
     }
 }
 
+/// What this process changed that the core must hear (apps and services
+/// alike): modem requests, toast, notification, saved files, core screens
+/// asked for, mascot reactions, the clock (`clock`: as last mirrored or sent).
+pub(crate) fn flush(sock: RawFd, reqs: &Receiver<Req>, cx: &mut Cx, clock: &mut ClockSnap) {
+    let send = |m: &FromApp| {
+        if let Err(e) = ipc::send(sock, &m.encode(), true) {
+            eprintln!("wtui-apps: send: {e}");
+        }
+    };
+    while let Ok(r) = reqs.try_recv() {
+        send(&FromApp::Modem(r));
+    }
+    if let Some(t) = cx.toast.take() {
+        send(&FromApp::Toast(t));
+    }
+    if let Some(n) = cx.notifs.fresh.take() {
+        send(&FromApp::Notify { kind: n.kind, title: n.title, body: n.body, arg: n.num });
+    }
+    if std::mem::take(&mut cx.outbox.prefs) {
+        send(&FromApp::PrefsChanged);
+    }
+    if std::mem::take(&mut cx.outbox.look) {
+        send(&FromApp::LookChanged);
+    }
+    for (target, arg) in std::mem::take(&mut cx.outbox.open) {
+        send(&FromApp::Open { target, arg });
+    }
+    for e in cx.mascot.out.as_mut().map(std::mem::take).unwrap_or_default() {
+        send(&FromApp::Mascot(e));
+    }
+    let c = cx.clock.snap();
+    if c != *clock {
+        send(&FromApp::Clock(c));
+        *clock = c;
+    }
+}
+
 /// Wait for the core's `Hello` (5 s).
-fn hello(sock: RawFd, buf: &mut Vec<u8>) -> Result<(i32, i32, bool, String), String> {
+pub(crate) fn hello(sock: RawFd, buf: &mut Vec<u8>) -> Result<(i32, i32, bool, String), String> {
     let mut p = libc::pollfd { fd: sock, events: libc::POLLIN, revents: 0 };
     if unsafe { libc::poll(&mut p, 1, crate::launcher::START_MS as i32) } != 1 {
         return Err("no Hello from the core".into());
@@ -252,10 +264,6 @@ fn hello(sock: RawFd, buf: &mut Vec<u8>) -> Result<(i32, i32, bool, String), Str
 /// ends, or the core says `Quit`. Descriptors 3 and 4 must be what the core
 /// passes (ipc::FD_SOCK, FD_FB). Returns the process exit code.
 pub fn run(id: &str, arg: &str) -> i32 {
-    let Some((root, bg_poll)) = card::make(id, arg) else {
-        eprintln!("wtui-apps: no app {id:?}");
-        return 2;
-    };
     let sock = ipc::FD_SOCK;
     if unsafe { libc::fcntl(sock, libc::F_GETFD) } < 0 || unsafe { libc::fcntl(ipc::FD_FB, libc::F_GETFD) } < 0 {
         eprintln!("wtui-apps: started without the core's descriptors (the core, wtui, starts card apps)");
@@ -290,6 +298,13 @@ pub fn run(id: &str, arg: &str) -> i32 {
     crate::incall::init(&cx.modem, &cx.data);
     crate::ui::set_calm(cx.prefs.is_calm());
     let clock = cx.clock.snap();
+    let Some((root, bg_poll)) = card::make(id, arg, &mut cx) else {
+        // what went wrong (a wasm file that does not load) is said by the core
+        let mut c = clock;
+        flush(sock, &reqs, &mut cx, &mut c);
+        let _ = ipc::send(sock, &FromApp::Exit { home: false }.encode(), true);
+        return 2;
+    };
     let mut h = Host {
         id: id.into(),
         arg: arg.into(),
@@ -388,7 +403,7 @@ pub fn run(id: &str, arg: &str) -> i32 {
             Some(ToApp::Shown(true)) => h.reattach(&mut cx),
             Some(ToApp::Shown(false)) => h.shown = false,
             Some(ToApp::Quit) => break,
-            Some(ToApp::Hello { .. }) => {}
+            Some(ToApp::Hello { .. } | ToApp::DevAnswer { .. }) => {}
         }
         let keep = h.background(&mut cx);
         // chrome before the frame it belongs to; a toast on the way out still goes

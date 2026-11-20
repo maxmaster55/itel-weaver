@@ -9,9 +9,9 @@ use crate::launcher::AppInfo;
 
 macro_rules! card {
     ($($c:ident $id:literal $name:literal $icon:ident;)*) => {
-        $(pub static $c: AppInfo = AppInfo { id: $id, name: $name, icon: &$icon };)*
+        $(pub static $c: AppInfo = AppInfo { id: $id, name: $name, icon: &$icon, multi: false };)*
         /// Every card app (wtui-apps prints this list for an unknown id).
-        pub static ALL: &[&AppInfo] = &[$(&$c),*];
+        pub static ALL: &[&AppInfo] = &[$(&$c,)* &WASM];
     };
 }
 
@@ -38,8 +38,10 @@ card! {
     TERMINAL "terminal" "Terminal" ICON_TERMINAL;
     CLAUDE "claude" "Claude" ICON_SPARKLES;
     WAPPS "wapps" "Apps" ICON_APPS;
-    WASM "wasm" "App" ICON_APPS;
 }
+
+/// One wasm app (`wtui-apps wasm FILE`): a process per file.
+pub static WASM: AppInfo = AppInfo { id: "wasm", name: "App", icon: &ICON_APPS, multi: true };
 
 /// The card app with this id.
 pub fn info(id: &str) -> Option<&'static AppInfo> {
@@ -62,11 +64,21 @@ pub struct Bg {
 pub type Background = fn(&mut crate::app::Cx, shown: bool) -> Option<Bg>;
 
 /// The root screen of card app `id` with its argument (wtui-apps' argv),
-/// and its background work if it has any.
+/// and its background work if it has any. None for an unknown id, or an
+/// argument it cannot open (said with `cx.say`).
 #[cfg(feature = "apps")]
-pub fn make(id: &str, arg: &str) -> Option<(Box<dyn crate::app::Screen>, Option<Background>)> {
+pub fn make(id: &str, arg: &str, cx: &mut crate::app::Cx) -> Option<(Box<dyn crate::app::Screen>, Option<Background>)> {
     use super::*;
     Some(match id {
+        // `wtui-apps wasm FILE`: one wasm app (devlink, Files)
+        "wasm" => match wapps::open_file(std::path::Path::new(arg), cx) {
+            Ok(s) => (s, None),
+            Err(e) => {
+                cx.say(e);
+                return None;
+            }
+        },
+        "wapps" => (Box::new(wapps::Wapps::new()), None),
         "calc" => (Box::new(calc::Calc::new()), None),
         "calendar" => (Box::new(calendar::Calendar::new()), None),
         "notes" => (Box::new(notes::Notes::new()), None),

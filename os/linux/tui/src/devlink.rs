@@ -21,13 +21,21 @@
 //! | `GET /log?app=NAME&lines=N` | the log, only lines that mention NAME, last N lines |
 //! | phone services | `/device`, `/battery`, `/net`, `/call`, `/sms`, `/contacts`, `/calllog`, `/notifications`, `/audio`, `/torch`, `/lights`, `/vibrate`, `/clock`, `/alarm`, `/timer`, `/files`, `/settings`, `/shell`: JSON, see devsvc.rs and os/tools/capabilities.json |
 //!
-//! The server thread does the I/O; anything that touches the screen goes to
-//! the main loop as a [`Dev`] request.
+//! It runs as a service of the core: `wtui-apps devlink KEYS` ([`service`]),
+//! started by the core while Settings > Developer > Agent link is on, and
+//! connected to the core's socket (ipc::SOCK, /run/wtui.sock). The server
+//! threads do the I/O; anything that needs the phone's context goes to the
+//! service's main loop as a [`Dev`] request, and what only the core can do
+//! (the screen, a call, Home, opening an app, the in-call controls) goes on
+//! to the core as ipc `Dev` and comes back as `DevAnswer`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub const PORT: u16 = 4760;
@@ -43,11 +51,38 @@ pub enum Dev {
     Shot(Sender<Vec<u16>>),
     /// a phone service that needs wtui's context (devsvc::main_req)
     Svc(String, serde_json::Map<String, serde_json::Value>, Sender<crate::devsvc::Answer>),
+    /// something only the core can do; the answer is "CODE JSON" (devreq.rs)
+    Core(crate::ipc::DevReq, Sender<Vec<u8>>),
 }
+
+/// The way to the service's main loop: a channel, and a pipe that wakes its
+/// poll (the loop sleeps until the core or a request has something).
+#[derive(Clone)]
+pub struct Main {
+    tx: Sender<Dev>,
+    wake: Arc<OwnedFd>,
+}
+
+impl Main {
+    pub fn send(&self, d: Dev) -> Result<(), ()> {
+        self.tx.send(d).map_err(drop)?;
+        self.poke();
+        Ok(())
+    }
+    fn poke(&self) {
+        unsafe { libc::write(self.wake.as_raw_fd(), b"!".as_ptr() as *const _, 1) };
+    }
+}
+
+/// Requests being served: while any is, the main loop also wakes every
+/// 50 ms (a request may be waiting on the modem through the proxy).
+static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
 pub struct Link {
     pub rx: Receiver<Dev>,
     pub token: String,
+    /// the read end of the wake pipe
+    pub wake: OwnedFd,
 }
 
 pub fn token(data: &Path) -> String {
@@ -72,14 +107,23 @@ pub fn token(data: &Path) -> String {
 pub fn start(data: &Path, apps: PathBuf, keys: String, log: String, modem: Option<crate::modem::Modem>, host: bool) -> Option<Link> {
     let token = token(data);
     let owner_file = data.join("owner.number");
-    let l = match TcpListener::bind(("0.0.0.0", PORT)) {
+    // $WTUI_DEVLINK_PORT: another port (tests on a PC)
+    let port = std::env::var("WTUI_DEVLINK_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
+    let l = match TcpListener::bind(("0.0.0.0", port)) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("devlink: port {PORT}: {e}");
+            eprintln!("devlink: port {port}: {e}");
             return None;
         }
     };
     let (tx, rx) = mpsc::channel();
+    let mut p = [0; 2];
+    if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
+        eprintln!("devlink: pipe: {}", std::io::Error::last_os_error());
+        return None;
+    }
+    let (wake_rd, wake_wr) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+    let tx = Main { tx, wake: Arc::new(wake_wr) };
     let tok = token.clone();
     let svc = std::sync::Arc::new(crate::devsvc::Ctx { data: data.to_path_buf(), modem, host, main: tx.clone() });
     let _ = std::thread::Builder::new().name("devlink".into()).spawn(move || {
@@ -89,14 +133,20 @@ pub fn start(data: &Path, apps: PathBuf, keys: String, log: String, modem: Optio
             // one thread per request: an SMS send or a shell command waits
             // for minutes and must not hold up screenshots or keys
             let (tok, apps, keys, log, owner_file, tx, svc) = (tok.clone(), apps.clone(), keys.clone(), log.clone(), owner_file.clone(), tx.clone(), svc.clone());
-            let _ = std::thread::Builder::new().name("devlink-req".into()).spawn(move || {
+            IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            tx.poke();
+            let r = std::thread::Builder::new().name("devlink-req".into()).spawn(move || {
                 if let Err(e) = serve(s, &tok, &apps, &keys, &log, &owner_file, &tx, &svc) {
                     eprintln!("devlink: {e}");
                 }
+                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             });
+            if r.is_err() {
+                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+            }
         }
     });
-    Some(Link { rx, token })
+    Some(Link { rx, token, wake: wake_rd })
 }
 
 fn reply(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::Result<()> {
@@ -133,7 +183,7 @@ fn app_name(seg: &str) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner: &Path, tx: &Sender<Dev>, svc: &crate::devsvc::Ctx) -> std::io::Result<()> {
+fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner: &Path, tx: &Main, svc: &crate::devsvc::Ctx) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
@@ -336,4 +386,155 @@ fn crc32(d: &[u8]) -> u32 {
         }
     }
     !c
+}
+
+// ------------------------------------------------------------ the service
+
+/// What waits for a `DevAnswer`.
+enum Waiter {
+    Shot(Sender<Vec<u16>>),
+    Text(Sender<Vec<u8>>),
+}
+
+/// Connect to the core's socket (it may still be starting: 5 s).
+fn connect(path: &Path) -> std::io::Result<OwnedFd> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut sa: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    sa.sun_family = libc::AF_UNIX as _;
+    let b = path.as_os_str().as_bytes();
+    if b.len() >= sa.sun_path.len() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "socket path too long"));
+    }
+    for (d, s) in sa.sun_path.iter_mut().zip(b) {
+        *d = *s as _;
+    }
+    let mut last = std::io::Error::from(std::io::ErrorKind::NotFound);
+    for _ in 0..50 {
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        if unsafe { libc::connect(fd.as_raw_fd(), &sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_un>() as u32) } == 0 {
+            return Ok(fd);
+        }
+        last = std::io::Error::last_os_error();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(last)
+}
+
+/// `wtui-apps devlink KEYS`: the HTTP server as a service of the core
+/// (`KEYS` is the core's key FIFO). Ends when the core closes the socket or
+/// says `Quit`. Returns the exit code.
+pub fn service(keys: &str) -> i32 {
+    use crate::ipc::{DevReq, FromApp, Recv, ToApp};
+    let path = crate::ipc::sock_path();
+    let sock = match connect(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("devlink: {}: {e}", path.display());
+            return 1;
+        }
+    };
+    let fd: RawFd = sock.as_raw_fd();
+    let mut buf = Vec::new();
+    let (_, _, host, data) = match crate::apphost::hello(fd, &mut buf) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("devlink: {e}");
+            return 1;
+        }
+    };
+    let (modem, reqs) = crate::modem::Modem::proxy();
+    let mut cx = crate::app::Cx::new(data.into(), host, modem.clone(), crate::notif::Store::memory());
+    cx.remote = true;
+    cx.apply_tz();
+    crate::incall::init(&cx.modem, &cx.data);
+    crate::devsvc::sync(&cx);
+    let apps = crate::apps::agent::apps_dir(&cx);
+    let Some(link) = start(&cx.data, apps, keys.into(), "/tmp/wtui.log".into(), Some(modem), host) else { return 1 };
+    let send = |m: &FromApp| {
+        if let Err(e) = crate::ipc::send(fd, &m.encode(), true) {
+            eprintln!("devlink: send: {e}");
+        }
+    };
+    let mut waiting: std::collections::HashMap<u32, Waiter> = Default::default();
+    let mut next = 0u32;
+    let mut clock = cx.clock.snap();
+    let mut in_call = false;
+    loop {
+        let wait = if IN_FLIGHT.load(Ordering::SeqCst) > 0 { 50 } else { -1 };
+        let mut pfd = [libc::pollfd { fd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: link.wake.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+        unsafe { libc::poll(pfd.as_mut_ptr(), 2, wait) };
+        let mut junk = [0u8; 64];
+        while unsafe { libc::read(link.wake.as_raw_fd(), junk.as_mut_ptr() as *mut _, junk.len()) } > 0 {}
+        // from the core
+        loop {
+            match crate::ipc::recv(fd, &mut buf, false) {
+                Ok(Recv::Msg) => {}
+                Ok(Recv::Empty) => break,
+                Ok(Recv::Eof) | Err(_) => return 0,
+            }
+            match ToApp::decode(&buf) {
+                Ok(ToApp::Status(s)) => {
+                    cx.modem.mirror(s.st.clone(), s.st2.clone(), s.calls.clone());
+                    cx.st = s.st;
+                    cx.st2 = s.st2;
+                    cx.calls = s.calls;
+                    cx.batt = s.batt;
+                    cx.clock.apply(&s.clock, true);
+                    clock = cx.clock.snap();
+                    // nothing of this process may hold the speaker in a call
+                    // (devlink's /audio/play): pause it, close the PCM
+                    if in_call != !cx.calls.is_empty() {
+                        in_call = !in_call;
+                        crate::media::call_pause(in_call);
+                        crate::audio::call_audio(in_call);
+                    }
+                }
+                Ok(ToApp::ModemEvent(e)) => crate::devsvc::on_event(&e),
+                Ok(ToApp::PrefsChanged) => cx.reload_prefs(),
+                Ok(ToApp::LookChanged) => cx.reload_look(),
+                Ok(ToApp::DevAnswer { id, body }) => match waiting.remove(&id) {
+                    Some(Waiter::Shot(tx)) => {
+                        let _ = tx.send(body.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]])).collect());
+                    }
+                    Some(Waiter::Text(tx)) => {
+                        let _ = tx.send(body);
+                    }
+                    None => {}
+                },
+                Ok(ToApp::Quit) => return 0,
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("devlink: {e}");
+                    return 1;
+                }
+            }
+        }
+        // from the request threads
+        while let Ok(d) = link.rx.try_recv() {
+            let mut ask = |req: DevReq, w: Option<Waiter>| {
+                next = next.wrapping_add(1);
+                if let Some(w) = w {
+                    waiting.insert(next, w);
+                }
+                send(&FromApp::Dev { id: next, req });
+            };
+            match d {
+                Dev::Run(p) => ask(DevReq::Run(p.to_string_lossy().into_owned()), None),
+                Dev::Home => ask(DevReq::Home, None),
+                Dev::Notify(num, text) => ask(DevReq::CallMe { num, text }, None),
+                Dev::Shot(tx) => ask(DevReq::Shot, Some(Waiter::Shot(tx))),
+                Dev::Core(req, tx) => ask(req, Some(Waiter::Text(tx))),
+                Dev::Svc(route, args, tx) => {
+                    let (answer, _) = crate::devsvc::main_req(&mut cx, &route, &args);
+                    let _ = tx.send(answer);
+                }
+            }
+        }
+        crate::devsvc::sync(&cx);
+        crate::apphost::flush(fd, &reqs, &mut cx, &mut clock);
+    }
 }

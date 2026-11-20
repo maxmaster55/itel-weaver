@@ -22,13 +22,22 @@ struct Core {
 }
 
 impl Core {
+    /// A core without devlink (its service would be one more wtui-apps child).
     fn start(name: &str) -> Core {
+        Core::launch(name, None)
+    }
+    /// With devlink on TCP `port` (`wtui-apps devlink`, a service of the core).
+    fn launch(name: &str, devlink: Option<u16>) -> Core {
         let dir = std::env::temp_dir().join(format!("wtui-launch-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
+        if devlink.is_none() {
+            std::fs::write(dir.join("data/settings.toml"), "devlink = false\n").unwrap();
+        }
         let fifo = dir.join("keys");
         let log = std::fs::File::create(dir.join("err.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_wtui"))
+            .env("WTUI_DEVLINK_PORT", devlink.unwrap_or(0).to_string())
             .arg("--fbout")
             .arg(dir.join("fb.raw"))
             .arg("--keys")
@@ -135,13 +144,19 @@ fn calc_frame(letters: &str) -> Vec<u16> {
 
 /// Card app `id`'s root screen drawn in this process, fresh.
 fn root_frame(id: &str) -> Vec<u16> {
-    frame_of(wtui::apps::card::make(id, "").expect("a card app").0, "")
+    let mut cx = ref_cx();
+    let s = wtui::apps::card::make(id, "", &mut cx).expect("a card app").0;
+    frame_of(s, "")
+}
+
+fn ref_cx() -> Cx {
+    let dir = std::env::temp_dir().join(format!("wtui-launch-ref-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    Cx::new(dir, true, wtui::modem::Modem::proxy().0, wtui::notif::Store::memory())
 }
 
 fn frame_of(mut s: Box<dyn Screen>, letters: &str) -> Vec<u16> {
-    let dir = std::env::temp_dir().join(format!("wtui-launch-ref-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut cx = Cx::new(dir, true, wtui::modem::Modem::proxy().0, wtui::notif::Store::memory());
+    let mut cx = ref_cx();
     // what the core mirrors to its apps on a PC (its --host battery)
     cx.batt = (Some(64), false);
     s.enter(&mut cx);
@@ -249,6 +264,49 @@ fn network_claude_opens_from_the_dock() {
     core.press("]");
     wait(Duration::from_secs(3), || core.apps().is_empty().then_some(())).unwrap_or_else(|| panic!("Back closed it; log:\n{}", core.log()));
     assert!(!core.log().contains("ended:"), "{}", core.log());
+}
+
+/// One HTTP/1.0 request to devlink: (status, body).
+fn http(port: u16, token: &str, method: &str, path: &str) -> Option<(u16, Vec<u8>)> {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(15))).ok()?;
+    write!(s, "{method} {path} HTTP/1.0\r\nX-Token: {token}\r\nContent-Length: 0\r\n\r\n").ok()?;
+    let mut b = Vec::new();
+    s.read_to_end(&mut b).ok()?;
+    let end = b.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let code = String::from_utf8_lossy(&b[..end]).split_whitespace().nth(1)?.parse().ok()?;
+    Some((code, b[end + 4..].to_vec()))
+}
+
+/// Batch (f): devlink runs as a service of the core (`wtui-apps devlink`,
+/// on the core's socket): its HTTP routes reach the core for the screen,
+/// the call state, Home and a tone.
+#[test]
+fn devlink_is_a_service_of_the_core() {
+    let port = 20000 + (std::process::id() % 20000) as u16;
+    let core = Core::launch("devlink", Some(port));
+    // the service connects and serves (the token is made on its first start)
+    let token = wait(Duration::from_secs(10), || {
+        let t = std::fs::read_to_string(core.dir.join("data/devlink.token")).ok()?;
+        std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+        Some(t.trim().to_string())
+    })
+    .unwrap_or_else(|| panic!("devlink up; log:\n{}", core.log()));
+    let (code, body) = http(port, &token, "GET", "/call").expect("GET /call");
+    let body = String::from_utf8_lossy(&body).into_owned();
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("\"state\":\"idle\"") && body.contains("\"speaker\":false"), "{body}");
+    let (code, png) = http(port, &token, "GET", "/screen").expect("GET /screen");
+    assert_eq!(code, 200);
+    assert!(png.starts_with(b"\x89PNG"), "a PNG of the core's frame");
+    assert_eq!(http(port, &token, "POST", "/home").map(|r| r.0), Some(200));
+    let (code, body) = http(port, &token, "POST", "/audio/tone?hz=440&ms=50").expect("tone");
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+    // its settings and clock run in the service, against the core's files
+    let (code, body) = http(port, &token, "GET", "/clock").expect("clock");
+    assert_eq!(code, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(!core.log().contains("panicked"), "{}", core.log());
 }
 
 /// A silent 16-bit mono WAV of `secs` seconds at 8 kHz.

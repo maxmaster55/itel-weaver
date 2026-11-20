@@ -306,8 +306,9 @@ fn developer() -> Page {
     Page::new(
         "Developer",
         vec![
-            it("Agent link", "devlink, port 4760", "", Kind::Info(|cx| {
-                std::fs::read_to_string(cx.path("devlink.token")).map_or("-".into(), |t| format!("token {}", t.trim()))
+            it("Agent link", "devlink on port 4760", "devlink", Kind::Toggle(|p| p.devlink, |p, v| p.devlink = v)),
+            it("Agent link token", "for X-Token", "", Kind::Info(|cx| {
+                std::fs::read_to_string(cx.path("devlink.token")).map_or("-".into(), |t| t.trim().to_string())
             })),
             it("Agent: calls & SMS", "dial, answer, send texts", "dev_comms", Kind::Toggle(|p| p.dev_comms, |p, v| p.dev_comms = v)),
             it("Agent: files", "write files on the card", "dev_files", Kind::Toggle(|p| p.dev_files, |p, v| p.dev_files = v)),
