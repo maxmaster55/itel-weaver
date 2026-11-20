@@ -19,6 +19,9 @@ const ICONS: &[(&str, &str)] = &[
     ("PLAY", "play"), ("NOTE", "music-2"), ("COMPASS", "compass"), ("PUZZLE", "puzzle"), ("WORLD", "earth"),
     ("AGENT", "bot"), ("BELL", "bell"), ("HEADPHONES", "headphones"),
     ("SPARKLES", "sparkles"), ("PLUS", "plus"), ("INFO", "info"), ("ALERT", "circle-alert"), ("KEY", "key-round"),
+    // the app drawer (apps/drawer.rs): pin / unpin, search, list view, move, the card
+    ("PIN", "pin"), ("PIN_OFF", "pin-off"), ("SEARCH", "search"), ("LIST", "list"), ("LEFT", "arrow-left"), ("RIGHT", "arrow-right"),
+    ("SDCARD", "memory-stick"),
 ];
 
 fn seg_dist(px: f64, py: f64, a: (f64, f64), b: (f64, f64)) -> f64 {

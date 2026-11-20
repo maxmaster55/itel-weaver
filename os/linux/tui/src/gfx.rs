@@ -358,6 +358,19 @@ impl Canvas {
             self.px[(yy * W + x0) as usize..(yy * W + x1) as usize].fill(v);
         }
     }
+    /// Lay screen rows `y0..y0 + h` of `src` over this canvas at alpha
+    /// 0..=255 (a whole screen fading in: the drawer rising over Home).
+    pub fn blend_rows(&mut self, src: &Canvas, y0: i32, h: i32, a: u32) {
+        let (y0, y1) = (y0.clamp(0, H), (y0 + h).clamp(0, H));
+        let r = (y0 * W) as usize..(y1 * W) as usize;
+        if a >= 255 {
+            self.px[r.clone()].copy_from_slice(&src.px[r]);
+            return;
+        }
+        for (d, s) in self.px[r.clone()].iter_mut().zip(&src.px[r]) {
+            *d = blend565(*d, *s, a);
+        }
+    }
     /// Translucent fill, alpha 0..=255.
     pub fn fill_a(&mut self, x: i32, y: i32, w: i32, h: i32, c: Rgb, a: u32) {
         if a >= 255 {

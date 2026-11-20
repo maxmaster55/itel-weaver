@@ -147,8 +147,9 @@ pub enum Comp {
     /// Answer / Decline: the action over the key for it
     KeyButton { label: Cow<'static, str>, key: Cow<'static, str>, bg: C, fg: C, kc: C },
     Keycap(Cow<'static, str>),
-    /// an app squircle; the icon in the accent when focused
-    Tile { icon: &'static [u8], focus: bool },
+    /// an app squircle; the icon in the accent when focused, faint when
+    /// the app cannot open now (`dim`: no memory card, a call)
+    Tile { icon: AppIcon, focus: bool, dim: bool },
     /// a chat bubble's shape (its text is a child)
     MsgBubble { mine: bool },
     /// the mascot's speech bubble, its tail to the left at mid-height
@@ -230,7 +231,16 @@ impl Comp {
             Comp::Keycap(l) => {
                 ui::keycap(g, t, x, y + 3, l);
             }
-            Comp::Tile { icon, focus } => ui::tile(g, t, x, y, w.min(h), icon, *focus),
+            Comp::Tile { icon, focus, dim } => {
+                let fg = if *dim { t.line } else if *focus { t.accent } else { t.ink };
+                match *icon {
+                    AppIcon::Mask(m) => ui::tile_c(g, t, x, y, w.min(h), m, fg),
+                    AppIcon::Letter(ch, hue) => {
+                        let fg = if *dim || *focus { fg } else { t.tiles[hue as usize % 5] };
+                        ui::tile_letter(g, t, x, y, w.min(h), ch, t.tiles[hue as usize % 5], fg)
+                    }
+                }
+            }
             Comp::MsgBubble { mine } => ui::msg_bubble(g, t, x, y, w, h, *mine),
             Comp::Speech => ui::bubble(g, t, x, y, w, h, y + h / 2),
             Comp::Avatar(name) => ui::avatar(g, t, x, y, w.min(h), name),
@@ -313,9 +323,19 @@ pub fn key_button(label: impl Into<Cow<'static, str>>, key: impl Into<Cow<'stati
 pub fn keycap(label: impl Into<Cow<'static, str>>) -> El {
     el().comp(Comp::Keycap(label.into()))
 }
-/// An app tile (`size` square); groups of tiles take `Hl::Tile`.
-pub fn app_tile(icon: &'static [u8], focus: bool, size: i32) -> El {
-    el().comp(Comp::Tile { icon, focus }).size(size, size).focusable()
+/// An app's picture: an icon mask, or a letter on one of the theme's tile
+/// hues (`Theme::tiles`, by index) for an app that brings no icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppIcon {
+    Mask(&'static [u8]),
+    Letter(char, u8),
+}
+
+/// An app tile (`size` square), focusable; the parent of a tile takes
+/// `Hl::Tile` so the focus is the gliding ring. `dim`: greyed (it cannot
+/// open now).
+pub fn app_tile(icon: AppIcon, focus: bool, dim: bool, size: i32) -> El {
+    el().comp(Comp::Tile { icon, focus, dim }).size(size, size).focusable()
 }
 /// A chat bubble holding its text: mine on the accent, theirs on a card.
 pub fn msg_bubble(k: &Kit, mine: bool) -> El {

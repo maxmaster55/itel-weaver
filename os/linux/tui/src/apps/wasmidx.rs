@@ -19,6 +19,29 @@ pub struct Entry {
     pub name: String,
 }
 
+/// Where wasm apps are: the ones that come with the image, and the card's.
+pub const DIRS: [&str; 2] = ["/usr/share/weaveros/apps", "/sdcard/apps"];
+
+/// The folders to look for wasm apps in: `$WTUI_APPS` on a PC, else `DIRS`.
+pub fn dirs() -> Vec<PathBuf> {
+    match std::env::var_os("WTUI_APPS") {
+        Some(d) => vec![d.into()],
+        None => DIRS.iter().map(PathBuf::from).collect(),
+    }
+}
+
+/// The `.wasm` files in these folders, sorted.
+pub fn files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|rd| rd.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "wasm"))
+        .collect();
+    v.sort();
+    v
+}
+
 pub fn file(data: &Path) -> PathBuf {
     data.join("wapps/index.tsv")
 }

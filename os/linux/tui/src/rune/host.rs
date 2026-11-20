@@ -102,6 +102,10 @@ pub trait View {
     fn bare(&self) -> bool {
         false
     }
+    /// Rises over the screen under it instead of sliding in (`Screen::rises`).
+    fn rises(&self) -> bool {
+        false
+    }
 }
 
 /// A `View` as a `Screen`.
@@ -227,5 +231,8 @@ impl Screen for ViewScreen {
     }
     fn bare(&self) -> bool {
         self.v.bare()
+    }
+    fn rises(&self) -> bool {
+        self.v.rises()
     }
 }

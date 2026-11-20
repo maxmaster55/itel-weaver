@@ -144,9 +144,22 @@ fn fmt_count(n: usize, b: &mut [u8; 4]) -> &str {
 /// An app tile: a card squircle with a 20 px icon, in the accent when
 /// focused. The focus ring is `tile_ring`, drawn where the focus glides.
 pub fn tile(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, icon: &[u8], focus: bool) {
+    tile_c(g, t, x, y, size, icon, if focus { t.accent } else { t.ink });
+}
+/// `tile` with its icon in `fg` (a greyed tile: an app that cannot open now).
+pub fn tile_c(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, icon: &[u8], fg: Rgb) {
     surface(g, t, x, y, size, size, tile_r(size));
     let ic = crate::gfx::assets::icon20(icon);
-    g.icon(x + (size - 20) / 2, y + (size - 20) / 2, ic, if focus { t.accent } else { t.ink });
+    g.icon(x + (size - 20) / 2, y + (size - 20) / 2, ic, fg);
+}
+/// An app tile with a letter for an icon (a wasm app): the letter in `fg`
+/// on a squircle tinted with `hue`, so apps without an icon still differ.
+pub fn tile_letter(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, ch: char, hue: Rgb, fg: Rgb) {
+    surface_c(g, x, y, size, size, tile_r(size), t.edge, mix(hue, t.panel, 46));
+    let f = if size >= 32 { &crate::gfx::assets::SB20 } else { &crate::gfx::assets::SB13 };
+    let mut b = [0u8; 4];
+    let s = ch.encode_utf8(&mut b);
+    g.tx_center(f, x + size / 2, y + (size + f.ascent - f.descent) / 2 + 1, s, fg);
 }
 fn tile_r(size: i32) -> i32 {
     size * 2 / 7
