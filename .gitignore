@@ -29,3 +29,14 @@ os/userimg/ram/
 
 # itel-dump build output
 src/dumper/dist/
+
+# Machine-local agent/tool state (worktrees, IDA paths, nix-store symlinks)
+/.claude/
+/.agents/
+/.tools/
+/.mcp.json
+# IDA databases (contain disassembled stock firmware)
+*.i64
+*.idb
+# Simulator build output
+os/sim/target/

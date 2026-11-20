@@ -215,3 +215,47 @@ MOCOR wrapper and task ID. A check for P_APP ID 21 before looking through the
 entry-parameter pointer can prevent treating another task's parameter as a
 WeaverState pointer. This is a guard justified by the constructor, not proof
 that the existing LCD hook actually ran on another task during the reset.
+
+## Follow-up after the alignment-fixed 40ecc candidate also reset
+
+The owner subsequently reported that the alignment-fixed `40ecc84e...` image
+also reset, while the C-only `09a5bb9d...` animation booted. This does not
+establish which Rust operation failed. Isolate initialization/rendering with
+manual stages while continuing stock dispatch; do not auto-run another full
+candidate based solely on a plausible static fix.
+
+Additional exact-kernel checks found no evidence for a missing per-task FPU
+enable:
+
+- `0x80e66290` writes CPACR `0x00f00000`; `0x80e66298` writes FPEXC
+  `0x40000000` (enable).
+- A scan of IDA-defined kernel instructions found only this CPACR/FPEXC write
+  pair and a duplicate pair at `0x81a90a0c/0x81a90a14`; no kernel FPEXC
+  disabling write was found. This scan does not prove absence in undefined
+  bytes or the entire UserImg.
+- Task restore `0x80e69628..0x80e69630` unconditionally restores FPSCR and
+  S0-S31; task entry `0x80f376ec` does not toggle FPU access. Disabling FPEXC
+  globally would also break this existing stock restore path.
+
+The normal P_APP entry stack also satisfies eight-byte alignment:
+
+- Thread creation `0x80f32f60` reserves 136 bytes for FP state.
+- Stack builder `0x80f3777c` places its initial register frame at
+  `(stack_end & ~7) - 76`.
+- Initial restore pops eight bytes of frame tags and 60 bytes of general
+  registers, leaving entry SP at `(stack_end & ~7) - 8`, aligned to eight.
+- `0x80f376ec` pushes eight bytes, MOCOR wrapper `0x8151a512` pushes 16,
+  and APP_Task at `0x88a5fdf2` pushes 16 before its event loop.
+
+The emulator's nominal 51200-byte stack omits the stock FP reservation and
+initial frames, but the previously observed 1180-byte WeaverOS usage is far
+below that difference. These checks reduce the likelihood of an unconditional
+FPU-enable or stack-alignment problem; they do not replace the manual staged
+device result.
+
+A further unproven distinction is paging: a small C-only animation may touch
+only the first appended code page, whereas Rust initialization accesses code
+and literals several pages farther into the appended blob. Flat-memory
+Unicorn emulation does not test the stock NAND pager. If initialization dies
+before reaching its first native allocation or FP probe, independently test
+execution and reads at deeper appended offsets before blaming Rust semantics.
