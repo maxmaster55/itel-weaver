@@ -2,6 +2,29 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-21 06:00, overnight loop (max-l5): final summary
+
+**The phone was never connected to max-l5 all night** (checked hourly 21:00 to 06:00: no USB network
+interface, no /dev/ttyACM*, no 1782 device; the dubai-vm relay did not answer). The last handoff puts it on
+rocky-Vostro. So **none of the overnight goals could be run on the phone**: no trace run, no soak, no LTE t1/t2.
+Nothing was flashed, no card file was replaced, and no calls or SMS were made. Branch `claude/lte-20261120`, pushed.
+
+Done offline overnight (all host-tested, none phone-tested):
+- **PS-off lead narrowed (96e5924):** the GSM PS-off flag that PLMN's cell handler obeys (`[[0x81C49E5C]]+4291`
+  bit 0) is a 32-byte copy (`0x81556358`) of the NAS feature-flag byte `[0x81C25D60]+17358`, with no runtime
+  store found. So it is probably NV configuration. If it reads 1, data dying at a GSM cell change is configured
+  behaviour, and the fix is to clear the bit from mocord before attach. The trace watcher logs both bytes.
+- **phoned (74f1a25, 893448a):** every "data lost" line now ends with `gmm state S, PS-off flag F (config C)`,
+  and `phoned status` prints the same line. `scripts/test-phoned.sh` has 2 new checks (13 in total). It passes
+  under sh and busybox 1.37 ash.
+
+**First thing when the phone is on this PC** (deploy phoned to the card first, keeping a `.bak`):
+1. `scripts/with-phone.sh scripts/phone-sh.py 'sh /sdcard/.weaveros/mocord/phoned status'`: read the PS-off line.
+   This takes seconds. A flag of 1 makes the config theory the lead. Then try clearing bit 0 of the source byte
+   before attach and test a cell change.
+2. Then the trace run on a fresh mocord (`scripts/with-phone.sh scripts/phone-gprs-trace.sh`) for the
+   first-attach failure, the 30 min soak, and, if time allows, LTE t1/t2 with lte8 (see the entries below).
+
 ## Latest handoff — 2026-11-20 (night, end of the unattended session): summary
 
 The phone never appeared on max-l5 (no USB network interface, no /dev/ttyACM0). Everything was done offline.
@@ -15,7 +38,13 @@ Nothing was flashed, and no calls or SMS were made. Branch `claude/lte-20261120`
   (0x815564F6). `[0x81C49E5C]` is the per-SIM NAS context: its +8 is the GMM context, whose +2144 is the GMM main
   state. A fresh attach does not go through this handler. That would fit data dying only at a cell change. The
   trace watcher logs this byte (`psoff byte`) every 10 s. If it reads 0x1 (bit 0), this is the likely cause. Who
-  sets the byte is not found yet: there is no direct store in the decompile, so it probably comes from a block copy.
+  sets the byte: `0x81556358` copies 32 bytes from `[0x81C25D60]+17358` to `+4291` (on attach/PLMN set-up:
+  `mm_common_prim_handler`, `mnphone_api`, `mn_al_em_api`). `0x81C25D60`+17352..17358 are the NAS/EM feature-flag
+  bytes ("MN: nas feature flag" at +17355), with no runtime store found, so they are probably loaded from NV. If the
+  watcher logs `psoff byte 0x1 cfg 0x1`, the GSM PS-off is configuration: the fix is clearing bit 0 of the source
+  (from mocord, before attach), not a GMM race. A single `!get` of both, without a trace, settles it. phoned now also appends
+  `gmm state S, PS-off flag F (config C)` to every "data lost" line, so normal use collects the evidence too
+  once the card's phoned is updated; `phoned status` prints the same line on demand.
 - **LTE (offline):**
   - Current mocord build: `/mnt/data/agent-scratch/lte8/bin/mocord`. The older lte6 predates the 9caa591 review
     fix, so don't use it.

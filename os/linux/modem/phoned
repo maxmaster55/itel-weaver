@@ -316,6 +316,19 @@ OK_RESET=${OK_RESET:-1800}	# s of working data that forget earlier restarts
 # RST_MAX an hour, spread over the hour (RST_GAP_DETACH, not the growing gap).
 RST_GAP_DETACH=${RST_GAP_DETACH:-$((3600 / (RST_MAX > 0 ? RST_MAX : 1)))}	# s between restarts for a detach
 
+# stock state worth having in the log at a data loss (docs/handoff.md, 2026-11-20):
+# GMM main state (+2144 of [0x81C49E40]); the GSM PS-off flag byte +4291 of the
+# NAS context [[0x81C49E5C]] that PLMN's cell handler 0x81251022 obeys; and its
+# source, the NAS feature-flag byte [0x81C25D60]+17358 it is copied from
+gmm_diag() {
+    g=$(val 0x81C49E40); n=$(val 0x81C49E5C); [ "$n" != 0 ] && n=$(val $n); c=$(val 0x81C25D60)
+    st=-; pf=-; cf=-
+    [ "$g" != 0 ] && st=$(val $((g + 2144)))
+    [ "$n" != 0 ] && pf=$(( $(val $((n + 4288))) >> 24 & 255 ))
+    [ "$c" != 0 ] && cf=$(( $(val $((c + 17356))) >> 16 & 255 ))
+    echo "gmm state $st, PS-off flag $pf (config $cf)"
+}
+
 calls_now() {	# calls stock's MN holds (any state); nothing from an older mocord
     at '!calls' | sed -n 's/^! calls: \([0-9]*\).*/\1/p'
 }
@@ -468,7 +481,7 @@ run() {
             bad=$((bad + 1)); [ $bad -lt 2 ] && continue
             if [ $lost_at = 0 ]; then
                 lost_at=$now; tries=0; next_try=$now
-                say "data lost: $lostwhy"; plog "data lost: $lostwhy"
+                say "data lost: $lostwhy"; plog "data lost: $lostwhy; $(gmm_diag)"
             fi
             [ $now -lt $next_try ] && continue
             # cheap fix first: gaps 0, 30 s, 1, 2, 5 min, then every 10 min. The
@@ -520,6 +533,9 @@ run() {
     done
 }
 
+# host tests load the functions only (scripts/test-phoned.sh)
+[ "${PHONED_LIB:-}" = 1 ] && return 0
+
 case ${1:-} in
 run) run ;;
 start)
@@ -538,6 +554,7 @@ status)
         echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)"
         sim2_ready && at2 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' | grep '^+' | sed 's/^/  SIM 2 /'
         ip -4 addr show mdm0 2>/dev/null | grep inet
+        gmm_diag
     fi ;;
 data)
     case ${2:-} in
