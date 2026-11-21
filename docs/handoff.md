@@ -2,6 +2,63 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-21 (day 2, offline): PS-off ruled out, first-attach opt-in fix, LTE runs prepared
+
+No phone today (owner: "continue working without the phone"). Nothing flashed, nothing run on the phone.
+Summary:
+- **Goal 1:** PS-off ruled out. The flag is NV 0xA12 byte 6, which is 0. Details below.
+- **Goal 2:** first-attach failure. Suspect: SIM file reads still running at attach time. Opt-in fix:
+  `ATTACH_SIMWAIT=90 ATTACH_TRIES=3` in modem.conf, plus a self-explaining failure line. Sonnet review: one bug
+  (a non-numeric ATTACH_TRIES looped forever), fixed with input validation and a test. 19 host checks pass under
+  sh and busybox ash.
+- **Goal 3:** LTE t1/t2 are one command each: `scripts/with-phone.sh scripts/phone-lte-run.sh install|t1|t2|check|clean`
+  (docs/lte.md, 2026-11-21). No further offline LTE work was started. The open LTE questions (DSP command cadence
+  under drops, data over the bearer) need the phone.
+- **Next phone session, in order:**
+  1. Update the card's phoned (keep a `.bak`).
+  2. `phoned status`: expect `PS-off flag 0 (config 0)`.
+  3. Set the two ATTACH_ keys and restart phoned a few times to test the first attach.
+  4. The gprs trace for the cell-change loss.
+  5. With the owner's OK: phone-lte-run.sh install, t1, then t2.
+
+### Details (day 2)
+
+
+**Goal 2 (first-attach failure), not proven, opt-in fix:** phoned's first attach runs the same gate-forcing and
+PDP sequence as the scripts that worked on 2026-11-14/15 (`phone-gprs-attach.sh`, `phone-gprs-data.sh`;
+compared line by line, same addresses and APN, and context 1 via `0x815E01F8` in both). What differs is
+**timing**. phoned attaches right after +CREG registration, and `sim_files` gives the SIM's phonebook/SMS reads
+only 30 s, then attaches even if they are still running. The manual runs attached long after boot. Suspect: the
+PS authentication (a SIM command) waits behind the file reads and the network gives up. The 18:53/18:56 logs
+are on the phone only, so this is unconfirmed. Change: `first_data()` in phoned.
+- Opt-in, in modem.conf: `ATTACH_SIMWAIT=90` (wait up to 90 s more for the SIM files before the first attach)
+  and `ATTACH_TRIES=3` (retry the first attach twice, 20 s apart, before the watcher takes over).
+- Always on: each failure logs `data failed (try i/N: attach failed|no address; SIM files ready|busy;
+  +CGREG: ...; gmm state S, PS-off flag F (config C); T s)`, so the next failure names its case.
+- Host tests: 5 new checks in `scripts/test-phoned.sh`.
+- **Phone test:** put `ATTACH_SIMWAIT=90` and `ATTACH_TRIES=3` in `/sdcard/.weaveros/modem.conf`, then run
+  `phoned restart` a few times. Read `grep -e 'data failed' -e 'first attach' -e 'data up' /tmp/phoned.log`.
+  To revert, delete the two lines.
+
+**Goal 1 (PS-off), result: the flag is 0 on this phone, so it is not the cell-change data loss.** Evidence (V = verified):
+- (V) The flag's source `[0x81C25D60]+17358` lies in stock's config block. It is allocated as 18060 bytes by
+  `0x80E6D830` and filled by `0x80E717C4` -> get_ms_capability `0x80E7B3EE` (block +868) -> `0x80E7B3BE` -> `0x80E7B354`.
+  `0x80E7B354` reads 40 bytes of `NV_PARAM_TYPE_EXPORT_NAS_CUSTOMER_SETTINGS_T` (export type 74) to
+  config+17352. So the flag is **byte 6 of that NV item**.
+- (V) On this phone the item is NV id **0xA12**, the only 40-byte item in nv.bin:
+  `00 00 01 04 01 00 00 08 00 00 03 00 ...`. Saved mocord logs show `NV read 0xa12 (0x28 bytes)`, and stock prints
+  `nas_config_cus_ptr first 5 item : 0,0,1,4,1` (55 times across gprs-20261120 and lte/r*). **Byte 6 = 0x00.**
+- (V) No other code writes NAS-context +4291: the only writer is the 32-byte copy `0x81556358`. The only runtime
+  store near the source, `mn_al_em_api` (a 16-bit write at +17356), does not reach +17358.
+- What PLMN's cell handler `0x81251022` would do: on a non-LTE cell (+36 < 15) with the bit set, it clears the new
+  cell's PS-support flag (msg+28). With the bit 0, that never happens.
+- **So no opt-in "clear" fix was added:** it would clear a bit that is already 0 (dead code).
+  `phoned status` and every "data lost" line still print `PS-off flag F (config C)`.
+  - **One-shot phone check** (any time, no restart): `scripts/with-phone.sh scripts/phone-sh.py 'sh
+    /sdcard/.weaveros/mocord/phoned status'`. Expected: `... PS-off flag 0 (config 0)`.
+  - If it ever shows 1, clear it for one run with `atc -q '!set:ADDR:VALUE'` on the word at
+    `[[0x81C49E5C]]+4288`, top byte bit 0. It reverts on the next mocord start.
+
 ## Latest handoff — 2026-11-21 06:00, overnight loop (max-l5): final summary
 
 **The phone was never connected to max-l5 all night** (checked hourly 21:00 to 06:00: no USB network

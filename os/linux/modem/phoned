@@ -19,6 +19,8 @@
 #   AUDIO=1          stock audio init (needed for call audio)
 #   SIM2=1           start SIM 2 too (dual standby; nothing happens without a card)
 #   DATASIM=1        SIM that carries mobile data (1 or 2; 2 only when SIM 2 is ready)
+#   ATTACH_SIMWAIT=0 s more to wait for the SIM file reads before the first attach (try 90)
+#   ATTACH_TRIES=1   first-attach attempts after registration, 20 s apart (try 3)
 # Everything lives on the card: $M (mocord's directory: code/user/NV images,
 # hooks.txt, the mocord and atc binaries) and the GSM DSP firmware $FW.
 D=/sdcard/.weaveros
@@ -278,6 +280,33 @@ data_check2() {
     echo "$c" | grep -q '^+CGACT: *1,1' || { lostwhy="SIM 2: context 1 not active"; return; }
     lostwhy=""
 }
+# First data after registration. On fresh mocords the first attach sometimes
+# fails ("data failed", image c49fc300 boot 2026-11-20 18:53 and 18:56), and the
+# cause is not known. Suspect (docs/handoff.md, 2026-11-21): the attach starts
+# while the SIM is still reading its files (sim_files gives up after 30 s), so
+# the PS authentication waits behind those reads and the network gives up.
+# The working attaches of 2026-11-14/15 ran long after boot, with the SIM idle.
+# Both remedies are opt-in. The failure line always says enough to tell the
+# cases apart: which step failed, the SIM-file state, CGREG, the GMM state, and
+# the time since the first try started.
+ATTACH_SIMWAIT=${ATTACH_SIMWAIT:-0}
+ATTACH_TRIES=${ATTACH_TRIES:-1}
+# a non-number from modem.conf would make the tests below fail with "bad number" (status 2): retry forever
+case $ATTACH_SIMWAIT in ''|*[!0-9]*) ATTACH_SIMWAIT=0 ;; esac
+case $ATTACH_TRIES in ''|*[!0-9]*|0) ATTACH_TRIES=1 ;; esac
+first_data() {
+    fd_t0=$(cut -d. -f1 /proc/uptime); fd_w=0
+    while [ $fd_w -lt "$ATTACH_SIMWAIT" ] && ! sim_files_ready; do sleep 5; fd_w=$((fd_w + 5)); done
+    [ "$ATTACH_SIMWAIT" -gt 0 ] && say "first attach after $fd_w s more for the SIM files ($(sim_files_ready && echo ready || echo still busy))"
+    fd_i=1
+    while :; do
+        if attach; then data_up && return 0; fd_why="no address"; else fd_why="attach failed"; fi
+        say "data failed (try $fd_i/$ATTACH_TRIES: $fd_why; SIM files $(sim_files_ready && echo ready || echo busy);" \
+            "$(at 'AT+CGREG?' | grep '^+CGREG' | tr -d '\r'); $(gmm_diag); $(( $(cut -d. -f1 /proc/uptime) - fd_t0 )) s)"
+        [ $fd_i -ge "$ATTACH_TRIES" ] && return 1
+        fd_i=$((fd_i + 1)); sleep 20
+    done
+}
 # which SIM carries data now: 2 only when asked for and SIM 2 is ready
 data_sim() { [ "$DATASIM" = 2 ] && sim2_ready && echo 2 || echo 1; }
 # data on the chosen SIM; SIM 1 when SIM 2 fails
@@ -423,8 +452,7 @@ run() {
             state "ready: $(at 'AT+COPS?' | sed -n 's/.*"\(.*\)".*/\1/p')"
             sim_files && say "sim files read (SMS, phonebook ready)" || say "sim file init did not finish"
             if [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ]; then
-                if attach && data_up; then state "ready: data $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
-                else say "data failed"; fi
+                first_data && state "ready: data $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
             fi
             # SIM 2 only after SIM 1 has data: its start must not delay SIM 1
             mark "SIM 2"
