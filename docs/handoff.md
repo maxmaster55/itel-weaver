@@ -2,6 +2,29 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-21 06:00, overnight loop (max-l5): final summary
+
+**The phone was never connected to max-l5 all night** (checked hourly 21:00 to 06:00: no USB network
+interface, no /dev/ttyACM*, no 1782 device; the dubai-vm relay did not answer). The last handoff puts it on
+rocky-Vostro. So **none of the overnight goals could be run on the phone**: no trace run, no soak, no LTE t1/t2.
+Nothing was flashed, no card file was replaced, and no calls or SMS were made. Branch `claude/lte-20261120`, pushed.
+
+Done offline overnight (all host-tested, none phone-tested):
+- **PS-off lead narrowed (96e5924):** the GSM PS-off flag that PLMN's cell handler obeys (`[[0x81C49E5C]]+4291`
+  bit 0) is a 32-byte copy (`0x81556358`) of the NAS feature-flag byte `[0x81C25D60]+17358`, with no runtime
+  store found. So it is probably NV configuration. If it reads 1, data dying at a GSM cell change is configured
+  behaviour, and the fix is to clear the bit from mocord before attach. The trace watcher logs both bytes.
+- **phoned (74f1a25, 893448a):** every "data lost" line now ends with `gmm state S, PS-off flag F (config C)`,
+  and `phoned status` prints the same line. `scripts/test-phoned.sh` has 2 new checks (13 in total). It passes
+  under sh and busybox 1.37 ash.
+
+**First thing when the phone is on this PC** (deploy phoned to the card first, keeping a `.bak`):
+1. `scripts/with-phone.sh scripts/phone-sh.py 'sh /sdcard/.weaveros/mocord/phoned status'`: read the PS-off line.
+   This takes seconds. A flag of 1 makes the config theory the lead. Then try clearing bit 0 of the source byte
+   before attach and test a cell change.
+2. Then the trace run on a fresh mocord (`scripts/with-phone.sh scripts/phone-gprs-trace.sh`) for the
+   first-attach failure, the 30 min soak, and, if time allows, LTE t1/t2 with lte8 (see the entries below).
+
 ## Latest handoff — 2026-11-20 (night, end of the unattended session): summary
 
 The phone never appeared on max-l5 (no USB network interface, no /dev/ttyACM0). Everything was done offline.
