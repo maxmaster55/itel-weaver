@@ -1,5 +1,5 @@
 //! Bakes the Inter and Noto Sans Arabic faces (assets/fonts, SIL OFL 1.1) into 8-bit
-//! coverage atlases, the Lucide icons at 14 and 20 px, and the console
+//! coverage atlases (deflated), the Lucide icons at 14 and 20 px, and the console
 //! fonts (the Linux console fonts in ../rootfs/src/wtui/font.h)
 //! and the Lucide icons this interface uses (from weaver-icons, as 8-bit
 //! coverage masks) into $OUT_DIR/assets.rs, so the binary carries bitmaps
@@ -173,9 +173,11 @@ fn faces(s: &mut String) {
             }
             glyphs.push(format!("super::Glyph {{ c: {}, adv: {adv}, x: {x0}, y: {y0}, w: {w}, h: {h}, off: {off} }}", ch as u32));
         }
-        writeln!(s, "pub static {name}_A: [u8; {}] = {:?};", alpha.len(), alpha).unwrap();
+        // deflated: gfx::Atlas inflates a face the first time it is drawn
+        let z = miniz_oxide::deflate::compress_to_vec(&alpha, 10);
+        writeln!(s, "pub static {name}_Z: [u8; {}] = {:?};", z.len(), z).unwrap();
         writeln!(s, "pub static {name}_G: [super::Glyph; {}] = [{}];", glyphs.len(), glyphs.join(", ")).unwrap();
         let ext = if ext.is_empty() { "None".to_string() } else { format!("Some(&{ext})") };
-        writeln!(s, "pub static {name}: super::Face = super::Face {{ ascent: {}, descent: {}, glyphs: &{name}_G, alpha: &{name}_A, ext: {ext} }};", sf.ascent().round() as i32, (-sf.descent()).round() as i32).unwrap();
+        writeln!(s, "pub static {name}: super::Face = super::Face {{ ascent: {}, descent: {}, glyphs: &{name}_G, alpha: super::Atlas::new(&{name}_Z, {}), ext: {ext} }};", sf.ascent().round() as i32, (-sf.descent()).round() as i32, alpha.len()).unwrap();
     }
 }

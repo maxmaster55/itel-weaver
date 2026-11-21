@@ -67,10 +67,11 @@ pub trait Screen {
     }
 }
 
-/// The settings, kept in <data>/settings.toml (prefs.rs): only the values
-/// that differ from these defaults are written, saves are atomic.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
+/// The settings, kept in <data>/settings.conf (prefs.rs, which lists every
+/// field): only the values that differ from these defaults are written,
+/// saves are atomic. serde only in the card apps (devlink's /settings).
+#[derive(Clone)]
+#[cfg_attr(feature = "apps", derive(serde::Serialize, serde::Deserialize), serde(default))]
 pub struct Prefs {
     pub theme: String,
     pub brightness: u32,
@@ -381,7 +382,7 @@ impl Cx {
         }
         crate::apps::route::open(self, target, arg)
     }
-    /// The other process rewrote settings.toml: read it again.
+    /// The other process rewrote settings.conf: read it again.
     pub fn reload_prefs(&mut self) {
         self.cfg = Cx::open_settings(&self.data);
         self.prefs = self.cfg.get().clone();
@@ -417,13 +418,13 @@ impl Cx {
         self.reqid += 1;
         self.reqid
     }
-    /// Open <data>/settings.toml; the old prefs.txt (theme, brightness,
-    /// keylight) is taken over the first time.
+    /// Open <data>/settings.conf (prefs.rs; an old settings.toml is moved
+    /// over); the old prefs.txt (theme, brightness, keylight) is taken over
+    /// the first time.
     pub fn open_settings(data: &std::path::Path) -> crate::prefs::Store {
-        let file = data.join("settings.toml");
-        let fresh = !file.exists();
-        let mut cfg = crate::prefs::Store::open(&file).unwrap_or_else(|e| {
-            eprintln!("wtui: {}: {e}; defaults in use", file.display());
+        let fresh = !data.join(crate::prefs::FILE).exists() && !data.join(crate::prefs::OLD_TOML).exists();
+        let mut cfg = crate::prefs::Store::open(data).unwrap_or_else(|e| {
+            eprintln!("wtui: {e}; defaults in use");
             crate::prefs::Store::in_memory(Prefs::default())
         });
         if fresh {

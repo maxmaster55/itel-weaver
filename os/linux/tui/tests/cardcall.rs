@@ -59,7 +59,7 @@ fn the_core_writes_nothing_to_the_card_while_a_call_is_up() {
     let _ = std::fs::remove_dir_all(&dir);
     let data = dir.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("settings.toml"), "devlink = false\n").unwrap();
+    std::fs::write(data.join("settings.conf"), "devlink=false\n").unwrap();
     let fifo = dir.join("keys");
     let trace = dir.join("strace.txt");
     let err = std::fs::File::create(dir.join("err.log")).unwrap();

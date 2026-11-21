@@ -59,12 +59,38 @@ pub struct Glyph {
     pub h: u16,
     pub off: u32,
 }
+/// A face's coverage bytes: deflated in the binary by build.rs and inflated
+/// the first time the face is drawn (the atlases are 220 KB raw, 89 KB
+/// deflated, and a face no screen shows, most often an Arabic one, never
+/// takes RAM).
+pub struct Atlas {
+    z: &'static [u8],
+    len: usize,
+    raw: std::sync::OnceLock<Box<[u8]>>,
+}
+impl Atlas {
+    pub const fn new(z: &'static [u8], len: usize) -> Atlas {
+        Atlas { z, len, raw: std::sync::OnceLock::new() }
+    }
+    pub fn get(&self) -> &[u8] {
+        self.raw.get_or_init(|| {
+            let v = miniz_oxide::inflate::decompress_to_vec_with_limit(self.z, self.len).unwrap_or_default();
+            // build.rs made it: anything else is a bad build; blank, not a crash
+            if v.len() == self.len {
+                v.into()
+            } else {
+                vec![0; self.len].into()
+            }
+        })
+    }
+}
+
 /// A rasterised face (build.rs).
 pub struct Face {
     pub ascent: i32,
     pub descent: i32,
     pub glyphs: &'static [Glyph],
-    pub alpha: &'static [u8],
+    pub alpha: Atlas,
     /// where characters this face lacks come from (the Arabic faces)
     pub ext: Option<&'static Face>,
 }
@@ -481,7 +507,7 @@ impl Canvas {
     fn glyph_a(&mut self, f: &Face, g: &Glyph, pen: i32, base: i32, c: Rgb) {
         let gx = (pen + 2) / 4 + g.x as i32;
         let gy = base + g.y as i32;
-        self.mask(gx, gy, g.w as i32, g.h as i32, f.alpha, g.off as usize, c);
+        self.mask(gx, gy, g.w as i32, g.h as i32, f.alpha.get(), g.off as usize, c);
     }
     /// Draw `s` in face `f` with its baseline at `base`. Returns the width.
     /// Arabic is shaped and the line put in visual order (src/arabic.rs).
@@ -621,5 +647,20 @@ pub fn cp437(c: char) -> u8 {
         '↑' => 0x18,
         '↓' => 0x19,
         _ => b'?',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::assets::*;
+
+    #[test]
+    fn every_atlas_inflates_and_holds_its_glyphs() {
+        for f in [&R11, &R13, &M11, &M13, &SB13, &SB16, &SB20, &SB28, &M52, &L60, &AR11, &AR13, &ASB13, &ASB16, &ASB20] {
+            let a = f.alpha.get();
+            assert_eq!(a.len(), f.alpha.len);
+            assert!(a.contains(&255));
+            assert!(f.glyphs.iter().all(|g| g.off as usize + (g.w as usize * g.h as usize) <= a.len()));
+        }
     }
 }

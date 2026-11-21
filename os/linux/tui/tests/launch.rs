@@ -33,7 +33,7 @@ impl Core {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         if devlink.is_none() {
-            std::fs::write(dir.join("data/settings.toml"), "devlink = false\n").unwrap();
+            std::fs::write(dir.join("data/settings.conf"), "devlink=false\n").unwrap();
         }
         let fifo = dir.join("keys");
         let log = std::fs::File::create(dir.join("err.log")).unwrap();

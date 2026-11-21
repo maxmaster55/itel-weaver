@@ -946,6 +946,31 @@ no `cardq` yet (phase 3), so the conf is written per change; the call log is nam
 more); the wasm list app (`wapps`) stays a card app but is not in the drawer (the drawer
 lists the wasm apps itself); the phone was not run.
 
+*Core trim (2026-11-21, branch `core-trim`).* Phases 3 and 5 left the core over the
+PC gate; three cuts, no feature or behaviour lost:
+
+| | before (`ad786fe`) | after |
+|---|---|---|
+| x86-64 core `size` text+data | 2,409,963 B | **2,049,115 B** (gate now 2,050,000) |
+| settings: `settings.conf` (`key=value`, `prefs.rs`), no toml or serde in the core | | -219,552 B |
+| one shared index sort (`sort.rs`) instead of a `slice::sort` per element type | | -27,096 B |
+| font atlases deflated by `build.rs`, a face inflated on first draw (`gfx::Atlas`) | | -114,200 B |
+| armv7 core object (`wtui-size.sh`, no cross linker) | 2,040,083 B | 1,724,397 B (-315,686) |
+| armv7 static binary, estimate (image 2,714,392 B minus the object's drop) | 2,714,392 B | ~2.40 MB |
+| `--host` at Home: VmRSS / RssAnon | 5,252 / 796 kB | 4,932 / 808 kB |
+
+`settings.toml` (weaver-settings, toml + serde) is read once when `settings.conf` is
+missing, written as `settings.conf` and removed; strings escape `\` and line breaks.
+serde stays for the card apps (devlink's `/settings`, the Claude store). PC screenshots
+of Home, the drawer, `252`, Messages (Arabic) and the call screens match the old ones
+pixel for pixel but for the clock and the mascot's phase; frame times are unchanged
+(draw 0.4-1.1 ms either way). Left: std's backtrace symbolizer (gimli, addr2line,
+rustc-demangle, std's miniz: ~170 KB x86-64) is linked by the default panic hook and
+goes only with `-Zbuild-std` (nightly or `RUSTC_BOOTSTRAP`); `opt-level = "s"` for the
+core would take ~310 KB more but drew frames ~25 % slower on the PC; the armv7 estimate
+is still over the 2.1 MB ceiling because static glibc and the unwinder add ~0.67 MB
+(measure with the cross linker).
+
 **6. Claude, no UI** [implementer]
 `conf`, `api` (body, SSE, errors), `store`, `worker` on the interface of 4.3;
 `scripts/claude-mock.py`; `net::stream` if the net.rs work has landed, else the

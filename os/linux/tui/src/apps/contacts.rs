@@ -27,7 +27,7 @@ pub fn load_from(data: &std::path::Path) -> Vec<Contact> {
             out.push(c);
         }
     }
-    out.sort_by_key(|c| c.name.to_lowercase());
+    crate::sort::by_key(&mut out, |c| c.name.to_lowercase());
     out
 }
 

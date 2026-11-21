@@ -2,7 +2,7 @@
 //! each wired to what Linux on this phone really does: sysfs for the
 //! screen, keypad light and vibrator; AT commands for the radio and call
 //! options; modem.conf for the modem service; the system clock and TZ.
-//! Values live in <data>/settings.toml (prefs.rs); a dot marks
+//! Values live in <data>/settings.conf (prefs.rs); a dot marks
 //! values changed from their defaults. Things this build cannot do yet say
 //! why instead of pretending.
 
@@ -32,7 +32,7 @@ pub struct Item {
     label: &'static str,
     sub: &'static str,
     kind: Kind,
-    /// the settings.toml key, for the "changed" dot
+    /// the settings.conf key, for the "changed" dot
     key: &'static str,
     /// side effect after a change
     then: Option<fn(&mut Cx)>,
