@@ -1142,7 +1142,10 @@ mod adpcm_tests {
 
     fn take() -> (std::path::PathBuf, Vec<i16>) {
         let pcm: Vec<i16> = (0..20_000).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
-        let p = std::env::temp_dir().join(format!("wtui-media-ima-{}.wav", std::process::id()));
+        // one file per call: the tests in this module run in parallel
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("wtui-media-ima-{}-{n}.wav", std::process::id()));
         std::fs::write(&p, crate::adpcm::adpcm_wav(&pcm, 16_000)).unwrap();
         (p, pcm)
     }

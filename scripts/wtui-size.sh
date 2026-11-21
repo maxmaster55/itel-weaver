@@ -119,11 +119,11 @@ if [ $rss = 1 ]; then
   st() { grep -E '^(VmRSS|RssAnon|RssFile|Threads)' "/proc/$1/status" | tr -s ' \t' ' ' | tr '\n' ' ' | sed 's/^/  /'; echo; }
   if kill -0 $pid 2> /dev/null; then
     echo "  core at Home:"; st $pid
-    # Menu, down five rows, right two, OK: Calculator in its own process
-    # (apps::menu::cell_of("Calculator"))
-    for k in ']' d d d d d r r o; do printf '%s' "$k" >&3; sleep 0.3; done
+    # Home's right soft opens the drawer; T9 "2252" (c-a-l-c) leaves only
+    # Calculator (drawer::keys_for), OK opens it in its own process
+    for k in ']' 2 2 5 2 o; do printf '%s' "$k" >&3; sleep 0.3; done
     sleep 2
-    app=$(pgrep -P $pid -x wtui-apps | head -1)
+    app=$(for a in $(pgrep -P $pid -x wtui-apps); do tr '\0' ' ' < /proc/$a/cmdline | grep -q ' calc' && echo $a; done | head -1)
     echo "  core with Calculator open:"; st $pid
     if [ -n "$app" ]; then echo "  wtui-apps calc:"; st "$app"; else echo "  wtui-apps calc did not start: $(tail -2 "$run/err.log")"; fi
   else echo "  wtui exited early: $(tail -2 "$run/err.log")"; fi

@@ -359,7 +359,7 @@ within the same frame; the rest run on the request thread.
 | `GET /clock`, `POST /clock {tz_min, auto_time, clock24, unix}`, `POST /alarm {hour, minute, on}`, `POST /timer {secs}` | the Clock's own alarm and timer; setting the time needs `auto_time=false` | |
 | `GET /files?path`, `GET /files/read?path&offset&max`, `PUT /files?path&append` (body = content) | only under `/sdcard`; text or base64 | read 1 MB per call; write 4 MB, files scope, never into `/sdcard/.weaveros`, never the token |
 | `GET /log?app&lines` | wtui's log lines that mention the app | |
-| `GET /settings?key`, `POST /settings {key, value}` | every `settings.toml` key and the look (`theme`, `accent`, `mascot_follows_accent`) with their choices; side effects run as in Settings (brightness, data, airplane, time zone, call options) | the scopes and the lock PIN are read-only |
+| `GET /settings?key`, `POST /settings {key, value}` | every `settings.conf` key (was `settings.toml` before the 2026-11-21 core trim) and the look (`theme`, `accent`, `mascot_follows_accent`) with their choices; side effects run as in Settings (brightness, data, airplane, time zone, call options) | the scopes and the lock PIN are read-only |
 | `POST /run {cmd or argv, timeout}`, `GET /run/list` | run ONE allowed tool (no shell line), exit code, stdout, stderr (64 KB each) | **off by default**: Settings > Developer > Agent: run tools; 1-120 s (20); see "Command-line tools" |
 | `POST /shell {cmd, timeout}` | `/bin/sh -c` as root; exit code, stdout, stderr (64 KB each) | **off by default**: Settings > Developer > Agent: Linux shell; 1-120 s |
 
