@@ -60,6 +60,11 @@ pub trait Screen {
     fn bare(&self) -> bool {
         false
     }
+    /// Comes in by rising and fading in over the screen under it, instead
+    /// of sliding in from the side (the app drawer over Home, design 3.5).
+    fn rises(&self) -> bool {
+        false
+    }
 }
 
 /// The settings, kept in <data>/settings.toml (prefs.rs): only the values

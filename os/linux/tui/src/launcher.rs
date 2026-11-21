@@ -291,7 +291,8 @@ impl Machine {
 /// core still runs calls and SMS, card apps say they need it.
 pub fn apps_bin() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("WTUI_APPS_BIN") {
-        return Some(p.into());
+        // a path that is not there is a phone without its card (PC tests)
+        return Some(PathBuf::from(p)).filter(|p| p.is_file());
     }
     let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("wtui-apps")));
     beside.into_iter().chain([PathBuf::from("/sdcard/.weaveros/bin/wtui-apps")]).find(|p| p.is_file())

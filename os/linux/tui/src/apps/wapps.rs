@@ -16,7 +16,7 @@ use std::time::Instant;
 use weaver_rt::{Loader, ScanEvent};
 use wasmi::{Engine, Module};
 
-pub const DIRS: [&str; 2] = ["/usr/share/weaveros/apps", "/sdcard/apps"];
+pub use super::wasmidx::DIRS;
 
 struct Entry {
     name: String,
