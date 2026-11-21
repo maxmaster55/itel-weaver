@@ -554,6 +554,7 @@ status)
         echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)"
         sim2_ready && at2 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' | grep '^+' | sed 's/^/  SIM 2 /'
         ip -4 addr show mdm0 2>/dev/null | grep inet
+        gmm_diag
     fi ;;
 data)
     case ${2:-} in

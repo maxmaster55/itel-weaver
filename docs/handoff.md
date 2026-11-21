@@ -21,7 +21,7 @@ Nothing was flashed, and no calls or SMS were made. Branch `claude/lte-20261120`
   watcher logs `psoff byte 0x1 cfg 0x1`, the GSM PS-off is configuration: the fix is clearing bit 0 of the source
   (from mocord, before attach), not a GMM race. A single `!get` of both, without a trace, settles it. phoned now also appends
   `gmm state S, PS-off flag F (config C)` to every "data lost" line, so normal use collects the evidence too
-  once the card's phoned is updated.
+  once the card's phoned is updated; `phoned status` prints the same line on demand.
 - **LTE (offline):**
   - Current mocord build: `/mnt/data/agent-scratch/lte8/bin/mocord`. The older lte6 predates the 9caa591 review
     fix, so don't use it.
