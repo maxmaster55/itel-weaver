@@ -236,8 +236,11 @@ impl Comp {
                 match *icon {
                     AppIcon::Mask(m) => ui::tile_c(g, t, x, y, w.min(h), m, fg),
                     AppIcon::Letter(ch, hue) => {
-                        let fg = if *dim || *focus { fg } else { t.tiles[hue as usize % 5] };
-                        ui::tile_letter(g, t, x, y, w.min(h), ch, t.tiles[hue as usize % 5], fg)
+                        // the hue tints the tile; the letter is the hue taken
+                        // halfway to the text colour, so it reads on light too
+                        let tint = t.tiles[hue as usize % 5];
+                        let fg = if *dim || *focus { fg } else { crate::gfx::mix(tint, t.ink, 128) };
+                        ui::tile_letter(g, t, x, y, w.min(h), ch, tint, fg)
                     }
                 }
             }

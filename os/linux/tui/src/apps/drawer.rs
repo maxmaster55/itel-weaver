@@ -466,7 +466,7 @@ impl Drawer {
         let pic = match e.icon {
             AppIcon::Mask(m) => icon(m).color(fg_c),
             AppIcon::Letter(ch, hue) => {
-                let c = if focus || why.is_some() { fg_c } else { C::Rgb(cx.t.tiles[hue as usize % 5]) };
+                let c = if focus || why.is_some() { fg_c } else { C::Rgb(crate::gfx::mix(cx.t.tiles[hue as usize % 5], cx.t.ink, 128)) };
                 text(ch.to_string()).font(type_::BODY_STRONG).color(c)
             }
         };

@@ -839,6 +839,72 @@ x86-64 `size`: text+data +575 KB (7,244,183 -> 7,818,847).
 `registry.rs`, `drawer.rs`, the dock from pins, the wasm index in the list; remove
 `menu.rs`, `allapps.rs`.
 
+*As built (2026-11-21, branch `claude/phase5-drawer`).* `apps/registry.rs` is the one
+table (3.1): core screens (Phone, Messages, Contacts, History = the call log, Alerts,
+Power) and every card app of `apps::card` (name and icon from its `AppInfo`), each with
+search words and a section, plus the wasm apps: the index's names, and files in the app
+folders it does not know (or that changed) under their file names, which starts one
+`wtui-apps wasm --index` run (not in a call, once per set of files; the drawer reloads
+when it ends). `Entry::open` pushes a core screen or calls `launcher::open`/`open_with`.
+`apps/drawer.rs` is a Rune view: a search strip, then Recent (3 latest), Pinned, Phone,
+Media, Tools, Apps (wasm, letter tiles on the theme's tile hues), System as 3-column
+`grid` focus groups (tiles 40 px in 76 x 62 cells, the ring glides on SNAP, Down past a
+group's last row enters the next by geometry), or as grouped lists (`#`, 30 px rows,
+icon square, name, search words). T9 as designed: `252` leaves Claude, `225` Calculator
+and Calendar with the one opened last first (unit-tested); the strip shows the letters
+of the first hit ("Cla"), the keys and the count; the groups become one "Results" grid
+whose cells pop in (scale 0.9 + fade, POP/SNAP_EXIT) and glide to new cells (SETTLE);
+focus goes to the first; right soft deletes a key, 0 (or holding right soft) clears, `*`
+jumps to the next group, green opens the call log. OK opens on release, so holding OK
+(or the left soft key) opens Options: Pin / Unpin (with "on the Home dock" / "from the
+dock" when it changes the dock), Move left / right among the pins, Jump to group, Show as
+list / grid, Remove from card (wasm files outside the image, behind a dialog; the index
+line goes stale with the file). Closing a sheet gives the focus back to its tile. A
+launch puts the app first in Recent and clears the search. Badges: unread SMS on
+Messages, unread alerts on Alerts, a dot on a card app working in the background (its
+label in list view). Card apps are greyed with "No memory card: card apps are off" when
+`wtui-apps` is not found (`WTUI_APPS_BIN` naming a missing file now means that on a PC),
+and during a call ("In a call: card apps open after it", the owner's rule); OK says why.
+`drawer.conf` (`pinned=`, `recent=` 6, `view=`) is read once into a cache and written
+(write-then-rename) when it changes, never in a call (written by the next tick after
+it). Home is now a view too (same look, the clock canvas-free, the mascot a `canvas`):
+its dock is the first three pins plus Apps (`menubar`, Left/Right wrap), so pinning or
+moving an app changes the dock; Up, Down and right soft open the drawer. The drawer
+rises 24 px and fades in over Home on the shell's GLIDE (`Screen::rises`, the riser drawn
+into a canvas kept only while it moves, opacity ahead of its travel; reduce motion jumps).
+`menu.rs` and `allapps.rs` are gone; `tests/launch.rs` opens apps from Home's drawer with
+`drawer::keys_for(name)` (the shortest T9 keys that put the app first).
+
+Size: the first build put the core at 2,468,661 B, over the PC gate. Fixed in the layer
+and the drawer: the element constructors, `child`/`maybe` and the text setters are not
+inlined (each inlined call copied a whole default element; the drawer's view was 29 KB),
+the drawer state is one non-generic cache with a `dyn` update, short lists use an
+insertion sort (`registry::small_sort`) instead of a `slice::sort` per type, the two
+sheets share one `menu` instantiation, `Inbox`/`Contacts`/`CallLog::new` are built in one
+place. Now core x86-64 text+data **2,392,889 B** (base 2,346,789: **+46,100 B**, gate
+2,400,000 ok), `wtui-apps` 7,000,039 B; `--host` at Home RssAnon 792 kB, 4 threads. PC
+frames while filtering: draw 0.2-0.8 ms, the drawer's view build + layout 0.1-0.75 ms
+(107 nodes for the whole drawer, 15-27 for results). Tests: 211 lib (registry, T9 order,
+pins/recents persistence and the in-call hold, grid focus, the dock) + 10 launch;
+`--no-default-features --lib` 121.
+
+Screens (PC, `wtui-pc.sh`; dark, then Rune light):
+
+| | |
+|---|---|
+| Home, drawer, `252`, `225` after opening Calendar | ![](img/phase5/home.png) ![](img/phase5/drawer.png) ![](img/phase5/search-252.png) ![](img/phase5/search-225.png) |
+| list, Options, pinned Music, the dock after moving it | ![](img/phase5/list.png) ![](img/phase5/options.png) ![](img/phase5/pinned.png) ![](img/phase5/home-pinned.png) |
+| no memory card (grid, list), wasm apps, remove, mid-rise | ![](img/phase5/nocard.png) ![](img/phase5/nocard-list.png) ![](img/phase5/wasm.png) ![](img/phase5/remove.png) ![](img/phase5/rise.png) |
+| light | ![](img/phase5/home-light.png) ![](img/phase5/drawer-light.png) ![](img/phase5/search-252-light.png) ![](img/phase5/search-225-light.png) ![](img/phase5/list-light.png) ![](img/phase5/options-light.png) |
+| light | ![](img/phase5/pinned-light.png) ![](img/phase5/home-pinned-light.png) ![](img/phase5/nocard-light.png) ![](img/phase5/nocard-list-light.png) ![](img/phase5/wasm-light.png) ![](img/phase5/remove-light.png) |
+
+Not as designed: the launch dip (tile to 0.94 before the push) is not there (the push
+starts at once); the focus ring glides to a results tile's new cell, not along with it;
+no `cardq` yet (phase 3), so the conf is written per change; the call log is named
+"History" and no search word starts with "call" or "alarm" (`225` and `252` would find
+more); the wasm list app (`wapps`) stays a card app but is not in the drawer (the drawer
+lists the wasm apps itself); the phone was not run.
+
 **6. Claude, no UI** [implementer]
 `conf`, `api` (body, SSE, errors), `store`, `worker` on the interface of 4.3;
 `scripts/claude-mock.py`; `net::stream` if the net.rs work has landed, else the

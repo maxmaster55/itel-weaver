@@ -155,7 +155,7 @@ pub fn tile_c(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, icon: &[u8],
 /// An app tile with a letter for an icon (a wasm app): the letter in `fg`
 /// on a squircle tinted with `hue`, so apps without an icon still differ.
 pub fn tile_letter(g: &mut Canvas, t: &Theme, x: i32, y: i32, size: i32, ch: char, hue: Rgb, fg: Rgb) {
-    surface_c(g, x, y, size, size, tile_r(size), t.edge, mix(hue, t.panel, 46));
+    surface_c(g, x, y, size, size, tile_r(size), t.edge, mix(hue, t.panel, 64));
     let f = if size >= 32 { &crate::gfx::assets::SB20 } else { &crate::gfx::assets::SB13 };
     let mut b = [0u8; 4];
     let s = ch.encode_utf8(&mut b);
