@@ -116,11 +116,9 @@ fn file(data: &Path) -> PathBuf {
     data.join("drawer.conf")
 }
 
+/// Through the card queue (phase 3): atomic, fsynced, and held while a call is up.
 fn save(data: &Path, c: &Conf) -> std::io::Result<()> {
-    let f = file(data);
-    let tmp = f.with_extension("tmp");
-    std::fs::write(&tmp, c.format())?;
-    std::fs::rename(tmp, f)
+    crate::cardq::put(file(data), c.format(), crate::cardq::When::Now)
 }
 
 /// The cached state of `data` (read from the card the first time), locked.
