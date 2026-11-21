@@ -12,7 +12,7 @@
 //! | field | in wtui-apps |
 //! |---|---|
 //! | `t`, `look` | read from theme.conf at start and on `LookChanged`; `set_look` saves and tells the core |
-//! | `prefs`, `cfg` | read from settings.toml at start and on `PrefsChanged`; `set_prefs` saves and tells the core |
+//! | `prefs`, `cfg` | read from settings.conf at start and on `PrefsChanged`; `set_prefs` saves and tells the core |
 //! | `modem` | a proxy: `send` goes to the core (request ids are remapped there), `status*`/`calls` are the mirror |
 //! | `st`, `st2`, `calls`, `batt` | mirrored from the core (`Status`), read-only |
 //! | `toast` (`say`) | sent to the core, shown by it |

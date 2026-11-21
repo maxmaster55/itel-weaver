@@ -109,7 +109,7 @@ if [ $rss = 1 ]; then
   run=$(mktemp -d "${TMPDIR:-/tmp}/wtui-size.XXXX")
   mkfifo "$run/keys"; mkdir "$run/data"
   # the core alone: devlink (a wtui-apps service) is measured with it off
-  echo "devlink = false" > "$run/data/settings.toml"
+  echo "devlink=false" > "$run/data/settings.conf"
   WTUI_APPS_BIN=$PWD/$apps "$bin" --fbout "$run/fb.raw" --keys "$run/keys" --fake --host --data "$run/data" 2> "$run/err.log" &
   pid=$!
   exec 3> "$run/keys"      # keep the fifo from reading EOF
