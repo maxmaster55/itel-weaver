@@ -256,7 +256,7 @@ impl Dict {
             .map(|(w, s)| (w.as_str(), *s, w.chars().count() == seq.len()))
             .collect();
         // whole words first, then the most used, then the shortest
-        m.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)).then(a.0.len().cmp(&b.0.len())).then(a.0.cmp(b.0)));
+        crate::sort::by(&mut m, |a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)).then(a.0.len().cmp(&b.0.len())).then(a.0.cmp(b.0)));
         m.into_iter().take(limit).map(|x| x.0.to_string()).collect()
     }
     /// The letters to show when nothing matches: the first letter of each key.

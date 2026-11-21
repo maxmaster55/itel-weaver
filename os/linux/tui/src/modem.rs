@@ -831,15 +831,15 @@ impl Worker {
             if parts.len() < n as usize {
                 // parts still coming: leave them on the SIM, show what came
                 let idx = ids[0];
-                parts.sort_by_key(|p| p.0);
+                crate::sort::by_key(&mut parts, |p| p.0);
                 sim.push((Vec::new(), Sms { idx, mine, num, date, text: parts.into_iter().map(|p| p.1).collect() }));
                 continue;
             }
-            parts.sort_by_key(|p| p.0);
+            crate::sort::by_key(&mut parts, |p| p.0);
             let idx = ids[0];
             sim.push((ids, Sms { idx, mine, num, date, text: parts.into_iter().map(|p| p.1).collect() }));
         }
-        sim.sort_by_key(|m| m.1.idx);
+        crate::sort::by_key(&mut sim, |m| m.1.idx);
         let have = store_load(&self.store);
         let moving: Vec<Sms> = sim.iter().filter(|m| !m.0.is_empty()).map(|m| m.1.clone()).collect();
         let stored = if moving.is_empty() { Ok(()) } else { store_add(&self.store, &have, &moving) };
@@ -1000,7 +1000,7 @@ impl Worker {
             Req::Hangup => {
                 // ATH on every SIM with a call (one can ring while the other talks)
                 let mut sims: Vec<u8> = self.sh.lock().unwrap().calls.iter().map(|c| c.sim).collect();
-                sims.sort();
+                crate::sort::small(&mut sims);
                 sims.dedup();
                 if sims.is_empty() {
                     sims.push(0);
