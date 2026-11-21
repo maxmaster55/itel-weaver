@@ -2,6 +2,27 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-21 (day 2, offline): the PS-off lead is ruled out
+
+**Goal 1 (PS-off), result: the flag is 0 on this phone, so it is not the cell-change data loss.** Evidence (V = verified):
+- (V) The flag's source `[0x81C25D60]+17358` lies in stock's config block. It is allocated as 18060 bytes by
+  `0x80E6D830` and filled by `0x80E717C4` -> get_ms_capability `0x80E7B3EE` (block +868) -> `0x80E7B3BE` -> `0x80E7B354`.
+  `0x80E7B354` reads 40 bytes of `NV_PARAM_TYPE_EXPORT_NAS_CUSTOMER_SETTINGS_T` (export type 74) to
+  config+17352. So the flag is **byte 6 of that NV item**.
+- (V) On this phone the item is NV id **0xA12**, the only 40-byte item in nv.bin:
+  `00 00 01 04 01 00 00 08 00 00 03 00 ...`. Saved mocord logs show `NV read 0xa12 (0x28 bytes)`, and stock prints
+  `nas_config_cus_ptr first 5 item : 0,0,1,4,1` (55 times across gprs-20261120 and lte/r*). **Byte 6 = 0x00.**
+- (V) No other code writes NAS-context +4291: the only writer is the 32-byte copy `0x81556358`. The only runtime
+  store near the source, `mn_al_em_api` (a 16-bit write at +17356), does not reach +17358.
+- What PLMN's cell handler `0x81251022` would do: on a non-LTE cell (+36 < 15) with the bit set, it clears the new
+  cell's PS-support flag (msg+28). With the bit 0, that never happens.
+- **So no opt-in "clear" fix was added:** it would clear a bit that is already 0 (dead code).
+  `phoned status` and every "data lost" line still print `PS-off flag F (config C)`.
+  - **One-shot phone check** (any time, no restart): `scripts/with-phone.sh scripts/phone-sh.py 'sh
+    /sdcard/.weaveros/mocord/phoned status'`. Expected: `... PS-off flag 0 (config 0)`.
+  - If it ever shows 1, clear it for one run with `atc -q '!set:ADDR:VALUE'` on the word at
+    `[[0x81C49E5C]]+4288`, top byte bit 0. It reverts on the next mocord start.
+
 ## Latest handoff — 2026-11-21 06:00, overnight loop (max-l5): final summary
 
 **The phone was never connected to max-l5 all night** (checked hourly 21:00 to 06:00: no USB network
