@@ -4,6 +4,22 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 ## Latest handoff — 2026-11-21 (day 2, offline): the PS-off lead is ruled out
 
+**Goal 2 (first-attach failure), not proven, opt-in fix:** phoned's first attach runs the same gate-forcing and
+PDP sequence as the scripts that worked on 2026-11-14/15 (`phone-gprs-attach.sh`, `phone-gprs-data.sh`;
+compared line by line, same addresses and APN, and context 1 via `0x815E01F8` in both). What differs is
+**timing**. phoned attaches right after +CREG registration, and `sim_files` gives the SIM's phonebook/SMS reads
+only 30 s, then attaches even if they are still running. The manual runs attached long after boot. Suspect: the
+PS authentication (a SIM command) waits behind the file reads and the network gives up. The 18:53/18:56 logs
+are on the phone only, so this is unconfirmed. Change: `first_data()` in phoned.
+- Opt-in, in modem.conf: `ATTACH_SIMWAIT=90` (wait up to 90 s more for the SIM files before the first attach)
+  and `ATTACH_TRIES=3` (retry the first attach twice, 20 s apart, before the watcher takes over).
+- Always on: each failure logs `data failed (try i/N: attach failed|no address; SIM files ready|busy;
+  +CGREG: ...; gmm state S, PS-off flag F (config C); T s)`, so the next failure names its case.
+- Host tests: 5 new checks in `scripts/test-phoned.sh`.
+- **Phone test:** put `ATTACH_SIMWAIT=90` and `ATTACH_TRIES=3` in `/sdcard/.weaveros/modem.conf`, then run
+  `phoned restart` a few times. Read `grep -e 'data failed' -e 'first attach' -e 'data up' /tmp/phoned.log`.
+  To revert, delete the two lines.
+
 **Goal 1 (PS-off), result: the flag is 0 on this phone, so it is not the cell-change data loss.** Evidence (V = verified):
 - (V) The flag's source `[0x81C25D60]+17358` lies in stock's config block. It is allocated as 18060 bytes by
   `0x80E6D830` and filled by `0x80E717C4` -> get_ms_capability `0x80E7B3EE` (block +868) -> `0x80E7B3BE` -> `0x80E7B354`.

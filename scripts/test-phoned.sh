@@ -50,4 +50,21 @@ MEM='0x81c49e40=0x1000 0x1860=0'
 check "gmm_diag: NAS context unreadable" "gmm state 0, PS-off flag - (config -)" "$(gmm_diag)"
 MEM=''
 
+# first_data: attach/data_up/sim_files_ready/sleep stubbed; ATT lists the attach results in order
+LOG=$(mktemp); trap 'rm -f "$LOG"' EXIT
+sleep() { :; }
+attach() { r=${ATT%% *}; ATT=${ATT#* }; [ "$r" = 1 ]; }
+data_up() { [ "$UP" = 1 ]; }
+sim_files_ready() { [ "$SIMRDY" = 1 ]; }
+CGREG='+CGREG: 2,1'; GET=''
+ATT='0 0 1 '; UP=1; SIMRDY=1; ATTACH_TRIES=3; ATTACH_SIMWAIT=0; : > "$LOG"
+first_data; check "first_data: third try works" "0 2" "$? $(grep -c 'data failed' "$LOG")"
+check "first_data: failure line" "1" "$(grep -c 'try 1/3: attach failed; SIM files ready; +CGREG: 2,1; gmm state' "$LOG")"
+ATT='0 0 1 '; ATTACH_TRIES=1; : > "$LOG"
+first_data; check "first_data: default is one try" "1 1" "$? $(grep -c 'data failed' "$LOG")"
+ATT='1 '; UP=0; : > "$LOG"
+first_data; check "first_data: no address named" "1" "$(grep -c 'try 1/1: no address; ' "$LOG")"
+ATT='1 '; UP=1; SIMRDY=0; ATTACH_SIMWAIT=10; : > "$LOG"
+first_data; check "first_data: SIM wait logged" "0 1" "$? $(grep -c 'after 10 s more for the SIM files (still busy)' "$LOG")"
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
