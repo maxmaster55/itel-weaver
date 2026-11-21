@@ -179,9 +179,15 @@ impl View for Home {
                 cx.locked = true;
                 Some(Nav::Stay)
             }
-            Ev::Press(Key::Digit(d)) => Some(Nav::Push(Box::new(super::dial::Dial::new(((b'0' + d) as char).to_string())))),
-            Ev::Press(Key::Star) => Some(Nav::Push(Box::new(super::dial::Dial::new("*".into())))),
-            Ev::Press(Key::Hash) => Some(Nav::Push(Box::new(super::dial::Dial::new("#".into())))),
+            // digits, * and # start dialling
+            Ev::Press(k @ (Key::Digit(_) | Key::Star | Key::Hash)) => {
+                let c = match k {
+                    Key::Digit(d) => (b'0' + d) as char,
+                    Key::Star => '*',
+                    _ => '#',
+                };
+                Some(Nav::Push(Box::new(super::dial::Dial::new(c.to_string()))))
+            }
             _ => None,
         }
     }
@@ -194,7 +200,7 @@ impl View for Home {
         let id = e.id.clone();
         let nav = e.open(cx);
         if matches!(nav, Nav::Push(_)) {
-            drawer::update(&cx.data, !cx.calls.is_empty(), |c| c.launched(&id));
+            drawer::update(&cx.data, !cx.calls.is_empty(), &mut |c| c.launched(&id));
         }
         nav
     }
@@ -252,7 +258,7 @@ mod tests {
         let mut h = Home { dock: Vec::new(), gen: 0 };
         h.load_dock(&cx);
         assert_eq!(h.dock.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Phone", "Messages", "Claude"]);
-        drawer::update(&d, false, |c| {
+        drawer::update(&d, false, &mut |c| {
             c.unpin("phone");
             c.pin("music");
             c.pin("calc");

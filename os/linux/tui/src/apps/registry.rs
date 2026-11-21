@@ -222,6 +222,19 @@ impl Entry {
     }
 }
 
+/// Sort a short list (tens of apps) in place, stably: an insertion sort, a
+/// few bytes of code where `slice::sort` costs kilobytes per type in the
+/// resident core.
+pub fn small_sort<T: PartialOrd>(v: &mut [T]) {
+    for i in 1..v.len() {
+        let mut j = i;
+        while j > 0 && v[j - 1] > v[j] {
+            v.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
 /// The order T9 shows what `digits` finds: by name before by search word,
 /// the more recently opened first within each, then the drawer's order.
 /// Returns indices into `all`.
@@ -231,7 +244,7 @@ pub fn search(all: &[Entry], digits: &[u8], recent: &[String]) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, e)| Some((e.rank(digits)?, recent.iter().position(|r| *r == e.id).unwrap_or(usize::MAX), i)))
         .collect();
-    hits.sort();
+    small_sort(&mut hits);
     hits.into_iter().map(|h| h.2).collect()
 }
 

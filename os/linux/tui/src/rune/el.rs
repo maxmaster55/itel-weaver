@@ -278,6 +278,11 @@ pub struct El {
     pub children: Vec<El>,
 }
 
+// The constructors, `child`/`maybe` and the text setters are not inlined:
+// a view calls them a hundred times, and inlined each call was a copy of
+// the whole default element (the drawer's view alone was 29 KB; the resident
+// core has a size gate, docs/design-rune-drawer-claude.md section 0).
+#[inline(never)]
 fn new(kind: Kind) -> El {
     El {
         d: Data {
@@ -309,20 +314,24 @@ fn new(kind: Kind) -> El {
 }
 
 /// A box (a column, as in Rune).
+#[inline(never)]
 pub fn el() -> El {
     new(Kind::Box)
 }
 /// Children side by side.
+#[inline(never)]
 pub fn row() -> El {
     let mut e = new(Kind::Box);
     e.d.lay.row = true;
     e
 }
 /// Children one under another.
+#[inline(never)]
 pub fn col() -> El {
     new(Kind::Box)
 }
 /// `n` equal columns.
+#[inline(never)]
 pub fn grid(n: u8) -> El {
     let mut e = new(Kind::Box);
     e.d.lay.cols = n.max(1);
@@ -333,14 +342,17 @@ pub fn spacer() -> El {
     el().grow()
 }
 /// Text in the body face (Medium 13), in the text colour.
+#[inline(never)]
 pub fn text(s: impl Into<Cow<'static, str>>) -> El {
     new(Kind::Text(Text { s: s.into(), face: &assets::M13, color: C::T(Tok::Ink), truncate: false, wrap: false }))
 }
 /// An icon mask in the text colour.
+#[inline(never)]
 pub fn icon(mask: &'static [u8]) -> El {
     new(Kind::Icon(mask, C::T(Tok::Ink)))
 }
 /// A box the view paints itself (`View::canvas(id, ..)`); give it a size.
+#[inline(never)]
 pub fn canvas(id: u32) -> El {
     new(Kind::Canvas(id))
 }
@@ -500,6 +512,7 @@ impl El {
     }
 
     // ---- text and icons
+    #[inline(never)]
     pub fn font(mut self, f: &'static Face) -> El {
         if let Kind::Text(t) = &mut self.d.kind {
             t.face = f;
@@ -507,6 +520,7 @@ impl El {
         self
     }
     /// The text or icon colour.
+    #[inline(never)]
     pub fn color(mut self, c: impl Into<C>) -> El {
         match &mut self.d.kind {
             Kind::Text(t) => t.color = c.into(),
@@ -516,6 +530,7 @@ impl El {
         self
     }
     /// Cut the text with "…" to its box, which may shrink below the text.
+    #[inline(never)]
     pub fn truncate(mut self) -> El {
         if let Kind::Text(t) = &mut self.d.kind {
             t.truncate = true;
@@ -524,6 +539,7 @@ impl El {
         self
     }
     /// Wrap the text to its box's width.
+    #[inline(never)]
     pub fn wrap(mut self) -> El {
         if let Kind::Text(t) = &mut self.d.kind {
             t.wrap = true;
@@ -532,6 +548,7 @@ impl El {
         self
     }
 
+    #[inline(never)]
     pub fn child(mut self, c: El) -> El {
         self.children.push(c);
         self
@@ -541,6 +558,7 @@ impl El {
         self
     }
     /// The child if there is one (`.maybe(cond.then(|| ...))`).
+    #[inline(never)]
     pub fn maybe(mut self, c: Option<El>) -> El {
         if let Some(c) = c {
             self.children.push(c);

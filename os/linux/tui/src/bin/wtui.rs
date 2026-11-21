@@ -831,7 +831,8 @@ fn main() {
                 (false, Some(l)) => l.draw(r, &cx),
                 _ => sh.stack[n - 1].draw(r, &cx),
             }
-            g.blend_rows(r, BODY_Y, body.h, (q.clamp(0.0, 1.0) * 255.0).round() as u32);
+            // opacity ahead of the rise (sqrt): Home is soon behind it, not through it
+            g.blend_rows(r, BODY_Y, body.h, (q.clamp(0.0, 1.0).sqrt() * 255.0).round() as u32);
         } else if sh.pushing && p < 0.999 && n >= 2 {
             // the old screen eases left under the new one sliding in
             g.view(-slide(p) / 4, BODY_Y, body);

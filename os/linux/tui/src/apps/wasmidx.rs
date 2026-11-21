@@ -38,7 +38,7 @@ pub fn files(dirs: &[PathBuf]) -> Vec<PathBuf> {
         .flat_map(|rd| rd.flatten().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "wasm"))
         .collect();
-    v.sort();
+    crate::apps::registry::small_sort(&mut v);
     v
 }
 

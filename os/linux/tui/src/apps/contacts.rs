@@ -126,6 +126,7 @@ pub struct Contacts {
 }
 
 impl Contacts {
+    #[inline(never)] // several openers (drawer, routes): one copy in the core
     pub fn new() -> Self {
         Contacts { list: List::new(), all: Vec::new(), sim: Vec::new(), reading: false }
     }

@@ -74,6 +74,7 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    #[inline(never)] // several openers (drawer, routes): one copy in the core
     pub fn new() -> Self {
         Inbox { list: List::new(), th: Vec::new(), loading: true }
     }

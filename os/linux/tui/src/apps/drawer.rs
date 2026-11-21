@@ -123,8 +123,9 @@ fn save(data: &Path, c: &Conf) -> std::io::Result<()> {
     std::fs::rename(tmp, f)
 }
 
-/// Run `f` on the cached state of `data` (read from the card the first time).
-fn with<R>(data: &Path, f: impl FnOnce(&mut Cache) -> R) -> R {
+/// The cached state of `data` (read from the card the first time), locked.
+/// Not generic: every caller shares this one body.
+fn cache(data: &Path) -> std::sync::MutexGuard<'static, Option<Cache>> {
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if st.as_ref().is_none_or(|c| c.data != data) {
         // another folder (tests): what waited is written before it goes
@@ -135,30 +136,30 @@ fn with<R>(data: &Path, f: impl FnOnce(&mut Cache) -> R) -> R {
         let gen = st.as_ref().map_or(1, |c| c.gen + 1);
         *st = Some(Cache { data: data.into(), conf, dirty: false, gen });
     }
-    f(st.as_mut().unwrap())
+    st
 }
 
 /// The pins, recents and view.
 pub fn conf(data: &Path) -> Conf {
-    with(data, |c| c.conf.clone())
+    cache(data).as_ref().map(|c| c.conf.clone()).unwrap_or_default()
 }
 
 /// Changes on every change of the state (views rebuild on it).
 pub fn generation(data: &Path) -> u64 {
-    with(data, |c| c.gen)
+    cache(data).as_ref().map_or(0, |c| c.gen)
 }
 
 /// Change the state and write it, unless a call is up (then `flush` writes
-/// it after the call).
-pub fn update(data: &Path, in_call: bool, f: impl FnOnce(&mut Conf)) {
-    with(data, |c| {
+/// it after the call). `f` is `dyn`: one body for every change.
+pub fn update(data: &Path, in_call: bool, f: &mut dyn FnMut(&mut Conf)) {
+    if let Some(c) = cache(data).as_mut() {
         let before = c.conf.clone();
         f(&mut c.conf);
         if c.conf != before {
             c.gen += 1;
             c.dirty = true;
         }
-    });
+    }
     flush(data, in_call);
 }
 
@@ -167,14 +168,12 @@ pub fn flush(data: &Path, in_call: bool) {
     if in_call {
         return;
     }
-    with(data, |c| {
-        if c.dirty {
-            match save(data, &c.conf) {
-                Ok(()) => c.dirty = false,
-                Err(e) => eprintln!("wtui: {}: {e}", file(data).display()),
-            }
+    if let Some(c) = cache(data).as_mut().filter(|c| c.dirty) {
+        match save(data, &c.conf) {
+            Ok(()) => c.dirty = false,
+            Err(e) => eprintln!("wtui: {}: {e}", file(data).display()),
         }
-    });
+    }
 }
 
 /// Forget the cached state (tests: as after a restart).
@@ -522,7 +521,7 @@ impl Drawer {
     fn notice(&self, vx: &Vx, cx: &Cx) -> Option<El> {
         let k = vx.kit();
         let (ic, msg): (&'static [u8], &str) = if !self.card {
-            (&ICON_SDCARD, "No memory card: its apps are greyed")
+            (&ICON_SDCARD, "No memory card: card apps are off")
         } else if Self::in_call(cx) {
             (&ICON_PHONE, "In a call: card apps open after it")
         } else {
@@ -547,10 +546,9 @@ impl Drawer {
                     Opt::View => true,
                     Opt::Remove => removable(e),
                 });
-                kit::menu(
-                    k,
-                    e.name.clone(),
-                    items.map(|o| {
+                // one `menu` instantiation for both sheets: a String and a Vec
+                let rows: Vec<El> = items
+                    .map(|o| {
                         let (label, ic): (&str, &'static [u8]) = match o {
                             Opt::Pin => ("Pin", &ICON_PIN),
                             Opt::Unpin => ("Unpin", &ICON_PIN_OFF),
@@ -568,14 +566,18 @@ impl Drawer {
                             (Opt::Unpin, Some(a)) if a < 3 => it.child(hint(k, "from the dock")),
                             _ => it,
                         }
-                    }),
-                )
+                    })
+                    .collect();
+                kit::menu(k, e.name.clone(), rows)
             }
-            Sheet::Jump => kit::menu(
-                k,
-                "Jump to",
-                groups.iter().enumerate().map(|(gi, g)| kit::menu_item(k, g.title, None, false).key(Id::of("jump").mix(gi as u64)).on_press(act(JUMP, gi as u16)).child(hint(k, &g.items.len().to_string()))),
-            ),
+            Sheet::Jump => {
+                let rows: Vec<El> = groups
+                    .iter()
+                    .enumerate()
+                    .map(|(gi, g)| kit::menu_item(k, g.title, None, false).key(Id::of("jump").mix(gi as u64)).on_press(act(JUMP, gi as u16)).child(hint(k, &g.items.len().to_string())))
+                    .collect();
+                kit::menu(k, String::from("Jump to"), rows)
+            }
             Sheet::Remove(i) => {
                 let e = self.all.get(i)?;
                 let yes = [
@@ -594,15 +596,15 @@ impl Drawer {
         let in_call = Self::in_call(cx);
         match o {
             Opt::Pin => {
-                update(&cx.data, in_call, |c| c.pin(&id));
+                update(&cx.data, in_call, &mut |c| c.pin(&id));
                 cx.say(format!("Pinned {}", self.all[i].name));
             }
             Opt::Unpin => {
-                update(&cx.data, in_call, |c| c.unpin(&id));
+                update(&cx.data, in_call, &mut |c| c.unpin(&id));
                 cx.say(format!("Unpinned {}", self.all[i].name));
             }
             Opt::Left | Opt::Right => {
-                update(&cx.data, in_call, |c| {
+                update(&cx.data, in_call, &mut |c| {
                     c.move_pin(&id, if o == Opt::Left { -1 } else { 1 });
                 });
                 // the focus follows it among the pins
@@ -611,7 +613,7 @@ impl Drawer {
             Opt::Jump => {
                 self.sheet = Some(Sheet::Jump);
             }
-            Opt::View => update(&cx.data, in_call, |c| c.list = !c.list),
+            Opt::View => update(&cx.data, in_call, &mut |c| c.list = !c.list),
             Opt::Remove => {
                 self.sheet = Some(Sheet::Remove(i));
                 vx.set_focus("no");
@@ -619,7 +621,8 @@ impl Drawer {
         }
     }
 
-    /// Delete a wasm app's file, its index line, its pin and recent.
+    /// Delete a wasm app's file, its pin and recent (its index line goes
+    /// stale with the file, so it is not listed; the next index run drops it).
     fn remove(&mut self, i: usize, cx: &mut Cx) {
         let Some(e) = self.all.get(i) else { return };
         let How::Wasm(p) = &e.how else { return };
@@ -627,10 +630,8 @@ impl Drawer {
             cx.say(format!("Could not remove it: {err}"));
             return;
         }
-        let idx: Vec<_> = super::wasmidx::read(&cx.data).into_iter().filter(|x| &x.path != p).collect();
-        let _ = super::wasmidx::write(&cx.data, &idx);
         let (id, name) = (e.id.clone(), e.name.clone());
-        update(&cx.data, Self::in_call(cx), |c| c.forget(&id));
+        update(&cx.data, Self::in_call(cx), &mut |c| c.forget(&id));
         cx.say(format!("{name} removed"));
         self.reload(cx);
     }
@@ -638,13 +639,13 @@ impl Drawer {
     fn launch(&mut self, i: usize, vx: &mut Vx, cx: &mut Cx) -> Nav {
         let Some(e) = self.all.get(i) else { return Nav::Stay };
         if let Some(why) = self.blocked(e, cx) {
-            cx.say(format!("{} {why}", e.name));
+            cx.say(if self.card { format!("{} {why}", e.name) } else { format!("{}: no memory card", e.name) });
             return Nav::Stay;
         }
         let id = e.id.clone();
         let nav = e.open(cx);
         if matches!(nav, Nav::Push(_)) {
-            update(&cx.data, Self::in_call(cx), |c| c.launched(&id));
+            update(&cx.data, Self::in_call(cx), &mut |c| c.launched(&id));
             // back from it: the whole drawer, the app first in Recent
             self.q.clear();
             vx.set_focus(tile_key("recent", &id));
@@ -753,7 +754,7 @@ impl View for Drawer {
                 Some(Nav::Stay)
             }
             Ev::Press(Key::Hash) => {
-                update(&cx.data, Self::in_call(cx), |c| c.list = !c.list);
+                update(&cx.data, Self::in_call(cx), &mut |c| c.list = !c.list);
                 Some(Nav::Stay)
             }
             Ev::Press(Key::Call) => Some(Nav::Push(Box::new(super::calllog::CallLog::new()))),
@@ -887,7 +888,7 @@ mod tests {
     fn pins_survive_a_restart_and_wait_for_the_call() {
         let _l = test_lock();
         let d = tmp("persist");
-        update(&d, false, |c| {
+        update(&d, false, &mut |c| {
             c.unpin("messages");
             c.pin("music");
             c.launched("calc");
@@ -897,7 +898,7 @@ mod tests {
         assert_eq!(c.pinned, ["phone", "claude", "music"]);
         assert_eq!(c.recent, ["calc"]);
         // in a call nothing is written; it is after
-        update(&d, true, |c| c.list = true);
+        update(&d, true, &mut |c| c.list = true);
         assert!(!std::fs::read_to_string(file(&d)).unwrap().contains("view=list"));
         flush(&d, false);
         assert!(std::fs::read_to_string(file(&d)).unwrap().contains("view=list"));
@@ -958,7 +959,7 @@ mod tests {
         let _l = test_lock();
         let dir = tmp("t9");
         let mut cx = cx_at(&dir);
-        update(&dir, false, |c| c.launched("calendar"));
+        update(&dir, false, &mut |c| c.launched("calendar"));
         let mut d = Drawer::new();
         d.reload(&cx);
         let mut vx = Vx::default();
@@ -998,7 +999,7 @@ mod tests {
         let phone = d.all.iter().find(|e| e.id == "phone").unwrap();
         assert_eq!(d.blocked(phone, &cx), None, "core screens open without it");
         let t = laid(&d, &cx);
-        assert!(t.texts().contains(&"No memory card: its apps are greyed"));
+        assert!(t.texts().contains(&"No memory card: card apps are off"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
