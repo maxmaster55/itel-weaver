@@ -28,11 +28,13 @@
 # Host builds on the owner's NixOS machine need RUSTFLAGS="-Clinker-features=-lld".
 set -uo pipefail
 
-# PC gate: x86-64 `size` text+data of the core (wtui), in bytes: the design's
-# ceiling since phase 2 emptied the core (section 0 of
+# PC gate: x86-64 `size` text+data of the core (wtui), in bytes (section 0 of
 # docs/design-rune-drawer-claude.md: ceiling 2.4 MB, target 2.1 MB). Phase 2
-# measured 2,344,746 B.
-PC_GATE_BYTES=2400000
+# measured 2,344,746 B, phase 5 2,409,963 B; the core trim of 2026-11-21
+# (settings.conf without toml/serde, one shared sort, deflated font atlases)
+# brought it to 2,049,115 B, and the gate follows it (rounded up to 10 KB) so
+# growth is a decision, not drift.
+PC_GATE_BYTES=2050000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tui=$root/os/linux/tui
