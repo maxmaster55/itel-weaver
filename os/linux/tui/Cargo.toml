@@ -37,7 +37,7 @@ required-features = ["apps"]
 # `apps`: the modules that run only in `wtui-apps` (section 5) and the
 # dependencies only they use, so the core has no TLS, wasm, decoders or JSON.
 default = ["apps"]
-apps = ["dep:serde", "dep:serde_json", "dep:miniz_oxide", "dep:wasmi", "dep:weaver-rt", "dep:rustls", "dep:webpki-roots",
+apps = ["dep:serde", "dep:serde_json", "dep:wasmi", "dep:weaver-rt", "dep:rustls", "dep:webpki-roots",
         "dep:png", "dep:jpeg-decoder", "dep:gif", "dep:flate2", "dep:nanomp3", "dep:lewton", "dep:libsonic"]
 
 [dependencies]
@@ -56,8 +56,9 @@ serde = { version = "1", features = ["derive"], optional = true }
 # devlink services (src/devsvc.rs), the Agent and Claude: JSON in and out (apps)
 serde_json = { version = "1", optional = true }
 libc = "0.2"
-# devlink's screenshots (PNG), the Reader's epub (apps)
-miniz_oxide = { version = "0.8", optional = true }
+# the font atlases are deflated in the binary (build.rs, gfx::Atlas); also
+# devlink's screenshots (PNG) and the Reader's epub (apps)
+miniz_oxide = "0.8"
 # wasm apps (src/wasm.rs): wasmi, with weaver-rt compiling modules off the UI thread
 # default-features off: no wasm text format (wast, wat, wasm_encoder: ~0.5 MB, unused). weaver-rt
 # (vendored, same change in its Cargo.toml) must not re-enable it: features unify.
@@ -84,6 +85,8 @@ libsonic = { version = "0.1", optional = true }
 [build-dependencies]
 # rasterises the Inter faces into atlases at build time (no TTF at run time)
 ab_glyph = "=0.2.21"
+# deflates the atlases (inflated at run time by the same crate)
+miniz_oxide = "0.8"
 weaver-icons = { git = "https://github.com/maxmaster55/weaver-icons", rev = "841ef1aefe275b92144481496b0f34a0b985709b", default-features = false, features = ["lucide"] }
 
 [workspace]
