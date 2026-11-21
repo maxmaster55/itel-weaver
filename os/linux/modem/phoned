@@ -291,6 +291,9 @@ data_check2() {
 # the time since the first try started.
 ATTACH_SIMWAIT=${ATTACH_SIMWAIT:-0}
 ATTACH_TRIES=${ATTACH_TRIES:-1}
+# a non-number from modem.conf would make the tests below fail with "bad number" (status 2): retry forever
+case $ATTACH_SIMWAIT in ''|*[!0-9]*) ATTACH_SIMWAIT=0 ;; esac
+case $ATTACH_TRIES in ''|*[!0-9]*|0) ATTACH_TRIES=1 ;; esac
 first_data() {
     fd_t0=$(cut -d. -f1 /proc/uptime); fd_w=0
     while [ $fd_w -lt "$ATTACH_SIMWAIT" ] && ! sim_files_ready; do sleep 5; fd_w=$((fd_w + 5)); done

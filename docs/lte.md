@@ -1015,3 +1015,17 @@ module 0, 0x6081003F for module 1: the second byte of `0x81840038`) and retires 
 (`already on`), because it would save the hook as the original. Not addressed: the unhook-call-rehook pattern is not
 atomic if two stock threads enter the same hook at once (this is the same as every hook in mocord). Build:
 /mnt/data/agent-scratch/lte8/bin/mocord (c1068262…), `txinit txtest` OK.
+
+#### 2026-11-21: t1/t2 are one command each (prepared, not run)
+
+`scripts/phone-lte-run.sh` wraps the 2026-11-18 plan for the lte8 build (per-job secbounce, sha256 c1068262...).
+- Subcommands, each run through `scripts/with-phone.sh`: `install`, `t1`, `t2`, `check`, `clean`.
+- `install` copies the binary to `/sdcard/.weaveros/lte/t8/mocord`: `.new`, then sync, then `mv`, then sha256 check.
+  It is never copied over /bin or the card's mocord.
+- `t1`/`t2` refuse unless that file matches the build. They print MemAvailable and swaps, then run
+  `phone-lte-test.sh` with the env above (`MOCORD=.../t8/mocord`; t2 adds `MOCORD_ADXDROP=2 LTE_DATA=1`).
+  Afterwards they grep the expected lines (`secbounce on`, `slot K ctx C module M done`, `unmatched`, `ltelock:`,
+  CEREG, dsp assert, ADX drops, data/ping) and run `check`: CREG, mdm0 address, which mocord runs.
+- The preconditions above still hold: the owner's OK, the phone not in use, and a fresh LTE DSP. lte8's data
+  files are byte-identical to lte7's; the run uses the card's data dir, so only the binary changes.
+

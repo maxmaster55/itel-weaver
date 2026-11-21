@@ -2,7 +2,27 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-21 (day 2, offline): the PS-off lead is ruled out
+## Latest handoff — 2026-11-21 (day 2, offline): PS-off ruled out, first-attach opt-in fix, LTE runs prepared
+
+No phone today (owner: "continue working without the phone"). Nothing flashed, nothing run on the phone.
+Summary:
+- **Goal 1:** PS-off ruled out. The flag is NV 0xA12 byte 6, which is 0. Details below.
+- **Goal 2:** first-attach failure. Suspect: SIM file reads still running at attach time. Opt-in fix:
+  `ATTACH_SIMWAIT=90 ATTACH_TRIES=3` in modem.conf, plus a self-explaining failure line. Sonnet review: one bug
+  (a non-numeric ATTACH_TRIES looped forever), fixed with input validation and a test. 19 host checks pass under
+  sh and busybox ash.
+- **Goal 3:** LTE t1/t2 are one command each: `scripts/with-phone.sh scripts/phone-lte-run.sh install|t1|t2|check|clean`
+  (docs/lte.md, 2026-11-21). No further offline LTE work was started. The open LTE questions (DSP command cadence
+  under drops, data over the bearer) need the phone.
+- **Next phone session, in order:**
+  1. Update the card's phoned (keep a `.bak`).
+  2. `phoned status`: expect `PS-off flag 0 (config 0)`.
+  3. Set the two ATTACH_ keys and restart phoned a few times to test the first attach.
+  4. The gprs trace for the cell-change loss.
+  5. With the owner's OK: phone-lte-run.sh install, t1, then t2.
+
+### Details (day 2)
+
 
 **Goal 2 (first-attach failure), not proven, opt-in fix:** phoned's first attach runs the same gate-forcing and
 PDP sequence as the scripts that worked on 2026-11-14/15 (`phone-gprs-attach.sh`, `phone-gprs-data.sh`;

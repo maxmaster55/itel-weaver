@@ -67,4 +67,8 @@ first_data; check "first_data: no address named" "1" "$(grep -c 'try 1/1: no add
 ATT='1 '; UP=1; SIMRDY=0; ATTACH_SIMWAIT=10; : > "$LOG"
 first_data; check "first_data: SIM wait logged" "0 1" "$? $(grep -c 'after 10 s more for the SIM files (still busy)' "$LOG")"
 
+# a bad modem.conf value falls back to the default (sourced again: the check runs at load time)
+r=$(ATTACH_TRIES=3x ATTACH_SIMWAIT=abc PHONED_LIB=1 sh -c '. "$1"; echo "$ATTACH_TRIES $ATTACH_SIMWAIT"' _ "$(dirname "$0")/../os/linux/modem/phoned")
+check "ATTACH_* bad values -> defaults" "1 0" "$r"
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }
