@@ -32,17 +32,20 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
   - **`os/linux/tui/src/bin/wtui.rs` & `os/linux/tui/src/modem.rs`:** When the screen blanks (`cx.asleep = true`), main loop `poll()` timeout backs off `250 ms -> 1000 ms`, battery sysfs/ADI polling backs off `5 s -> 30 s`, and `Modem::set_asleep(true)` slows background AT status polling `6 s -> 60 s`, periodic `AT+CLCC` `2 s -> 10 s` (URCs `RING`/`+CRING`/`+CLIP`/`+CMTI` still wake immediately via TCP `fill()`), and worker idle sleep `60/100 ms -> 250/250 ms`. Waking the screen triggers an immediate refresh.
   - **`os/linux/rootfs/src/mocord.c`:** `serve_entry()` backs off its ThreadX sleep from `20 ms` (50 Hz) to `100 ms` (10 Hz) after 2 s of AT/call/speech inactivity, and `mt_alert_poll()` uses wall-clock `100 ms` (`serve_ms()`) instead of iteration count.
 
+- **Audio Sysfs Call-Ownership Guards (`os/linux/kernel/drivers/itel/ums9117-audio.c`):**
+  - Added `APB_VBC_AP` (`call_check`) `-EBUSY` guards to `spk_gain_store`, `mic_gain_store`, `route_store`, and `hp_gain_store` so headset jack changes or gain writes during an active GSM call cannot mutate SC2720 codec registers owned by stock's voice stack.
+
 ### 3. Offline Build & Test Results
 - `scripts/test-mocord-at.sh`: PASS
 - `scripts/test-phoned.sh` (50 checks) & `scripts/test-usbmode.sh`: PASS
 - `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **255 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100` and `refresh_falls_back_to_cereg_on_lte`)
 - `scripts/wtui-size.sh --check`: PASS (`2,252,392 B <= 2,400,000 B`)
 - `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `583bf8b894b2cda1...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 41 hooks; `qemu-arm` `txinit txtest` smoke test PASS)
-- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `af8fbea580e889035801514a4b4b13926555973056c4be71925ef40979d4ac57`, free space `0x15771c`)
+- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `c5d79be499ade76fed1b58ca54d54933b4a1f144798629e1e28c06c09604c50c`, free space `0x15761c`)
 
 ### 4. Next Phone Session (When Reconnected)
 1. Push updated `/mnt/data/agent-scratch/mocord/{bin/mocord,hooks.txt}` and `os/linux/modem/{phoned,lte-test.sh}` to `/sdcard/.weaveros/mocord/` (and `/sdcard/.weaveros/lte-test.sh`).
-2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 af8fbea580e889035801514a4b4b13926555973056c4be71925ef40979d4ac57`) via `wota` to install the new `wtui` (sleep backoff + `!answer` + LTE status) and kernel MUSB `poll_until` + fixed USB MAC.
+2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 c5d79be499ade76fed1b58ca54d54933b4a1f144798629e1e28c06c09604c50c`) via `wota` to install the new `wtui` (sleep backoff + `!answer` + LTE status) and kernel fixes (MUSB `poll_until`, fixed USB MAC, audio sysfs call-guards).
 3. Test incoming call answering from another phone (`ATA` + `!answer` fallback -> verify `+CLCC` transitions to `stat=0` and two-way voice works).
 4. For LTE testing: ensure a fresh cold power cycle (`poweroff -f`, as the LTE DSP stays silent after warm `reboot -f`), then run `sh /sdcard/.weaveros/lte-test.sh 90 prio:LGRANT+Task:11 secbounce adxwait` or set `LTE=1` in `/sdcard/.weaveros/modem.conf` and restart `phoned`.
 

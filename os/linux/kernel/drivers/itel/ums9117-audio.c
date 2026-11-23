@@ -1714,6 +1714,11 @@ static ssize_t spk_gain_store(struct device *dev, struct device_attribute *attr,
 	if (kstrtouint(buf, 0, &v) || v > 15)
 		return -EINVAL;
 	mutex_lock(&a->pwr);
+	if (a->da && call_check &&
+	    (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)) {
+		mutex_unlock(&a->pwr);
+		return -EBUSY;
+	}
 	spk_gain = v;
 	if (a->da) {
 		a->adi_err = 0;
@@ -1885,6 +1890,11 @@ static ssize_t mic_gain_store(struct device *dev, struct device_attribute *attr,
 	if (kstrtouint(buf, 0, &v) || v > 7)
 		return -EINVAL;
 	mutex_lock(&a->pwr);
+	if (a->ad && call_check &&
+	    (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)) {
+		mutex_unlock(&a->pwr);
+		return -EBUSY;
+	}
 	mic_gain = v;
 	if (a->ad) {
 		a->adi_err = 0;
@@ -1931,6 +1941,11 @@ static ssize_t route_store(struct device *dev, struct device_attribute *attr,
 	else
 		return -EINVAL;
 	mutex_lock(&a->pwr);
+	if (a->da && a->out_hp != hp && call_check &&
+	    (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)) {
+		mutex_unlock(&a->pwr);
+		return -EBUSY;
+	}
 	a->hp = hp;
 	if (a->da && a->out_hp != hp) {
 		a->adi_err = 0;
@@ -1963,6 +1978,11 @@ static ssize_t hp_gain_store(struct device *dev, struct device_attribute *attr,
 	if (kstrtouint(buf, 0, &v) || v > 15)
 		return -EINVAL;
 	mutex_lock(&a->pwr);
+	if (a->da && a->out_hp && call_check &&
+	    (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)) {
+		mutex_unlock(&a->pwr);
+		return -EBUSY;
+	}
 	hp_gain = v;
 	if (a->da && a->out_hp) {
 		a->adi_err = 0;
