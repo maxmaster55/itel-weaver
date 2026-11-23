@@ -2,6 +2,38 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-23 (offline swarm): Modem RE root causes, kernel/mocord/services/wtui stability overhaul, disk & Nix cleanup
+
+No phone attached. Nothing flashed, nothing run on the phone. Consolidated `claude/drivers-takeover` onto `4309ef0`, cleaned ~24 GiB on `/mnt/data` + ~1.8 GiB in `/tmp` + 914 MiB Nix GC, pinned `itel-linux`, updated `~/.agents/skills/nix-disk/SKILL.md` and `~/Projects/nixos_conf/configuration.nix` (ready for owner's `sudo nixos-rebuild switch`).
+
+### Verified Firmware RE Root Causes (IDA Pro 9.5 + `fulldec` + `kernel-exact.elf` + `user-analysis.elf`)
+- **GPRS cell-change detach (`0x80F0063A`):** MM/GMM `PLMN_CELL_IND` handler unconditionally clobbers `*(msg+28) = 0` on GSM cells whenever per-SIM data-enabled flag `[[0x81C49E5C + 4*sim]] + 4601 == 0` (never set by `phoned`). `0x80EFFA6A` then keeps `[gmm+2144] == 3`, sets `[gmm+2148] = 15`, and suspends LLC/SM (`+CGREG: 2,0`, `+CGATT: 0`). **Fix:** call `!call:0x81505E74:<sim>:1:1` in `phoned` before `sim_and_radio_on` and on SIM switch.
+- **SIM 2 `AT+CGDCONT` rejection (`0x88B4112C`):** ATC validator excludes `cid 1`/`11` with error `3`. **Fix:** `data_up2()` now calls `!call:0x815E01F8:1:$m:0` and reads IP/DNS from `NETIF2=0x81E7836C` (`0x81E70BEC + 30592`).
+- **LTE SEC DMA & SPI 54 (`0x8183FCAE`, `0x8183FA61`, `0x8159ED9E`, `0x815A03E6`):** Keys `w[3]`/`w[4]` are CPU register-written (not DMA'd). Descriptors are 2D scatter-gather (`n[0]=nextPdu`, `n[1]=nextSegment`, segments up to `0x2800` B, `n[5]` = HW MAC). `0x8183FA61` only reads `0x60810028`, acks `0x6081002C`, and sets an event flag — **SPI 54 is safe in `/dev/mocirq`**.
+- **VBC handoff (`0x81812E50`), ADI (`0x8102F91E`/`96E`/`9B8`/`9E2`), & `AT+SSAM=3` (`0x88BF1308`):** Confirmed `APB_VBC_AP` (`0xC0000`) is exact for `uaud_foreign()`; `adi_phy.c` has no atomic RMW; `AT+SSAM=3` crashes because `0x88426E7E(1)` needs parked `T_P_APP`.
+
+### Landed & Verified Changes (`6a0d54f`)
+- **Kernel (`9e4cb3c`, `1be915e`):** `ums9117-audio.c` playback/FM `uaud_foreign()` guard + `uaud_pcm_close` call guard & `synchronize_irq` UAF fix + `regs_show`/`mic_show` locks; shared cross-driver `ums9117-adi.c` mutex with 200 us bounded `preempt_disable()` window; `ums9117-keypad.c` unified ADI + exponential backoff recovery (no permanent `red_off`); `ums9117-lcd.c` preemptible `hw_lock` mutex (no 20-150 ms IRQ masking) + waitqueue when blanked; `ums9117-pmic.c` dedicated `SCHED_FIFO 60` freeze-watchdog kthread + `p->lock` fixes; `ums9117-musb.c` gated 1 kHz hrtimer; `it9220.dts` SPI 54 in `mocirq` + `panic=5` (`CONFIG_PANIC_TIMEOUT=5`).
+- **`mocord` (`4ff28f9`, `5f9251f`):** Fix AT TCP slot leak on reset/error; bind `127.0.0.1:4750` by default (`MOCORD_BIND_ALL=1` opt-in); `!get`/`!set`/`!call` bounds + `sigsetjmp` fault guards; line-anchored `at_result()` framing + ASan/UBSan tests; signal-safe `phys_alias()`, `EINTR`-safe `say_start()`, async-signal-safe `on_segv`/`on_ill`, non-`virq_off` stack faulting in `lte_lock()`; atomic `hook_common` trampoline for `secbounce`/`secstatus`, 2D scatter-gather + `n[5]` MAC copyback, SPI 54 forwarding with `MOCORD_SECPOLL` fallback, per-slot `adxd_buf`.
+- **Services (`24fef0a`, `d11ab3e`):** `init` `/tmp` 6M + `/run` 2M caps, log rotation, PID 1 reaping; `usbmode` `/dev/mmcblk0p1` support, `mocord` exit wait + `umount`-fail rollback (+ `scripts/test-usbmode.sh`); `phoned` `0x81505E74` cell-detach fix, `0x815E01F8:1`/`0x81E7836C` SIM 2 data, `stop_mocord` SIGKILL fallback, `p/m != 0` & APN bounds, `pidof mocord` loop checks, `resolv.conf`/`wlan0` preservation; `wcnd` `SIGTERM`/`SIGINT` cleanup, log cap, async PBKDF2; `soak.sh` RAM/swap/tmp/zombie/RSS telemetry.
+- **`wtui` (`c86e997`):** Double-fork zombie reaping in `apps::spawn` + blocking `Term` waitpid; `FBIOBLANK` on sleep/wake; clean `SIGTERM` exit restoring tty & reaping `wtui-apps`; off-UI-thread `cardq-io` flusher; `devlink` conn/line/header/body caps + `audit` mutex + `devsvc::shell` `Busy`/rlimit + `devrun::exec` non-blocking `poll(2)` grandchild drain; `modem.rs` 64 KiB `buf` cap, SMS prompt timeout reconnect, outgoing-dial `stop_for_call`/`call_start`, `roam_cut` reset.
+
+### Offline Verification Results (`6a0d54f`)
+- `scripts/test-mocord-at.sh`: PASS (ASan + UBSan)
+- `scripts/test-phoned.sh` & `scripts/test-usbmode.sh`: PASS (`sh` & `busybox ash`)
+- `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **238 passed, 0 failed, 0 warnings**
+- `scripts/wtui-size.sh --check`: PASS (`2,385,496 B <= 2,400,000 B`)
+- `nix develop .#linux -c scripts/build-mocord.sh`: PASS
+- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `870efd8cbae42c7ff97566a4b6dbcab7365aeaf86017da1cf9846258eb2da77f`, `userimg_image.py check` PASS, free space `0x13ed3c`)
+
+### Next Phone Session (Owner-Initiated, In Order)
+1. Back up current `/sdcard/.weaveros/mocord/{mocord,phoned}` (`.bak`), push new `mocord` & `phoned` (and `wcnd` if on card).
+2. Test GPRS first-attach and 15+ min cell-change endurance (`0x81505E74` fix) + check `phoned status` and `scripts/soak.sh`.
+3. Test incoming/outgoing call audio coexistence (ringtone -> `ATA`, outgoing dial during voice memo) and `usbmode files` -> `net` remount on partitioned SD card.
+4. With owner approval, OTA-install `/mnt/data/agent-scratch/linux/user-linux.bin` (`wota write` + `wota verify`, UserImg only) to activate kernel driver fixes (`audio`, `adi`/`keypad`, `lcd`, `pmic`, `musb`, SPI 54, `panic=5`).
+5. Run LTE `scripts/with-phone.sh scripts/phone-lte-run.sh install|t1|t2` to verify hardware SPI 54 + 2D scatter-gather `secbounce`.
+6. Optional host step: review `~/Projects/nixos_conf/configuration.nix` diff and run `sudo nixos-rebuild switch`.
+
 ## Latest handoff — 2026-11-21 (day 2, offline): PS-off ruled out, first-attach opt-in fix, LTE runs prepared
 
 No phone today (owner: "continue working without the phone"). Nothing flashed, nothing run on the phone.
