@@ -51,6 +51,7 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 - `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **255 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100` and `refresh_falls_back_to_cereg_on_lte`)
 - `scripts/wtui-size.sh --check`: PASS (`1,753,020 B <= 2,050,000 B` PC core gate; ARM `wtui` `2,252,392 B`)
 - `W=1` compile check on `ums9117-{irqfwd,lcd,pmic,gsmdsp,wcn}.o`: **0 warnings**
+- `nix develop .#kernel -c python3 src/re/ata_answer_emu.py`: **3/3 PASS** (Unicorn check on real `user.bin` `0x886A70FC` + `kernel.bin` `0x8174CCF0`/`0x8174CE42`: reproduces baseline `+CME ERROR: 100`, proves `h_mn_can_connect` routes `ATA` -> `MNCALL_ConnectCall` -> MN req `8196` + `0xA161` + `0x88BE0F14` + `LAYER1_VOICE_ON`, and verifies direct `!answer` fallback)
 - `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `583bf8b894b2cda1...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 41 hooks; `qemu-arm` `txinit txtest` smoke test PASS)
 - `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `73d4dfbb2b72fda8d5e6d857180082afbe8f2037bd1905a354aad59123ab1d25`, free space `0x157a7c`)
 
