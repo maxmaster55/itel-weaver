@@ -696,14 +696,26 @@ static int fm_cmd(unsigned id, const uint8_t *pl, size_t n, uint8_t *resp, size_
  * handshake is done. If it does not: power cycle, firmware, handshake (the
  * same steps as `probe`, without the tests).
  */
+static const char *chip_fw_path(void)
+{
+	if (access(fw_path, R_OK) == 0)
+		return fw_path;
+	if (access("/lib/firmware/itel/wcn.bin", R_OK) == 0)
+		return "/lib/firmware/itel/wcn.bin";
+	return NULL;
+}
+
 static int chip_up(void)
 {
+	struct wcn_info info;
+	const char *fw;
 	int r;
 
-	if (wake() == 0)
+	if (ioctl(fd, WCN_IOC_INFO, &info) == 0 && info.cpu_running && wake() == 0)
 		return 0;
-	printf("chip does not answer: power cycle, firmware %s, handshake\n", fw_path);
-	if (access(fw_path, R_OK)) {
+	fw = chip_fw_path();
+	printf("chip does not answer: power cycle, firmware %s, handshake\n", fw ? fw : fw_path);
+	if (!fw) {
 		printf("no firmware file %s (scripts/wcn-card-files.sh)\n", fw_path);
 		return -ENOENT;
 	}
@@ -713,7 +725,7 @@ static int chip_up(void)
 		if (ioctl(fd, WCN_IOC_POWER, &v) < 0)
 			return -errno;
 	}
-	cmd_load(fw_path, 1);
+	cmd_load(fw, 1);
 	sleep(1);
 	r = handshake(cal_path, NULL);
 	return r ? -EIO : wake();
@@ -778,7 +790,15 @@ static int cmd_fm(int argc, char **argv)
 	if (!strcmp(argv[0], "stop")) {
 		fm_route("0");
 		pl[0] = 0;
-		return fm_cmd(18, pl, 1, resp, &rn) ? 1 : 0;
+		r = fm_cmd(18, pl, 1, resp, &rn) ? 1 : 0;
+#ifndef WCN_LIB
+		{
+			uint32_t v = WCN_POWER_OFF;
+
+			ioctl(fd, WCN_IOC_POWER, &v);
+		}
+#endif
+		return r;
 	}
 	if (!strcmp(argv[0], "play") && argc > 1) {
 		unsigned f = mhz10(argv[1]);
@@ -946,10 +966,23 @@ static void cmd_probe(const char *fw, const char *cal)
 	printf("== 2. is the firmware answering? (chip id through direct transfer)\n");
 	ok = rd32(REG_CHIP_ID, &id) == 0;
 	printf("chip id read: %s %08x\n", ok ? "ok" : "FAILED", id);
-	if (!i.cpu_running && fw) {
-		printf("== 2b. firmware not started by the kernel: loading %s\n", fw);
-		cmd_load(fw, 1);
-		sleep(1);
+	if (!ok) {
+		uint32_t v = WCN_POWER_CYCLE;
+
+		printf("== 2a. chip powered off: power cycling\n");
+		if (ioctl(fd, WCN_IOC_POWER, &v) < 0)
+			die("power cycle");
+		ok = rd32(REG_CHIP_ID, &id) == 0;
+		printf("chip id after power cycle: %s %08x\n", ok ? "ok" : "FAILED", id);
+	}
+	if (!i.cpu_running) {
+		const char *use_fw = fw ? fw : chip_fw_path();
+
+		if (use_fw) {
+			printf("== 2b. firmware not started by the kernel: loading %s\n", use_fw);
+			cmd_load(use_fw, 1);
+			sleep(1);
+		}
 	}
 	printf("== 3. handshake (calibration block, chip ready)\n");
 	if (handshake(cal, "/tmp/wcn-cali-result.bin")) {

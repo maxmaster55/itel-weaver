@@ -523,7 +523,7 @@ impl Screen for CallScreen {
                     self.connected_at = Some(Instant::now());
                     self.ssam_id = incall::on_connect();
                 }
-                if c.stat != 4 || self.answering.is_some_and(|t| t.elapsed().as_millis() > ANSWER_WAIT_MS) {
+                if (c.stat != 4 && c.stat != 5) || self.answering.is_some_and(|t| t.elapsed().as_millis() > ANSWER_WAIT_MS) {
                     // connected, or the modem did not take it: Answer works again
                     // (the modem side says why, see modem::Worker::answer)
                     self.answering = None;

@@ -55,6 +55,7 @@
 #include <linux/wait.h>
 #include <linux/workqueue.h>
 
+#include "ums9117-adi.h"
 #include "ums9117-wcn-uapi.h"
 
 #define WCN_FIRMWARE		"itel/wcn.bin"
@@ -84,14 +85,20 @@
 #define WCN_GPIO_RESET		17
 #define WCN_GPIO_INT		18	/* the chip's "pub_int" line to the AP */
 
+/* Marlin2 power rail and 32 kHz clock (same addresses as ums9117-mmc.c) */
+#define AON_APB_PHYS		0x402e0000u	/* +0x1004 set, +0x2004 clear */
+#define AON_WCN_32K		BIT(2)
+#define ADI_VDDWCN_PD		0x40608cacu	/* bit 0 = power down */
+#define ADI_VDDWCN_VOL		0x40608cb0u	/* low 6 bits */
+
 #define REG_CHIP_ID		0x603003fcu
 #define REG_SDIO_PRIORITY	0x60300150u
 #define REG_CP_RESET		0x40060288u
 #define CP_START_ADDR		0u
 
-static bool start = true;
+static bool start;
 module_param(start, bool, 0444);
-MODULE_PARM_DESC(start, "Load and start the firmware (0: only read the chip id)");
+MODULE_PARM_DESC(start, "Load and start the firmware at boot (0: power off until used)");
 
 
 struct wcn {
@@ -101,10 +108,13 @@ struct wcn {
 	u32 chip_id;
 	const char *state;
 	u32 fw_size;
+	bool powered;		/* vddwcn + 32 kHz + CHIP_EN + SDIO1 clock active */
 	bool cpu_running;
 	u8 *buf;		/* WCN_CHUNK bytes, DMA-safe */
 
 	void __iomem *gpio;	/* mapped on first use of the interrupt or the pins */
+	void __iomem *aon;	/* AON APB for 32 kHz clock gate */
+	struct ums9117_adi adi;	/* SC2720 ADI for vddwcn LDO */
 	struct miscdevice misc;
 	/* chip interrupt (GPIO 18) */
 	int irq;		/* the GPIO block's GIC line, from the DT (2nd interrupt) */
@@ -127,6 +137,7 @@ static struct wcn *wcn_dev;	/* the one chip; set when /dev/wcn exists */
 int mmc_io_rw_extended(struct mmc_card *card, int write, unsigned int fn,
 		       unsigned int addr, int incr_addr, u8 *buf,
 		       unsigned int blocks, unsigned int blksz);
+void mmc_power_off(struct mmc_host *host);
 
 /*
  * One function-1 CMD53 transfer the way stock's host helper does it
@@ -361,6 +372,8 @@ static int wcn_func_setup(struct wcn *w)
 	return ret;
 }
 
+static int wcn_power(struct wcn *w, u32 how);
+
 static void wcn_work(struct work_struct *work)
 {
 	struct wcn *w = container_of(work, struct wcn, work);
@@ -368,6 +381,7 @@ static void wcn_work(struct work_struct *work)
 	int ret;
 
 	mutex_lock(&w->io);
+	w->powered = true;
 	ret = wcn_func_setup(w);
 	if (ret) {
 		dev_err(dev, "function 1 set-up failed: %d\n", ret);
@@ -383,8 +397,12 @@ static void wcn_work(struct work_struct *work)
 	}
 	dev_info(dev, "Marlin2 chip id %08x\n", w->chip_id);
 	w->state = "chip found";
-	if (start)
+	if (start) {
 		wcn_load(w, true);
+	} else {
+		/* Power Marlin2 completely off until Wi-Fi/BT/FM is opened */
+		wcn_power(w, WCN_POWER_OFF);
+	}
 out:
 	mutex_unlock(&w->io);
 }
@@ -584,23 +602,63 @@ static int wcn_irq_config(struct wcn *w, struct file *f, u32 mode)
 
 /* ---- chip power ---- */
 
+static int wcn_power_map(struct wcn *w)
+{
+	int ret = wcn_gpio_map(w);
+
+	if (ret)
+		return ret;
+	if (!w->aon)
+		w->aon = devm_ioremap(&w->func->dev, AON_APB_PHYS, 0x3000);
+	if (!w->adi.base)
+		w->adi.base = devm_ioremap(&w->func->dev, UMS9117_ADI_PHYS,
+					   UMS9117_ADI_SIZE);
+	return (w->aon && w->adi.base) ? 0 : -ENOMEM;
+}
+
+static void wcn_rails_off(struct wcn *w)
+{
+	wcn_gpio_out(w, WCN_GPIO_RESET, 0);
+	wcn_gpio_out(w, WCN_GPIO_CHIP_EN, 0);
+	ums9117_adi_update(&w->adi, ADI_VDDWCN_PD, 0, 1);
+	writel_relaxed(AON_WCN_32K, w->aon + 0x2004);
+}
+
 /* Stock power-up pulses (docs/connectivity.md), then a new card start through the MMC core. */
 static int wcn_power(struct wcn *w, u32 how)
 {
 	int ret;
 
-	ret = wcn_gpio_map(w);
+	ret = wcn_power_map(w);
 	if (ret)
 		return ret;
 	if (how == WCN_POWER_OFF) {
-		wcn_gpio_out(w, WCN_GPIO_RESET, 0);
-		wcn_gpio_out(w, WCN_GPIO_CHIP_EN, 0);
+		if (!w->powered) {
+			w->cpu_running = false;
+			w->fw_size = 0;
+			w->state = "chip powered off";
+			return 0;
+		}
+		wcn_irq_release(w);
+#ifndef MODULE
+		sdio_claim_host(w->func);
+		mmc_power_off(w->func->card->host);
+		sdio_release_host(w->func);
+#endif
+		wcn_rails_off(w);
+		w->powered = false;
 		w->cpu_running = false;
-		w->state = "chip powered off by /dev/wcn";
+		w->fw_size = 0;
+		w->state = "chip powered off";
+		dev_info(&w->func->dev, "Marlin2 powered off (vddwcn + 32k + SDCLK off)\n");
 		return 0;
 	}
+	w->powered = false;
 	w->cpu_running = false;
 	w->fw_size = 0;
+	writel_relaxed(AON_WCN_32K, w->aon + 0x1004);
+	ums9117_adi_update(&w->adi, ADI_VDDWCN_VOL, 0x3f, 0x3f);
+	ums9117_adi_update(&w->adi, ADI_VDDWCN_PD, 1, 0);
 	wcn_gpio_out(w, WCN_GPIO_CHIP_EN, 0);
 	msleep(100);
 	wcn_gpio_out(w, WCN_GPIO_CHIP_EN, 1);
@@ -619,17 +677,25 @@ static int wcn_power(struct wcn *w, u32 how)
 	ret = mmc_hw_reset(w->func->card);	/* CMD5 ... CMD7, bus width, clock */
 	sdio_release_host(w->func);
 	if (ret < 0) {
+		wcn_rails_off(w);
 		w->state = "power cycle: SDIO re-init failed";
 		return ret;
 	}
 	ret = wcn_func_setup(w);
 	if (ret) {
+		wcn_rails_off(w);
 		w->state = "power cycle: function 1 set-up failed";
 		return ret;
 	}
 	ret = wcn_read32(w, REG_CHIP_ID, &w->chip_id);
-	w->state = ret ? "power cycle: chip id read failed" : "powered, no firmware";
-	return ret;
+	if (ret) {
+		wcn_rails_off(w);
+		w->state = "power cycle: chip id read failed";
+		return ret;
+	}
+	w->powered = true;
+	w->state = "powered, no firmware";
+	return 0;
 }
 
 /* ---- /dev/wcn ---- */
@@ -799,16 +865,16 @@ static long wcn_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		return -ERESTARTSYS;
 	switch (cmd) {
 	case WCN_IOC_CMD52:
-		ret = wcn_io_cmd52(w, &u.c52);
+		ret = w->powered ? wcn_io_cmd52(w, &u.c52) : -ESHUTDOWN;
 		break;
 	case WCN_IOC_CMD53:
-		ret = wcn_io_cmd53(w, &u.c53);
+		ret = w->powered ? wcn_io_cmd53(w, &u.c53) : -ESHUTDOWN;
 		break;
 	case WCN_IOC_DT:
-		ret = wcn_io_dt(w, &u.dt);
+		ret = w->powered ? wcn_io_dt(w, &u.dt) : -ESHUTDOWN;
 		break;
 	case WCN_IOC_PT:
-		ret = wcn_io_pt(w, &u.pt);
+		ret = w->powered ? wcn_io_pt(w, &u.pt) : -ESHUTDOWN;
 		break;
 	case WCN_IOC_IRQ:
 		memcpy(&v, &u, sizeof(v));
@@ -823,10 +889,14 @@ static long wcn_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		break;
 	case WCN_IOC_CPU:
 		memcpy(&v, &u, sizeof(v));
-		ret = wcn_cpu_hold(w, !v);
+		ret = w->powered ? wcn_cpu_hold(w, !v) : -ESHUTDOWN;
 		break;
 	case WCN_IOC_RELOAD:
 		memcpy(&v, &u, sizeof(v));
+		if (!w->powered) {
+			ret = -ESHUTDOWN;
+			break;
+		}
 		ret = wcn_cpu_hold(w, true);
 		if (!ret)
 			ret = wcn_load(w, v & WCN_RELOAD_START);
@@ -980,6 +1050,7 @@ static int wcn_probe(struct sdio_func *func, const struct sdio_device_id *id)
 	if (!w->buf)
 		return -ENOMEM;
 	w->func = func;
+	w->powered = true;
 	w->state = "starting";
 	mutex_init(&w->io);
 	spin_lock_init(&w->irq_lock);
@@ -1023,16 +1094,19 @@ static void wcn_remove(struct sdio_func *func)
 	struct wcn *w = sdio_get_drvdata(func);
 
 	if (wcn_dev == w) {
+		WRITE_ONCE(wcn_dev, NULL);
 		misc_deregister(&w->misc);
-		wcn_dev = NULL;
 	}
+	cancel_work_sync(&w->work);
 	mutex_lock(&w->io);
 	wcn_irq_release(w);
+	if (w->powered) {
+		sdio_claim_host(func);
+		sdio_disable_func(func);
+		sdio_release_host(func);
+		wcn_power(w, WCN_POWER_OFF);
+	}
 	mutex_unlock(&w->io);
-	cancel_work_sync(&w->work);
-	sdio_claim_host(func);
-	sdio_disable_func(func);
-	sdio_release_host(func);
 }
 
 static const struct sdio_device_id wcn_ids[] = {

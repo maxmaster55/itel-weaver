@@ -108,6 +108,7 @@ static struct {
 	struct bss pmk_bss;
 	uint8_t pmk_buf[32];
 	size_t pmk_got;
+	int fm_on;		/* FM radio active via forwarded wcnctl */
 } W;
 
 static int is_daemon;
@@ -1397,6 +1398,11 @@ static void wifi_off(void)
 	drop_link(1000);
 	if (fd >= 0 && W.st != S_OFF)
 		wl_cmd(MODE_STA, CMD_CLOSE, (uint8_t[]){ MODE_STA }, 1, 2000);
+	if (fd >= 0 && !W.fm_on) {
+		uint32_t v = WCN_POWER_OFF;
+
+		ioctl(fd, WCN_IOC_POWER, &v);
+	}
 	if (W.tap >= 0) {
 		close(W.tap);
 		W.tap = -1;
@@ -1473,12 +1479,17 @@ static void req_wcnctl(int c, char *arg)
 		av[ac++] = t;
 	fflush(stdout);
 	dup2(c, 1);
-	if (ac && !strcmp(av[0], "fm"))
+	if (ac && !strcmp(av[0], "fm")) {
 		r = cmd_fm(ac - 1, av + 1);
-	else if (ac && !strcmp(av[0], "bt"))
+		if (ac > 1 && (!strcmp(av[1], "open") || !strcmp(av[1], "play")) && r == 0)
+			W.fm_on = 1;
+		else if (ac > 1 && (!strcmp(av[1], "close") || !strcmp(av[1], "stop")))
+			W.fm_on = 0;
+	} else if (ac && !strcmp(av[0], "bt")) {
 		r = cmd_bt(ac - 1, av + 1);
-	else
+	} else {
 		r = 2, printf("wcnd: only fm and bt\n");
+	}
 	printf("wcnctl-rc %d\n", r ? 1 : 0);
 	fflush(stdout);
 	dup2(saved, 1);
@@ -1720,6 +1731,9 @@ static int daemon_main(void)
 		close(W.tap);
 		W.tap = -1;
 		if (fd >= 0) {
+			uint32_t v = WCN_POWER_OFF;
+
+			ioctl(fd, WCN_IOC_POWER, &v);
 			close(fd);
 			fd = -1;
 		}

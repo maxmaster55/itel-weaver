@@ -34,20 +34,32 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 - **Audio Sysfs Call-Ownership Guards (`os/linux/kernel/drivers/itel/ums9117-audio.c`):**
   - Added `APB_VBC_AP` (`call_check`) `-EBUSY` guards to `spk_gain_store`, `mic_gain_store`, `route_store`, and `hp_gain_store` so headset jack changes or gain writes during an active GSM call cannot mutate SC2720 codec registers owned by stock's voice stack.
+- **Kernel Driver Concurrency, LCD Sleep-Race, & PMIC Fixes (`ums9117-irqfwd.c`, `ums9117-lcd.c`, `ums9117-pmic.c`, `ums9117-gsmdsp.c`):**
+  - **`ums9117-irqfwd.c`:** Added `ctl_lock` mutex serializing `MOCIRQ_IOC_CLAIM` / `MOCIRQ_IOC_SIGNAL` / `mocirq_release` (prevents non-atomic `m->claimed` bit loss / leaked IRQs), locked `desc->lock` + `get_task_struct` in `mocirq_boost()`, synchronized `m->signo` / `m->pid` under `m->lock`, and restored `m->pending` on `put_user` `-EFAULT`.
+  - **`ums9117-lcd.c`:** Fixed a sleep-entry race where `ulcd_thread()` could run `ulcd_marked()` after `ulcd_blank(1)` gated LCDC clocks, mistakenly re-running `ulcd_setup()` (ungating clocks and sending `SLPOUT`/`DISPON` while `l->sleeping == true`). `ulcd_push()` now checks `blanked || sleeping` and `ulcd_marked()` under `ulcd_hw_lock`.
+  - **`ums9117-pmic.c`:** Fixed vibrator auto-off race by replacing unused `vibra_seq` with `vibra_deadline` under `p->lock`; avoided 3 unnecessary ADC conversions over ADI when reading `POWER_SUPPLY_PROP_STATUS` while unplugged; captured `hs_in` under `p->lock` in `upmic_hs_poll()`.
+  - **`ums9117-gsmdsp.c`:** Guarded `vma->vm_pgoff << PAGE_SHIFT` against 32-bit overflow in `gdsp_mmap()`.
+- **Marlin2 Wi-Fi/BT/FM Idle Power-Down — Major Standby Battery Saver (`ums9117-wcn.c`, `wcnctl.c`, `wcnd.c`, `call.rs`):**
+  - **Root cause:** `ums9117-mmc.c` powered Marlin2 on at boot for SDIO1 enumeration, and `ums9117-wcn.c` (`start=true`) immediately loaded `wcn.bin` and booted Marlin2's CPU — leaving Marlin2's CPU, `vddwcn` 1.6 V LDO, 32 kHz clock, and 26 MHz SDIO1 SDCLK running 24/7 even when Wi-Fi/BT/FM were off. Neither `wcnd` (`wifi_off()`) nor `wcnctl fm stop` powered the chip back off.
+  - **Fix in `ums9117-wcn.c`:** Defaulted `start=0` (overridable via `ums9117_wcn.start=1`). After verifying `chip_id` and registering `/dev/wcn`, `wcn_work()` calls `wcn_power(w, WCN_POWER_OFF)`, which releases GPIO18 IRQ, stops SDIO1 SDCLK via `mmc_power_off()`, drives `RESET=0`/`CHIP_EN=0`, powers down `vddwcn` LDO (`ADI_VDDWCN_PD |= 1`), and gates `AON_WCN_32K`. `WCN_POWER_CYCLE` cleanly restores `32k` + `vddwcn` + reset pulse + `mmc_hw_reset()` on demand; SDIO ioctls fail fast with `-ESHUTDOWN` while powered off instead of timing out.
+  - **Fix in `wcnctl.c` & `wcnd.c`:** `chip_up()` checks `WCN_IOC_INFO.cpu_running` before calling `wake()`, falls back to `/lib/firmware/itel/wcn.bin` if the card copy is absent, and powers Marlin2 back off on `wcnctl fm stop` (standalone), `wcnd` `wifi_off()` (when FM isn't active), and failed `wifi_on()`.
+  - **`call.rs`:** Preserved `self.answering` for incoming calls in `stat == 5` as well as `stat == 4`.
 
 ### 3. Offline Build & Test Results
 - `scripts/test-mocord-at.sh`: PASS
 - `scripts/test-phoned.sh` (50 checks) & `scripts/test-usbmode.sh`: PASS
 - `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **255 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100` and `refresh_falls_back_to_cereg_on_lte`)
-- `scripts/wtui-size.sh --check`: PASS (`2,252,392 B <= 2,400,000 B`)
+- `scripts/wtui-size.sh --check`: PASS (`1,753,020 B <= 2,050,000 B` PC core gate; ARM `wtui` `2,252,392 B`)
+- `W=1` compile check on `ums9117-{irqfwd,lcd,pmic,gsmdsp,wcn}.o`: **0 warnings**
 - `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `583bf8b894b2cda1...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 41 hooks; `qemu-arm` `txinit txtest` smoke test PASS)
-- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `c5d79be499ade76fed1b58ca54d54933b4a1f144798629e1e28c06c09604c50c`, free space `0x15761c`)
+- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `73d4dfbb2b72fda8d5e6d857180082afbe8f2037bd1905a354aad59123ab1d25`, free space `0x157a7c`)
 
 ### 4. Next Phone Session (When Reconnected)
 1. Push updated `/mnt/data/agent-scratch/mocord/{bin/mocord,hooks.txt}` and `os/linux/modem/{phoned,lte-test.sh}` to `/sdcard/.weaveros/mocord/` (and `/sdcard/.weaveros/lte-test.sh`).
-2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 c5d79be499ade76fed1b58ca54d54933b4a1f144798629e1e28c06c09604c50c`) via `wota` to install the new `wtui` (sleep backoff + `!answer` + LTE status) and kernel fixes (MUSB `poll_until`, fixed USB MAC, audio sysfs call-guards).
+2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 73d4dfbb2b72fda8d5e6d857180082afbe8f2037bd1905a354aad59123ab1d25`) via `wota` to install the new `wtui` (sleep backoff + `!answer` + LTE status), Marlin2 idle power-down (`vddwcn` + 32k + SDCLK off until Wi-Fi/FM used), and kernel fixes (MUSB `poll_until`, fixed USB MAC, audio sysfs call-guards, LCD sleep-race, `irqfwd`/`pmic`/`gsmdsp`).
 3. Test incoming call answering from another phone (`ATA` + `!answer` fallback -> verify `+CLCC` transitions to `stat=0` and two-way voice works).
-4. For LTE testing: ensure a fresh cold power cycle (`poweroff -f`, as the LTE DSP stays silent after warm `reboot -f`), then run `sh /sdcard/.weaveros/lte-test.sh 90 prio:LGRANT+Task:11 secbounce adxwait` or set `LTE=1` in `/sdcard/.weaveros/modem.conf` and restart `phoned`.
+4. Test Wi-Fi on/off and FM play/stop to confirm Marlin2 powers up cleanly on demand (`WCN_POWER_CYCLE`) and powers back down (`Marlin2 powered off`) when idle.
+5. For LTE testing: ensure a fresh cold power cycle (`poweroff -f`, as the LTE DSP stays silent after warm `reboot -f`), then run `sh /sdcard/.weaveros/lte-test.sh 90 prio:LGRANT+Task:11 secbounce adxwait` or set `LTE=1` in `/sdcard/.weaveros/modem.conf` and restart `phoned`.
 
 ## Latest handoff — 2026-11-23 (offline swarm): Modem RE root causes, kernel/mocord/services/wtui stability overhaul, disk & Nix cleanup
 
