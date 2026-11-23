@@ -38,6 +38,7 @@
 
 #define SOCK_PATH	"/run/wcnd.sock"
 #define LOG_PATH	"/tmp/wcnd.log"
+#define LOG_MAX		(256 * 1024)
 #define DIR_PATH	"/sdcard/.weaveros/wcn"
 #define NETS_PATH	DIR_PATH "/networks"	/* "SSIDHEX PMKHEX|open" per line */
 #define MAC_PATH	DIR_PATH "/mac"
@@ -101,7 +102,39 @@ static struct {
 	uint8_t ans[128];
 	size_t alen;
 	int8_t astatus;
+	/* async PBKDF2 child (avoids blocking /dev/wcn & control socket) */
+	pid_t pmk_pid;
+	int pmk_fd;
+	struct bss pmk_bss;
+	uint8_t pmk_buf[32];
+	size_t pmk_got;
 } W;
+
+static int is_daemon;
+static volatile sig_atomic_t stop_req;
+
+static void on_stop(int sig)
+{
+	stop_req = sig;
+}
+
+static void log_bound(void)
+{
+	struct stat st;
+
+	if (!is_daemon)
+		return;
+	if (fstat(1, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= LOG_MAX) {
+		fflush(stdout);
+		fflush(stderr);
+		rename(LOG_PATH, LOG_PATH ".1");
+		if (freopen(LOG_PATH, "a", stdout)) {
+			dup2(1, 2);
+		} else if (ftruncate(1, 0) == 0) {
+			lseek(1, 0, SEEK_SET);
+		}
+	}
+}
 
 static void logf_(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void logf_(const char *fmt, ...)
@@ -109,6 +142,7 @@ static void logf_(const char *fmt, ...)
 	va_list ap;
 	struct timespec t;
 
+	log_bound();
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	printf("[%5ld.%03ld] ", (long)t.tv_sec, t.tv_nsec / 1000000);
 	va_start(ap, fmt);
@@ -598,13 +632,17 @@ static void net_save(const uint8_t *ssid, int slen, const uint8_t *pmk, int psk,
 /* ---- connect ---- */
 
 static void dhcp_stop(void);
+static void pmk_cancel(void);
 
 static void fail(const char *why)
 {
+	int had_pmk = W.pmk_pid > 0;
+
+	pmk_cancel();
 	snprintf(W.err, sizeof(W.err), "%s", why);
 	L("connect failed: %s", why);
 	dhcp_stop();
-	if (W.st >= S_CONNECTING)
+	if (W.st >= S_CONNECTING && !had_pmk)
 		wl_cmd(MODE_STA, CMD_DISCONNECT, (uint8_t[]){ 3, 0 }, 2, 1000);
 	set_state(S_IDLE);
 	W.next_auto = now_ms() + 60000;
@@ -1014,8 +1052,18 @@ static void dhcp_start(void)
 static void dhcp_stop(void)
 {
 	if (W.dhcp > 0) {
+		int i;
+
 		kill(W.dhcp, SIGTERM);
-		waitpid(W.dhcp, NULL, 0);
+		for (i = 0; i < 20; i++) {
+			if (waitpid(W.dhcp, NULL, WNOHANG) == W.dhcp)
+				break;
+			usleep(50000);
+		}
+		if (i == 20) {
+			kill(W.dhcp, SIGKILL);
+			waitpid(W.dhcp, NULL, 0);
+		}
 		W.dhcp = 0;
 	}
 	if (W.ip[0])
@@ -1210,9 +1258,126 @@ static struct bss *best_for(const uint8_t *ssid, int slen)
 	return best;
 }
 
+static void pmk_cancel(void)
+{
+	if (W.pmk_fd >= 0) {
+		close(W.pmk_fd);
+		W.pmk_fd = -1;
+	}
+	if (W.pmk_pid > 0) {
+		kill(W.pmk_pid, SIGKILL);
+		waitpid(W.pmk_pid, NULL, 0);
+		W.pmk_pid = 0;
+	}
+	memset(W.pmk_buf, 0, sizeof(W.pmk_buf));
+	W.pmk_got = 0;
+}
+
+static int pmk_start(const struct bss *b, const char *pass, const uint8_t *ssid, int slen)
+{
+	int fds[2];
+	pid_t p;
+
+	if (pipe(fds) < 0)
+		return -1;
+	p = fork();
+	if (p < 0) {
+		close(fds[0]);
+		close(fds[1]);
+		return -1;
+	}
+	if (p == 0) {
+		uint8_t pmk[32];
+		size_t off = 0;
+
+		close(fds[0]);
+		if (W.lsock >= 0)
+			close(W.lsock);
+		if (W.tap >= 0)
+			close(W.tap);
+		if (fd >= 0)
+			close(fd);
+		signal(SIGTERM, SIG_DFL);
+		signal(SIGINT, SIG_DFL);
+		if (nice(10) < 0) {
+			/* best-effort priority reduction */
+		}
+		wpa_pmk(pass, ssid, (size_t)slen, pmk);
+		while (off < sizeof(pmk)) {
+			ssize_t n = write(fds[1], pmk + off, sizeof(pmk) - off);
+
+			if (n > 0)
+				off += (size_t)n;
+			else if (n < 0 && errno == EINTR)
+				continue;
+			else
+				break;
+		}
+		memset(pmk, 0, sizeof(pmk));
+		close(fds[1]);
+		_exit(off == sizeof(pmk) ? 0 : 1);
+	}
+	close(fds[1]);
+	fcntl(fds[0], F_SETFL, O_NONBLOCK);
+	W.pmk_pid = p;
+	W.pmk_fd = fds[0];
+	W.pmk_bss = *b;
+	W.pmk_got = 0;
+	W.cur = *b;
+	W.psk = 1;
+	W.ptk_ok = 0;
+	W.err[0] = 0;
+	set_state(S_CONNECTING);
+	W.deadline = now_ms() + 20000;
+	return 0;
+}
+
+static void pmk_poll_read(void)
+{
+	ssize_t n;
+	int st = 0;
+	uint8_t pmk[32];
+	struct bss b;
+
+	while (W.pmk_got < sizeof(W.pmk_buf)) {
+		n = read(W.pmk_fd, W.pmk_buf + W.pmk_got, sizeof(W.pmk_buf) - W.pmk_got);
+		if (n > 0) {
+			W.pmk_got += (size_t)n;
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			return;
+		} else {
+			break;
+		}
+	}
+	close(W.pmk_fd);
+	W.pmk_fd = -1;
+	if (W.pmk_pid > 0) {
+		waitpid(W.pmk_pid, &st, 0);
+		W.pmk_pid = 0;
+	}
+	if (W.pmk_got == sizeof(pmk) && WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+		memcpy(pmk, W.pmk_buf, sizeof(pmk));
+		b = W.pmk_bss;
+		memset(W.pmk_buf, 0, sizeof(W.pmk_buf));
+		W.pmk_got = 0;
+		join(&b, pmk, 1);
+		memset(pmk, 0, sizeof(pmk));
+	} else {
+		memset(W.pmk_buf, 0, sizeof(W.pmk_buf));
+		W.pmk_got = 0;
+		fail("key derivation failed");
+	}
+	status_file();
+}
+
 static void drop_link(int ms)
 {
-	if (W.st >= S_CONNECTING)
+	int had_pmk = W.pmk_pid > 0;
+
+	pmk_cancel();
+	if (W.st >= S_CONNECTING && !had_pmk)
 		wl_cmd(MODE_STA, CMD_DISCONNECT, (uint8_t[]){ 3, 0 }, 2, ms);
 	dhcp_stop();
 	if (W.tap >= 0) {
@@ -1226,9 +1391,20 @@ static void drop_link(int ms)
 static void wifi_off(void)
 {
 	drop_link(1000);
-	wl_cmd(MODE_STA, CMD_CLOSE, (uint8_t[]){ MODE_STA }, 1, 2000);
-	if (W.tap >= 0)
+	if (fd >= 0 && W.st != S_OFF)
+		wl_cmd(MODE_STA, CMD_CLOSE, (uint8_t[]){ MODE_STA }, 1, 2000);
+	if (W.tap >= 0) {
 		close(W.tap);
+		W.tap = -1;
+	}
+	if (W.lsock >= 0) {
+		close(W.lsock);
+		W.lsock = -1;
+	}
+	if (fd >= 0) {
+		close(fd);
+		fd = -1;
+	}
 	unlink(SOCK_PATH);
 	set_state(S_OFF);
 	status_file();
@@ -1239,9 +1415,10 @@ static void req_connect(char *arg, char *out, size_t max)
 {
 	uint8_t ssid[32], pmk[32];
 	char *pw = strchr(arg, ' '), pass[64];
-	int slen, psk = 0;
+	int slen, psk = 0, need_pbkdf2 = 0;
 	struct bss *b;
 
+	memset(pass, 0, sizeof(pass));
 	if (pw)
 		*pw++ = 0;
 	slen = unhexs(arg, ssid, 32);
@@ -1253,23 +1430,32 @@ static void req_connect(char *arg, char *out, size_t max)
 	} else if (b->sec != 0 && b->sec != 1) {
 		snprintf(out, max, "error %s networks are not supported\n", sec_name[b->sec]);
 	} else if (b->sec == 1 && pw && *pw) {
-		int pl = unhexs(pw, (uint8_t *)pass, 63);
+		int pl = strlen(pw) > 126 ? -1 : unhexs(pw, (uint8_t *)pass, 63);
 
 		if (pl < 8) {
 			snprintf(out, max, "error the password needs 8 to 63 characters\n");
 		} else {
 			pass[pl] = 0;
-			wpa_pmk(pass, ssid, slen, pmk);
-			memset(pass, 0, sizeof(pass));
 			psk = 1;
+			need_pbkdf2 = 1;
 		}
 	} else if (b->sec == 1 && !net_find(ssid, slen, pmk, &psk)) {
 		snprintf(out, max, "error password needed\n");
 	}
 	if (!out[0]) {
 		drop_link(1000);
-		snprintf(out, max, join(b, pmk, psk) ? "error %s\n" : "ok\n", W.err);
+		if (need_pbkdf2) {
+			if (pmk_start(b, pass, ssid, slen) == 0) {
+				snprintf(out, max, "ok\n");
+			} else {
+				wpa_pmk(pass, ssid, slen, pmk);
+				snprintf(out, max, join(b, pmk, 1) ? "error %s\n" : "ok\n", W.err);
+			}
+		} else {
+			snprintf(out, max, join(b, pmk, psk) ? "error %s\n" : "ok\n", W.err);
+		}
 	}
+	memset(pass, 0, sizeof(pass));
 	memset(pmk, 0, sizeof(pmk));
 }
 
@@ -1502,18 +1688,37 @@ static void timers(void)
 static int daemon_main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	struct sigaction sa;
 	long last_status = 0;
 
+	W.tap = -1;
+	W.lsock = -1;
+	W.pmk_fd = -1;
 	signal(SIGPIPE, SIG_IGN);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_stop;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGINT, &sa, NULL);
 	wcn_unmatched = unmatched;
 	load_mac();
 	W.tap = tap_open();
 	if (W.tap < 0) {
 		L("tap: %s", strerror(-W.tap));
+		if (fd >= 0) {
+			close(fd);
+			fd = -1;
+		}
 		return 1;
 	}
 	if (wifi_on()) {
 		snprintf(W.err, sizeof(W.err), "the Wi-Fi chip does not start");
+		close(W.tap);
+		W.tap = -1;
+		if (fd >= 0) {
+			close(fd);
+			fd = -1;
+		}
 		status_file();
 		return 1;
 	}
@@ -1522,21 +1727,44 @@ static int daemon_main(void)
 	strcpy(a.sun_path, SOCK_PATH);
 	if (W.lsock < 0 || bind(W.lsock, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(W.lsock, 4) < 0) {
 		L("socket: %s", strerror(errno));
+		wifi_off();
 		return 1;
 	}
 	chmod(SOCK_PATH, 0600);
 	L("wifi on, mac %s, " IFNAME, macs(W.mac));
 	W.next_auto = now_ms() + 500;
 	status_file();
-	for (;;) {
-		struct pollfd p[2] = { { .fd = W.lsock, .events = POLLIN }, { .fd = W.tap, .events = POLLIN } };
+	while (!stop_req) {
+		struct pollfd p[3];
 		int busy = now_ms() < W.act_until;
 		int ms = busy ? 3 : W.st >= S_CONNECTING ? 25 : W.st == S_SCANNING ? 20 : 150;
-		int np = W.st >= S_DHCP && (!W.cred_seen || W.cred[0] > 0 || W.cred[1] > 0) ? 2 : 1;
-		int i;
+		int np = 0, tap_idx = -1, pmk_idx = -1, i;
 
-		p[1].revents = 0;
-		poll(p, np, ms);
+		p[np].fd = W.lsock;
+		p[np].events = POLLIN;
+		p[np].revents = 0;
+		np++;
+		if (W.st >= S_DHCP && (!W.cred_seen || W.cred[0] > 0 || W.cred[1] > 0)) {
+			tap_idx = np;
+			p[np].fd = W.tap;
+			p[np].events = POLLIN;
+			p[np].revents = 0;
+			np++;
+		}
+		if (W.pmk_fd >= 0) {
+			pmk_idx = np;
+			p[np].fd = W.pmk_fd;
+			p[np].events = POLLIN;
+			p[np].revents = 0;
+			np++;
+		}
+		if (poll(p, np, ms) < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (stop_req)
+			break;
 		if (p[0].revents & POLLIN) {
 			int c = accept(W.lsock, NULL, NULL);
 
@@ -1552,10 +1780,12 @@ static int daemon_main(void)
 				close(c);
 			}
 		}
+		if (pmk_idx >= 0 && (p[pmk_idx].revents & (POLLIN | POLLHUP | POLLERR)))
+			pmk_poll_read();
 		for (i = 0; i < 8; i++)
 			if (rx_once(dispatch, NULL, 0) <= 0)
 				break;
-		if (np == 2 && (p[1].revents & POLLIN))
+		if (tap_idx >= 0 && (p[tap_idx].revents & POLLIN))
 			tap_pump();
 		timers();
 		if (now_ms() - last_status > 5000) {
@@ -1563,6 +1793,10 @@ static int daemon_main(void)
 			last_status = now_ms();
 		}
 	}
+	if (stop_req)
+		L("signal %d: shutting down", (int)stop_req);
+	wifi_off();
+	return 0;
 }
 
 static int client(int argc, char **argv)
@@ -1636,6 +1870,7 @@ int main(int argc, char **argv)
 		struct wcn_info i;
 
 		if (argv[1][0] == 'd') {
+			struct stat st;
 			pid_t p = fork();
 
 			if (p < 0)
@@ -1643,9 +1878,12 @@ int main(int argc, char **argv)
 			if (p > 0)
 				return 0;
 			setsid();
+			if (stat(LOG_PATH, &st) == 0 && st.st_size >= LOG_MAX)
+				rename(LOG_PATH, LOG_PATH ".1");
 			if (!freopen(LOG_PATH, "a", stdout) || !freopen("/dev/null", "r", stdin))
 				return 1;
 			dup2(1, 2);
+			is_daemon = 1;
 		}
 		if (access("/sdcard/.weaveros/wcn/wcn-cal.bin", R_OK) == 0)
 			cal_path = "/sdcard/.weaveros/wcn/wcn-cal.bin";

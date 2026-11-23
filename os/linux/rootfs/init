@@ -9,8 +9,8 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts /tmp /run
 mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /run
+mount -t tmpfs -o size=6M,mode=1777 tmpfs /tmp
+mount -t tmpfs -o size=2M,mode=0755 tmpfs /run
 hostname it9220
 # microSD (ums9117-mmc, docs/linux.md): the card answers a moment after boot.
 # Mount it over the RAM seed in /sdcard; without a card the seed stays.
@@ -101,4 +101,11 @@ fi
 # Power page (each grabs the keypad while it runs; t9keys types for the
 # shell). tty=ttyAMA0 on the kernel command line moves the shell (QEMU).
 export CONSOLE_TTY=/dev/${tty:-tty1}
-exec /bin/getty-loop
+/bin/getty-loop &
+gp=$!
+# Keep PID 1 dedicated to reaping orphaned children while getty-loop/wtui run.
+while true; do
+    wait
+    kill -0 "$gp" 2>/dev/null || { /bin/getty-loop & gp=$!; }
+    sleep 1
+done

@@ -30,12 +30,22 @@ CONF=$D/modem.conf
 STATE=/tmp/phoned.state		# what the service is doing, one word + detail
 PIDF=/tmp/phoned.pid
 LOG=/tmp/phoned.log
+RESOLV=${PHONED_RESOLV:-/etc/resolv.conf}
+RESOLV_MOBILE=${PHONED_RESOLV_MOBILE:-/run/resolv.mobile}
 PATH=$M:$PATH
 APN=internet.vodafone.net DATA=1 AUDIO=1 SIM2=1 DATASIM=1
 STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
 [ -f "$CONF" ] && . "$CONF"
 
-say() { echo "$(date +%T) $*" >> "$LOG"; }
+# Bound tmpfs logs (/tmp is 6M in init). Copy+truncate keeps O_APPEND fds
+# writing from offset 0 without leaving unlinked files open.
+rotlog() {
+    f=$1 max=${2:-262144}
+    [ "$(wc -c < "$f" 2>/dev/null || echo 0)" -gt "$max" ] || return 0
+    cp -f "$f" "$f.1" 2>/dev/null
+    : > "$f"
+}
+say() { rotlog "$LOG" 262144; echo "$(date +%T) $*" >> "$LOG"; }
 # Across boots (/tmp is lost on every reboot): service starts and mocord stops /
 # stock asserts, so they can be counted over time. Rotated at 256 KB.
 PLOG=/sdcard/.weaveros/log/phoned.log
@@ -76,10 +86,25 @@ MNC_CTX2=0x81C4994C	# the same for SIM 2 (dual_sys 1)
 APP_FLAGS=0x81C26A54	# byte 0x81C26A56 = "app present" (must be 0 for PS auth)
 NETIF=0x81E70BEC	# stock tcpip record of context 1: address, DNS1, DNS2
 
+stop_mocord() {
+    pidof mocord >/dev/null 2>&1 || return 0
+    killall mocord 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pidof mocord >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    killall -9 mocord 2>/dev/null
+    for _ in 1 2 3 4; do
+        pidof mocord >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    return 1
+}
+
 start_mocord() {
     grep -q zram0 /proc/swaps || { swapon /dev/zram0; swapon $D/swap; } 2>/dev/null
     mark "stopping mocord"
-    killall mocord 2>/dev/null; sleep 1
+    stop_mocord
     mark "loading GSM DSP firmware"
     # DSP firmware into the image area (the driver resets the DSP on close;
     # mocord starts it later)
@@ -106,13 +131,14 @@ start_mocord() {
     [ -w $q/max_sectors_kb ] && echo 16 > $q/max_sectors_kb
     [ -w $q/read_ahead_kb ] && echo 32 > $q/read_ahead_kb
     io=""; command -v ionice >/dev/null && io="ionice -c1 -n0"
+    : > /tmp/mocord.log
     MOCORD_LOCK=core MOCORD_TRACE=${MOCORD_TRACE:-none} MOCORD_TRACE_DIR=/tmp \
     setsid $io "$M/mocord" -d "$M" timeout:20 native:alloc native:sci_alloc native:free \
         call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA $audio call:0x80F473F8 \
         call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $mbox $park \
         call:0x81042760 later:2000:0x80EA7DC0 \
         at:3000:AT+SPTESTMODEM=10,254 $tun serve:4750 txrun:0 \
-        > /tmp/mocord.log 2>&1 < /dev/null &
+        >> /tmp/mocord.log 2>&1 < /dev/null &
     mark "mocord launched"
     for _ in $(seq 1 40); do
         sleep 1
@@ -124,6 +150,7 @@ start_mocord() {
 
 sim_and_radio_on() {
     p=$(val $MNC_CTX)
+    [ "$p" != 0 ] || return 1
     at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
     sleep 5
     at '!call:0x8150B3EE:0' >/dev/null		# protocol stack power-on
@@ -141,7 +168,10 @@ sim_files() {
     sim_files_ready && return 0
     at '!call:0x8101CFEE:0' >/dev/null
     for _ in $(seq 1 15); do
-        sleep 2; sim_files_ready && return 0
+        pidof mocord >/dev/null || return 1
+        sleep 2
+        pidof mocord >/dev/null || return 1
+        sim_files_ready && return 0
     done
     return 1
 }
@@ -160,8 +190,11 @@ sim2_on() {
     echo starting > "$SIM2STATE"
     at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:1:0' >/dev/null
     # a card answers within seconds; with none, +CPIN? stays "SIM busy" (CME 14)
+    c=""
     for _ in $(seq 1 8); do
+        pidof mocord >/dev/null || return 1
         sleep 3
+        pidof mocord >/dev/null || return 1
         c=$(at2 'AT+CPIN?')
         case $c in *READY*|*'SIM P'*|*'ERROR: 10'*) break ;; esac
     done
@@ -174,7 +207,9 @@ sim2_on() {
     at '!call:0x8150B3EE:1' >/dev/null		# SIM 2's protocol stack power-on
     echo searching > "$SIM2STATE"; say "SIM 2 ready, searching"
     for _ in $(seq 1 30); do
+        pidof mocord >/dev/null || return 1
         sleep 3
+        pidof mocord >/dev/null || return 1
         at2 'AT+CREG?' | grep -q 'CREG: [0-9],[15]' && break
     done
     at '!call:0x8101CFEE:1' >/dev/null		# SIM 2's SMS/phonebook file init
@@ -186,14 +221,46 @@ sim2_on() {
 }
 sim2_ready() { case $(cat "$SIM2STATE" 2>/dev/null) in ready*) return 0 ;; esac; return 1; }
 
+wifi_up() {
+    ip route show default 2>/dev/null | grep -q 'dev wlan0'
+}
+write_resolv() {
+    out=""
+    for ns in "$@"; do
+        case $ns in ''|0.0.0.0) continue ;; esac
+        case $out in *"nameserver $ns
+"*) continue ;; esac
+        out="${out}nameserver $ns
+"
+    done
+    [ -n "$out" ] || out="nameserver 8.8.8.8
+nameserver 1.1.1.1
+"
+    out="${out}options timeout:2 attempts:2
+"
+    printf '%s' "$out" > "$RESOLV_MOBILE" 2>/dev/null
+    if wifi_up || grep -q '^# wcnd wlan0' "$RESOLV" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s' "$out" > "$RESOLV.new" && mv -f "$RESOLV.new" "$RESOLV"
+}
+set_mdm_route() {
+    if wifi_up; then
+        say "keeping wlan0 default route (Wi-Fi up)"
+    else
+        ip route replace default dev mdm0
+    fi
+}
+
 # GPRS attach with the local gates forced open (scripts/phone-gprs-attach.sh
 # has the reasons for each)
 attach() {
     if ! at 'AT+CPIN?' | grep -q READY; then
         # MNC's SIM-init handler with a zeroed message 4204, "app present" set
         # only for the call: left set, every PS authentication fails
-        m=$(at '!call:0x81518B46:96:0:1:609' | sed -n 's/.*returned \(0x[0-9a-f]*\).*/\1/p')
-        [ -n "$m" ] || return 1
+        m=$(at '!call:0x81518B46:96:0:1:609' | sed -n 's/.*returned \([0-9a-fx]*\).*/\1/p')
+        case $m in 0x[0-9a-f]*|[0-9]*) m=$((m)) ;; *) return 1 ;; esac
+        [ "$m" != 0 ] || return 1
         for o in $(seq 0 4 48); do at "!set:$(hex $((m + o))):0" >/dev/null; done
         f=$(val $APP_FLAGS)
         at "!set:$(hex $((m + 4))):$(hex $((4204 << 16)))" "!set:$(hex $((m + 8))):$(hex $((m + 32)))" \
@@ -210,17 +277,21 @@ attach() {
        "!set:$(hex $((g + 2224))):$(hex $((f | 0x100)))" "!set:$(hex $((g + 2148))):1" \
        "!set:$(hex $((g + 2164))):1" '!call:0x8150A118:0:0' >/dev/null
     for _ in $(seq 1 15); do
+        pidof mocord >/dev/null || return 1
         sleep 2
+        pidof mocord >/dev/null || return 1
         at 'AT+CGATT?' | grep -q 'CGATT: 1' && return 0
     done
     return 1
 }
 
 data_up() {
+    [ "${#APN}" -le 63 ] || { say "data_up: APN too long (${#APN} > 63)"; return 1; }
     a=$(val $NETIF)
     if [ "$a" = 0 ]; then
-        m=$(at '!call:0x81518B46:64:0:1:609' | sed -n 's/.*returned \(0x[0-9a-f]*\).*/\1/p')
-        [ -n "$m" ] || return 1
+        m=$(at '!call:0x81518B46:64:0:1:609' | sed -n 's/.*returned \([0-9a-fx]*\).*/\1/p')
+        case $m in 0x[0-9a-f]*|[0-9]*) m=$((m)) ;; *) return 1 ;; esac
+        [ "$m" != 0 ] || return 1
         # APN string, 4 bytes per word, little-endian, NUL-terminated
         i=0; s="$APN"
         while :; do
@@ -234,7 +305,10 @@ data_up() {
         done
         at "!call:0x815E01F8:0:$m:0" >/dev/null	# define + activate context 1
         for _ in $(seq 1 15); do
-            sleep 2; a=$(val $NETIF); [ "$a" != 0 ] && break
+            pidof mocord >/dev/null || return 1
+            sleep 2
+            pidof mocord >/dev/null || return 1
+            a=$(val $NETIF); [ "$a" != 0 ] && break
         done
     fi
     [ "$a" != 0 ] || return 1
@@ -242,8 +316,8 @@ data_up() {
     ip link set mdm0 up mtu 1400
     ip addr flush dev mdm0 2>/dev/null
     ip addr add "$(ip4 "$a")/32" dev mdm0
-    ip route replace default dev mdm0
-    printf 'nameserver %s\nnameserver %s\n' "$d1" "$d2" > /etc/resolv.conf
+    set_mdm_route
+    write_resolv "$d1" "$d2"
     say "data up: $(ip4 "$a") dns $d1 $d2"
 }
 
@@ -268,8 +342,8 @@ data_up2() {
     ip link set mdm0 up mtu 1400
     ip addr flush dev mdm0 2>/dev/null
     ip addr add "$a/32" dev mdm0
-    ip route replace default dev mdm0
-    printf 'nameserver 8.8.8.8\nnameserver 1.1.1.1\n' > /etc/resolv.conf
+    set_mdm_route
+    write_resolv 8.8.8.8 1.1.1.1
     say "data up on SIM 2: $a"
 }
 data_check2() {
@@ -296,7 +370,10 @@ case $ATTACH_SIMWAIT in ''|*[!0-9]*) ATTACH_SIMWAIT=0 ;; esac
 case $ATTACH_TRIES in ''|*[!0-9]*|0) ATTACH_TRIES=1 ;; esac
 first_data() {
     fd_t0=$(cut -d. -f1 /proc/uptime); fd_w=0
-    while [ $fd_w -lt "$ATTACH_SIMWAIT" ] && ! sim_files_ready; do sleep 5; fd_w=$((fd_w + 5)); done
+    while [ $fd_w -lt "$ATTACH_SIMWAIT" ] && ! sim_files_ready; do
+        pidof mocord >/dev/null || return 1
+        sleep 5; fd_w=$((fd_w + 5))
+    done
     [ "$ATTACH_SIMWAIT" -gt 0 ] && say "first attach after $fd_w s more for the SIM files ($(sim_files_ready && echo ready || echo still busy))"
     fd_i=1
     while :; do
@@ -304,6 +381,7 @@ first_data() {
         say "data failed (try $fd_i/$ATTACH_TRIES: $fd_why; SIM files $(sim_files_ready && echo ready || echo busy);" \
             "$(at 'AT+CGREG?' | grep '^+CGREG' | tr -d '\r'); $(gmm_diag); $(( $(cut -d. -f1 /proc/uptime) - fd_t0 )) s)"
         [ $fd_i -ge "$ATTACH_TRIES" ] && return 1
+        pidof mocord >/dev/null || return 1
         fd_i=$((fd_i + 1)); sleep 20
     done
 }
@@ -469,6 +547,7 @@ run() {
         mute=0; noans=0; held=""
         while pidof mocord >/dev/null; do
             sleep 10
+            rotlog /tmp/mocord.log 524288
             now=$(cut -d. -f1 /proc/uptime)
             # mocord alive but not even answering live commands for 3 min: hung,
             # no calls possible either, so restart it
@@ -476,7 +555,7 @@ run() {
                 mute=$((mute + 1))
                 if [ $mute -ge 18 ]; then
                     say "mocord not answering for 3 min, restarting it"; plog "mocord not answering for 3 min, restarting it"
-                    killall mocord; break
+                    stop_mocord; break
                 fi
                 continue
             fi
@@ -551,11 +630,11 @@ run() {
             held=""
             rst_times="$rst_times $now"; rst_streak=$((rst_streak + 1)); last_rst=$now
             say "data: restarting the modem"; plog "data: restarting the modem (lost $((now - lost_at)) s: $lostwhy; $tries reconnects failed; restart $((n + 1)) this hour)"
-            killall mocord
+            stop_mocord
         done
         why="mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"
         say "$why"; plog "$why"
-        cp /tmp/mocord.log /tmp/mocord.last.log 2>/dev/null
+        tail -c 262144 /tmp/mocord.log > /tmp/mocord.last.log 2>/dev/null
         fails=$((fails + 1)); state "restarting ($fails)"
         sleep 3
     done
@@ -568,11 +647,13 @@ case ${1:-} in
 run) run ;;
 start)
     [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null && { echo "phoned is running"; exit 0; }
+    rotlog "$LOG" 262144
     setsid "$0" run < /dev/null >> "$LOG" 2>&1 &
     echo "phoned started (phoned status)" ;;
 stop)
     [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null; rm -f "$PIDF"
-    killall mocord 2>/dev/null; ip link set mdm0 down 2>/dev/null
+    stop_mocord
+    ip link set mdm0 down 2>/dev/null
     echo stopped > "$STATE" ;;
 restart) "$0" stop; sleep 2; "$0" start ;;
 status)
