@@ -593,6 +593,55 @@ impl Launcher {
             p.run(acts);
         }
     }
+    /// Pre-empt running card apps immediately when an outgoing dial begins
+    /// (before ATD runs and before `cx.calls` lists the call) so any app
+    /// holding capture or playback PCM releases it before the voice codec opens.
+    pub fn call_start(&mut self) {
+        if self.in_call {
+            return;
+        }
+        self.in_call = true;
+        let now = Instant::now();
+        for p in &self.procs {
+            let mut p = p.borrow_mut();
+            let pcm = holds_pcm(p.pid);
+            let acts = p.m.call(true, pcm, now);
+            p.run(acts);
+        }
+    }
+    /// Stop and reap all running card apps and services (clean exit / Drop).
+    pub fn shutdown(&mut self) {
+        for s in &mut self.svcs {
+            s.send(&ToApp::Quit);
+        }
+        self.svcs.clear();
+        self.listener = None;
+        self.quit_all();
+        if !self.procs.is_empty() || self.devlink.is_some() {
+            let end = Instant::now() + Duration::from_millis(QUIT_MS);
+            loop {
+                for p in &self.procs {
+                    let _ = p.borrow_mut().reap();
+                }
+                if let Some(c) = &mut self.devlink {
+                    if matches!(c.try_wait(), Ok(Some(_))) {
+                        self.devlink = None;
+                    }
+                }
+                let all_done = self.procs.iter().all(|p| p.borrow().reaped) && self.devlink.is_none();
+                if all_done || Instant::now() >= end {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        // Remaining procs are SIGKILLed and reaped by Proc::drop.
+        self.procs.clear();
+        if let Some(mut c) = self.devlink.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
     /// Sockets for the core's poll.
     pub fn fds(&self) -> Vec<RawFd> {
         let procs = self.procs.iter().map(|p| p.borrow().sock.as_raw_fd());
@@ -731,6 +780,12 @@ impl Launcher {
     }
 }
 
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 /// Open a card app: a `RemoteScreen` to push, or Stay with a toast.
 pub fn open(cx: &mut Cx, info: &'static AppInfo) -> Nav {
     open_with(cx, info, "")
@@ -805,11 +860,11 @@ fn step(l: &mut Launcher, cx: &mut Cx) {
     let (prefs, look) = (std::mem::take(&mut cx.outbox.prefs), std::mem::take(&mut cx.outbox.look));
     services(l, cx, prefs, look);
     if l.procs.is_empty() {
-        l.in_call = !cx.calls.is_empty();
+        l.in_call = !cx.calls.is_empty() || cx.dialling;
         return;
     }
     let now = Instant::now();
-    let in_call = !cx.calls.is_empty();
+    let in_call = !cx.calls.is_empty() || cx.dialling;
     if in_call != l.in_call {
         l.in_call = in_call;
         for p in &l.procs {

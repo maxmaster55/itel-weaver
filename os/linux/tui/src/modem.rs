@@ -350,6 +350,9 @@ fn store_add(p: &std::path::Path, have: &[Sms], add: &[Sms]) -> std::io::Result<
 const FINAL: [&str; 6] = ["OK", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER", "NO DIALTONE"];
 /// mocord stops waiting for an answer after 60 s (serve_entry)
 const STALE_FORGET: Duration = Duration::from_secs(70);
+/// Cap unread bytes without a newline in `Worker::buf` so a runaway/corrupted
+/// stream cannot grow memory without bound.
+const MAX_BUF: usize = 64 * 1024;
 
 impl Worker {
     fn new(sh: Arc<Mutex<Shared>>, rx: Receiver<Req>, addr: String, store: std::path::PathBuf) -> Worker {
@@ -392,6 +395,11 @@ impl Worker {
                 false
             }
             Ok(n) => {
+                if self.buf.len() + n > MAX_BUF {
+                    self.buf.clear();
+                    self.conn = None;
+                    return false;
+                }
                 self.buf.extend_from_slice(&b[..n]);
                 true
             }
@@ -617,7 +625,7 @@ impl Worker {
                 // CARRIER, BUSY ...) looks like a hang-up. Then every later
                 // command would drop its own answer and time out. A new
                 // connection owes nothing; mocord drops the old answers.
-                if self.stale > 0 || ate_stale || Self::call_result_ends(cmd) {
+                if self.stale > 0 || ate_stale || Self::call_result_ends(cmd) || prompt_text.is_some() {
                     self.conn = None;
                     self.stale = 0;
                     return Err("timeout".into());
@@ -1383,5 +1391,41 @@ mod tests {
         let c = parse_clcc(&["+CLCC: 1,1,4,0,0,\"0020102991499612\",129".into()]).unwrap();
         assert_eq!(c[0].num, "0020102991499612");
         assert!(parse_clcc(&["+CSQ: 1,0".into()]).is_none());
+    }
+
+    #[test]
+    fn sms_prompt_timeout_reconnects_instead_of_leaving_stale() {
+        // AT+CMGS times out waiting for `> `; connection must be dropped (not stale=1)
+        // so a late `> ` prompt never eats the next AT command as SMS text.
+        let (a, log) = server(vec![("AT+CMGS=", 400, "> "), ("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        assert_eq!(w.at("AT+CMGS=22", 100, Some("0011000C91")), Err("timeout".into()));
+        assert!(w.conn.is_none());
+        assert_eq!(w.stale, 0);
+        assert_eq!(w.clcc().unwrap().len(), 1);
+        assert_eq!(log.lock().unwrap().clone(), vec!["AT+CMGS=22", "#1", "AT+CLCC"]);
+    }
+
+    #[test]
+    fn worker_buf_is_capped_against_non_newline_flood() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let chunk = [b'X'; 4096];
+                for _ in 0..((MAX_BUF / chunk.len()) + 4) {
+                    if c.write_all(&chunk).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let (mut w, _tx) = worker(addr);
+        assert!(w.connect());
+        while w.conn.is_some() {
+            w.fill(Duration::from_millis(200));
+            assert!(w.buf.len() <= MAX_BUF, "buf exceeded MAX_BUF: {}", w.buf.len());
+        }
+        assert!(w.buf.is_empty());
     }
 }

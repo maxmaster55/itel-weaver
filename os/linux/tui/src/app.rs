@@ -309,6 +309,8 @@ pub struct Cx {
     pub outbox: Outbox,
     /// card apps running in their own processes (core only; empty in wtui-apps)
     pub apps: crate::launcher::Launcher,
+    /// an outgoing dial is starting (before `calls` reflects it from AT+CLCC)
+    pub dialling: bool,
     /// this is a card app's context (wtui-apps): what only the core can do
     /// goes to it through `outbox`
     pub remote: bool,
@@ -363,6 +365,7 @@ impl Cx {
             mascot: crate::mascot::Mood::new(),
             outbox: Outbox::default(),
             apps: Default::default(),
+            dialling: false,
             remote: false,
         }
     }

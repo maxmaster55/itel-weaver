@@ -473,3 +473,14 @@ fn tools_clock_keeps_its_stopwatch_in_the_core() {
     wait(Duration::from_secs(3), || core.apps().is_empty().then_some(())).expect("exited");
     assert!(!core.log().contains("ended:"), "{}", core.log());
 }
+
+#[test]
+fn sigterm_cleanly_stops_and_reaps_running_card_apps() {
+    let mut core = Core::start("sigterm");
+    let app = core.open_calc();
+    assert_eq!(core.apps(), vec![app]);
+    unsafe { libc::kill(core.pid(), libc::SIGTERM) };
+    let st = wait(Duration::from_secs(5), || core.child.try_wait().ok().flatten()).expect("core exited on SIGTERM");
+    assert!(st.success(), "core exited cleanly with 0, got {st}");
+    wait(Duration::from_secs(2), || Core::state(app).is_none().then_some(())).expect("wtui-apps child stopped and reaped");
+}

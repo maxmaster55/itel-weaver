@@ -119,6 +119,16 @@ impl TakeSink {
 static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static CALL_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+pub(crate) fn call_gen() -> u32 {
+    CALL_GEN.load(std::sync::atomic::Ordering::Acquire)
+}
+pub(crate) fn live_enter() {
+    LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+pub(crate) fn live_leave() {
+    LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+}
+
 /// A call is coming: end every capture (Agent take, Recorder) before the
 /// call screen sets up the codec, and wait up to 300 ms for them to close
 /// the PCM. Their owners see "Recording stopped: a call came" and keep what

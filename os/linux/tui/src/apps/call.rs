@@ -120,6 +120,12 @@ impl CallScreen {
         }
         let sim = *self.sim.get_or_insert_with(|| super::sims::default_sim(cx, pref));
         self.started = Instant::now();
+        // Stop any running mic capture and pre-empt card apps holding PCM
+        // before ATD opens the modem's voice path.
+        #[cfg(feature = "apps")]
+        super::recorder::stop_for_call();
+        cx.dialling = true;
+        cx.apps.call_start();
         cx.modem.send(Req::Fast(true));
         cx.modem.send(Req::DialOn(sim, n));
     }
@@ -148,6 +154,7 @@ impl CallScreen {
         }
     }
     fn finish(&mut self, cx: &mut Cx, why: &str) {
+        cx.dialling = false;
         self.hush(cx);
         if self.spoken_by.take().is_some() {
             crate::speech::stop();
