@@ -19,7 +19,7 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
   - **Fix in `mocord` (`os/linux/rootfs/src/mocord.c`, `src/re/mocord_prep.py`):**
     1. Added hook `mn_can_connect` at `0x8174CCF0` (`h_mn_can_connect`) returning `0` whenever MN has a mobile-terminated call in state `4` (`MN_CALL_MT`), so `ATA` always proceeds to `0x8174CE42` (`MNCALL_ConnectCall`).
     2. Added `atc_sync_active_call()` in `mt_alert_poll()` so as soon as MN transitions an alerted MT call out of state `4` into active state, ATC's call table (`0x81E5DA2C`) entry state at `+8` is synced from `3` to `5` (`AT+CLCC` immediately reports `stat=0`).
-    3. Added live command `!answer[:SIM]` (`mn_answer_call()`) that directly invokes `0x8174CE42(sim, call_id, 0)` + `0x88604C10()` and syncs ATC's call table.
+    3. Added live command `!answer[:SIM]` (`mn_answer_call()`) that directly invokes `0x8174CE42(sim, call_id, 0)` + `0x88BE0F14(sim, 1)` (ATC voice enable) + `0x817574B0()` (`LAYER1_VOICE_ON`) and syncs ATC's call table.
   - **Fix in `wtui` (`os/linux/tui/src/modem.rs`):** `Worker::answer()` checks `AT+CLCC` after `ATA` and falls back to `!answer:<sim>` if `ATA` returns an error (such as `+CME ERROR: 100`) or leaves the call in `stat=4|5`.
 - **LTE Startup Race, Opt-In `LTE=1` in `phoned`, and `wtui` Network Screen (`"LTE: not yet"`):**
   - **`os/linux/modem/lte-test.sh`:** Fixed `val()` to parse zero words (`0`), set the proven `docs/lte.md` runtime defaults (`MOCORD_LTELOCK=1`, `MOCORD_SIMCOAL=1000`, `MOCORD_SECPOLL=1`, `MOCORD_LTEPOLL=1`, `MOCORD_PREFAULT=1`, `LTE_MODE=21,254`), polled `0x81C49948` until non-zero before SIM power-on, and used `T=25` for `AT+SPTESTMODEM` so a concurrent `wtui` `AT+CPIN?` poll never starves it.
@@ -34,7 +34,7 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 - `scripts/test-phoned.sh` (50 checks) & `scripts/test-usbmode.sh`: PASS
 - `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **255 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100` and `refresh_falls_back_to_cereg_on_lte`)
 - `scripts/wtui-size.sh --check`: PASS
-- `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `da4fb20efca8dd93...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 35 hooks)
+- `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `11fbc47c5d2fac1c...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 41 hooks; `qemu-arm` `txinit txtest` smoke test PASS)
 - `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `765fe9974efc56d7e41cacd77a6ac49a9daff35a0f0131a478efb66fed4a8315`, free space `0x15777c`)
 
 ### 4. Next Phone Session (When Reconnected)

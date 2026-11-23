@@ -3097,13 +3097,14 @@ static void atc_sync_active_call(uint32_t sim, uint32_t id)
 /*
  * Direct incoming-call connect (!answer[:SIM]): finds the ringing MT call in
  * MN_CALLS(sim) (state 4) or ATC_CALLS(sim) (state 3), invokes stock's
- * MNCALL_ConnectCall 0x8174CE42(sim, call_id) and LAYER1_StartVoice
- * 0x88604C10() when needed, and waits briefly for MN to transition the call
- * out of state 4 so ATC's call table (AT+CLCC stat=0) is synced before
- * returning. Used as wtui's fallback if ATA fails or leaves the call ringing.
+ * MNCALL_ConnectCall 0x8174CE42(sim, call_id, 0) and stock ATC's voice-enable
+ * helper 0x88BE0F14(sim, 1) (which starts the voice codec and audio route),
+ * and syncs ATC's call table (AT+CLCC stat=0). Used as wtui's fallback if
+ * stock's ATA returns an error or leaves the call ringing.
  */
 #define MN_CONNECT_CALL	0x8174CE43u
-#define ATC_START_VOICE	0x88604C10u
+#define ATC_VOICE_CTL	0x88BE0F15u
+#define LAYER1_VOICE_ON	0x817574B1u
 
 static int mn_answer_call(uint32_t sim_hint, char *out, size_t outsz)
 {
@@ -3143,8 +3144,9 @@ static int mn_answer_call(uint32_t sim_hint, char *out, size_t outsz)
 			uint32_t r;
 
 			r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))MN_CONNECT_CALL)(sim, (uint32_t)found, 0);
-			if (user_len >= 0x605000u)
-				((void (*)(void))ATC_START_VOICE)();
+			if (user_len >= 0xBE1000u)
+				((uint32_t (*)(uint32_t, uint32_t))ATC_VOICE_CTL)(sim, 1);
+			((void (*)(void))LAYER1_VOICE_ON)();
 			atc_sync_active_call(sim, (uint32_t)found);
 			snprintf(out, outsz, "! answer: sim %u call %d -> %#x\r\n", sim, found, r);
 			return 0;
