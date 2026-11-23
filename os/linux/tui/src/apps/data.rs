@@ -15,11 +15,18 @@ pub struct Data {
     last: Instant,
     ip: String,
     busy_since: Option<Instant>,
+    lte_cfg: bool,
 }
 
 impl Data {
     pub fn new() -> Self {
-        Data { hist: Vec::new(), last: Instant::now() - std::time::Duration::from_secs(9), ip: String::new(), busy_since: None }
+        Data {
+            hist: Vec::new(),
+            last: Instant::now() - std::time::Duration::from_secs(9),
+            ip: String::new(),
+            busy_since: None,
+            lte_cfg: false,
+        }
     }
 }
 
@@ -36,9 +43,13 @@ impl Screen for Data {
     fn title(&self) -> String {
         "Network".into()
     }
+    fn enter(&mut self, cx: &mut Cx) {
+        self.lte_cfg = cx.modem_conf_get("LTE").as_deref() == Some("1");
+    }
     fn keys(&self, cx: &Cx) -> (String, String, String) {
         let on = cx.st.cgatt == Some(true);
-        (String::new(), if on { "Data off".into() } else { "Data on".into() }, "Back".into())
+        let lte_lbl = if self.lte_cfg { "LTE off" } else { "LTE on" };
+        (lte_lbl.into(), if on { "Data off".into() } else { "Data on".into() }, "Back".into())
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
         if self.last.elapsed().as_secs() >= 2 {
@@ -57,6 +68,30 @@ impl Screen for Data {
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         match e {
             Ev::Press(Key::SoftR) => Nav::Pop,
+            Ev::Press(Key::SoftL) => {
+                if !cx.calls.is_empty() {
+                    cx.say("End call first");
+                    return Nav::Stay;
+                }
+                if self.busy_since.is_some() {
+                    cx.say("Working on it...");
+                    return Nav::Stay;
+                }
+                let next = !self.lte_cfg;
+                if cx.modem_conf("LTE", if next { "1" } else { "0" }) {
+                    self.lte_cfg = next;
+                    if cx.host {
+                        cx.say(format!("(PC test) LTE {}", if next { "on" } else { "off" }));
+                    } else {
+                        super::spawn(&format!("{PHONED} restart"));
+                        cx.say(if next { "LTE beta on (restarting)" } else { "GSM/EDGE only (restarting)" });
+                    }
+                    self.busy_since = Some(Instant::now());
+                } else {
+                    cx.say("Could not save modem.conf");
+                }
+                Nav::Stay
+            }
             Ev::Press(Key::Ok) => {
                 if self.busy_since.is_some() {
                     cx.say("Working on it...");
@@ -125,8 +160,10 @@ impl Screen for Data {
         if BODY_H > 262 {
             if s.act == Some(7) {
                 g.text(8, 256, "LTE: active (E-UTRAN)", t.ok);
+            } else if self.lte_cfg {
+                g.text(8, 256, "LTE: enabled (searching / GSM fallback)", t.accent);
             } else {
-                g.text(8, 256, "mode: GSM/EDGE (LTE=1 in modem.conf)", t.dim);
+                g.text(8, 256, "mode: GSM/EDGE (left key: LTE beta)", t.dim);
             }
         }
     }

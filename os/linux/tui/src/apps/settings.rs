@@ -403,7 +403,32 @@ fn network() -> Page {
             it("Mobile data", "", "data", Kind::Toggle(|p| p.data, |p, v| p.data = v)).then(fx_data).gate(radio_off),
             it("Data roaming", "data outside your country", "roaming", Kind::Toggle(|p| p.roaming, |p, v| p.roaming = v)).gate(data_off),
             it("Access point (APN)", "", "", Kind::Open(|| Box::new(Apn::new()))).value(|cx| cx.modem_conf_get("APN").unwrap_or_else(|| "default".into())),
-            it("Network type", "4G is being brought up", "", Kind::Info(|_| "2G (GSM/EDGE)".into())),
+            it("Network type", "4G/LTE beta (restarts modem)", "", Kind::Act(|cx| {
+                if !cx.calls.is_empty() {
+                    cx.say("End call first");
+                    return Nav::Stay;
+                }
+                let next = cx.modem_conf_get("LTE").as_deref() != Some("1");
+                if cx.modem_conf("LTE", if next { "1" } else { "0" }) {
+                    if !cx.host {
+                        spawn(&format!("{} restart", super::PHONED));
+                    }
+                    cx.say(if next { "4G/LTE beta on (restarting)" } else { "2G GSM/EDGE (restarting)" });
+                } else {
+                    cx.say("Could not save modem.conf");
+                }
+                Nav::Stay
+            }))
+            .value(|cx| {
+                if cx.st.act == Some(7) {
+                    "4G (LTE active)".into()
+                } else if cx.modem_conf_get("LTE").as_deref() == Some("1") {
+                    "4G/2G (LTE beta)".into()
+                } else {
+                    "2G (GSM/EDGE)".into()
+                }
+            })
+            .gate(radio_off),
             it("Operators", "search the networks around", "", Kind::Act(|_| Nav::Push(Box::new(AtView::new("Operators", "AT+COPS=?", 180000))))).gate(radio_off),
             it("Network status", "signal, registration, data", "", Kind::Open(|| Box::new(super::data::Data::new()))),
             it("Restart modem", "after APN changes", "", Kind::Open(|| Box::new(Confirm::new("Restart the modem service?", |cx| {
