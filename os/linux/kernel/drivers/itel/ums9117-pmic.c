@@ -34,6 +34,7 @@
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/input.h>
+#include <linux/kthread.h>
 #include <linux/leds.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -42,7 +43,10 @@
 #include <linux/power_supply.h>
 #include <linux/reboot.h>
 #include <linux/rtc.h>
+#include <linux/sched.h>
+#include <linux/wait.h>
 #include <linux/workqueue.h>
+#include <uapi/linux/sched/types.h>
 
 #include "ums9117-adi.h"
 
@@ -148,9 +152,12 @@ struct upmic {
 	unsigned int hs_presses;	/* button presses since boot */
 	unsigned long hs_reads, hs_errs;
 
-	struct delayed_work wdg_feed;	/* freeze watchdog */
+	struct mutex wdg_lock;		/* freeze watchdog, separate from p->lock */
+	struct task_struct *wdg_thread;
+	wait_queue_head_t wdg_wait;
 	unsigned int wdg_s;		/* its timeout in seconds, 0 = off */
 	bool wdg_starve;		/* test: stop feeding, let it reset */
+	bool wdg_kick;			/* wake feeder to reload/re-evaluate */
 };
 
 /* the 16-bit register value, or -ETIMEDOUT: a failed read is never data */
@@ -236,9 +243,10 @@ static int upmic_rtc_read(struct device *dev, struct rtc_time *tm)
 
 	mutex_lock(&p->lock);
 	ret = upmic_rtc_counters(p, &days, &sod);
-	mutex_unlock(&p->lock);
-	if (ret)
+	if (ret) {
+		mutex_unlock(&p->lock);
 		return ret;
+	}
 
 	for (i = 0; i < ARRAY_SIZE(rtc_epochs); i++) {
 		int off = p->rtc_epoch >= 0 ? p->rtc_epoch : rtc_epochs[i];
@@ -254,12 +262,14 @@ static int upmic_rtc_read(struct device *dev, struct rtc_time *tm)
 					p->rtc_epoch = off;
 					dev_info(dev, "RTC day counter epoch: %d days before 2000\n", off);
 				}
+				mutex_unlock(&p->lock);
 				return 0;
 			}
 		}
 		if (p->rtc_epoch >= 0)
 			break;
 	}
+	mutex_unlock(&p->lock);
 	return -EINVAL;		/* never set: userspace falls back to its own time */
 }
 
@@ -380,16 +390,18 @@ static int battery_mv(struct upmic *p)
 {
 	int r[3], i, t, mv;
 
-	if (p->mv_at && time_before(jiffies, p->mv_at + msecs_to_jiffies(BATT_CACHE_MS)))
-		return p->mv;
-
 	mutex_lock(&p->lock);
+	if (p->mv_at && time_before(jiffies, p->mv_at + msecs_to_jiffies(BATT_CACHE_MS))) {
+		mv = p->mv;
+		mutex_unlock(&p->lock);
+		return mv;
+	}
+
 	for (i = 0; i < 3; i++) {
 		r[i] = adc_raw(p);
 		if (r[i] < 0)
 			break;
 	}
-	mutex_unlock(&p->lock);
 
 	mv = -1;
 	if (i == 3 && p->adc4200 > p->adc3600) {
@@ -406,6 +418,7 @@ static int battery_mv(struct upmic *p)
 	}
 	p->mv = mv;
 	p->mv_at = jiffies ? jiffies : 1;
+	mutex_unlock(&p->lock);
 	return mv;
 }
 
@@ -645,11 +658,14 @@ static void hs_button(struct upmic *p, bool down)
 static void upmic_hs_poll(struct work_struct *work)
 {
 	struct upmic *p = container_of(to_delayed_work(work), struct upmic, hs_poll);
-	int v = rd(p, EIC_DATA);
-	bool in, btn;
+	bool in = false, btn, plug_changed = false;
+	int v;
 
+	mutex_lock(&p->lock);
+	v = rd(p, EIC_DATA);
 	if (v < 0) {
 		p->hs_errs++;
+		mutex_unlock(&p->lock);
 		goto again;
 	}
 	p->hs_reads++;
@@ -668,9 +684,7 @@ static void upmic_hs_poll(struct work_struct *work)
 		p->hs_nomic = false;
 		input_report_switch(p->hs, SW_HEADPHONE_INSERT, in);
 		input_sync(p->hs);
-		sysfs_notify(&p->dev->kobj, NULL, "headset");
-		kobject_uevent(&p->dev->kobj, KOBJ_CHANGE);
-		dev_info(p->dev, "headset %s\n", in ? "in" : "out");
+		plug_changed = true;
 	}
 	/*
 	 * The button counts only with the plug in and settled (1 s). Held for
@@ -685,6 +699,13 @@ static void upmic_hs_poll(struct work_struct *work)
 		btn = false;
 	}
 	hs_button(p, btn);
+	mutex_unlock(&p->lock);
+
+	if (plug_changed) {
+		sysfs_notify(&p->dev->kobj, NULL, "headset");
+		kobject_uevent(&p->dev->kobj, KOBJ_CHANGE);
+		dev_info(p->dev, "headset %s\n", in ? "in" : "out");
+	}
 again:
 	schedule_delayed_work(&p->hs_poll, msecs_to_jiffies(HS_POLL_MS));
 }
@@ -698,9 +719,13 @@ again:
 static ssize_t headset_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct upmic *p = dev_get_drvdata(dev);
+	ssize_t n;
 
-	return sysfs_emit(buf, "%d %d %u %#x%s\n", p->hs_in, p->hs_btn, p->hs_presses,
-			  p->hs_raw, p->hs_nomic ? " nomic" : "");
+	mutex_lock(&p->lock);
+	n = sysfs_emit(buf, "%d %d %u %#x%s\n", p->hs_in, p->hs_btn, p->hs_presses,
+		       p->hs_raw, p->hs_nomic ? " nomic" : "");
+	mutex_unlock(&p->lock);
+	return n;
 }
 static DEVICE_ATTR_RO(headset);
 
@@ -750,12 +775,15 @@ static void outputs_off(struct upmic *p)
  *   echo 0 > .../watchdog                                    off
  *   echo 1 > .../watchdog_starve                             test: stop feeding
  *
- * A kernel work item reloads the counter four times per timeout, so only a
- * dead kernel (or stopped clocks) lets it run out. Register use as
- * upmic_restart below and os/linux/loader wdg_stop.
+ * A dedicated RT kthread (FIFO 60: above mocord FIFO 50 and CFS, below
+ * mocirq FIFO 80) reloads the counter four times per timeout under its own
+ * wdg_lock, so mocord bursts and 300 ms RTC writes cannot starve feeding
+ * into a spurious reset. Register use as upmic_restart below and
+ * os/linux/loader wdg_stop.
  */
 #define WDG_HZ		0x8000u
 #define WDG_MAX_S	120u
+#define UPMIC_WDG_PRIO	60
 
 static void wdg_load(struct upmic *p, u32 ticks)
 {
@@ -797,50 +825,79 @@ static int wdg_on(struct upmic *p, unsigned int secs)
 	return ret;
 }
 
-static void upmic_wdg_feed(struct work_struct *work)
+static int upmic_wdg_thread(void *data)
 {
-	struct upmic *p = container_of(to_delayed_work(work), struct upmic, wdg_feed);
+	struct upmic *p = data;
+	unsigned int secs;
+	bool starve;
 
-	mutex_lock(&p->lock);
-	if (p->wdg_s && !p->wdg_starve) {
-		wdg_load(p, p->wdg_s * WDG_HZ);
-		schedule_delayed_work(&p->wdg_feed, msecs_to_jiffies(p->wdg_s * 250));
+	while (!kthread_should_stop()) {
+		mutex_lock(&p->wdg_lock);
+		secs = p->wdg_s;
+		starve = p->wdg_starve;
+		WRITE_ONCE(p->wdg_kick, false);
+		if (secs && !starve)
+			wdg_load(p, secs * WDG_HZ);
+		mutex_unlock(&p->wdg_lock);
+
+		if (secs && !starve) {
+			wait_event_interruptible_timeout(p->wdg_wait,
+				kthread_should_stop() || READ_ONCE(p->wdg_kick),
+				msecs_to_jiffies(secs * 250));
+		} else {
+			wait_event_interruptible(p->wdg_wait,
+				kthread_should_stop() || READ_ONCE(p->wdg_kick));
+		}
 	}
-	mutex_unlock(&p->lock);
+	return 0;
+}
+
+static void upmic_wdg_stop_thread(void *data)
+{
+	struct upmic *p = data;
+
+	if (p->wdg_thread) {
+		kthread_stop(p->wdg_thread);
+		p->wdg_thread = NULL;
+	}
 }
 
 static ssize_t watchdog_show(struct device *dev, struct device_attribute *attr, char *buf)
 {
 	struct upmic *p = dev_get_drvdata(dev);
+	unsigned int secs;
 
-	return sysfs_emit(buf, "%u\n", p->wdg_s);
+	mutex_lock(&p->wdg_lock);
+	secs = p->wdg_s;
+	mutex_unlock(&p->wdg_lock);
+	return sysfs_emit(buf, "%u\n", secs);
 }
 
 static ssize_t watchdog_store(struct device *dev, struct device_attribute *attr,
 			      const char *buf, size_t len)
 {
 	struct upmic *p = dev_get_drvdata(dev);
-	unsigned int secs;
+	unsigned int secs, cur;
 	int ret = kstrtouint(buf, 0, &secs);
 
 	if (ret)
 		return ret;
 	if (secs == 1 || secs > WDG_MAX_S)
 		return -EINVAL;
-	cancel_delayed_work_sync(&p->wdg_feed);
-	mutex_lock(&p->lock);
+	mutex_lock(&p->wdg_lock);
 	p->wdg_starve = false;
 	if (secs) {
 		ret = wdg_on(p, secs);
 		p->wdg_s = ret ? 0 : secs;
-		if (!ret)
-			schedule_delayed_work(&p->wdg_feed, msecs_to_jiffies(secs * 250));
 	} else {
 		wdg_off(p);
 		p->wdg_s = 0;
 	}
-	mutex_unlock(&p->lock);
-	dev_info(dev, "freeze watchdog: %u s%s\n", p->wdg_s, ret ? " (arming failed)" : "");
+	cur = p->wdg_s;
+	WRITE_ONCE(p->wdg_kick, true);
+	mutex_unlock(&p->wdg_lock);
+	wake_up(&p->wdg_wait);
+	dev_info(dev, "freeze watchdog: %u s%s\n", cur, ret ? " (arming failed)" : "");
 	return ret ? ret : len;
 }
 static DEVICE_ATTR_RW(watchdog);
@@ -854,11 +911,11 @@ static ssize_t watchdog_starve_store(struct device *dev, struct device_attribute
 
 	if (ret)
 		return ret;
-	mutex_lock(&p->lock);
+	mutex_lock(&p->wdg_lock);
 	p->wdg_starve = on;
-	mutex_unlock(&p->lock);
-	if (!on && p->wdg_s)
-		schedule_delayed_work(&p->wdg_feed, 0);
+	WRITE_ONCE(p->wdg_kick, true);
+	mutex_unlock(&p->wdg_lock);
+	wake_up(&p->wdg_wait);
 	return len;
 }
 static DEVICE_ATTR_WO(watchdog_starve);
@@ -922,6 +979,8 @@ static int upmic_probe(struct platform_device *pdev)
 	p->rtc_epoch = -1;
 	p->mv = -1;
 	mutex_init(&p->lock);
+	mutex_init(&p->wdg_lock);
+	init_waitqueue_head(&p->wdg_wait);
 	platform_set_drvdata(pdev, p);
 
 	/* not requested: the keypad and SD drivers map the same ADI page */
@@ -967,9 +1026,22 @@ static int upmic_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	ret = devm_delayed_work_autocancel(dev, &p->wdg_feed, upmic_wdg_feed);
-	if (ret)
-		return ret;
+	{
+		struct sched_attr attr = {
+			.size = sizeof(attr),
+			.sched_policy = SCHED_FIFO,
+			.sched_priority = UPMIC_WDG_PRIO,
+		};
+
+		p->wdg_thread = kthread_create(upmic_wdg_thread, p, "ums9117-wdg");
+		if (IS_ERR(p->wdg_thread))
+			return PTR_ERR(p->wdg_thread);
+		sched_setattr_nocheck(p->wdg_thread, &attr);
+		wake_up_process(p->wdg_thread);
+		ret = devm_add_action_or_reset(dev, upmic_wdg_stop_thread, p);
+		if (ret)
+			return ret;
+	}
 
 	/* headset: a failure leaves the rest of the PMIC working */
 	ret = upmic_hs_init(p);

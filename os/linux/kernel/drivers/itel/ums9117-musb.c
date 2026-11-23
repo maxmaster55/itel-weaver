@@ -123,7 +123,7 @@ static int umusb_power_on(struct umusb *u)
 			readl(u->ahb + AHB_EB));
 		return -EIO;
 	}
-	u->on = true;
+	WRITE_ONCE(u->on, true);
 	return 0;
 }
 
@@ -132,7 +132,7 @@ static void umusb_power_off(struct umusb *u)
 {
 	u32 v;
 
-	u->on = false;
+	WRITE_ONCE(u->on, false);
 	writel(AON_PWR_CTRL_PHY_PD, u->aon + AHB_SET + AON_PWR_CTRL);
 	writel(G3E_REG10_PHY_PD, u->g3e + AHB_SET + G3E_REG10);
 	writel(AHB_EB_USB, u->ahb + AHB_CLR + AHB_EB);
@@ -143,11 +143,41 @@ static void umusb_power_off(struct umusb *u)
 	ums9117_adi_update(&u->adi, PMIC_LDO_USB_PD, 0, 1);
 }
 
+/*
+ * On the phone, a finished IN packet often raises no interrupt: the next
+ * bytes of the serial console only came out when the PC sent something,
+ * since every interrupt reads INTRTX too. Until the cause is known, the
+ * status registers are also polled once a millisecond while a USB host
+ * connection is active, which completes those transfers in time. The
+ * registers are read-to-clear, so the poll and the real interrupt never
+ * handle the same event twice. When no gadget is connected, or the link is
+ * suspended or disconnected (including unplugged / wall charger), the timer
+ * stays stopped so it does not wake the CPU 1000 times a second.
+ */
+#define UMUSB_POLL_NS	(1000 * 1000)
+
+/* musb->lock held */
+static bool umusb_should_poll(struct umusb *u, struct musb *musb)
+{
+	return READ_ONCE(u->on) && musb && musb->is_initialized &&
+	       musb->softconnect && musb->is_active &&
+	       !musb->is_suspended && musb->g.speed != USB_SPEED_UNKNOWN;
+}
+
+static void umusb_kick_poll(struct umusb *u, struct musb *musb)
+{
+	if (READ_ONCE(u->core) == musb && !hrtimer_active(&u->poll))
+		hrtimer_start(&u->poll, ns_to_ktime(UMUSB_POLL_NS),
+			      HRTIMER_MODE_REL);
+}
+
 static irqreturn_t umusb_interrupt(int irq, void *hci)
 {
 	struct musb *musb = hci;
+	struct umusb *u = dev_get_drvdata(musb->controller->parent);
 	irqreturn_t ret = IRQ_NONE;
 	unsigned long flags;
+	bool poll;
 
 	spin_lock_irqsave(&musb->lock, flags);
 	musb->int_usb = musb_readb(musb->mregs, MUSB_INTRUSB);
@@ -159,27 +189,28 @@ static irqreturn_t umusb_interrupt(int irq, void *hci)
 			 MUSB_INTR_DISCONNECT;
 	if (musb->int_usb || musb->int_tx || musb->int_rx)
 		ret = musb_interrupt(musb);
+	poll = umusb_should_poll(u, musb);
 	spin_unlock_irqrestore(&musb->lock, flags);
+	if (irq && poll)
+		umusb_kick_poll(u, musb);
 	return ret;
 }
-
-/*
- * On the phone, a finished IN packet often raises no interrupt: the next
- * bytes of the serial console only came out when the PC sent something,
- * since every interrupt reads INTRTX too. Until the cause is known, the
- * status registers are also polled once a millisecond, which completes
- * those transfers in time. The registers are read-to-clear, so the poll
- * and the real interrupt never handle the same event twice.
- */
-#define UMUSB_POLL_NS	(1000 * 1000)
 
 static enum hrtimer_restart umusb_poll(struct hrtimer *t)
 {
 	struct umusb *u = container_of(t, struct umusb, poll);
+	struct musb *musb = READ_ONCE(u->core);
+	unsigned long flags;
+	bool active;
 
-	/* only once the core is fully set up (its own IRQ is live then) */
-	if (u->core && u->on && u->core->is_initialized)
-		umusb_interrupt(0, u->core);
+	if (!musb || !READ_ONCE(u->on) || !musb->is_initialized)
+		return HRTIMER_NORESTART;
+	umusb_interrupt(0, musb);
+	spin_lock_irqsave(&musb->lock, flags);
+	active = umusb_should_poll(u, musb);
+	spin_unlock_irqrestore(&musb->lock, flags);
+	if (!active)
+		return HRTIMER_NORESTART;
 	hrtimer_forward_now(t, ns_to_ktime(UMUSB_POLL_NS));
 	return HRTIMER_RESTART;
 }
@@ -229,7 +260,19 @@ static void umusb_read_fifo(struct musb_hw_ep *hw_ep, u16 len, u8 *dst)
 
 static void umusb_write_fifo(struct musb_hw_ep *hw_ep, u16 len, const u8 *src)
 {
+	struct musb *musb = hw_ep->musb;
+	struct umusb *u = dev_get_drvdata(musb->controller->parent);
+
 	iowrite8_rep(hw_ep->fifo, src, len);
+	if (umusb_should_poll(u, musb))
+		umusb_kick_poll(u, musb);
+}
+
+static void umusb_disable(struct musb *musb)
+{
+	struct umusb *u = dev_get_drvdata(musb->controller->parent);
+
+	hrtimer_try_to_cancel(&u->poll);
 }
 
 static int umusb_init(struct musb *musb)
@@ -244,8 +287,7 @@ static int umusb_init(struct musb *musb)
 	/* stock programs TXFIFOSZ/TXFIFOADD itself: the FIFOs are dynamic */
 	musb->dyn_fifo = true;
 	musb->isr = umusb_interrupt;
-	u->core = musb;
-	hrtimer_start(&u->poll, ns_to_ktime(UMUSB_POLL_NS), HRTIMER_MODE_REL);
+	WRITE_ONCE(u->core, musb);
 	dev_info(u->dev, "MUSB on: AHB_EB %08x, POWER %02x, DEVCTL %02x\n",
 		 readl(u->ahb + AHB_EB), musb_readb(musb->mregs, MUSB_POWER),
 		 musb_readb(musb->mregs, MUSB_DEVCTL));
@@ -256,8 +298,8 @@ static int umusb_exit(struct musb *musb)
 {
 	struct umusb *u = dev_get_drvdata(musb->controller->parent);
 
+	WRITE_ONCE(u->core, NULL);
 	hrtimer_cancel(&u->poll);
-	u->core = NULL;
 	return 0;
 }
 
@@ -301,6 +343,7 @@ static const struct musb_hdrc_config umusb_config = {
 static const struct musb_platform_ops umusb_ops = {
 	.init		= umusb_init,
 	.exit		= umusb_exit,
+	.disable	= umusb_disable,
 	.read_fifo	= umusb_read_fifo,
 	.write_fifo	= umusb_write_fifo,
 };

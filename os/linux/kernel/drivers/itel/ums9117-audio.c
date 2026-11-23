@@ -119,10 +119,10 @@ static unsigned int hp_gain = 8;
 module_param(hp_gain, uint, 0644);
 MODULE_PARM_DESC(hp_gain, "Headphone gain code 0..15 (ANA_CDC4 7:0; 15 = stock mute value)");
 
-/* Refuse capture while someone else has the microphone or the VBC. */
+/* Refuse playback/FM/capture while someone else has the microphone or VBC. */
 static bool call_check = true;
 module_param(call_check, bool, 0644);
-MODULE_PARM_DESC(call_check, "Refuse capture while another owner (a call) uses the mic or VBC");
+MODULE_PARM_DESC(call_check, "Refuse audio ops while another owner (a call) uses the mic or VBC");
 
 /* APB (0x402e0000): +0x1000 sets bits, +0x2000 clears them */
 #define APB_EB			0x0000
@@ -275,6 +275,7 @@ struct uaud {
 	struct device *dev;
 	void __iomem *vbc, *aud, *apb, *dma, *ahb;
 	struct ums9117_adi adi;
+	int irq;
 	int adi_err;			/* first ADI error of a sequence */
 	spinlock_t lock;		/* DMA state, against the interrupt */
 	struct snd_card *card;
@@ -297,6 +298,7 @@ struct uaud {
 	unsigned int rate;
 	/* capture: the PCM buffer gets AD channel cside, the scratch the other */
 	u32 cbuf_phys;
+	void *cbuf_area;		/* protected by a->pwr against hw_free */
 	unsigned int cbuf_bytes, cperiod_bytes, cside;
 	unsigned int cpos[2];
 	void *scratch;
@@ -1054,6 +1056,7 @@ static void uaud_dma_close(struct uaud *a, unsigned int first)
 static irqreturn_t uaud_irq(int irq, void *data)
 {
 	struct uaud *a = data;
+	struct snd_pcm_substream *ss = NULL, *cs = NULL;
 	u32 pending = readl_relaxed(a->dma + DMA_INT_MSK_STS) & 0xf;
 	bool elapsed = false, celapsed = false;
 	unsigned int ch;
@@ -1101,11 +1104,15 @@ static irqreturn_t uaud_irq(int irq, void *data)
 		if (ch == 0)
 			elapsed = true;
 	}
+	if (elapsed)
+		ss = a->ss;
+	if (celapsed)
+		cs = a->cs;
 	spin_unlock(&a->lock);
-	if (elapsed && a->ss)
-		snd_pcm_period_elapsed(a->ss);
-	if (celapsed && a->cs)
-		snd_pcm_period_elapsed(a->cs);
+	if (ss)
+		snd_pcm_period_elapsed(ss);
+	if (cs)
+		snd_pcm_period_elapsed(cs);
 	return IRQ_HANDLED;
 }
 
@@ -1125,6 +1132,9 @@ static const char *uaud_foreign(struct uaud *a)
 		return NULL;
 	if (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)
 		return "the VBC is handed over";
+	/* Our own active microphone owns the ADC and main-mic bias (full duplex). */
+	if (a->ad && !a->ad_fm)
+		return NULL;
 	if (ums9117_adi_read_checked(&a->adi, PMIC_MODULE_EN, &v))
 		return "ADI read failed";
 	if (!(v & 0x10))
@@ -1227,8 +1237,15 @@ static void uaud_power_off(struct uaud *a)
 static int uaud_da_on(struct uaud *a, bool fm, unsigned int idx)
 {
 	unsigned long flags;
+	const char *why;
 	int ret = 0;
 
+	why = uaud_foreign(a);
+	if (why) {
+		dev_warn(a->dev, "%s busy: %s (a call?)\n",
+			 fm ? "FM" : "playback", why);
+		return -EBUSY;
+	}
 	if (a->da && a->rate == uaud_rates[idx])
 		return 0;
 	uaud_da_off(a);
@@ -1336,13 +1353,20 @@ static int uaud_pcm_open(struct snd_pcm_substream *ss)
 	mutex_lock(&a->pwr);
 	/* the FM radio has the DA side; capture then records the radio */
 	ret = a->fm && !cap ? -EBUSY : 0;
-	if (!ret && cap) {
-		a->cs = ss;
-		a->scratch = scratch;
-		a->scratch_phys = scratch_phys;
-		scratch = NULL;
-	} else if (!ret) {
-		a->ss = ss;
+	if (!ret) {
+		unsigned long flags;
+
+		spin_lock_irqsave(&a->lock, flags);
+		if (cap)
+			a->cs = ss;
+		else
+			a->ss = ss;
+		spin_unlock_irqrestore(&a->lock, flags);
+		if (cap) {
+			a->scratch = scratch;
+			a->scratch_phys = scratch_phys;
+			scratch = NULL;
+		}
 	}
 	mutex_unlock(&a->pwr);
 	if (scratch)
@@ -1355,19 +1379,20 @@ static int uaud_pcm_close(struct snd_pcm_substream *ss)
 	struct uaud *a = snd_pcm_substream_chip(ss);
 	void *scratch = NULL;
 	dma_addr_t scratch_phys = 0;
+	unsigned long flags;
 
 	mutex_lock(&a->pwr);
 	if (ss->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		if (a->ad && call_check &&
 		    readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP) {
 			/* a call took the VBC meanwhile: leave the codec to it */
-			unsigned long flags;
-
 			dev_warn(a->dev, "VBC handed over during capture; codec left alone\n");
 			spin_lock_irqsave(&a->lock, flags);
+			a->crunning = false;
 			uaud_dma_close(a, DMA_CH_AD);
 			spin_unlock_irqrestore(&a->lock, flags);
 			a->ad = false;
+			a->ad_fm = false;
 			if (!a->da) {
 				a->powered = false;
 				a->snap_valid = false;
@@ -1376,21 +1401,69 @@ static int uaud_pcm_close(struct snd_pcm_substream *ss)
 		uaud_ad_off(a);
 		if (!a->da && !a->fm && a->powered)
 			uaud_common_off(a);
+		spin_lock_irqsave(&a->lock, flags);
+		a->crunning = false;
+		a->cs = NULL;
+		spin_unlock_irqrestore(&a->lock, flags);
+		a->cbuf_area = NULL;
 		scratch = a->scratch;
 		scratch_phys = a->scratch_phys;
 		a->scratch = NULL;
-		a->cs = NULL;
 	} else {
 		if (!a->fm) {
+			if ((a->da || (!a->ad && a->powered)) && call_check &&
+			    readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP) {
+				/* a call took the VBC meanwhile: leave the codec to it */
+				dev_warn(a->dev, "VBC handed over during playback; codec left alone\n");
+				spin_lock_irqsave(&a->lock, flags);
+				a->running = false;
+				uaud_dma_close(a, 0);
+				spin_unlock_irqrestore(&a->lock, flags);
+				a->da = false;
+				if (!a->ad) {
+					a->powered = false;
+					a->snap_valid = false;
+				}
+			}
 			uaud_da_off(a);
 			if (!a->ad && a->powered)
 				uaud_common_off(a);
 		}
+		spin_lock_irqsave(&a->lock, flags);
+		a->running = false;
 		a->ss = NULL;
+		spin_unlock_irqrestore(&a->lock, flags);
 	}
+	/* Wait for any in-flight uaud_irq() calling snd_pcm_period_elapsed(). */
+	synchronize_irq(a->irq);
 	mutex_unlock(&a->pwr);
 	if (scratch)
 		dma_free_coherent(a->dev, UAUD_BUF_MAX, scratch, scratch_phys);
+	return 0;
+}
+
+static int uaud_pcm_hw_free(struct snd_pcm_substream *ss)
+{
+	struct uaud *a = snd_pcm_substream_chip(ss);
+
+	if (ss->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		mutex_lock(&a->pwr);
+		a->cbuf_area = NULL;
+		mutex_unlock(&a->pwr);
+	}
+	return 0;
+}
+
+static int uaud_pcm_sync_stop(struct snd_pcm_substream *ss)
+{
+	struct uaud *a = snd_pcm_substream_chip(ss);
+
+	synchronize_irq(a->irq);
+	if (ss->stream == SNDRV_PCM_STREAM_CAPTURE) {
+		mutex_lock(&a->pwr);
+		a->cbuf_area = NULL;
+		mutex_unlock(&a->pwr);
+	}
 	return 0;
 }
 
@@ -1405,6 +1478,7 @@ static int uaud_pcm_prepare(struct snd_pcm_substream *ss)
 	if (ss->stream == SNDRV_PCM_STREAM_CAPTURE) {
 		if (rt->rate % 4000 || rt->rate < 8000 || rt->rate > 48000)
 			return -EINVAL;
+		mutex_lock(&a->pwr);
 		spin_lock_irqsave(&a->lock, flags);
 		a->cbuf_phys = rt->dma_addr;
 		a->cbuf_bytes = snd_pcm_lib_buffer_bytes(ss);
@@ -1413,8 +1487,8 @@ static int uaud_pcm_prepare(struct snd_pcm_substream *ss)
 		a->cpos[1] = 0;
 		a->cside = mic_side & 1;
 		spin_unlock_irqrestore(&a->lock, flags);
-		mutex_lock(&a->pwr);
 		ret = a->fm ? uaud_ad_fm_on(a, rt->rate) : uaud_ad_on(a, rt->rate);
+		a->cbuf_area = ret ? NULL : rt->dma_area;
 		mutex_unlock(&a->pwr);
 		return ret;
 	}
@@ -1463,7 +1537,8 @@ static void uaud_stop(struct uaud *a)
 	a->running = false;
 	uaud_dma_stop(a, 0);
 	uaud_dma_stop(a, 1);
-	mm_update(a->vbc + VBC_FIFO_CTL, 0x300, 0);
+	if (!(call_check && (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)))
+		mm_update(a->vbc + VBC_FIFO_CTL, 0x300, 0);
 }
 
 /*
@@ -1487,7 +1562,8 @@ static void uaud_cstop(struct uaud *a)
 	a->crunning = false;
 	uaud_dma_stop(a, DMA_CH_AD);
 	uaud_dma_stop(a, DMA_CH_AD + 1);
-	mm_update(a->vbc + VBC_FIFO_CTL, VBC_FIFO_AD_DMA, 0);
+	if (!(call_check && (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)))
+		mm_update(a->vbc + VBC_FIFO_CTL, VBC_FIFO_AD_DMA, 0);
 }
 
 static int uaud_pcm_trigger(struct snd_pcm_substream *ss, int cmd)
@@ -1559,8 +1635,10 @@ static snd_pcm_uframes_t uaud_pcm_pointer(struct snd_pcm_substream *ss)
 static const struct snd_pcm_ops uaud_pcm_ops = {
 	.open = uaud_pcm_open,
 	.close = uaud_pcm_close,
+	.hw_free = uaud_pcm_hw_free,
 	.prepare = uaud_pcm_prepare,
 	.trigger = uaud_pcm_trigger,
+	.sync_stop = uaud_pcm_sync_stop,
 	.pointer = uaud_pcm_pointer,
 };
 
@@ -1600,6 +1678,7 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr,
 	struct uaud *a = dev_get_drvdata(dev);
 	ssize_t n = 0;
 
+	mutex_lock(&a->pwr);
 	n += sysfs_emit_at(buf, n,
 			   "powered %d running %d rate %u irqs %lu cfg_errs %lu spurious %lu adi_timeouts %lu\n",
 			   a->powered, a->running, a->rate, a->irqs, a->cfg_errs,
@@ -1615,6 +1694,7 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr,
 		n = uaud_dump_mm(buf, n, "aud", a->aud, 0x00, 0x40);
 		n = uaud_dump_mm(buf, n, "vbc", a->vbc, 0x00, 0x100);
 	}
+	mutex_unlock(&a->pwr);
 	return n;
 }
 static DEVICE_ATTR_RO(regs);
@@ -1679,20 +1759,45 @@ static ssize_t fm_store(struct device *dev, struct device_attribute *attr,
 
 	mutex_lock(&a->pwr);
 	if (!v) {
-		if (a->fm)
-			uaud_power_off(a);
+		if (a->fm) {
+			if (call_check &&
+			    (readl_relaxed(a->apb + APB_VBC_CTL) & APB_VBC_AP)) {
+				unsigned long flags;
+
+				dev_warn(dev, "VBC handed over during FM; codec left alone\n");
+				spin_lock_irqsave(&a->lock, flags);
+				a->crunning = false;
+				uaud_dma_close(a, DMA_CH_AD);
+				spin_unlock_irqrestore(&a->lock, flags);
+				a->ad = false;
+				a->ad_fm = false;
+				a->da = false;
+				a->fm = false;
+				a->powered = false;
+				a->snap_valid = false;
+			} else {
+				uaud_power_off(a);
+			}
+		}
 	} else if (a->ss && a->running) {
 		ret = -EBUSY;		/* a sound is playing; try again after it */
 	} else if (a->cs) {
 		ret = -EBUSY;		/* the microphone is recording */
 	} else if (!a->fm || a->rate != v) {
-		uaud_power_off(a);
-		ret = uaud_da_on(a, true, i);
-		if (!ret) {
-			/* nothing triggers this path: unmute the DAC now (codec ioctl 2) */
-			mm_update(a->aud + AUD_DAC_CTL, 0, AUD_DAC_RAMP);
-			mm_update(a->aud + AUD_DAC_CTL, AUD_DAC_MUTE, 0);
-			dev_info(dev, "FM path on (DAC %u Hz, speaker)\n", v);
+		const char *why = uaud_foreign(a);
+
+		if (why) {
+			dev_warn(dev, "FM busy: %s (a call?)\n", why);
+			ret = -EBUSY;
+		} else {
+			uaud_power_off(a);
+			ret = uaud_da_on(a, true, i);
+			if (!ret) {
+				/* nothing triggers this path: unmute the DAC now (codec ioctl 2) */
+				mm_update(a->aud + AUD_DAC_CTL, 0, AUD_DAC_RAMP);
+				mm_update(a->aud + AUD_DAC_CTL, AUD_DAC_MUTE, 0);
+				dev_info(dev, "FM path on (DAC %u Hz, speaker)\n", v);
+			}
 		}
 	}
 	mutex_unlock(&a->pwr);
@@ -1749,7 +1854,7 @@ static ssize_t mic_show(struct device *dev, struct device_attribute *attr, char 
 	n = n0 + sysfs_emit_at(buf, n0, "on %u Hz, PCM gets AD%u, PGA %u, running %d, periods %lu, cfg_errs %lu\n",
 			       a->ad_rate, side, mic_gain & 7, running, periods, a->cfg_errs);
 	for (s = 0; s < 2 && bytes && period <= bytes; s++) {
-		const u8 *base = s == side ? (running ? a->cs->runtime->dma_area : NULL)
+		const u8 *base = s == side ? (running ? a->cbuf_area : NULL)
 					   : a->scratch;
 		unsigned int last = (pos[s] + bytes - period) % bytes;
 
@@ -1923,6 +2028,7 @@ static int uaud_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	a->irq = irq;
 	/*
 	 * Stock is gone: no channel of the AP DMA may raise the interrupt
 	 * until this driver arms one.

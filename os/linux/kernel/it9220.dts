@@ -19,7 +19,7 @@
 	interrupt-parent = <&gic>;
 
 	chosen {
-		bootargs = "console=itellcd console=tty0 loglevel=7 rdinit=/init panic=0 fbcon=font:6x10 lpj=20000000";
+		bootargs = "console=itellcd console=tty0 loglevel=7 rdinit=/init panic=5 fbcon=font:6x10 lpj=20000000";
 	};
 
 	/*
