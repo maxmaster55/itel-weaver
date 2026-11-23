@@ -29,7 +29,8 @@
 
 use crate::devsvc::{self, Answer, Ctx};
 use serde_json::{json, Map, Value};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -243,40 +244,135 @@ pub struct Out {
     pub cut: bool,
 }
 
+fn set_nonblock(fd: RawFd) {
+    unsafe {
+        let fl = libc::fcntl(fd, libc::F_GETFL);
+        if fl >= 0 {
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+        }
+    }
+}
+
+/// Drain up to 64 KiB per poll turn from a non-blocking pipe, keeping `cap`
+/// bytes and discarding the rest so a fast producer cannot starve the timeout.
+fn drain_pipe<R: Read>(slot: &mut Option<R>, dst: &mut Vec<u8>, cap: usize, cut: &mut bool) {
+    let Some(r) = slot.as_mut() else { return };
+    let mut tmp = [0u8; 4096];
+    for _ in 0..16 {
+        match r.read(&mut tmp) {
+            Ok(0) => {
+                *slot = None;
+                return;
+            }
+            Ok(n) => {
+                let keep = cap.saturating_sub(dst.len()).min(n);
+                if keep > 0 {
+                    dst.extend_from_slice(&tmp[..keep]);
+                }
+                if keep < n {
+                    *cut = true;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => {
+                *slot = None;
+                return;
+            }
+        }
+    }
+}
+
 /// Run `cmd` with no stdin, in its own process group, for at most `secs`
 /// seconds, keeping `cap` bytes of each stream (the rest is drained).
 /// Shared by `/run` and `/shell`.
+///
+/// Uses non-blocking `poll(2)` on the pipes with a short post-exit drain
+/// window so a detached grandchild that keeps stdout/stderr open can never
+/// hang `exec` or wedge [`Busy`].
 pub fn exec(mut cmd: Command, secs: u64, cap: usize) -> std::io::Result<Out> {
+    const POST_EXIT_DRAIN: Duration = Duration::from_millis(200);
     let t0 = Instant::now();
+    let deadline = t0 + Duration::from_secs(secs);
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()?;
-    fn reader(s: Option<impl Read + Send + 'static>, cap: usize) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut b = Vec::new();
-            if let Some(mut s) = s {
-                let _ = (&mut s).take(cap as u64).read_to_end(&mut b);
-                let _ = std::io::copy(&mut s, &mut std::io::sink());
-            }
-            b
-        })
+    let mut out_s = child.stdout.take();
+    let mut err_s = child.stderr.take();
+    if let Some(s) = &out_s {
+        set_nonblock(s.as_raw_fd());
     }
-    let (ro, re) = (reader(child.stdout.take(), cap), reader(child.stderr.take(), cap));
+    if let Some(s) = &err_s {
+        set_nonblock(s.as_raw_fd());
+    }
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let (mut out_cut, mut err_cut) = (false, false);
     let mut timed_out = false;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break s.code(),
-            Ok(None) if t0.elapsed() > Duration::from_secs(secs) => {
-                // a timeout kills what the child started too
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let _ = child.kill();
-                timed_out = true;
-                break child.wait().ok().and_then(|s| s.code());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
-            Err(_) => break None,
+    let mut status: Option<Option<i32>> = None;
+    let mut exited_at: Option<Instant> = None;
+
+    loop {
+        let mut pfds = [libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 }; 2];
+        let mut npfd = 0usize;
+        if let Some(s) = &out_s {
+            pfds[npfd].fd = s.as_raw_fd();
+            npfd += 1;
         }
-    };
-    let (stdout, stderr) = (ro.join().unwrap_or_default(), re.join().unwrap_or_default());
-    Ok(Out { status, timed_out, ms: t0.elapsed().as_millis() as u64, cut: stdout.len() >= cap || stderr.len() >= cap, stdout, stderr })
+        if let Some(s) = &err_s {
+            pfds[npfd].fd = s.as_raw_fd();
+            npfd += 1;
+        }
+        let wait_ms: i32 = if let Some(at) = exited_at {
+            if npfd == 0 {
+                break;
+            }
+            let left = POST_EXIT_DRAIN.saturating_sub(at.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            left.as_millis().min(30) as i32
+        } else {
+            deadline.saturating_duration_since(Instant::now()).as_millis().min(30) as i32
+        };
+        if npfd > 0 {
+            unsafe { libc::poll(pfds.as_mut_ptr(), npfd as _, wait_ms) };
+        } else if status.is_none() {
+            std::thread::sleep(Duration::from_millis(wait_ms.max(1) as u64));
+        }
+        drain_pipe(&mut out_s, &mut stdout, cap, &mut out_cut);
+        drain_pipe(&mut err_s, &mut stderr, cap, &mut err_cut);
+
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(s)) => {
+                    status = Some(s.code());
+                    exited_at = Some(Instant::now());
+                    drain_pipe(&mut out_s, &mut stdout, cap, &mut out_cut);
+                    drain_pipe(&mut err_s, &mut stderr, cap, &mut err_cut);
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    // a timeout kills what the child started too
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+                    let _ = child.kill();
+                    timed_out = true;
+                    status = Some(child.wait().ok().and_then(|s| s.code()));
+                    exited_at = Some(Instant::now());
+                    drain_pipe(&mut out_s, &mut stdout, cap, &mut out_cut);
+                    drain_pipe(&mut err_s, &mut stderr, cap, &mut err_cut);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    status = Some(None);
+                    exited_at = Some(Instant::now());
+                }
+            }
+        }
+        if let Some(at) = exited_at {
+            if (out_s.is_none() && err_s.is_none()) || at.elapsed() >= POST_EXIT_DRAIN {
+                break;
+            }
+        }
+    }
+    drop((out_s, err_s));
+    Ok(Out { status: status.flatten(), timed_out, ms: t0.elapsed().as_millis() as u64, cut: out_cut || err_cut, stdout, stderr })
 }
 
 /// Variables for the tools' data files on the card (CA bundle, magic database).
@@ -346,7 +442,7 @@ const FSIZE_MAX: libc::rlim_t = 64 << 20;
 
 /// Before exec in the child: memory and file size limits, lowest priority
 /// (only setrlimit and setpriority, both async-signal-safe).
-fn limit(c: &mut Command) {
+pub fn limit(c: &mut Command) {
     unsafe {
         c.pre_exec(|| {
             for (res, max) in [(libc::RLIMIT_AS, AS_MAX), (libc::RLIMIT_FSIZE, FSIZE_MAX)] {
@@ -361,13 +457,13 @@ fn limit(c: &mut Command) {
     }
 }
 
-/// Only one `/run` at a time (the phone has little RAM and one CPU).
+/// Only one `/run` or `/shell` at a time (the phone has little RAM and one CPU).
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-struct Busy;
+pub struct Busy;
 
 impl Busy {
-    fn take() -> Option<Busy> {
+    pub fn take() -> Option<Busy> {
         BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Busy)
     }
 }
@@ -420,6 +516,9 @@ pub fn run(ctx: &Ctx, a: &Map<String, Value>, body: &[u8]) -> Answer {
         }),
     )
 }
+
+#[cfg(test)]
+pub(crate) static TEST_BUSY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -493,6 +592,7 @@ mod tests {
 
     #[test]
     fn child_limits_apply_and_one_run_at_a_time() {
+        let _tl = TEST_BUSY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut c = Command::new("sh");
         c.args(["-c", "ulimit -v"]);
         limit(&mut c);
@@ -529,5 +629,27 @@ mod tests {
         let o = exec(c, 10, 1000).unwrap();
         assert_eq!(o.stdout.len(), 1000);
         assert!(o.cut);
+    }
+
+    #[test]
+    fn exec_does_not_hang_when_detached_grandchild_holds_fds() {
+        let _tl = TEST_BUSY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Detached grandchild in a new session inherits stdout/stderr FDs and
+        // survives SIGKILL of the child's process group. `exec` must still
+        // return promptly on timeout and never wedge `Busy`.
+        let g = Busy::take().expect("Busy free before test");
+        let mut c = Command::new("sh");
+        c.args(["-c", "setsid sleep 30 & echo $!; sleep 30"]);
+        let o = exec(c, 1, 256).unwrap();
+        drop(g);
+        let out = String::from_utf8_lossy(&o.stdout);
+        if let Ok(gpid) = out.trim().parse::<i32>() {
+            unsafe { libc::kill(gpid, libc::SIGKILL) };
+        }
+        assert!(o.timed_out, "expected timeout, got exit={:?} ms={}", o.status, o.ms);
+        assert!(o.ms < 3000, "exec hung waiting for detached grandchild FDs: {}ms", o.ms);
+        // Busy is cleanly released and available again
+        let g2 = Busy::take().expect("Busy must not remain wedged");
+        drop(g2);
     }
 }

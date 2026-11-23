@@ -29,7 +29,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// Most bytes held in RAM at once.
@@ -38,6 +38,8 @@ pub const MAX_BYTES: usize = 256 * 1024;
 pub const LAZY: Duration = Duration::from_secs(60);
 /// A write that failed (card gone) is tried again after this.
 const RETRY: Duration = Duration::from_secs(30);
+/// Cap open FDs waiting for off-thread `sync_all()` before upgrading to `sync(2)`.
+const MAX_SYNC_FILES: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum When {
@@ -45,7 +47,7 @@ pub enum When {
     Lazy,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Op {
     Put(Vec<u8>),
     Append(Vec<u8>),
@@ -83,6 +85,49 @@ fn tmp_of(p: &Path) -> PathBuf {
     let mut n = p.file_name().map(|n| n.to_os_string()).unwrap_or_default();
     n.push(".cq~");
     p.with_file_name(n)
+}
+
+/// Replace `p` atomically in the page cache and return the open file so
+/// `f.sync_all()` can run off the UI thread.
+fn write_put_nosync(p: &Path, data: &[u8]) -> io::Result<std::fs::File> {
+    if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if !d.exists() {
+            std::fs::create_dir_all(d)?;
+        }
+    }
+    let tmp = tmp_of(p);
+    let r = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        std::fs::rename(&tmp, p)?;
+        Ok(f)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
+
+fn write_append_nosync(p: &Path, data: &[u8]) -> io::Result<std::fs::File> {
+    if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if !d.exists() {
+            std::fs::create_dir_all(d)?;
+        }
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+    f.write_all(data)?;
+    Ok(f)
+}
+
+fn write_op_nosync(p: &Path, op: &Op) -> io::Result<Option<std::fs::File>> {
+    match op {
+        Op::Put(b) => write_put_nosync(p, b).map(Some),
+        Op::Append(b) => write_append_nosync(p, b).map(Some),
+        Op::Remove => match std::fs::remove_file(p) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(None),
+        },
+    }
 }
 
 /// Replace `p` atomically and durably.
@@ -289,6 +334,51 @@ impl Queue {
     pub fn queued_files(&self) -> usize {
         self.items.len()
     }
+    fn has_due(&self, now: Instant) -> bool {
+        self.items.iter().any(|i| i.due <= now)
+    }
+    fn next_due(&self) -> Option<Instant> {
+        self.items.iter().map(|i| i.due).min()
+    }
+    /// Take the first queued item ready to write (skipping paths currently in
+    /// direct write-through so two writes to one path never race on `.cq~`).
+    fn take_next(&mut self, now: Instant, all: bool, active: &[PathBuf]) -> Option<Item> {
+        let i = self.items.iter().position(|it| (all || it.due <= now) && !active.iter().any(|a| a == &it.path))?;
+        let it = self.items.remove(i);
+        self.bytes = self.items.iter().map(|x| x.op.bytes()).sum();
+        Some(it)
+    }
+    /// Put a failed item back at the front of its path's order with a retry
+    /// delay, without clobbering a newer write that arrived while it was in flight.
+    fn requeue_failed(&mut self, mut failed: Item, retry_at: Instant) {
+        failed.due = retry_at;
+        match self.items.iter().position(|i| i.path == failed.path) {
+            None => {
+                let _ = self.queue(&failed.path, failed.op, failed.when, failed.due);
+            }
+            Some(idx) => {
+                let cur = &mut self.items[idx];
+                match (&failed.op, &cur.op) {
+                    (Op::Put(old), Op::Append(newer)) => {
+                        let mut merged = old.clone();
+                        merged.extend_from_slice(newer);
+                        cur.op = Op::Put(merged);
+                    }
+                    (Op::Append(old), Op::Append(newer)) => {
+                        let mut merged = old.clone();
+                        merged.extend_from_slice(newer);
+                        cur.op = Op::Append(merged);
+                    }
+                    (Op::Remove, Op::Append(newer)) => {
+                        cur.op = Op::Put(newer.clone());
+                    }
+                    // a newer Put or Remove supersedes the failed write
+                    _ => {}
+                }
+                self.bytes = self.items.iter().map(|x| x.op.bytes()).sum();
+            }
+        }
+    }
 
     /// The file as it will be once the queue is written.
     pub fn read_to_string(&self, p: &Path) -> io::Result<String> {
@@ -307,12 +397,190 @@ impl Queue {
 
 // ---------------------------------------------------------------- the process's queue
 
-static Q: Mutex<Queue> = Mutex::new(Queue { items: Vec::new(), last: Vec::new(), call: false, sync_due: false, bytes: 0 });
+/// Shared state between callers (UI / modem / apps) and the dedicated
+/// background `cardq-io` flusher thread. No `f.sync_all()` or `libc::sync()`
+/// ever runs while holding this mutex or on the UI thread.
+struct State {
+    q: Queue,
+    /// Item currently being written by `cardq-io` (outside the mutex).
+    in_flight: Option<(PathBuf, Op)>,
+    /// Paths currently in fast page-cache write-through (outside the mutex).
+    active: Vec<PathBuf>,
+    /// Open files from fast write-through awaiting off-thread `f.sync_all()`.
+    sync_files: Vec<std::fs::File>,
+    /// A `sync(2)` requested for `cardq-io`.
+    want_sync: bool,
+    /// Write all queued items (including lazy) on `cardq-io` without blocking caller.
+    async_flush: bool,
+    /// Generation counters so synchronous `flush()` (exit / poweroff) can wait.
+    flush_req: u64,
+    flush_done: u64,
+    started: bool,
+}
+
+impl State {
+    const fn new() -> State {
+        State {
+            q: Queue { items: Vec::new(), last: Vec::new(), call: false, sync_due: false, bytes: 0 },
+            in_flight: None,
+            active: Vec::new(),
+            sync_files: Vec::new(),
+            want_sync: false,
+            async_flush: false,
+            flush_req: 0,
+            flush_done: 0,
+            started: false,
+        }
+    }
+    fn in_flight_is(&self, p: &Path) -> bool {
+        self.in_flight.as_ref().is_some_and(|(ip, _)| ip == p)
+    }
+}
+
+static STATE: Mutex<State> = Mutex::new(State::new());
+static WORK_CV: Condvar = Condvar::new();
+static DONE_CV: Condvar = Condvar::new();
 /// `sync(2)` at the sync points; off in `--host` runs and tests.
 static SYNC: AtomicBool = AtomicBool::new(true);
 
-fn q() -> MutexGuard<'static, Queue> {
-    Q.lock().unwrap_or_else(|p| p.into_inner())
+fn state() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn ensure_worker(s: &mut State) {
+    if !s.started {
+        s.started = true;
+        let res = std::thread::Builder::new().name("cardq-io".into()).stack_size(64 * 1024).spawn(flusher_loop);
+        if res.is_err() {
+            s.started = false;
+        }
+    }
+}
+
+fn flusher_loop() {
+    enum Job {
+        Item { item: Item, force_all: bool },
+        SyncFile(std::fs::File),
+        SyncFs { complete_flush: Option<u64> },
+        DoneFlush(u64),
+    }
+    loop {
+        let job = {
+            let mut s = state();
+            loop {
+                let force = s.flush_done < s.flush_req;
+                let in_call = s.q.in_call();
+                let now = Instant::now();
+
+                // 1. Drain one due (or forced) queued item outside the lock.
+                let st = &mut *s;
+                let next_item = if force {
+                    st.q.take_next(now, true, &st.active)
+                } else if !in_call {
+                    st.q.take_next(now, st.async_flush, &st.active)
+                } else {
+                    None
+                };
+                if let Some(item) = next_item {
+                    s.in_flight = Some((item.path.clone(), item.op.clone()));
+                    break Job::Item { item, force_all: force };
+                }
+
+                // 2. Finish off-thread `f.sync_all()` from fast write-throughs.
+                if (force || !in_call) && !s.sync_files.is_empty() {
+                    let f = s.sync_files.remove(0);
+                    break Job::SyncFile(f);
+                }
+
+                // 3. Complete a synchronous `flush()` once no active write-throughs remain.
+                if force {
+                    if !s.active.is_empty() {
+                        s = WORK_CV.wait(s).unwrap_or_else(|p| p.into_inner());
+                        continue;
+                    }
+                    let target = s.flush_req;
+                    s.want_sync = false;
+                    s.async_flush = false;
+                    s.q.sync_due = false;
+                    if SYNC.load(Ordering::Relaxed) {
+                        break Job::SyncFs { complete_flush: Some(target) };
+                    } else {
+                        break Job::DoneFlush(target);
+                    }
+                }
+
+                // 4. Post-call or screen-off `sync(2)` when idle (never during a call).
+                if !in_call {
+                    if s.q.items.is_empty() {
+                        s.async_flush = false;
+                    }
+                    let post_call_sync = s.q.sync_due && s.q.items.is_empty();
+                    let want = s.want_sync || post_call_sync;
+                    if want {
+                        s.want_sync = false;
+                        if post_call_sync {
+                            s.q.sync_due = false;
+                        }
+                        if SYNC.load(Ordering::Relaxed) {
+                            break Job::SyncFs { complete_flush: None };
+                        }
+                        continue;
+                    }
+                    if let Some(next_due) = s.q.next_due() {
+                        let wait = next_due.saturating_duration_since(now);
+                        if wait.is_zero() {
+                            continue;
+                        }
+                        s = WORK_CV.wait_timeout(s, wait).unwrap_or_else(|p| p.into_inner()).0;
+                        continue;
+                    }
+                }
+
+                s = WORK_CV.wait(s).unwrap_or_else(|p| p.into_inner());
+            }
+        };
+
+        // Run all blocking disk I/O outside STATE and off the UI thread.
+        match job {
+            Job::Item { item, force_all } => {
+                let r = write_op(&item.path, &item.op);
+                let now = Instant::now();
+                let mut s = state();
+                s.in_flight = None;
+                match r {
+                    Ok(()) => {
+                        if item.when == When::Lazy {
+                            s.q.stamp(&item.path, now);
+                        }
+                        if debug() {
+                            say("cardq: wrote 1 held file(s)".into());
+                        }
+                    }
+                    Err(_) if !force_all => {
+                        s.q.requeue_failed(item, now + RETRY);
+                    }
+                    Err(_) => {}
+                }
+                DONE_CV.notify_all();
+            }
+            Job::SyncFile(f) => {
+                let _ = f.sync_all();
+            }
+            Job::SyncFs { complete_flush } => {
+                sync_fs();
+                if let Some(target) = complete_flush {
+                    let mut s = state();
+                    s.flush_done = s.flush_done.max(target);
+                    DONE_CV.notify_all();
+                }
+            }
+            Job::DoneFlush(target) => {
+                let mut s = state();
+                s.flush_done = s.flush_done.max(target);
+                DONE_CV.notify_all();
+            }
+        }
+    }
 }
 
 /// No `sync(2)` from here on (PC runs).
@@ -343,57 +611,175 @@ fn note_held(q: &Queue, p: &Path) {
     }
 }
 
+fn submit(p: &Path, op: Op, when: When) -> io::Result<()> {
+    let now = Instant::now();
+    let mut s = state();
+    note_held(&s.q, p);
+    let due = if when == When::Lazy { s.q.lazy_due(p, now) } else { now };
+    let held = s.q.in_call() || s.q.pending(p) || s.in_flight_is(p) || s.active.iter().any(|a| a == p);
+    if held || due > now {
+        let r = s.q.queue(p, op, when, due);
+        if !s.q.in_call() && due <= now {
+            ensure_worker(&mut s);
+            WORK_CV.notify_all();
+        }
+        return r;
+    }
+    // Fast page-cache write-through outside the lock; `f.sync_all()` runs on `cardq-io`.
+    s.active.push(p.to_path_buf());
+    drop(s);
+    let r = write_op_nosync(p, &op);
+    let mut s = state();
+    if let Some(i) = s.active.iter().position(|a| a == p) {
+        s.active.swap_remove(i);
+    }
+    let wake_flush = s.flush_done < s.flush_req || s.q.pending(p);
+    let out = match r {
+        Ok(file) => {
+            if when == When::Lazy {
+                s.q.stamp(p, now);
+            }
+            if let Some(f) = file {
+                if s.sync_files.len() < MAX_SYNC_FILES {
+                    s.sync_files.push(f);
+                } else {
+                    s.want_sync = true;
+                }
+                ensure_worker(&mut s);
+                WORK_CV.notify_all();
+            } else if wake_flush {
+                ensure_worker(&mut s);
+                WORK_CV.notify_all();
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if wake_flush {
+                ensure_worker(&mut s);
+                WORK_CV.notify_all();
+            }
+            Err(e)
+        }
+    };
+    DONE_CV.notify_all();
+    out
+}
+
 pub fn put(p: impl AsRef<Path>, data: impl Into<Vec<u8>>, when: When) -> io::Result<()> {
-    let mut q = q();
-    note_held(&q, p.as_ref());
-    q.put(p.as_ref(), data.into(), when, Instant::now())
+    submit(p.as_ref(), Op::Put(data.into()), when)
 }
 pub fn append(p: impl AsRef<Path>, data: impl Into<Vec<u8>>, when: When) -> io::Result<()> {
-    let mut q = q();
-    note_held(&q, p.as_ref());
-    q.append(p.as_ref(), data.into(), when, Instant::now())
+    submit(p.as_ref(), Op::Append(data.into()), when)
 }
 pub fn remove(p: impl AsRef<Path>, when: When) -> io::Result<()> {
-    let mut q = q();
-    note_held(&q, p.as_ref());
-    q.remove(p.as_ref(), when, Instant::now())
+    submit(p.as_ref(), Op::Remove, when)
 }
 pub fn read_to_string(p: impl AsRef<Path>) -> io::Result<String> {
-    q().read_to_string(p.as_ref())
+    let p = p.as_ref();
+    let mut s = state();
+    loop {
+        if s.active.iter().any(|a| a == p) {
+            s = DONE_CV.wait(s).unwrap_or_else(|e| e.into_inner());
+            continue;
+        }
+        if let Some(op) = s.q.items.iter().find(|i| i.path == p).map(|i| &i.op) {
+            match op {
+                Op::Put(b) => return Ok(String::from_utf8_lossy(b).into_owned()),
+                Op::Remove => return Err(io::ErrorKind::NotFound.into()),
+                Op::Append(b) => {
+                    if s.in_flight_is(p) {
+                        s = DONE_CV.wait(s).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    let tail = String::from_utf8_lossy(b).into_owned();
+                    drop(s);
+                    let mut out = std::fs::read_to_string(p).unwrap_or_default();
+                    out.push_str(&tail);
+                    return Ok(out);
+                }
+            }
+        }
+        if let Some((ip, op)) = &s.in_flight {
+            if ip == p {
+                match op {
+                    Op::Put(b) => return Ok(String::from_utf8_lossy(b).into_owned()),
+                    Op::Remove => return Err(io::ErrorKind::NotFound.into()),
+                    Op::Append(_) => {
+                        s = DONE_CV.wait(s).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                }
+            }
+        }
+        drop(s);
+        return std::fs::read_to_string(p);
+    }
 }
 pub fn pending(p: impl AsRef<Path>) -> bool {
-    q().pending(p.as_ref())
+    let p = p.as_ref();
+    let s = state();
+    s.q.pending(p) || s.in_flight_is(p) || s.active.iter().any(|a| a == p)
 }
 /// Does anything wait to be written?
 pub fn waiting() -> bool {
-    q().queued_files() > 0
+    let s = state();
+    s.q.queued_files() > 0 || s.in_flight.is_some()
 }
 /// Tell the queue whether a call is up (every loop turn is fine).
 pub fn set_call(on: bool) {
-    let mut q = q();
-    if q.in_call() != on && debug() {
-        say(format!("cardq: call {}", if on { "up" } else { "over" }));
+    let mut s = state();
+    if s.q.in_call() == on {
+        return;
     }
-    q.set_call(on);
+    if on {
+        s.q.set_call(true);
+        if debug() {
+            say("cardq: call up".into());
+        }
+    } else {
+        // Log before clearing `call` and waking `cardq-io` so strace sees
+        // `cardq: call over` strictly before any post-call file syscall.
+        if debug() {
+            say("cardq: call over".into());
+        }
+        s.q.set_call(false);
+        ensure_worker(&mut s);
+        WORK_CV.notify_all();
+    }
 }
-/// Write what is due; cheap when nothing waits. Call it every loop turn.
+/// Wake the background flusher if anything is due; never blocks on disk I/O.
+/// Call it every loop turn.
 pub fn tick() {
-    let mut q = q();
-    let had = q.queued_files();
-    let sync = q.tick(Instant::now());
-    let wrote = had - q.queued_files();
-    drop(q);
-    if wrote > 0 && debug() {
-        say(format!("cardq: wrote {wrote} held file(s)"));
+    let mut s = state();
+    if s.q.in_call() {
+        return;
     }
-    if sync {
-        sync_fs();
+    let now = Instant::now();
+    if s.q.has_due(now) || s.q.sync_due || !s.sync_files.is_empty() || s.want_sync {
+        ensure_worker(&mut s);
+        WORK_CV.notify_all();
     }
 }
-/// Write everything and `sync(2)`: exit, power off, screen off.
+/// Request a full flush + `sync(2)` on the background flusher without blocking
+/// the UI thread (screen off).
+pub fn flush_async() {
+    let mut s = state();
+    s.async_flush = true;
+    s.want_sync = true;
+    ensure_worker(&mut s);
+    WORK_CV.notify_all();
+}
+/// Write everything and `sync(2)`, waiting for the background flusher to
+/// finish (clean exit, power off).
 pub fn flush() {
-    q().flush();
-    sync_fs();
+    let mut s = state();
+    ensure_worker(&mut s);
+    s.flush_req += 1;
+    let target = s.flush_req;
+    WORK_CV.notify_all();
+    while s.flush_done < target {
+        s = DONE_CV.wait(s).unwrap_or_else(|p| p.into_inner());
+    }
 }
 
 #[cfg(test)]
@@ -563,5 +949,42 @@ mod tests {
         assert!(q.pending(&f));
         q.tick(ms(t, 31_000));
         assert_eq!(std::fs::read(&f).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn background_flusher_writes_lazy_and_syncs_off_thread() {
+        no_sync();
+        let d = dir("bg");
+        let f = d.join("lazy.txt");
+        put(&f, b"first".to_vec(), When::Lazy).unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"first");
+        // second lazy write is queued, not yet on disk
+        put(&f, b"second".to_vec(), When::Lazy).unwrap();
+        assert_eq!(read_to_string(&f).unwrap(), "second");
+        flush_async();
+        flush();
+        assert_eq!(std::fs::read(&f).unwrap(), b"second");
+        assert!(!pending(&f));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn requeue_failed_merges_without_clobbering_newer_writes() {
+        let d = dir("requeue");
+        let f = d.join("log.txt");
+        let (mut q, t) = (Queue::new(), Instant::now());
+        q.set_call(true);
+        q.append(&f, b"one\n".to_vec(), When::Now, t).unwrap();
+        let taken = q.take_next(t, true, &[]).unwrap();
+        // a newer append arrived while `taken` was in flight
+        q.append(&f, b"two\n".to_vec(), When::Now, t).unwrap();
+        q.requeue_failed(taken, ms(t, 30_000));
+        assert_eq!(q.read_to_string(&f).unwrap(), "one\ntwo\n");
+        // a newer Put supersedes a failed write
+        let taken = q.take_next(t, true, &[]).unwrap();
+        q.put(&f, b"fresh".to_vec(), When::Now, t).unwrap();
+        q.requeue_failed(taken, ms(t, 30_000));
+        assert_eq!(q.read_to_string(&f).unwrap(), "fresh");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

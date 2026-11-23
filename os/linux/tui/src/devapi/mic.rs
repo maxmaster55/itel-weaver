@@ -56,8 +56,12 @@ fn run(mut pcm: std::fs::File, sh: &Shared) -> std::io::Result<()> {
     let mut buf = vec![0u8; FRAMES as usize * 2];
     let mut s = vec![0i16; FRAMES as usize];
     let mut wav: Option<(std::fs::File, u32)> = None;
+    let gen = crate::apps::mic::call_gen();
     let res = (|| {
         while !sh.stop.load(Ordering::Relaxed) {
+            if crate::apps::mic::call_gen() != gen {
+                return Err(std::io::Error::other("a call came"));
+            }
             if let Some(req) = sh.wav.lock().ok().and_then(|mut g| g.take()) {
                 finish(&mut wav);
                 sh.recording.store(false, Ordering::Relaxed);
@@ -123,7 +127,10 @@ impl Mic {
             .name("app-mic".into())
             .stack_size(128 * 1024)
             .spawn(move || {
-                if let Err(e) = run(pcm, &t) {
+                crate::apps::mic::live_enter();
+                let r = run(pcm, &t);
+                crate::apps::mic::live_leave();
+                if let Err(e) = r {
                     *t.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("microphone stopped: {e}"));
                 }
             })

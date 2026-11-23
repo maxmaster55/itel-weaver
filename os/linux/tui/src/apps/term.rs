@@ -802,7 +802,7 @@ impl Drop for Term {
             unsafe {
                 libc::kill(-self.pid, libc::SIGHUP);
                 libc::kill(self.pid, libc::SIGKILL);
-                libc::waitpid(self.pid, std::ptr::null_mut(), libc::WNOHANG);
+                libc::waitpid(self.pid, std::ptr::null_mut(), 0);
             }
         }
         if self.pty >= 0 {

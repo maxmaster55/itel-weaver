@@ -229,14 +229,15 @@ pub fn blink() -> bool {
 }
 
 /// Run a command in the background (no wait), for actions like data on/off.
+/// Double-forks through `/bin/sh` and reaps the intermediate shell immediately
+/// so exited children are reparented to init and never accumulate as zombies.
 pub fn spawn(cmd: &str) {
     let _ = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(cmd)
+        .args(["-c", "/bin/sh -c \"$1\" </dev/null >/dev/null 2>&1 &", "sh", cmd])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .status();
 }
 
 /// "hh:mm" or "m:ss" for durations
@@ -245,5 +246,51 @@ pub fn dur(s: u64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{:02}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spawn_leaves_no_zombies() {
+        let me = std::process::id().to_string();
+        let done = std::env::temp_dir().join(format!("wtui-spawn-done-{}", std::process::id()));
+        let _ = std::fs::remove_file(&done);
+        for _ in 0..4 {
+            spawn("true");
+        }
+        spawn(&format!("echo ok > {}", done.display()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !done.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(done.exists(), "apps::spawn command did not run");
+        let _ = std::fs::remove_file(&done);
+        // Wait briefly in case a parallel unit test (e.g. devrun::exec) has a
+        // child between exit and its 30 ms try_wait() poll; un-reaped zombies
+        // from spawn() would remain forever.
+        let mut zombies = Vec::new();
+        while std::time::Instant::now() < deadline {
+            zombies = std::fs::read_dir("/proc")
+                .unwrap()
+                .flatten()
+                .filter_map(|e| {
+                    let p = e.file_name().to_str()?.parse::<i32>().ok()?;
+                    let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+                    let (comm, rest) = stat.split_once(") ")?;
+                    let mut parts = rest.split(' ');
+                    let state = parts.next()?;
+                    let ppid = parts.next()?;
+                    (state == "Z" && ppid == me && comm.ends_with("(sh")).then(|| format!("{p}: {comm})"))
+                })
+                .collect();
+            if zombies.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(zombies.is_empty(), "zombie children left by apps::spawn: {zombies:?}");
     }
 }

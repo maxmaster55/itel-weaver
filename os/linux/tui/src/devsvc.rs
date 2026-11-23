@@ -187,12 +187,16 @@ fn a_bool(a: &Map<String, Value>, k: &str) -> Option<bool> {
     }
 }
 
+/// Serialises `<data>/devlink.log` rotation and appends across request threads.
+static AUDIT_LOCK: Mutex<()> = Mutex::new(());
+
 /// Append a line to <data>/devlink.log (kept under 64 KB).
 pub fn audit(data: &Path, line: &str) {
+    let _g = AUDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let p = data.join("devlink.log");
     if std::fs::metadata(&p).map(|m| m.len() > 64 << 10).unwrap_or(false) {
-        let old = std::fs::read(&p).unwrap_or_default();
-        let _ = std::fs::write(&p, &old[old.len() / 2..]);
+        let old = crate::devlink::read_tail(&p, 32 << 10);
+        let _ = std::fs::write(&p, &old);
     }
     let t = crate::clock_str("%Y-%m-%d %H:%M:%S");
     let one: String = line.chars().map(|c| if c == '\n' { ' ' } else { c }).take(300).collect();
@@ -275,6 +279,64 @@ fn on_main(ctx: &Ctx, route: &str, a: Map<String, Value>) -> Answer {
 }
 
 // ------------------------------------------------------------ devlink thread
+
+/// Maximum body size allowed for a service route, or `None` if unknown.
+/// Called by `devlink` before allocating/reading the request body so bogus
+/// routes or oversized bodies are rejected with zero allocation.
+pub fn max_body(method: &str, path: &str) -> Option<usize> {
+    let route = format!("{method} {}", path.trim_end_matches('/'));
+    match route.as_str() {
+        "PUT /files" => Some(WRITE_MAX),
+        "GET /device"
+        | "GET /battery"
+        | "GET /headset"
+        | "GET /net"
+        | "POST /net/data"
+        | "GET /call"
+        | "POST /call/dial"
+        | "POST /call/answer"
+        | "POST /call/hangup"
+        | "POST /call/speaker"
+        | "POST /call/mute"
+        | "POST /call/volume"
+        | "POST /call/hold"
+        | "POST /call/merge"
+        | "POST /call/end"
+        | "POST /call/reject"
+        | "GET /sms"
+        | "GET /sms/read"
+        | "POST /sms/send"
+        | "GET /contacts"
+        | "POST /contacts"
+        | "GET /calllog"
+        | "GET /notifications"
+        | "POST /notifications"
+        | "GET /audio"
+        | "POST /audio/play"
+        | "POST /audio/stop"
+        | "POST /audio/volume"
+        | "POST /audio/tone"
+        | "POST /vibrate"
+        | "GET /clock"
+        | "POST /clock"
+        | "POST /alarm"
+        | "POST /timer"
+        | "GET /settings"
+        | "POST /settings"
+        | "POST /torch"
+        | "POST /lights"
+        | "GET /files"
+        | "GET /files/read"
+        | "POST /shell"
+        | "GET /agent"
+        | "POST /agent/ask"
+        | "POST /agent/retry"
+        | "POST /agent/delete"
+        | "POST /run"
+        | "GET /run/list" => Some(256 << 10),
+        _ => None,
+    }
+}
 
 /// A service route, or None when `path` is not one.
 pub fn handle(ctx: &Ctx, method: &str, path: &str, query: &str, body: &[u8]) -> Option<Answer> {
@@ -799,11 +861,15 @@ fn shell(ctx: &Ctx, a: &Map<String, Value>, body: &[u8]) -> Answer {
     if cmd.trim().is_empty() {
         return err(400, "cmd");
     }
+    let Some(_busy) = crate::devrun::Busy::take() else {
+        return err(429, "busy: another command is in progress, try again when it ends");
+    };
     let secs = a_i64(a, "timeout").unwrap_or(20).clamp(1, 120) as u64;
     SHELL_LAST.store(now() as u64, Ordering::Relaxed);
     let logf = ctx.data.join("devlink-shell.log");
     let mut c = std::process::Command::new("/bin/sh");
     c.arg("-c").arg(&cmd);
+    crate::devrun::limit(&mut c);
     let o = match crate::devrun::exec(c, secs, SHELL_OUT_MAX) {
         Ok(o) => o,
         Err(e) => return err(500, e.to_string()),

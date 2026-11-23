@@ -40,6 +40,9 @@ use std::time::Duration;
 
 pub const PORT: u16 = 4760;
 const MAX_BODY: usize = 8 << 20;
+const MAX_CONNS: usize = 8;
+const MAX_LINE: usize = 4096;
+const MAX_HEADERS: usize = 64;
 
 pub enum Dev {
     /// open the app stored at this path
@@ -76,7 +79,31 @@ impl Main {
 
 /// Requests being served: while any is, the main loop also wakes every
 /// 50 ms (a request may be waiting on the modem through the proxy).
+/// Capped at [`MAX_CONNS`] so a connection flood cannot exhaust threads/RAM.
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+struct InFlightGuard;
+
+impl InFlightGuard {
+    fn try_acquire() -> Option<InFlightGuard> {
+        let mut cur = IN_FLIGHT.load(Ordering::Relaxed);
+        loop {
+            if cur >= MAX_CONNS {
+                return None;
+            }
+            match IN_FLIGHT.compare_exchange_weak(cur, cur + 1, Ordering::SeqCst, Ordering::Relaxed) {
+                Ok(_) => return Some(InFlightGuard),
+                Err(n) => cur = n,
+            }
+        }
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 pub struct Link {
     pub rx: Receiver<Dev>,
@@ -127,23 +154,24 @@ pub fn start(data: &Path, apps: PathBuf, keys: String, log: String, modem: Optio
     let tok = token.clone();
     let svc = std::sync::Arc::new(crate::devsvc::Ctx { data: data.to_path_buf(), modem, host, main: tx.clone() });
     let _ = std::thread::Builder::new().name("devlink".into()).spawn(move || {
-        for s in l.incoming().flatten() {
+        for mut s in l.incoming().flatten() {
+            let Some(guard) = InFlightGuard::try_acquire() else {
+                let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = text(&mut s, 503, "busy: too many concurrent connections");
+                continue;
+            };
             let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
             let _ = s.set_write_timeout(Some(Duration::from_secs(60)));
-            // one thread per request: an SMS send or a shell command waits
-            // for minutes and must not hold up screenshots or keys
+            // one thread per request (up to MAX_CONNS): an SMS send or a shell
+            // command waits for minutes and must not hold up screenshots or keys
             let (tok, apps, keys, log, owner_file, tx, svc) = (tok.clone(), apps.clone(), keys.clone(), log.clone(), owner_file.clone(), tx.clone(), svc.clone());
-            IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
             tx.poke();
-            let r = std::thread::Builder::new().name("devlink-req".into()).spawn(move || {
+            let _ = std::thread::Builder::new().name("devlink-req".into()).spawn(move || {
+                let _guard = guard;
                 if let Err(e) = serve(s, &tok, &apps, &keys, &log, &owner_file, &tx, &svc) {
                     eprintln!("devlink: {e}");
                 }
-                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             });
-            if r.is_err() {
-                IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
-            }
         }
     });
     Some(Link { rx, token, wake: wake_rd })
@@ -159,6 +187,7 @@ fn reply(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::Res
         409 => "Conflict",
         413 => "Too Large",
         429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     write!(s, "HTTP/1.0 {code} {why}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len())?;
@@ -166,6 +195,44 @@ fn reply(s: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) -> std::io::Res
 }
 fn text(s: &mut TcpStream, code: u16, t: &str) -> std::io::Result<()> {
     reply(s, code, "text/plain; charset=utf-8", format!("{t}\n").as_bytes())
+}
+
+/// Read at most the last `max` bytes of `path` by seeking from the end, so a
+/// large log file never allocates more than `max` bytes in RAM.
+pub fn read_tail(path: impl AsRef<Path>, max: usize) -> Vec<u8> {
+    use std::io::Seek;
+    let Ok(mut f) = std::fs::File::open(path.as_ref()) else { return Vec::new() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let off = len.saturating_sub(max as u64);
+    let _ = f.seek(std::io::SeekFrom::Start(off));
+    let mut b = Vec::with_capacity((len - off).min(max as u64) as usize);
+    let _ = f.take(max as u64).read_to_end(&mut b);
+    b
+}
+
+/// Read one `\n`-terminated line capped at `max` bytes. Returns `Ok(Err(()))`
+/// when the line exceeds `max` bytes without a newline.
+fn read_line_capped<R: BufRead>(r: &mut R, max: usize) -> std::io::Result<Result<String, ()>> {
+    let mut buf = Vec::new();
+    r.take((max + 1) as u64).read_until(b'\n', &mut buf)?;
+    if buf.len() > max {
+        return Ok(Err(()));
+    }
+    Ok(Ok(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// Maximum request body size for a known route, or `None` if the route does
+/// not exist (validated before allocating any body buffer).
+fn route_max_body(method: &str, segs: &[&str], path: &str) -> Option<usize> {
+    match (method, segs) {
+        ("GET", ["apps" | "screen" | "log"]) => Some(0),
+        ("DELETE", ["apps", _]) => Some(0),
+        ("POST", ["run", _]) | ("POST", ["home"]) => Some(64 << 10),
+        ("POST", ["keys" | "notify"]) => Some(64 << 10),
+        ("PUT", ["apps" | "run", _]) => Some(MAX_BODY),
+        ("PUT", ["say"]) => Some(2 << 20),
+        _ => crate::devsvc::max_body(method, path),
+    }
 }
 
 fn esc(s: &str) -> String {
@@ -185,22 +252,35 @@ fn app_name(seg: &str) -> Option<String> {
 #[allow(clippy::too_many_arguments)]
 fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner: &Path, tx: &Main, svc: &crate::devsvc::Ctx) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
-    let mut line = String::new();
-    r.read_line(&mut line)?;
+    let line = match read_line_capped(&mut r, MAX_LINE)? {
+        Ok(l) => l,
+        Err(()) => return text(&mut s, 400, "request line too long"),
+    };
     let mut it = line.split_whitespace();
     let (method, target) = (it.next().unwrap_or("").to_string(), it.next().unwrap_or("/").to_string());
     let (path, query) = target.split_once('?').map_or((target.clone(), String::new()), |(a, b)| (a.to_string(), b.to_string()));
     let mut len = 0usize;
     let mut auth = false;
+    let mut nheaders = 0usize;
     loop {
-        let mut h = String::new();
-        if r.read_line(&mut h)? == 0 || h.trim().is_empty() {
+        let h = match read_line_capped(&mut r, MAX_LINE)? {
+            Ok(h) => h,
+            Err(()) => return text(&mut s, 400, "header line too long"),
+        };
+        if h.is_empty() || h.trim().is_empty() {
             break;
+        }
+        nheaders += 1;
+        if nheaders > MAX_HEADERS {
+            return text(&mut s, 400, "too many headers");
         }
         if let Some((k, v)) = h.split_once(':') {
             let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
             if k == "content-length" {
-                len = v.parse().unwrap_or(0);
+                let Ok(parsed) = v.parse::<usize>() else {
+                    return text(&mut s, 400, "invalid Content-Length");
+                };
+                len = parsed;
             }
             // X-Token, or Authorization: Bearer (what proxies that inject
             // secrets, such as cloud network secrets, send)
@@ -219,12 +299,21 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner:
     if !auth {
         return text(&mut s, 401, "X-Token header missing or wrong (devlink.token on the phone, Settings > About)");
     }
-    if len > MAX_BODY {
-        return text(&mut s, 413, "body over 8 MB");
-    }
-    let mut body = vec![0u8; len];
-    r.read_exact(&mut body)?;
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let Some(max_len) = route_max_body(&method, &segs, &path) else {
+        return text(&mut s, 404, "see GET / and the list in os/linux/tui/src/devlink.rs");
+    };
+    if matches!((method.as_str(), segs.as_slice()), ("PUT", ["apps" | "run", n]) if app_name(n).is_none()) {
+        return text(&mut s, 400, "name: letters, digits, - and _ only");
+    }
+    if len > max_len {
+        return text(&mut s, 413, if max_len == MAX_BODY { "body over 8 MB" } else { "request body too large" });
+    }
+    let mut body = Vec::with_capacity(len.min(64 << 10));
+    (&mut r).take(len as u64).read_to_end(&mut body)?;
+    if body.len() != len {
+        return text(&mut s, 400, "incomplete request body");
+    }
     match (method.as_str(), segs.as_slice()) {
         ("GET", ["apps"]) => {
             let mut out = Vec::new();
@@ -325,13 +414,12 @@ fn serve(mut s: TcpStream, tok: &str, apps: &Path, keys: &str, log: &str, owner:
             let app = a.get("app").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let n: usize = a.get("lines").and_then(|v| v.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0);
             if app.is_empty() && n == 0 {
-                let b = std::fs::read(log).unwrap_or_default();
-                let from = b.len().saturating_sub(8192);
-                return reply(&mut s, 200, "text/plain; charset=utf-8", &b[from..]);
+                let b = read_tail(log, 8192);
+                return reply(&mut s, 200, "text/plain; charset=utf-8", &b);
             }
-            // the whole log (wtui's log is small), filtered, then the last N
-            let b = std::fs::read(log).unwrap_or_default();
-            let t = String::from_utf8_lossy(&b[b.len().saturating_sub(512 << 10)..]).into_owned();
+            // bounded tail of the log (at most 512 KB read from disk), filtered, then the last N
+            let b = read_tail(log, 512 << 10);
+            let t = String::from_utf8_lossy(&b).into_owned();
             let lines: Vec<&str> = t.lines().filter(|l| app.is_empty() || l.contains(app.as_str())).collect();
             let n = if n == 0 { 100 } else { n.min(2000) };
             let out = lines[lines.len().saturating_sub(n)..].join("\n");
@@ -536,5 +624,35 @@ pub fn service(keys: &str) -> i32 {
         }
         crate::devsvc::sync(&cx);
         crate::apphost::flush(fd, &reqs, &mut cx, &mut clock);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_and_route_and_log_bounds() {
+        let mut ok_cur = std::io::Cursor::new(b"GET / HTTP/1.0\r\n");
+        assert_eq!(read_line_capped(&mut ok_cur, 64).unwrap().unwrap(), "GET / HTTP/1.0\r\n");
+
+        let huge = vec![b'A'; MAX_LINE + 100];
+        let mut bad_cur = std::io::Cursor::new(huge);
+        assert!(read_line_capped(&mut bad_cur, MAX_LINE).unwrap().is_err());
+
+        // Unknown route returns None so serve() rejects 404 before allocating body
+        assert_eq!(route_max_body("POST", &["nonexistent"], "/nonexistent"), None);
+        assert_eq!(route_max_body("GET", &["log"], "/log"), Some(0));
+        assert_eq!(route_max_body("PUT", &["apps", "demo.wasm"], "/apps/demo.wasm"), Some(MAX_BODY));
+
+        // read_tail reads only the last `max` bytes
+        let p = std::env::temp_dir().join(format!("wtui-log-tail-{}.log", std::process::id()));
+        let mut content = vec![b'x'; 20_000];
+        content.extend_from_slice(b"TAIL_MARKER\n");
+        std::fs::write(&p, &content).unwrap();
+        let tail = read_tail(&p, 8192);
+        assert_eq!(tail.len(), 8192);
+        assert!(tail.ends_with(b"TAIL_MARKER\n"));
+        let _ = std::fs::remove_file(&p);
     }
 }

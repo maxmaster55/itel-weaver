@@ -49,6 +49,9 @@ struct Lcd {
 }
 
 const KDSETMODE: libc::c_ulong = 0x4B3A;
+const FBIOBLANK: libc::c_ulong = 0x4611;
+const FB_BLANK_UNBLANK: libc::c_int = 0;
+const FB_BLANK_POWERDOWN: libc::c_int = 4;
 const FBIO_WAITFORVSYNC: libc::c_ulong = 0x4004_4620;
 /// Frame period while something moves: the SPI panel takes about 30 ms a
 /// frame, so drawing faster only shows half-pushed frames.
@@ -65,6 +68,7 @@ impl Lcd {
         }
         let tty = tty.and_then(|p| OpenOptions::new().read(true).write(true).open(p).ok());
         let l = Lcd { out: Out::Fb { f, map: map as *mut u8, len, stride, vsync: std::env::var_os("WTUI_VSYNC").is_some() }, last: vec![1; (W * H) as usize], tty };
+        l.blank(false);
         l.graphics(true);
         Ok(l)
     }
@@ -75,6 +79,14 @@ impl Lcd {
     fn graphics(&self, on: bool) {
         if let Some(t) = &self.tty {
             unsafe { libc::ioctl(t.as_raw_fd(), KDSETMODE as _, if on { 1 } else { 0 }) };
+        }
+    }
+    /// FBIOBLANK (`FB_BLANK_POWERDOWN` / `FB_BLANK_UNBLANK`) so `ums9117-lcd`
+    /// stops pushing 153 KiB SPI frames every 200 ms while the screen sleeps.
+    fn blank(&self, off: bool) {
+        if let Out::Fb { f, .. } = &self.out {
+            let arg = if off { FB_BLANK_POWERDOWN } else { FB_BLANK_UNBLANK };
+            unsafe { libc::ioctl(f.as_raw_fd(), FBIOBLANK as _, arg) };
         }
     }
     fn invalidate(&mut self) {
@@ -118,7 +130,11 @@ impl Lcd {
 }
 impl Drop for Lcd {
     fn drop(&mut self) {
+        self.blank(false);
         self.graphics(false);
+        if let Out::Fb { map, len, .. } = &self.out {
+            unsafe { libc::munmap(*map as *mut _, *len) };
+        }
     }
 }
 
@@ -322,6 +338,7 @@ fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
 fn wake(cx: &mut Cx, lcd: &mut Lcd) {
     cx.asleep = false;
     cx.last_key = Instant::now();
+    lcd.blank(false);
     cx.apply_display();
     lcd.invalidate();
 }
@@ -467,12 +484,14 @@ fn main() {
         cx.st = cx.modem.status();
         cx.st2 = cx.modem.status2();
         cx.calls = cx.modem.calls();
+        if !cx.calls.is_empty() || !sh.has(Kind::Call) {
+            cx.dialling = false;
+        }
         // card writes wait for the end of a call (cardq.rs); a sync follows it
-        cardq::set_call(!cx.calls.is_empty());
+        cardq::set_call(!cx.calls.is_empty() || cx.dialling);
         cardq::tick();
         if TERM.load(std::sync::atomic::Ordering::Relaxed) {
-            cardq::flush();
-            std::process::exit(0);
+            break;
         }
         for e in cx.modem.events() {
             // answers to a card app's requests go back to it
@@ -557,6 +576,8 @@ fn main() {
             wake(&mut cx, &mut lcd);
             swallow = false;
             // a voice take or a memo stops first: the call needs the codec
+            #[cfg(feature = "apps")]
+            apps::recorder::stop_for_call();
             let nav = Nav::Push(Box::new(apps::call::CallScreen::new(None)));
             sh.apply(nav, &mut cx);
         } else if cx.calls.iter().any(|c| c.stat == 4 || c.stat == 5) && sh.top().kind() != Kind::Call && sh.top().title() == "Call with" {
@@ -664,7 +685,9 @@ fn main() {
                     }
                 }
                 // no data abroad unless roaming is allowed
-                if cx.st.creg == Some(5) && !cx.prefs.roaming && cx.st.cgatt == Some(true) && !roam_cut && !host {
+                if cx.st.creg != Some(5) || cx.prefs.roaming {
+                    roam_cut = false;
+                } else if cx.st.cgatt == Some(true) && !roam_cut && !host {
                     roam_cut = true;
                     apps::spawn(&format!("{} data off", apps::PHONED));
                     cx.say("Roaming: mobile data off");
@@ -678,7 +701,8 @@ fn main() {
             } else if !busy && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {
                 cx.asleep = true;
                 // a sync point: the screen going off is when a card write is cheap
-                cardq::flush();
+                cardq::flush_async();
+                lcd.blank(true);
                 if !host {
                     let _ = std::fs::write("/sys/class/backlight/ums9117-bl/brightness", "0");
                     let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", "0");
@@ -905,6 +929,12 @@ fn main() {
         }
         prev_frame = t_draw;
     }
+    // Clean exit on SIGTERM/SIGINT: drop screens (releasing RemoteScreen Rc
+    // clones), stop and reap running card apps/services, flush cardq, then let
+    // Drop for Lcd unblank and restore /dev/tty1 from KD_GRAPHICS.
+    drop(sh);
+    cx.apps.shutdown();
+    cardq::flush();
 }
 
 /// The core's pages never go to the card's swap file, and the OOM killer
