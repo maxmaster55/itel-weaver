@@ -29,29 +29,80 @@ struct at_route {
 	int owner;		/* client index, AT_FREE or AT_ORPHAN */
 	int prompt;		/* stock sent "> ": the owner's next line is SMS text */
 	long until;		/* give-up time (ms, the caller's clock) */
-	char tail[64];		/* end of the answer so far */
+	char tail[96];		/* current incomplete line (NUL-terminated) */
+	size_t tlen;		/* bytes accumulated in tail */
+	int trunc;		/* current line exceeded sizeof(tail) - 1 */
 };
 
-#define AT_ROUTE_INIT { AT_FREE, 0, 0, "" }
+#define AT_ROUTE_INIT { AT_FREE, 0, 0, "", 0, 0 }
 
-/* final result code at the end of an answer (the SMS prompt is not one) */
-static int at_result(const char *t)
+static void at_route_reset_line(struct at_route *r)
 {
-	static const char *const fin[] = { "\nOK\r", "ERROR", "NO CARRIER", "BUSY", "NO ANSWER",
-					   "NO DIALTONE", "CONNECT" };
+	r->tail[0] = 0;
+	r->tlen = 0;
+	r->trunc = 0;
+}
 
-	if (!strncmp(t, "OK\r", 3))
+/* Match one complete AT line (between line boundaries) against final result codes. */
+static int at_result_line(const char *s, size_t len, int trunc)
+{
+	if (len >= 11 && (!memcmp(s, "+CME ERROR:", 11) || !memcmp(s, "+CMS ERROR:", 11)))
 		return 1;
-	for (unsigned i = 0; i < sizeof(fin) / sizeof(fin[0]); i++)
-		if (strstr(t, fin[i]))
-			return 1;
+	if (len >= 9 && !memcmp(s, "CONNECT ", 8) && s[8] >= '0' && s[8] <= '9')
+		return 1;
+	if (trunc)
+		return 0;
+	if ((len == 2 && !memcmp(s, "OK", 2)) ||
+	    (len == 5 && !memcmp(s, "ERROR", 5)) ||
+	    (len == 4 && !memcmp(s, "BUSY", 4)) ||
+	    (len == 10 && !memcmp(s, "NO CARRIER", 10)) ||
+	    (len == 9 && !memcmp(s, "NO ANSWER", 9)) ||
+	    (len == 11 && !memcmp(s, "NO DIALTONE", 11)) ||
+	    (len == 7 && !memcmp(s, "CONNECT", 7)))
+		return 1;
 	return 0;
 }
 
-/* the SMS text prompt, "> " at the start of a line */
-static int at_is_prompt(const char *t)
+/* final result code anchored to line boundaries (the SMS prompt is not one) */
+static inline int at_result(const char *t)
 {
-	return !strncmp(t, "> ", 2) || strstr(t, "\n> ") != NULL;
+	const char *p = t;
+
+	while (*p) {
+		const char *start;
+
+		while (*p == '\r' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+		start = p;
+		while (*p && *p != '\r' && *p != '\n')
+			p++;
+		if ((*p == '\r' || *p == '\n') && at_result_line(start, (size_t)(p - start), 0))
+			return 1;
+	}
+	return 0;
+}
+
+/* the SMS text prompt, "> " as the entire current incomplete line */
+static inline int at_is_prompt(const char *t)
+{
+	const char *p = t;
+
+	while (*p) {
+		const char *start;
+
+		while (*p == '\r' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+		start = p;
+		while (*p && *p != '\r' && *p != '\n')
+			p++;
+		if (!*p && (size_t)(p - start) == 2 && start[0] == '>' && start[1] == ' ')
+			return 1;
+	}
+	return 0;
 }
 
 /* a command line from client i goes to stock now */
@@ -59,7 +110,7 @@ static void at_route_send(struct at_route *r, int i, long now)
 {
 	r->owner = i;
 	r->prompt = 0;
-	r->tail[0] = 0;
+	at_route_reset_line(r);
 	r->until = now + AT_GIVE_UP_MS;
 }
 
@@ -67,7 +118,7 @@ static void at_route_send(struct at_route *r, int i, long now)
 static void at_route_text(struct at_route *r, long now)
 {
 	r->prompt = 0;
-	r->tail[0] = 0;
+	at_route_reset_line(r);
 	r->until = now + AT_GIVE_UP_MS;
 }
 
@@ -89,23 +140,31 @@ static int at_route_free(const struct at_route *r)
  */
 static int at_route_answer(struct at_route *r, const void *p, size_t len)
 {
-	size_t t = strlen(r->tail), n = len < sizeof(r->tail) - 1 ? len : sizeof(r->tail) - 1;
+	const char *s = (const char *)p;
 	int to = r->owner;
+	int got_result = 0;
 
 	if (to == AT_FREE)
 		return AT_FREE;
-	if (t + n >= sizeof(r->tail)) {
-		size_t keep = sizeof(r->tail) - 1 - n;
+	for (size_t i = 0; i < len; i++) {
+		char c = s[i];
 
-		memmove(r->tail, r->tail + t - keep, keep);
-		t = keep;
+		if (c == '\r' || c == '\n') {
+			if (r->tlen > 0 && at_result_line(r->tail, r->tlen, r->trunc))
+				got_result = 1;
+			at_route_reset_line(r);
+		} else if (r->tlen + 1 < sizeof(r->tail)) {
+			r->tail[r->tlen++] = c;
+			r->tail[r->tlen] = 0;
+		} else {
+			r->trunc = 1;
+		}
 	}
-	memcpy(r->tail + t, (const char *)p + len - n, n);
-	r->tail[t + n] = 0;
-	if (at_result(r->tail)) {
+	if (got_result) {
 		r->owner = AT_FREE;
 		r->prompt = 0;
-	} else if (at_is_prompt(r->tail)) {
+		at_route_reset_line(r);
+	} else if (!r->trunc && r->tlen == 2 && r->tail[0] == '>' && r->tail[1] == ' ') {
 		r->prompt = 1;
 	}
 	return to;
@@ -116,7 +175,7 @@ static void at_route_cancel(struct at_route *r, long now)
 {
 	r->owner = AT_ORPHAN;
 	r->prompt = 0;
-	r->tail[0] = 0;
+	at_route_reset_line(r);
 	r->until = now + AT_ESC_MS;
 }
 
