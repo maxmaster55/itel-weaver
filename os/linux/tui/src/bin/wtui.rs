@@ -339,6 +339,7 @@ fn draw_keybar(g: &mut Canvas, cx: &Cx, k: &(String, String, String)) {
 
 fn wake(cx: &mut Cx, lcd: &mut Lcd) {
     cx.asleep = false;
+    cx.modem.set_asleep(false);
     cx.last_key = Instant::now();
     lcd.blank(false);
     cx.apply_display();
@@ -463,7 +464,13 @@ fn main() {
         let now_ms = |i: Instant| i.elapsed().as_millis() as u64;
         let t0 = Instant::now();
         let due = input.timers(now_ms(START.with(|s| *s)));
-        let mut timeout: i32 = if animating { (FRAME_MS - last.elapsed().as_millis() as i32).max(1) } else { 250 };
+        let mut timeout: i32 = if animating {
+            (FRAME_MS - last.elapsed().as_millis() as i32).max(1)
+        } else if cx.asleep {
+            1000
+        } else {
+            250
+        };
         if let Some(d) = due {
             timeout = timeout.min(d as i32);
         }
@@ -665,7 +672,8 @@ fn main() {
                 last_hs = Instant::now();
                 headset::tick(&mut cx);
             }
-            if last_batt.elapsed() >= Duration::from_secs(5) {
+            let batt_every = if cx.asleep { 30 } else { 5 };
+            if last_batt.elapsed() >= Duration::from_secs(batt_every) {
                 last_batt = Instant::now();
                 cx.batt = battery(host);
                 // battery low: one alert per discharge below 15 %
@@ -703,6 +711,7 @@ fn main() {
                 wake(&mut cx, &mut lcd);
             } else if !busy && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {
                 cx.asleep = true;
+                cx.modem.set_asleep(true);
                 // a sync point: the screen going off is when a card write is cheap
                 cardq::flush_async();
                 lcd.blank(true);

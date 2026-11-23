@@ -168,6 +168,8 @@ pub struct Shared {
     pub sims: SimUse,
     pub calls: Vec<Call>,
     pub events: Vec<Event>,
+    /// screen is blanked: back off background AT polling (URCs still wake immediately)
+    pub asleep: bool,
 }
 
 #[derive(Clone)]
@@ -218,6 +220,10 @@ impl Modem {
     /// Settings > SIM cards changed (or at start)
     pub fn set_sims(&self, u: SimUse) {
         self.sh.lock().unwrap().sims = u;
+    }
+    /// Screen sleep state: back off background AT polling while blanked.
+    pub fn set_asleep(&self, asleep: bool) {
+        self.sh.lock().unwrap().asleep = asleep;
     }
     pub fn calls(&self) -> Vec<Call> {
         self.sh.lock().unwrap().calls.clone()
@@ -929,6 +935,7 @@ impl Worker {
 
     fn run(mut self) {
         let mut last_status = Instant::now() - Duration::from_secs(60);
+        let mut was_asleep = false;
         loop {
             // call control and the call list first, then what the person
             // asked for, then polling
@@ -937,22 +944,50 @@ impl Worker {
                 self.handle(r);
                 continue;
             }
-            // incoming calls also without a RING we saw (it may go to another client)
-            if self.last_calls.elapsed() >= Duration::from_secs(2) {
+            let (asleep, up) = {
+                let s = self.sh.lock().unwrap();
+                (s.asleep, s.status.up)
+            };
+            // On wake from sleep, refresh immediately so bars/operator are fresh
+            if was_asleep && !asleep {
+                last_status = Instant::now() - Duration::from_secs(60);
+                self.last_calls = Instant::now() - Duration::from_secs(60);
+            }
+            was_asleep = asleep;
+            // incoming calls also without a RING we saw (it may go to another client).
+            // While asleep with no active call, RING/+CRING/+CLIP URCs wake `self.fast`
+            // immediately via fill(), so periodic CLCC can back off from 2 s to 10 s.
+            let calls_every = if self.fast {
+                1
+            } else if asleep {
+                10
+            } else {
+                2
+            };
+            if self.last_calls.elapsed() >= Duration::from_secs(calls_every) {
                 self.poll_calls();
             }
-            let every = if self.sh.lock().unwrap().status.up { 6 } else { 3 };
+            let every = if !up {
+                if asleep { 10 } else { 3 }
+            } else if asleep {
+                60
+            } else {
+                6
+            };
             if last_status.elapsed() >= Duration::from_secs(every) {
                 last_status = Instant::now();
                 self.refresh();
                 self.refresh2();
             }
-            // unsolicited lines, and wait a little for requests
+            // unsolicited lines, and wait a little for requests.
+            // While asleep and idle, wait longer in fill() (250 ms) + rx (250 ms)
+            // instead of waking 12x/sec; RING/+CMTI arrive on TCP immediately.
+            let wait_ms = if asleep && !self.fast { 250 } else { 60 };
             if self.conn.is_some() {
-                self.fill(Duration::from_millis(60));
+                self.fill(Duration::from_millis(wait_ms));
                 self.drain_idle();
             }
-            if let Ok(r) = self.rx.recv_timeout(Duration::from_millis(100)) {
+            if let Ok(r) = self.rx.recv_timeout(Duration::from_millis(if asleep && !self.fast { 250 } else { 100 })) {
                 self.pending.push_back(r);
             }
         }

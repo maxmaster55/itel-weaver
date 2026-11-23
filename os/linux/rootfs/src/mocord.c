@@ -3156,9 +3156,14 @@ static int mn_answer_call(uint32_t sim_hint, char *out, size_t outsz)
 	return -1;
 }
 
+static long serve_ms(void);
+
 /* serve thread, every pass: alert a ringing call that nobody alerted */
 static void mt_alert_poll(void)
 {
+	long now = serve_ms();
+	static long mt_seen_at[2][7];
+
 	for (uint32_t sim = 0; sim < 2; sim++) {
 		uint32_t calls = MN_CALLS(sim);
 
@@ -3173,11 +3178,18 @@ static void mt_alert_poll(void)
 				if (mt_alerted[sim][i] && st != 0 && cid == i)
 					atc_sync_active_call(sim, i);
 				mt_alerted[sim][i] = mt_seen[sim][i] = 0;
+				mt_seen_at[sim][i] = 0;
 				continue;
 			}
 			/* give stock's own request ~100 ms to come first */
-			if (!mt_alerted[sim][i] && ++mt_seen[sim][i] >= 5)
-				mn_alert(sim, i, "mocord");
+			if (!mt_alerted[sim][i]) {
+				if (!mt_seen[sim][i]) {
+					mt_seen[sim][i] = 1;
+					mt_seen_at[sim][i] = now;
+				} else if (now - mt_seen_at[sim][i] >= 100) {
+					mn_alert(sim, i, "mocord");
+				}
+			}
 		}
 	}
 }
@@ -3500,14 +3512,17 @@ static void serve_entry(uint32_t arg)
 	static size_t len[NCLI];
 	static int ready[NCLI];		/* a complete AT line waits in line[i] */
 	int rr = 0, esc, text;
+	long last_act = serve_ms();
 
 	(void)arg;
 	for (;;) {
 		int fd = accept4(srv_fd, NULL, NULL, SOCK_NONBLOCK);
+		int busy = 0;
 
 		if (fd >= 0) {
 			int i;
 
+			busy = 1;
 			for (i = 0; i < NCLI && (cli[i] >= 0 || i == pty_slot); i++)
 				;
 			if (i == NCLI) {
@@ -3546,6 +3561,7 @@ static void serve_entry(uint32_t arg)
 						dead = 1;
 					break;
 				}
+				busy = 1;
 				if (c == '\r')
 					continue;
 				if (c != '\n') {
@@ -3563,6 +3579,7 @@ static void serve_entry(uint32_t arg)
 					ready[i] = 1;
 			}
 			if (cli[i] >= 0 && dead && i != pty_slot) {	/* client gone or reset */
+				busy = 1;
 				close(cli[i]);
 				cli[i] = -1;
 				ready[i] = 0;
@@ -3581,6 +3598,7 @@ static void serve_entry(uint32_t arg)
 
 			if (!ready[i])
 				continue;
+			busy = 1;
 			line[i][len[i]++] = '\r';
 			line[i][len[i]] = 0;
 			/* whatever piled up on the tty while nobody read it is stale:
@@ -3608,6 +3626,7 @@ static void serve_entry(uint32_t arg)
 		if (text >= 0) {
 			int i = text;
 
+			busy = 1;
 			line[i][len[i]++] = '\r';
 			line[i][len[i]] = 0;
 			at_select_sim(cli_sim[i]);
@@ -3618,6 +3637,7 @@ static void serve_entry(uint32_t arg)
 		mt_alert_poll();
 		/* the speech ran out: stop the uplink player (a stock thread must send that) */
 		if (say_on && say_done) {
+			busy = 1;
 			say_stop();
 			virq_off = 1;
 			printf("  say: done, %u frames\n", say_frames);
@@ -3625,7 +3645,10 @@ static void serve_entry(uint32_t arg)
 			virq_off = 0;
 			deliver_pending();
 		}
-		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(20);
+		if (busy || !at_route_free(&atr) || say_on || mn_calls_in_use())
+			last_act = serve_ms();
+		/* 20 ms while active/calling, 100 ms when idle to reduce ThreadX wakeups */
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(serve_ms() - last_act < 2000 ? 20 : 100);
 	}
 }
 
