@@ -23,6 +23,7 @@ at() {
         else [ -n "$GET" ] && printf '%s\n' "$GET"; fi ;;
     'AT+CGATT?') [ -n "$CGATT" ] && printf '%s\nOK\n' "$CGATT" ;;
     'AT+CGREG?') [ -n "$CGREG" ] && printf '%s\nOK\n' "$CGREG" ;;
+    'AT+CEREG?') [ -n "${CEREG:-}" ] && printf '%s\nOK\n' "$CEREG" ;;
     'AT+CGACT?') [ -n "$CGACT" ] && printf '%s\nOK\n' "$CGACT" ;;
     esac
     return 0
@@ -40,6 +41,7 @@ ok_ans; GET='! [0x81e70bec] = 0'; CGATT='+CGATT: 0'; data_check; check "data_che
 ok_ans; GET='! [0x81e70bec] = 0'; data_check; check "data_check: attached, no address" "no address" "$lostwhy"
 ok_ans; GET=''; data_check; check "data_check: mocord silent" "?" "$lostwhy"
 ok_ans; CGREG='+CGREG: 2,0'; data_check; check "data_check: not registered" "not GPRS-registered (CGREG stat 0)" "$lostwhy"
+ok_ans; CGREG='+CGREG: 2,0'; CEREG='+CEREG: 2,1,"3B10","04D8B53E",7'; LTE=1; data_check; check "data_check: LTE CEREG registered" "" "$lostwhy"; LTE=0; CEREG=''
 ok_ans; CGACT='+CGACT: 1,0'; data_check; check "data_check: context down" "context 1 not active" "$lostwhy"
 
 # gmm_diag: GMM ctx 0x1000 (state 5 at +2144), NAS ctx via 0x81c49e5c -> 0x2000 -> 0x3000
@@ -176,6 +178,13 @@ run_guard_tests() {
     check "sim_and_radio_on: p!=0 ok" 0 "$rc"
     check "sim_and_radio_on: calls 0x81505E74" 1 "$(grep -c '^at:!call:0x81505E74:0:1:1$' "$EV")"
     check "sim_and_radio_on: sets p+0x74" 1 "$(grep -c '^at:!set:0x82001074:1$' "$EV")"
+
+    # sim_and_radio_on: LTE=1 with LTEFW present sends AT+SPTESTMODEM=21,254 and !ltelock
+    : > "$EV"; LTE=1; LTEFW="$TMP/ltedsp49.bin"; : > "$LTEFW"
+    sim_and_radio_on; rc=$?
+    check "sim_and_radio_on: LTE=1 SPTESTMODEM" 1 "$(grep -c '^at:AT+SPTESTMODEM=21,254$' "$EV")"
+    check "sim_and_radio_on: LTE=1 ltelock" 1 "$(grep -c '^at:!ltelock$' "$EV")"
+    LTE=0; rm -f "$LTEFW"
 
     # attach: m == 0x0 must fail without !set
     : > "$EV"; CPIN_RET='ERROR'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1

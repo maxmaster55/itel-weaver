@@ -19,6 +19,7 @@
 #   AUDIO=1          stock audio init (needed for call audio)
 #   SIM2=1           start SIM 2 too (dual standby; nothing happens without a card)
 #   DATASIM=1        SIM that carries mobile data (1 or 2; 2 only when SIM 2 is ready)
+#   LTE=0            LTE+GSM mode (1 = load ltedsp49.bin, AT+SPTESTMODEM=21,254, !ltelock)
 #   ATTACH_SIMWAIT=0 s more to wait for the SIM file reads before the first attach (try 90)
 #   ATTACH_TRIES=1   first-attach attempts after registration, 20 s apart (try 3)
 # Everything lives on the card: $M (mocord's directory: code/user/NV images,
@@ -26,6 +27,7 @@
 D=/sdcard/.weaveros
 M=$D/mocord
 FW=$D/gsmdsp-3m.bin
+LTEFW=$D/ltedsp49.bin
 CONF=$D/modem.conf
 STATE=/tmp/phoned.state		# what the service is doing, one word + detail
 PIDF=/tmp/phoned.pid
@@ -33,7 +35,7 @@ LOG=/tmp/phoned.log
 RESOLV=${PHONED_RESOLV:-/etc/resolv.conf}
 RESOLV_MOBILE=${PHONED_RESOLV_MOBILE:-/run/resolv.mobile}
 PATH=$M:$PATH
-APN=internet.vodafone.net DATA=1 AUDIO=1 SIM2=1 DATASIM=1
+APN=internet.vodafone.net DATA=1 AUDIO=1 SIM2=1 DATASIM=1 LTE=0
 STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
 [ -f "$CONF" ] && . "$CONF"
 
@@ -132,13 +134,19 @@ start_mocord() {
     [ -w $q/max_sectors_kb ] && echo 16 > $q/max_sectors_kb
     [ -w $q/read_ahead_kb ] && echo 32 > $q/read_ahead_kb
     io=""; command -v ionice >/dev/null && io="ionice -c1 -n0"
+    lte_args="at:3000:AT+SPTESTMODEM=10,254"
+    lte_env=""
+    if [ "$LTE" = 1 ] && [ -f "$LTEFW" ]; then
+        lte_args="call:0x812DAF50:0 call:0x812DAF44:1 load:$LTEFW:0x80468000 call:0x80EAB256 prio:LGRANT+Task:11 secbounce adxwait"
+        lte_env="MOCORD_LTELOCK=1 MOCORD_SIMCOAL=1000 MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_ADXDROP=${MOCORD_ADXDROP:-2}"
+    fi
     : > /tmp/mocord.log
-    MOCORD_LOCK=core MOCORD_TRACE=${MOCORD_TRACE:-none} MOCORD_TRACE_DIR=/tmp \
+    env MOCORD_LOCK=core MOCORD_TRACE=${MOCORD_TRACE:-none} MOCORD_TRACE_DIR=/tmp $lte_env \
     setsid $io "$M/mocord" -d "$M" timeout:20 native:alloc native:sci_alloc native:free \
         call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA $audio call:0x80F473F8 \
         call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $mbox $park \
         call:0x81042760 later:2000:0x80EA7DC0 \
-        at:3000:AT+SPTESTMODEM=10,254 $tun serve:4750 txrun:0 \
+        $lte_args $tun serve:4750 txrun:0 \
         >> /tmp/mocord.log 2>&1 < /dev/null &
     mark "mocord launched"
     for _ in $(seq 1 40); do
@@ -157,6 +165,10 @@ sim_and_radio_on() {
     [ "$p" != 0 ] || return 1
     at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
     sleep 5
+    if [ "$LTE" = 1 ] && [ -f "$LTEFW" ]; then
+        T=25 at 'AT+SPTESTMODEM=21,254' >/dev/null
+        at '!ltelock' >/dev/null
+    fi
     at '!call:0x8150B3EE:0' >/dev/null		# protocol stack power-on
 }
 
@@ -180,7 +192,10 @@ sim_files() {
     return 1
 }
 
-registered() { at 'AT+CREG?' | grep -q 'CREG: [0-9],[15]'; }
+registered() {
+    at 'AT+CREG?' | grep -q 'CREG: [0-9],[15]' && return 0
+    [ "$LTE" = 1 ] && at 'AT+CEREG?' | grep -q 'CEREG: [0-9],[15]'
+}
 
 # SIM 2, after SIM 1 is up (registered, data on). Stock's SIM driver for slot 2
 # (USIMDRV[1], vddsim1, interrupt line 13) powers the slot at 1.8 V then 3 V
@@ -512,7 +527,13 @@ data_check() {
     case $s in
     1|5) ;;
     '') return ;;
-    *) lostwhy="not GPRS-registered (CGREG stat $s)"; return ;;
+    *)
+        if [ "$LTE" = 1 ]; then
+            er=$(at 'AT+CEREG?') || return
+            es=$(echo "$er" | sed -n 's/^+CEREG: [0-9],\([0-9]\).*/\1/p' | tail -1)
+            case $es in 1|5) s=$es ;; esac
+        fi
+        case $s in 1|5) ;; *) lostwhy="not GPRS-registered (CGREG stat $s)"; return ;; esac ;;
     esac
     # attached with an address but the context is down: after a detach and
     # re-attach stock keeps the old address and +CGACT: 1,0 (seen 2026-11-18)

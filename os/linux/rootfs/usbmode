@@ -168,6 +168,9 @@ base() {
     echo "WeaverOS" > $G/configs/c.1/strings/0x409/configuration
     echo 500 > $G/configs/c.1/MaxPower
     mkdir -p $G/functions/acm.GS0 $G/functions/ecm.usb0
+    # Deterministic MACs so Linux hosts keep a stable enx029117922001 interface across reboots
+    echo 02:91:17:92:20:01 > $G/functions/ecm.usb0/host_addr 2>/dev/null || true
+    echo 02:91:17:92:20:02 > $G/functions/ecm.usb0/dev_addr 2>/dev/null || true
     ln -s $G/functions/acm.GS0 $G/configs/c.1/
     ln -s $G/functions/ecm.usb0 $G/configs/c.1/
 }

@@ -3029,6 +3029,131 @@ static uint32_t h_mn_alert(uint32_t sim, uint32_t id)
 	return mn_alert(sim, id, "stock");
 }
 
+/*
+ * Incoming call answer (ATA -> user.bin 0x886A70FC -> 0x8174CCF0 -> 0x8174CE42):
+ * Stock ATC's ATA handler calls 0x8174CCF0(sim, call_id) before calling
+ * MNCALL_ConnectCall 0x8174CE42(sim, call_id). When 0x8174CCF0 returns 1, ATA
+ * aborts with "+CME ERROR: 100" and opens the voice codec without sending
+ * MN connect request 8196, leaving the call ringing in AT+CLCC (stat=4).
+ *
+ * Replace 0x8174CCF0 so any mobile-terminated call in MN state 4 (or matching
+ * call_id in MN_CALLS(sim)) returns 0 (ready to connect), and in mt_alert_poll
+ * synchronize ATC's call table (0x81E5DA2C + sim * 5256, 744-byte entries,
+ * state at +8: 3 = incoming -> 5 = active) once MN transitions the call out of
+ * state 4 into active state, so AT+CLCC immediately reports stat=0.
+ */
+#define ATC_CALLS(sim)	(0x81E5DA2Cu + (sim) * 5256u)
+#define ATC_CALL_STRIDE	744u
+#define ATC_STATE_INC	3u	/* ATC call state 3 -> AT+CLCC stat=4 (incoming) */
+#define ATC_STATE_ACT	5u	/* ATC call state 5 -> AT+CLCC stat=0 (active) */
+#define MN_CALL_ACT	3u	/* MN call state 3 (connected/active) */
+
+static uint32_t h_mn_can_connect(uint32_t sim, uint32_t id)
+{
+	uint32_t calls = sim < 2 ? MN_CALLS(sim) : 0;
+
+	if (id < 7 && calls >= 0x80000000u && calls < 0x84000000u) {
+		for (uint32_t i = 0; i < 7; i++) {
+			uint32_t e = calls + i * MN_CALL_SIZE;
+			uint32_t st = *(volatile uint32_t *)(uintptr_t)(e + 16);
+			uint8_t cid = *(volatile uint8_t *)(uintptr_t)(e + 33);
+
+			if (st == MN_CALL_MT && (cid == id || i == id))
+				return 0;
+		}
+		for (uint32_t i = 0; i < 7; i++) {
+			uint32_t e = calls + i * MN_CALL_SIZE;
+
+			if (*(volatile uint32_t *)(uintptr_t)(e + 16) == MN_CALL_MT)
+				return 0;
+		}
+	}
+	return 1;
+}
+
+static void atc_sync_active_call(uint32_t sim, uint32_t id)
+{
+	uint32_t base = ATC_CALLS(sim);
+	uint8_t count = *(volatile uint8_t *)(uintptr_t)base;
+
+	if (count > 7)
+		count = 7;
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t entry = base + i * ATC_CALL_STRIDE;
+		uint8_t cid = *(volatile uint8_t *)(uintptr_t)(entry + 5);
+		uint32_t st = *(volatile uint32_t *)(uintptr_t)(entry + 8);
+
+		if (cid == id && st == ATC_STATE_INC) {
+			*(volatile uint32_t *)(uintptr_t)(entry + 8) = ATC_STATE_ACT;
+			virq_off = 1;
+			printf("  incoming call: ATC table synced to active (sim %u call %u)\n", sim, id);
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
+		}
+	}
+}
+
+/*
+ * Direct incoming-call connect (!answer[:SIM]): finds the ringing MT call in
+ * MN_CALLS(sim) (state 4) or ATC_CALLS(sim) (state 3), invokes stock's
+ * MNCALL_ConnectCall 0x8174CE42(sim, call_id) and LAYER1_StartVoice
+ * 0x88604C10() when needed, and waits briefly for MN to transition the call
+ * out of state 4 so ATC's call table (AT+CLCC stat=0) is synced before
+ * returning. Used as wtui's fallback if ATA fails or leaves the call ringing.
+ */
+#define MN_CONNECT_CALL	0x8174CE43u
+#define ATC_START_VOICE	0x88604C10u
+
+static int mn_answer_call(uint32_t sim_hint, char *out, size_t outsz)
+{
+	for (uint32_t pass = 0; pass < 2; pass++) {
+		uint32_t sim = (sim_hint + pass) & 1u;
+		uint32_t calls = MN_CALLS(sim);
+		int found = -1;
+
+		if (calls >= 0x80000000u && calls < 0x84000000u) {
+			for (uint32_t i = 0; i < 7; i++) {
+				uint32_t e = calls + i * MN_CALL_SIZE;
+
+				if (*(volatile uint32_t *)(uintptr_t)(e + 16) == MN_CALL_MT) {
+					uint8_t cid = *(volatile uint8_t *)(uintptr_t)(e + 33);
+
+					found = cid < 7 ? cid : i;
+					break;
+				}
+			}
+		}
+		if (found < 0) {
+			uint32_t base = ATC_CALLS(sim);
+			uint8_t count = *(volatile uint8_t *)(uintptr_t)base;
+
+			if (count > 7)
+				count = 7;
+			for (uint32_t i = 0; i < count; i++) {
+				uint32_t entry = base + i * ATC_CALL_STRIDE;
+
+				if (*(volatile uint32_t *)(uintptr_t)(entry + 8) == ATC_STATE_INC) {
+					found = *(volatile uint8_t *)(uintptr_t)(entry + 5);
+					break;
+				}
+			}
+		}
+		if (found >= 0 && found < 7) {
+			uint32_t r;
+
+			r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t))MN_CONNECT_CALL)(sim, (uint32_t)found, 0);
+			if (user_len >= 0x605000u)
+				((void (*)(void))ATC_START_VOICE)();
+			atc_sync_active_call(sim, (uint32_t)found);
+			snprintf(out, outsz, "! answer: sim %u call %d -> %#x\r\n", sim, found, r);
+			return 0;
+		}
+	}
+	snprintf(out, outsz, "! answer: no incoming call\r\n");
+	return -1;
+}
+
 /* serve thread, every pass: alert a ringing call that nobody alerted */
 static void mt_alert_poll(void)
 {
@@ -3039,9 +3164,12 @@ static void mt_alert_poll(void)
 			continue;
 		for (uint32_t i = 0; i < 7; i++) {
 			uint32_t e = calls + i * MN_CALL_SIZE;
+			uint32_t st = *(volatile uint32_t *)(uintptr_t)(e + 16);
+			uint8_t cid = *(volatile uint8_t *)(uintptr_t)(e + 33);
 
-			if (*(volatile uint32_t *)(uintptr_t)(e + 16) != MN_CALL_MT ||
-			    *(volatile uint8_t *)(uintptr_t)(e + 33) != i) {
+			if (st != MN_CALL_MT || cid != i) {
+				if (mt_alerted[sim][i] && st != 0 && cid == i)
+					atc_sync_active_call(sim, i);
 				mt_alerted[sim][i] = mt_seen[sim][i] = 0;
 				continue;
 			}
@@ -3138,6 +3266,10 @@ static void serve_cmd(char *s, int who)
 	out[0] = 0;
 	if (n == 1 && !strcmp(f[0], "calls")) {
 		snprintf(out, sizeof(out), "! calls: %u\r\n", mn_calls_in_use());
+	} else if ((n == 1 || n == 2) && !strcmp(f[0], "answer")) {
+		uint32_t sim = n == 2 && num(f[1]) < NSIM ? num(f[1]) : cli_sim[who];
+
+		mn_answer_call(sim, out, sizeof(out));
 	} else if (n == 1 && !strcmp(f[0], "upmark")) {
 		virq_off = 1;
 		upages_mark_now();
@@ -3794,7 +3926,7 @@ static const struct { const char *name; void *fn; int raw; } impls[] = {
 	{ "tx_sysret", h_tx_sysret, 1 }, { "tx_intctl", h_tx_intctl, 0 },
 	{ "mux_write", h_mux_write, 0 },
 	{ "dsm_down", h_dsm_down, 1 }, { "dsm_down_chain", h_dsm_down_chain, 1 },
-	{ "mn_alert", h_mn_alert, 1 },
+	{ "mn_alert", h_mn_alert, 1 }, { "mn_can_connect", h_mn_can_connect, 0 },
 	{ "mem_set", h_mem_set, 0 }, { "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 }, { "tick_read", h_tick_read, 0 },
 	{ "adi_read", h_adi_read, 0 },

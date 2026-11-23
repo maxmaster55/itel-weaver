@@ -118,11 +118,16 @@ impl Screen for Data {
         if self.busy_since.is_some() {
             g.text_right(ui::CX1, 192, "working...", t.warn);
         }
-        ui::kv(g, t, ui::CX0, 206, "gprs", reg_name(s.cgreg), t.ink);
+        let pkt_lbl = if s.act == Some(7) { "lte" } else { "gprs" };
+        ui::kv(g, t, ui::CX0, 206, pkt_lbl, reg_name(s.cgreg), t.ink);
         ui::kv(g, t, ui::CX0, 218, "apn", if s.apn.is_empty() { "-" } else { &s.apn }, t.ink);
         ui::kv(g, t, ui::CX0, 230, "address", if self.ip.is_empty() { "-" } else { &self.ip }, t.ink);
         if BODY_H > 262 {
-            g.text(8, 256, "LTE: not yet (GSM/EDGE only)", t.dim);
+            if s.act == Some(7) {
+                g.text(8, 256, "LTE: active (E-UTRAN)", t.ok);
+            } else {
+                g.text(8, 256, "mode: GSM/EDGE (LTE=1 in modem.conf)", t.dim);
+            }
         }
     }
 }

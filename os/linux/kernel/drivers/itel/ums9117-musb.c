@@ -81,6 +81,7 @@ struct umusb {
 	bool on;
 	struct musb *core;		/* set by umusb_init, cleared by umusb_exit */
 	struct hrtimer poll;
+	unsigned long poll_until;	/* jiffies deadline for 1 ms IN-completion poll */
 };
 
 static bool umusb_clocked(struct umusb *u)
@@ -154,18 +155,21 @@ static void umusb_power_off(struct umusb *u)
  * suspended or disconnected (including unplugged / wall charger), the timer
  * stays stopped so it does not wake the CPU 1000 times a second.
  */
-#define UMUSB_POLL_NS	(1000 * 1000)
+#define UMUSB_POLL_NS		(1000 * 1000)
+#define UMUSB_POLL_WINDOW_MS	100
 
-/* musb->lock held */
 static bool umusb_should_poll(struct umusb *u, struct musb *musb)
 {
 	return READ_ONCE(u->on) && musb && musb->is_initialized &&
-	       musb->softconnect && musb->is_active &&
-	       !musb->is_suspended && musb->g.speed != USB_SPEED_UNKNOWN;
+	       musb->softconnect &&
+	       time_before(jiffies, READ_ONCE(u->poll_until));
 }
 
 static void umusb_kick_poll(struct umusb *u, struct musb *musb)
 {
+	if (!READ_ONCE(u->on) || !musb || !musb->is_initialized || !musb->softconnect)
+		return;
+	WRITE_ONCE(u->poll_until, jiffies + msecs_to_jiffies(UMUSB_POLL_WINDOW_MS));
 	if (READ_ONCE(u->core) == musb && !hrtimer_active(&u->poll))
 		hrtimer_start(&u->poll, ns_to_ktime(UMUSB_POLL_NS),
 			      HRTIMER_MODE_REL);
@@ -177,7 +181,7 @@ static irqreturn_t umusb_interrupt(int irq, void *hci)
 	struct umusb *u = dev_get_drvdata(musb->controller->parent);
 	irqreturn_t ret = IRQ_NONE;
 	unsigned long flags;
-	bool poll;
+	bool had_event;
 
 	spin_lock_irqsave(&musb->lock, flags);
 	musb->int_usb = musb_readb(musb->mregs, MUSB_INTRUSB);
@@ -187,11 +191,11 @@ static irqreturn_t umusb_interrupt(int irq, void *hci)
 	musb->int_usb &= MUSB_INTR_SUSPEND | MUSB_INTR_RESUME |
 			 MUSB_INTR_RESET | MUSB_INTR_SOF |
 			 MUSB_INTR_DISCONNECT;
-	if (musb->int_usb || musb->int_tx || musb->int_rx)
+	had_event = musb->int_usb || musb->int_tx || musb->int_rx;
+	if (had_event)
 		ret = musb_interrupt(musb);
-	poll = umusb_should_poll(u, musb);
 	spin_unlock_irqrestore(&musb->lock, flags);
-	if (irq && poll)
+	if (had_event)
 		umusb_kick_poll(u, musb);
 	return ret;
 }
@@ -200,16 +204,11 @@ static enum hrtimer_restart umusb_poll(struct hrtimer *t)
 {
 	struct umusb *u = container_of(t, struct umusb, poll);
 	struct musb *musb = READ_ONCE(u->core);
-	unsigned long flags;
-	bool active;
 
 	if (!musb || !READ_ONCE(u->on) || !musb->is_initialized)
 		return HRTIMER_NORESTART;
 	umusb_interrupt(0, musb);
-	spin_lock_irqsave(&musb->lock, flags);
-	active = umusb_should_poll(u, musb);
-	spin_unlock_irqrestore(&musb->lock, flags);
-	if (!active)
+	if (!umusb_should_poll(u, musb))
 		return HRTIMER_NORESTART;
 	hrtimer_forward_now(t, ns_to_ktime(UMUSB_POLL_NS));
 	return HRTIMER_RESTART;
@@ -264,8 +263,7 @@ static void umusb_write_fifo(struct musb_hw_ep *hw_ep, u16 len, const u8 *src)
 	struct umusb *u = dev_get_drvdata(musb->controller->parent);
 
 	iowrite8_rep(hw_ep->fifo, src, len);
-	if (umusb_should_poll(u, musb))
-		umusb_kick_poll(u, musb);
+	umusb_kick_poll(u, musb);
 }
 
 static void umusb_disable(struct musb *musb)

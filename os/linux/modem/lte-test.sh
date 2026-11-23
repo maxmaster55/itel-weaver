@@ -6,10 +6,17 @@
 # ADX state every 2 s. phoned must be stopped by the caller (scripts/phone-lte-test.sh).
 D=/sdcard/.weaveros; M=$D/mocord; L=/tmp/lte-full.log
 secs=$1; shift
-at() { atc -q -t 10 "$@" 2>/dev/null; }
-val() { v=$(at "!get:$1" | sed -n 's/.*= \(0x[0-9a-f]*\).*/\1/p'); echo $(( ${v:-0} )); }
+at() { atc -q -t "${T:-10}" "$@" 2>/dev/null; }
+val() { v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)[[:space:]]*$/\1/p'); echo $(( ${v:-0} )); }
 hex() { printf '0x%x' "$1"; }
 ip4() { v=$1; echo "$(( v & 255 )).$(( v >> 8 & 255 )).$(( v >> 16 & 255 )).$(( v >> 24 & 255 ))"; }
+# Default to the docs/lte.md t1 runtime environment when invoked directly
+export MOCORD_LTELOCK=${MOCORD_LTELOCK:-1}
+export MOCORD_SIMCOAL=${MOCORD_SIMCOAL:-1000}
+export MOCORD_SECPOLL=${MOCORD_SECPOLL:-1}
+export MOCORD_LTEPOLL=${MOCORD_LTEPOLL:-1}
+export MOCORD_PREFAULT=${MOCORD_PREFAULT:-1}
+LTE_MODE=${LTE_MODE:-21,254}
 # LTE_DATA=1: bridge context 1 to mdm0 (mocord tun:1); once stock's tcpip record of context 1
 # (0x81E70BEC) has an address, mdm0 gets it and 1.1.1.1 is pinged through it (host route only)
 tun=""; [ -n "$LTE_DATA" ] && tun="tun:1"; dup=0
@@ -26,11 +33,13 @@ MOCORD_LOCK=${MOCORD_LOCK:-core} MOCORD_TRACE=${MOCORD_TRACE:-none} MOCORD_TRACE
 for i in $(seq 1 40); do sleep 1; grep -q 'AT commands on TCP' $L && break; pidof mocord >/dev/null || break; done
 echo "mocord up after ${i}s"
 sleep 2
-p=$(val 0x81C49948)
-at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
+p=0
+for _ in 1 2 3 4 5; do p=$(val 0x81C49948); [ "$p" != 0 ] && break; sleep 1; done
+[ "$p" != 0 ] && at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
 sleep 5
-# LTE_MODE=21,254: network mode (+SPTESTMODEM, docs/modem.md/55) after the SIM power-on, before the stack power-on
-[ -n "$LTE_MODE" ] && echo "mode: $(at "AT+SPTESTMODEM=$LTE_MODE" 'AT+SPTESTMODEM?' | tr '\n' ' ')"
+# LTE_MODE=21,254: network mode (+SPTESTMODEM, docs/modem.md/55) after the SIM power-on, before the stack power-on.
+# T=25 so a concurrent wtui AT+CPIN? poll (14 s before SIM ready) never starves AT+SPTESTMODEM.
+[ -n "$LTE_MODE" ] && echo "mode: $(T=25 at "AT+SPTESTMODEM=$LTE_MODE" 'AT+SPTESTMODEM?' | tr '\n' ' ')"
 # MOCORD_UPAGES: pages that come in from here on are the hot set (mocord !upmark)
 [ -n "$MOCORD_UPAGES" ] && at '!upmark' >/dev/null
 # MOCORD_LTELOCK=1: lock the user image (on fault) and the stock thread stacks now, so no

@@ -703,6 +703,13 @@ impl Worker {
             }
             s.creg = self.first("AT+CREG?", "+CREG:").and_then(|v| v.split(',').nth(1)?.trim().parse().ok());
             s.cgreg = self.first("AT+CGREG?", "+CGREG:").and_then(|v| v.split(',').nth(1)?.trim().parse().ok());
+            if s.act == Some(7) || !matches!(s.cgreg, Some(1) | Some(5)) {
+                if let Some(cereg) = self.first("AT+CEREG?", "+CEREG:").and_then(|v| v.split(',').nth(1)?.trim().parse().ok()) {
+                    if s.act == Some(7) || matches!(cereg, 1 | 5) {
+                        s.cgreg = Some(cereg);
+                    }
+                }
+            }
             s.cgatt = self.first("AT+CGATT?", "+CGATT:").map(|v| v.trim() == "1");
             s.sim = self.first("AT+CPIN?", "+CPIN:").map(|v| v.contains("READY"));
             s.apn = self.first("AT+CGDCONT?", "+CGDCONT:").and_then(|v| quoted(&v, 1).map(String::from)).unwrap_or_default();
@@ -951,8 +958,39 @@ impl Worker {
         }
     }
 
+    /// Send one `!cmd` line to mocord's serve thread and read its `! ...` reply.
+    fn bang(&mut self, cmd: &str, timeout_ms: u64) -> Option<String> {
+        if !self.connect() {
+            return None;
+        }
+        let ok = self.conn.as_mut().map(|c| c.write_all(format!("{cmd}\r\n").as_bytes()).is_ok()).unwrap_or(false);
+        if !ok {
+            self.conn = None;
+            return None;
+        }
+        let end = Instant::now() + Duration::from_millis(timeout_ms);
+        loop {
+            while let Some(l) = self.line() {
+                if l.starts_with("! ") {
+                    return Some(l);
+                }
+                if self.stale > 0 && Self::is_final("", &l) {
+                    self.stale -= 1;
+                } else if !l.is_empty() {
+                    self.urc(&l);
+                }
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.conn.is_none() {
+                return None;
+            }
+            self.fill(left);
+        }
+    }
+
     /// Answer the ringing call. ATA once more when the first try failed
-    /// and the call still rings; the person is told when it did not work.
+    /// and the call still rings; if stock's ATC still rejects ATA (e.g.
+    /// +CME ERROR: 100), fall back to mocord's direct MN connect (`!answer:SIM`).
     fn answer(&mut self) {
         let mut why = String::new();
         for _ in 0..2 {
@@ -960,9 +998,23 @@ impl Worker {
             match self.on(sim, |w| w.at("ATA", 10000, None)) {
                 Ok(_) => {
                     self.poll_calls();
-                    return;
+                    let calls = self.sh.lock().unwrap().calls.clone();
+                    if !calls.iter().any(|c| c.stat == 4 || c.stat == 5) || calls.iter().any(|c| c.stat == 0) {
+                        return;
+                    }
+                    why = "still ringing".into();
                 }
                 Err(e) => why = e,
+            }
+            crate::audio::call_audio(true);
+            if let Some(r) = self.bang(&format!("!answer:{sim}"), 2000) {
+                if r.starts_with("! answer: sim ") {
+                    self.poll_calls();
+                    let calls = self.sh.lock().unwrap().calls.clone();
+                    if !calls.iter().any(|c| c.stat == 4 || c.stat == 5) || calls.iter().any(|c| c.stat == 0) {
+                        return;
+                    }
+                }
             }
             self.poll_calls();
             let calls = self.sh.lock().unwrap().calls.clone();
@@ -1427,5 +1479,42 @@ mod tests {
             assert!(w.buf.len() <= MAX_BUF, "buf exceeded MAX_BUF: {}", w.buf.len());
         }
         assert!(w.buf.is_empty());
+    }
+
+    #[test]
+    fn answer_falls_back_to_mocord_bang_answer_on_cme_error_100() {
+        let (a, log) = server(vec![
+            ("ATA", 0, "+CME ERROR: 100"),
+            ("!answer:0", 0, "! answer: sim 0 call 0 -> 0"),
+            ("AT+CLCC", 0, "+CLCC: 1,1,0,0,0,\"01080674182\",129\nOK"),
+        ]);
+        let (mut w, _tx) = worker(a);
+        w.sh.lock().unwrap().calls = vec![Call { sim: 0, idx: 1, incoming: true, stat: 4, num: "01080674182".into() }];
+        w.answer();
+        let calls = w.sh.lock().unwrap().calls.clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].stat, 0);
+        assert!(w.sh.lock().unwrap().events.is_empty());
+        assert_eq!(log.lock().unwrap().clone(), vec!["ATA", "!answer:0", "AT+CLCC"]);
+    }
+
+    #[test]
+    fn refresh_falls_back_to_cereg_on_lte() {
+        let (a, _) = server(vec![
+            ("AT+CSQ", 0, "+CSQ: 22,0\nOK"),
+            ("AT+COPS?", 0, "+COPS: 0,0,\"Vodafone\",7\nOK"),
+            ("AT+CREG?", 0, "+CREG: 2,0\nOK"),
+            ("AT+CGREG?", 0, "+CGREG: 2,0\nOK"),
+            ("AT+CEREG?", 0, "+CEREG: 2,1,\"3B10\",\"04D8B53E\",7\nOK"),
+            ("AT+CGATT?", 0, "+CGATT: 1\nOK"),
+            ("AT+CPIN?", 0, "+CPIN: READY\nOK"),
+            ("AT+CGDCONT?", 0, "+CGDCONT: 1,\"IP\",\"internet.vodafone.net\"\nOK"),
+        ]);
+        let (mut w, _tx) = worker(a);
+        w.refresh();
+        let st = w.sh.lock().unwrap().status.clone();
+        assert_eq!(st.act, Some(7));
+        assert_eq!(st.cgreg, Some(1));
+        assert_eq!(st.radio(), "LTE");
     }
 }

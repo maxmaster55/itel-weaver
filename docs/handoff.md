@@ -2,6 +2,47 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
+## Latest handoff — 2026-11-23 (live phone `#25` verification + offline incoming-call `ATA` & LTE fixes)
+
+### 1. Live Phone Verification on Kernel `#25` (`93f48dc`, before phone was unplugged)
+- **OTA Flash (`#25`):** Flashed and verified on the phone via `wota` (`/dev/userimg` only).
+- **Sleep Mode & Battery Drain Fix Verified Live:**
+  - Fixed `remote-link.sh` (`dbclient` spinning at 91% CPU when `mdm0` IP changed) by adding `kick_remote()` in `phoned` (`data_up`, `data_up2`, `data_down`).
+  - Live phone CPU dropped from **0% idle (load 2.68)** to **80% idle (load 0.04)** with **0 zombies**.
+  - Verified `/sys/class/graphics/fb0/blank`: `echo 1` sent ST7789 `DISPOFF (0x28)` + `SLPIN (0x10)`, gated display/SPI1 clocks, and scaled AP CPU clock mux (`0x20E00054`) `0x3 (1000 MHz) -> 0x1 (512 MHz)`; `echo 0` restored `0x3` and woke the panel cleanly.
+- **GPRS Cell-Reselection Survival Verified Live:**
+  - Verified `!call:0x81505E74:0:1:1` across two live GSM cell reselections (`000026C8 -> 00001585 -> 000026C8`): `+CGREG: 2,1` and `+CGATT: 1` held with **0% ping packet loss** (previously detached on every cell change).
+
+### 2. Offline Fixes Prepared After Phone Unplug (Ready for Next Reconnect)
+- **Incoming Call Answering (`ATA` `+CME ERROR: 100` & `AT+CLCC` state sync):**
+  - **Root cause (from live `/tmp/mocord.log` + `user.bin` `0x886A70FC` / `0x88B43714` & `kernel.bin` `0x8174CCF0`):** When answering an incoming call (`+CLCC: 1,1,4,...`), stock ATC's `ATA` handler (`0x886A70FC`) calls `0x8174CCF0(sim, call_id)` before `MNCALL_ConnectCall` (`0x8174CE42`). On non-zero return from `0x8174CCF0`, `0x886A7218` immediately outputs `+CME ERROR: 100` (`movs r2, #100`) and calls `0x88604C10` (opening the voice codec without sending MN connect request `8196`). Furthermore, `ATA` does not update ATC's call table (`0x81E5DA2C + sim * 5256`, 744-byte entries, state at `+8`: `3` = incoming -> `5` = active) until `APP_MN_SETUP_COMPLETE_IND` (`0xA161`) passes ATC's expected-event filter (`0x88B3CF74`), leaving `AT+CLCC` stuck at `stat=4`.
+  - **Fix in `mocord` (`os/linux/rootfs/src/mocord.c`, `src/re/mocord_prep.py`):**
+    1. Added hook `mn_can_connect` at `0x8174CCF0` (`h_mn_can_connect`) returning `0` whenever MN has a mobile-terminated call in state `4` (`MN_CALL_MT`), so `ATA` always proceeds to `0x8174CE42` (`MNCALL_ConnectCall`).
+    2. Added `atc_sync_active_call()` in `mt_alert_poll()` so as soon as MN transitions an alerted MT call out of state `4` into active state, ATC's call table (`0x81E5DA2C`) entry state at `+8` is synced from `3` to `5` (`AT+CLCC` immediately reports `stat=0`).
+    3. Added live command `!answer[:SIM]` (`mn_answer_call()`) that directly invokes `0x8174CE42(sim, call_id, 0)` + `0x88604C10()` and syncs ATC's call table.
+  - **Fix in `wtui` (`os/linux/tui/src/modem.rs`):** `Worker::answer()` checks `AT+CLCC` after `ATA` and falls back to `!answer:<sim>` if `ATA` returns an error (such as `+CME ERROR: 100`) or leaves the call in `stat=4|5`.
+- **LTE Startup Race, Opt-In `LTE=1` in `phoned`, and `wtui` Network Screen (`"LTE: not yet"`):**
+  - **`os/linux/modem/lte-test.sh`:** Fixed `val()` to parse zero words (`0`), set the proven `docs/lte.md` runtime defaults (`MOCORD_LTELOCK=1`, `MOCORD_SIMCOAL=1000`, `MOCORD_SECPOLL=1`, `MOCORD_LTEPOLL=1`, `MOCORD_PREFAULT=1`, `LTE_MODE=21,254`), polled `0x81C49948` until non-zero before SIM power-on, and used `T=25` for `AT+SPTESTMODEM` so a concurrent `wtui` `AT+CPIN?` poll never starves it.
+  - **`os/linux/modem/phoned`:** Added opt-in `LTE=1` in `/sdcard/.weaveros/modem.conf` (default `LTE=0`): loads `ltedsp49.bin`, passes `prio:LGRANT+Task:11 secbounce adxwait` and `MOCORD_LTELOCK=1 MOCORD_SIMCOAL=1000 MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_ADXDROP=2`, configures `AT+SPTESTMODEM=21,254` (LTE+GSM fallback) + `!ltelock` before `0x8150B3EE:0`, and checks `AT+CEREG?` alongside `AT+CREG?` / `AT+CGREG?`.
+  - **`os/linux/tui/src/modem.rs` & `os/linux/tui/src/apps/data.rs`:** `Worker::refresh()` now falls back to `AT+CEREG?` when camped on LTE (`act == Some(7)`), and the Network screen replaces the hardcoded `"LTE: not yet (GSM/EDGE only)"` string with `"LTE: active (E-UTRAN)"` when on LTE or `"mode: GSM/EDGE (LTE=1 in modem.conf)"` when on GSM.
+- **MUSB Peripheral IN Stall & Deterministic USB ECM MAC (`os/linux/kernel/drivers/itel/ums9117-musb.c`, `os/linux/rootfs/usbmode`):**
+  - Replaced `musb->is_active` check in `umusb_should_poll()` with a 100 ms `poll_until` window kicked on `umusb_write_fifo()` and non-zero `umusb_interrupt()` (prevents peripheral-mode bulk IN stalls while still dropping to 0 Hz when idle).
+  - Set fixed USB ECM MAC addresses (`02:91:17:92:20:01` / `02:91:17:92:20:02`) so Linux hosts keep a stable `enx029117922001` interface across phone reboots.
+
+### 3. Offline Build & Test Results
+- `scripts/test-mocord-at.sh`: PASS
+- `scripts/test-phoned.sh` (50 checks) & `scripts/test-usbmode.sh`: PASS
+- `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **255 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100` and `refresh_falls_back_to_cereg_on_lte`)
+- `scripts/wtui-size.sh --check`: PASS
+- `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `da4fb20efca8dd93...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 35 hooks)
+- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `765fe9974efc56d7e41cacd77a6ac49a9daff35a0f0131a478efb66fed4a8315`, free space `0x15777c`)
+
+### 4. Next Phone Session (When Reconnected)
+1. Push updated `/mnt/data/agent-scratch/mocord/{bin/mocord,hooks.txt}` and `os/linux/modem/{phoned,lte-test.sh}` to `/sdcard/.weaveros/mocord/` (and `/sdcard/.weaveros/lte-test.sh`).
+2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 765fe9974efc56d7e41cacd77a6ac49a9daff35a0f0131a478efb66fed4a8315`) via `wota` to install the new `wtui` and kernel MUSB `poll_until` + fixed USB MAC.
+3. Test incoming call answering from another phone (`ATA` + `!answer` fallback -> verify `+CLCC` transitions to `stat=0` and two-way voice works).
+4. For LTE testing: ensure a fresh cold power cycle (`poweroff -f`, as the LTE DSP stays silent after warm `reboot -f`), then run `sh /sdcard/.weaveros/lte-test.sh 90 prio:LGRANT+Task:11 secbounce adxwait` or set `LTE=1` in `/sdcard/.weaveros/modem.conf` and restart `phoned`.
+
 ## Latest handoff — 2026-11-23 (offline swarm): Modem RE root causes, kernel/mocord/services/wtui stability overhaul, disk & Nix cleanup
 
 No phone attached. Nothing flashed, nothing run on the phone. Consolidated `claude/drivers-takeover` onto `4309ef0`, cleaned ~24 GiB on `/mnt/data` + ~1.8 GiB in `/tmp` + 914 MiB Nix GC, pinned `itel-linux`, updated `~/.agents/skills/nix-disk/SKILL.md` and `~/Projects/nixos_conf/configuration.nix` (ready for owner's `sudo nixos-rebuild switch`).
