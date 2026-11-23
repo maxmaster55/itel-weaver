@@ -186,17 +186,29 @@ run_guard_tests() {
     check "sim_and_radio_on: LTE=1 ltelock" 1 "$(grep -c '^at:!ltelock$' "$EV")"
     LTE=0; rm -f "$LTEFW"
 
+    # attach: already attached (LTE/EPS) skips GMM pokes and 0x8150A118
+    : > "$EV"; CPIN_RET='+CPIN: READY'; CGATT_RET='+CGATT: 1'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1
+    attach; rc=$?
+    check "attach: already CGATT=1 returns 0" 0 "$rc"
+    check "attach: already CGATT=1 no GMM pokes" 0 "$(grep -c '^at:!set:\|0x8150A118' "$EV")"
+
     # attach: m == 0x0 must fail without !set
-    : > "$EV"; CPIN_RET='ERROR'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1
+    : > "$EV"; CPIN_RET='ERROR'; CGATT_RET='+CGATT: 0'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1
     attach; rc=$?
     check "attach: m=0x0 fails" 1 "$rc"
     check "attach: m=0x0 no !set" 0 "$(grep -c '^at:!set:' "$EV")"
 
     # attach: m == 0 must fail without !set
-    : > "$EV"; CPIN_RET='ERROR'; ALLOC_RET='0'
+    : > "$EV"; CPIN_RET='ERROR'; CGATT_RET='+CGATT: 0'; ALLOC_RET='0'
     attach; rc=$?
     check "attach: m=0 fails" 1 "$rc"
     check "attach: m=0 no !set" 0 "$(grep -c '^at:!set:' "$EV")"
+
+    # screen_asleep: backlight 0 -> true, non-zero -> false, missing -> false
+    BL_FILE="$TMP/bl"
+    echo 0 > "$BL_FILE"; screen_asleep; check "screen_asleep: brightness 0" 0 "$?"
+    echo 128 > "$BL_FILE"; screen_asleep; check "screen_asleep: brightness 128" 1 "$?"
+    rm -f "$BL_FILE"; screen_asleep; check "screen_asleep: missing file" 1 "$?"
 
     # attach: aborts immediately when mocord dies
     : > "$EV"; echo 0 > "$SLEEPS"

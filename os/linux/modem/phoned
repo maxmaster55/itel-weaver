@@ -272,8 +272,10 @@ set_mdm_route() {
 }
 
 # GPRS attach with the local gates forced open (scripts/phone-gprs-attach.sh
-# has the reasons for each)
+# has the reasons for each). When LTE/EPS already attached during registration
+# (+CGATT: 1), return immediately without poking GSM-only GMM globals.
 attach() {
+    at 'AT+CGATT?' | grep -q 'CGATT: 1' && return 0
     if ! at 'AT+CPIN?' | grep -q READY; then
         # MNC's SIM-init handler with a zeroed message 4204, "app present" set
         # only for the call: left set, every PS authentication fails
@@ -567,6 +569,15 @@ reconnect() {
     data_up
 }
 
+BL_FILE=${BL_FILE:-/sys/class/backlight/ums9117-bl/brightness}
+WATCH_S=${WATCH_S:-10}
+WATCH_SLEEP_S=${WATCH_SLEEP_S:-60}
+screen_asleep() {
+    [ -r "$BL_FILE" ] || return 1
+    read -r _bl < "$BL_FILE" 2>/dev/null || return 1
+    [ "$_bl" = 0 ]
+}
+
 # supervisor: start, bring the service to "ready", restart mocord if it dies
 run() {
     echo $$ > "$PIDF"
@@ -611,35 +622,41 @@ run() {
             fi
         fi
         # watch: mocord alive, data still there (data_check). A loss is confirmed
-        # over two checks 10 s apart, then fixed cheaply (reconnect) with growing
+        # over two checks, then fixed cheaply (reconnect) with growing
         # gaps; the modem restarts only as a last resort (see LOST_RESTART_AFTER).
+        # While the screen is blanked and data is healthy, back off from 10 s to
+        # 60 s so standby does not wake mocord and fork busybox every 10 s.
         bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
         lost_at=0; tries=0; next_try=0; ok_since=$(cut -d. -f1 /proc/uptime)
-        mute=0; noans=0; held=""
+        quiet_at=$ok_since; mute_at=0; noans=0; held=""
         while pidof mocord >/dev/null; do
-            sleep 10
+            if [ $bad = 0 ] && [ $lost_at = 0 ] && [ $mute_at = 0 ] && screen_asleep; then
+                sleep "$WATCH_SLEEP_S"
+            else
+                sleep "$WATCH_S"
+            fi
             rotlog /tmp/mocord.log 524288
             now=$(cut -d. -f1 /proc/uptime)
             # mocord alive but not even answering live commands for 3 min: hung,
             # no calls possible either, so restart it
             if [ -z "$(word $NETIF)" ]; then
-                mute=$((mute + 1))
-                if [ $mute -ge 18 ]; then
+                [ $mute_at = 0 ] && mute_at=$now
+                if [ $((now - mute_at)) -ge 180 ]; then
                     say "mocord not answering for 3 min, restarting it"; plog "mocord not answering for 3 min, restarting it"
                     stop_mocord; break
                 fi
                 continue
             fi
-            mute=0
+            mute_at=0
             [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ] || continue
             registered || { bad=0; continue; }
             # in a call GPRS is suspended (no downlink): don't judge data then
             c=$(calls_now)
             if [ -n "$c" ] && [ "$c" != 0 ]; then
-                bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx); continue
+                bad=0; quiet=0; quiet_at=$now; rx0=$(netstat_of rx); tx0=$(netstat_of tx); continue
             fi
             rx=$(netstat_of rx); tx=$(netstat_of tx)
-            if [ "$rx" != "$rx0" ]; then rx0=$rx; tx0=$tx; quiet=0; else quiet=$((quiet + 1)); fi
+            if [ "$rx" != "$rx0" ]; then rx0=$rx; tx0=$tx; quiet=0; quiet_at=$now; else quiet=$(( (now - quiet_at) / 10 )); fi
             if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then data_check2; else data_check; fi
             if [ "$lostwhy" = "?" ]; then
                 noans=$((noans + 1))
@@ -673,7 +690,7 @@ run() {
                 tries=$((tries + 1))
                 if reconnect; then
                     say "data: reconnected (try $tries)"; plog "data: reconnected without a restart (try $tries, lost: $lostwhy)"
-                    bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+                    bad=0; quiet=0; quiet_at=$now; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
                     next_try=$((now + gap))
                     continue
                 fi
@@ -730,7 +747,11 @@ restart) "$0" stop; sleep 2; "$0" start ;;
 status)
     echo "service: $(cat "$STATE" 2>/dev/null || echo stopped)"
     if pidof mocord >/dev/null; then
-        at 'AT+CPIN?' 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' 'AT+CGATT?' | grep '^+'
+        if [ "$LTE" = 1 ]; then
+            at 'AT+CPIN?' 'AT+CREG?' 'AT+CEREG?' 'AT+COPS?' 'AT+CSQ' 'AT+CGATT?' | grep '^+'
+        else
+            at 'AT+CPIN?' 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' 'AT+CGATT?' | grep '^+'
+        fi
         echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)"
         sim2_ready && at2 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' | grep '^+' | sed 's/^/  SIM 2 /'
         ip -4 addr show mdm0 2>/dev/null | grep inet

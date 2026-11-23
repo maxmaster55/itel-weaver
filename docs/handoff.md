@@ -23,7 +23,7 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
   - **Fix in `wtui` (`os/linux/tui/src/modem.rs`):** `Worker::answer()` checks `AT+CLCC` after `ATA` and falls back to `!answer:<sim>` if `ATA` returns an error (such as `+CME ERROR: 100`) or leaves the call in `stat=4|5`.
 - **LTE Startup Race, Opt-In `LTE=1` in `phoned`, and `wtui` Network Screen (`"LTE: not yet"`):**
   - **`os/linux/modem/lte-test.sh`:** Fixed `val()` to parse zero words (`0`), set the proven `docs/lte.md` runtime defaults (`MOCORD_LTELOCK=1`, `MOCORD_SIMCOAL=1000`, `MOCORD_SECPOLL=1`, `MOCORD_LTEPOLL=1`, `MOCORD_PREFAULT=1`, `LTE_MODE=21,254`), polled `0x81C49948` until non-zero before SIM power-on, and used `T=25` for `AT+SPTESTMODEM` so a concurrent `wtui` `AT+CPIN?` poll never starves it.
-  - **`os/linux/modem/phoned`:** Added opt-in `LTE=1` in `/sdcard/.weaveros/modem.conf` (default `LTE=0`): loads `ltedsp49.bin`, passes `prio:LGRANT+Task:11 secbounce adxwait` and `MOCORD_LTELOCK=1 MOCORD_SIMCOAL=1000 MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_ADXDROP=2`, configures `AT+SPTESTMODEM=21,254` (LTE+GSM fallback) + `!ltelock` before `0x8150B3EE:0`, and checks `AT+CEREG?` alongside `AT+CREG?` / `AT+CGREG?`.
+  - **`os/linux/modem/phoned`:** Added opt-in `LTE=1` in `/sdcard/.weaveros/modem.conf` (default `LTE=0`): loads `ltedsp49.bin`, passes `prio:LGRANT+Task:11 secbounce adxwait` and `MOCORD_LTELOCK=1 MOCORD_SIMCOAL=1000 MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_ADXDROP=2`, configures `AT+SPTESTMODEM=21,254` (LTE+GSM fallback) + `!ltelock` before `0x8150B3EE:0`, checks `AT+CEREG?` in `registered()`, `data_check()`, and `phoned status`, and skips GSM-only GMM register pokes in `attach()` when `AT+CGATT?` is already `1` (LTE EPS default bearer). Also added sleep-aware watch backoff (`screen_asleep()` reading backlight brightness: `10 s -> 60 s` while screen is blanked and data is healthy, with wall-clock `mute_at` / `quiet_at` tracking), cutting standby AT polls and busybox forks by 6x.
   - **`os/linux/tui/src/modem.rs` & `os/linux/tui/src/apps/data.rs`:** `Worker::refresh()` now falls back to `AT+CEREG?` when camped on LTE (`act == Some(7)`), and the Network screen replaces the hardcoded `"LTE: not yet (GSM/EDGE only)"` string with `"LTE: active (E-UTRAN)"` when on LTE or `"mode: GSM/EDGE (LTE=1 in modem.conf)"` when on GSM.
 - **MUSB Peripheral IN Stall & Deterministic USB ECM MAC (`os/linux/kernel/drivers/itel/ums9117-musb.c`, `os/linux/rootfs/usbmode`):**
   - Replaced `musb->is_active` check in `umusb_should_poll()` with a 100 ms `poll_until` window kicked on `umusb_write_fifo()` and non-zero `umusb_interrupt()` (prevents peripheral-mode bulk IN stalls while still dropping to 0 Hz when idle).
@@ -47,7 +47,7 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 ### 3. Offline Build & Test Results
 - `scripts/test-mocord-at.sh`: PASS
-- `scripts/test-phoned.sh` (50 checks) & `scripts/test-usbmode.sh`: PASS
+- `scripts/test-phoned.sh` (55 checks) & `scripts/test-usbmode.sh`: PASS
 - `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **255 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100` and `refresh_falls_back_to_cereg_on_lte`)
 - `scripts/wtui-size.sh --check`: PASS (`1,753,020 B <= 2,050,000 B` PC core gate; ARM `wtui` `2,252,392 B`)
 - `W=1` compile check on `ums9117-{irqfwd,lcd,pmic,gsmdsp,wcn}.o`: **0 warnings**
