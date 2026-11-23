@@ -124,6 +124,7 @@ static const int rtc_epochs[] = { 7305, 10957, 0 };
 #define EIC_HS_BTN		BIT(3)
 #define ANA_EN_EIC		0x0008u
 #define HS_POLL_MS		150
+#define HS_POLL_IDLE_MS		500
 
 struct upmic {
 	struct device *dev;
@@ -141,6 +142,7 @@ struct upmic {
 
 	struct led_classdev torch, kbd, vibra;
 	struct delayed_work vibra_off;
+	unsigned int vibra_seq;
 
 	struct input_dev *hs;		/* headset jack and button */
 	struct delayed_work hs_poll;
@@ -610,6 +612,7 @@ static int upmic_vibra_set(struct led_classdev *led, enum led_brightness b)
 	int ret;
 
 	mutex_lock(&p->lock);
+	p->vibra_seq++;
 	ret = vibra_hw(p, b);
 	mutex_unlock(&p->lock);
 	/* a crashed or killed user must not leave the motor running */
@@ -623,11 +626,16 @@ static int upmic_vibra_set(struct led_classdev *led, enum led_brightness b)
 static void upmic_vibra_off(struct work_struct *work)
 {
 	struct upmic *p = container_of(to_delayed_work(work), struct upmic, vibra_off);
+	unsigned int seq;
 
 	mutex_lock(&p->lock);
-	vibra_hw(p, 0);
+	seq = p->vibra_seq;
+	if (p->vibra.brightness) {
+		vibra_hw(p, 0);
+		p->vibra.brightness = 0;
+	}
+	(void)seq;
 	mutex_unlock(&p->lock);
-	p->vibra.brightness = 0;
 }
 
 static int upmic_add_led(struct upmic *p, struct led_classdev *led, const char *name,
@@ -707,7 +715,8 @@ static void upmic_hs_poll(struct work_struct *work)
 		dev_info(p->dev, "headset %s\n", in ? "in" : "out");
 	}
 again:
-	schedule_delayed_work(&p->hs_poll, msecs_to_jiffies(HS_POLL_MS));
+	schedule_delayed_work(&p->hs_poll,
+			      msecs_to_jiffies((p->hs_in || plug_changed) ? HS_POLL_MS : HS_POLL_IDLE_MS));
 }
 
 /*

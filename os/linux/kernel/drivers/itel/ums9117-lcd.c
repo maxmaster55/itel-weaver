@@ -100,6 +100,13 @@ static bool reinit;
 module_param(reinit, bool, 0444);
 MODULE_PARM_DESC(reinit, "always reset and set up the panel");
 
+/* AP CPU clock source (0x20E00054 bits 1:0) while screen is blanked:
+ * 1 = TWPLL 512 MHz (default), 2 = TWPLL 768 MHz, 3 = keep MPLL 1000 MHz.
+ * 0 (26 MHz) is disallowed to protect mocord's 4.6 ms GSM DSP deadline. */
+static unsigned int sleep_cpu_src = 1;
+module_param(sleep_cpu_src, uint, 0644);
+MODULE_PARM_DESC(sleep_cpu_src, "AP CPU clock mux while screen blanked (1=512M, 2=768M, 3=off)");
+
 struct ulcd {
 	struct device *dev;
 	void __iomem *lcdc, *spi, *ahb, *apb, *lcm, *spiclk, *rst;
@@ -126,6 +133,8 @@ struct ulcd {
 	unsigned long con_seen, con_stall;
 	bool ready;
 	bool blanked;		/* fb_blank != unblank: no frames, backlight off */
+	bool sleeping;		/* panel in SLPIN and LCDC/LCM/SPI1 clocks gated */
+	u32 saved_cpu_src;	/* AP CPU mux 0x20E00054 saved across blank */
 	struct ums9117_adi adi;
 	struct backlight_device *bl;
 	struct console con;
@@ -416,7 +425,7 @@ static void ulcd_push_sync(struct ulcd *l)
 {
 	bool acquired = false;
 
-	if (!READ_ONCE(l->ready))
+	if (!READ_ONCE(l->ready) || READ_ONCE(l->sleeping))
 		return;
 	if (atomic_cmpxchg(&l->hw_busy, 0, 1) == 0) {
 		acquired = true;
@@ -627,6 +636,65 @@ static void ulcd_bl_register(struct ulcd *l)
 	}
 }
 
+/* Put ST7789 into DISPOFF+SLPIN, gate LCDC/LCM/SPI1 clocks, and drop the AP
+ * CPU clock mux (0x20E00054) to TWPLL 512/768 MHz while the screen is off. */
+static void ulcd_enter_sleep(struct ulcd *l)
+{
+	u32 src;
+
+	if (l->sleeping)
+		return;
+	if (l->busy) {
+		WAIT_US(l, !(rd(l->lcdc, LCDC_IRQ_RAW) & 1), 150000);
+		rmw(l->lcdc, LCDC_IRQ_CLR, 0, 1);
+		l->busy = false;
+	}
+	WAIT_US(l, !(rd(l->spi, SPI_STS2) & BIT(7)), 20000);
+	WAIT_US(l, rd(l->spi, SPI_STS2) & BIT(8), 20000);
+	rmw(l->spi, SPI_CTL7, BIT(14), 0);
+	spi_set_chnl_len(l, 8);
+	spi_send(l, 0, 0x28);		/* ST7789 DISPOFF */
+	msleep(10);
+	spi_send(l, 0, 0x10);		/* ST7789 SLPIN */
+	msleep(120);
+
+	rmw(l->lcdc, LCDC_CTRL, 1, 0);	/* disable LCDC */
+	wr(l->ahb, 0x2000, 0x800);	/* gate LCDC clock */
+	wr(l->ahb, 0x2000, 0x1000);	/* gate LCM clock */
+	wr(l->apb, 0x2134, 0x200);	/* gate SPI1 clock */
+	WRITE_ONCE(l->sleeping, true);
+
+	src = READ_ONCE(sleep_cpu_src);
+	l->saved_cpu_src = rd(l->ahb, 0x54) & 3u;
+	if ((src == 1 || src == 2) && l->saved_cpu_src > src)
+		rmw(l->ahb, 0x54, 3u, src);
+}
+
+static void ulcd_exit_sleep(struct ulcd *l)
+{
+	if (!l->sleeping)
+		return;
+	if (l->saved_cpu_src >= 1 && l->saved_cpu_src <= 3)
+		rmw(l->ahb, 0x54, 3u, l->saved_cpu_src);
+
+	wr(l->apb, 0x1134, 0x200);	/* ungate SPI1 clock */
+	wr(l->ahb, 0x1000, 0x1000);	/* ungate LCM clock */
+	wr(l->ahb, 0x1000, 0x800);	/* ungate LCDC clock */
+	rmw(l->lcdc, LCDC_CTRL, 0, 1);	/* re-enable LCDC */
+	WAIT_US(l, !(rd(l->spi, SPI_STS2) & BIT(7)), 20000);
+	WAIT_US(l, rd(l->spi, SPI_STS2) & BIT(8), 20000);
+	rmw(l->spi, SPI_CTL7, BIT(14), 0);
+	spi_set_chnl_len(l, 8);
+	spi_send(l, 0, 0x11);		/* ST7789 SLPOUT */
+	msleep(120);
+	spi_send(l, 0, 0x29);		/* ST7789 DISPON */
+	rmw(l->spi, SPI_CTL7, 0, BIT(14));
+	spi_set_chnl_len(l, 17);
+	if (!ulcd_marked(l))
+		ulcd_setup(l);
+	WRITE_ONCE(l->sleeping, false);
+}
+
 static int ulcd_blank(int blank, struct fb_info *info)
 {
 	struct ulcd *l = info->par;
@@ -635,8 +703,16 @@ static int ulcd_blank(int blank, struct fb_info *info)
 	/* The backlight itself follows through the backlight core's fb blank
 	 * notifier (it sets BL_CORE_FBBLANK, which makes brightness 0, and
 	 * calls ulcd_bl_update) right after this returns. */
-	WRITE_ONCE(l->blanked, off);
-	if (!off) {
+	if (off) {
+		WRITE_ONCE(l->blanked, true);
+		ulcd_hw_lock(l);
+		ulcd_enter_sleep(l);
+		ulcd_hw_unlock(l);
+	} else {
+		ulcd_hw_lock(l);
+		ulcd_exit_sleep(l);
+		ulcd_hw_unlock(l);
+		WRITE_ONCE(l->blanked, false);
 		atomic_set(&l->dirty, 1);
 		wake_up(&l->kick);
 	}

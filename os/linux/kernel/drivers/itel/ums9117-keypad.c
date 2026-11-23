@@ -12,12 +12,14 @@
  * the ADI bus (0 = pressed), as fpdoom does.
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/input.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 
 #include "ums9117-adi.h"
 
@@ -76,11 +78,17 @@ static unsigned short stock_key(unsigned int pos)
 }
 #define KEY_ITEL_RED KEY_ESC
 
+#define KPD_POLL_ACTIVE_MS	20
+#define KPD_POLL_IDLE_MS	80
+#define KPD_IDLE_AFTER_MS	5000
+
 struct ukpd {
 	struct device *dev;
 	void __iomem *kpd, *apb;
 	struct ums9117_adi adi;
 	struct input_dev *input;
+	struct delayed_work poll_work;
+	unsigned long last_activity;
 	bool red_down;
 	bool red_backed_off;	/* ADI timed out repeatedly: poll slowly until it recovers */
 	unsigned int red_fails;
@@ -134,15 +142,18 @@ static void ukpd_hw_init(struct ukpd *k)
 	adi_or(k, EIC_DMSK, 1u << 1);
 }
 
-static void ukpd_poll(struct input_dev *input)
+static void ukpd_poll(struct work_struct *work)
 {
-	struct ukpd *k = input_get_drvdata(input);
+	struct ukpd *k = container_of(to_delayed_work(work), struct ukpd, poll_work);
+	struct input_dev *input = k->input;
 	u32 event, status;
-	bool red;
+	bool red, active = false;
 	int i;
+	unsigned int next_ms;
 
 	event = readl_relaxed(k->kpd + KPD_INT_RAW) & 0xff;
 	if (event) {
+		active = true;
 		status = readl_relaxed(k->kpd + KPD_STATUS);
 		writel_relaxed(0xfff, k->kpd + KPD_INT_CLR);
 		if (!(status & 8)) {
@@ -200,10 +211,16 @@ static void ukpd_poll(struct input_dev *input)
 	}
 	if (red != k->red_down) {
 		k->red_down = red;
+		active = true;
 		input_report_key(input, KEY_ITEL_RED, red);
 	}
 out:
 	input_sync(input);
+	if (active || k->red_down)
+		k->last_activity = jiffies;
+	next_ms = time_before(jiffies, k->last_activity + msecs_to_jiffies(KPD_IDLE_AFTER_MS))
+		? KPD_POLL_ACTIVE_MS : KPD_POLL_IDLE_MS;
+	schedule_delayed_work(&k->poll_work, msecs_to_jiffies(next_ms));
 }
 
 static void __iomem *map_reg(struct platform_device *pdev, int i)
@@ -250,13 +267,14 @@ static int ukpd_probe(struct platform_device *pdev)
 
 	ukpd_hw_init(k);
 
-	ret = input_setup_polling(input, ukpd_poll);
-	if (ret)
-		return ret;
-	input_set_poll_interval(input, 20);
 	ret = input_register_device(input);
 	if (ret)
 		return ret;
+	k->last_activity = jiffies;
+	ret = devm_delayed_work_autocancel(dev, &k->poll_work, ukpd_poll);
+	if (ret)
+		return ret;
+	schedule_delayed_work(&k->poll_work, msecs_to_jiffies(KPD_POLL_ACTIVE_MS));
 	dev_info(dev, "keypad ready (%lu ADI timeouts)\n", k->adi.timeouts);
 	return 0;
 }

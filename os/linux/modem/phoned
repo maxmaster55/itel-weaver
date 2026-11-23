@@ -322,14 +322,23 @@ data_up() {
     ip addr add "$(ip4 "$a")/32" dev mdm0
     set_mdm_route
     write_resolv "$d1" "$d2"
+    kick_remote
     say "data up: $(ip4 "$a") dns $d1 $d2"
 }
 
+# Kick remote-link's dbclient when mdm0 changes IP so it never stays bound to
+# a dead source IP spinning at 90% CPU.
+kick_remote() {
+    [ -f /tmp/remote-link.pid ] || return 0
+    rp=$(cat /tmp/remote-link.pid 2>/dev/null)
+    [ -n "$rp" ] && kill "$rp" 2>/dev/null || true
+}
 data_down() {
     ip route del default dev mdm0 2>/dev/null
     ip addr flush dev mdm0 2>/dev/null
     at 'AT+CGATT=0' >/dev/null
     at "!set:$NETIF:0" >/dev/null
+    kick_remote
 }
 
 # Mobile data on SIM 2 (DATASIM=2, only when SIM 2 is ready): standard AT on
@@ -373,6 +382,7 @@ data_up2() {
     ip addr add "$(ip4 "$a")/32" dev mdm0
     set_mdm_route
     write_resolv "$d1" "$d2"
+    kick_remote
     say "data up on SIM 2: $(ip4 "$a") dns $d1 $d2"
 }
 data_check2() {

@@ -3626,6 +3626,7 @@ static uint32_t h_dsm_down_chain(uint32_t sim, uint32_t cid, uint32_t chain)	/* 
 static void tun_entry(uint32_t arg)
 {
 	static uint8_t pkt[2048];
+	uint64_t last_tx = 0;
 
 	(void)arg;
 	for (;;) {
@@ -3633,10 +3634,13 @@ static void tun_entry(uint32_t arg)
 
 		if (n > 0) {
 			tun_up++;
+			last_tx = serve_ms();
 			((uint32_t (*)(uint32_t, void *, uint32_t, uint32_t))DSM_UPLINK)(tun_sim, pkt, n, tun_cid);
 			continue;
 		}
-		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(10);
+		/* 10 ms while traffic is flowing, 80 ms when idle to cut wakeups */
+		uint32_t nap = (serve_ms() - last_tx < 2000) ? 10 : 80;
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(nap);
 	}
 }
 
