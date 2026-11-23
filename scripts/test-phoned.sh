@@ -170,10 +170,11 @@ run_guard_tests() {
     check "sim_and_radio_on: p=0 fails" 1 "$rc"
     check "sim_and_radio_on: p=0 no !set" 0 "$(grep -c '^at:!set:' "$EV")"
 
-    # sim_and_radio_on: p != 0 writes p+0x74
+    # sim_and_radio_on: p!=0 calls 0x81505E74 and sets p+0x74
     : > "$EV"; MEM='0x81c49948=0x82001000'
     sim_and_radio_on; rc=$?
     check "sim_and_radio_on: p!=0 ok" 0 "$rc"
+    check "sim_and_radio_on: calls 0x81505E74" 1 "$(grep -c '^at:!call:0x81505E74:0:1:1$' "$EV")"
     check "sim_and_radio_on: sets p+0x74" 1 "$(grep -c '^at:!set:0x82001074:1$' "$EV")"
 
     # attach: m == 0x0 must fail without !set

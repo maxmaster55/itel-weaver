@@ -84,7 +84,8 @@ ip4() { v=$1; echo "$(( v & 255 )).$(( v >> 8 & 255 )).$(( v >> 16 & 255 )).$(( 
 MNC_CTX=0x81C49948	# MNC context; +0x74 = "SIM start" flag for 0x80F19004
 MNC_CTX2=0x81C4994C	# the same for SIM 2 (dual_sys 1)
 APP_FLAGS=0x81C26A54	# byte 0x81C26A56 = "app present" (must be 0 for PS auth)
-NETIF=0x81E70BEC	# stock tcpip record of context 1: address, DNS1, DNS2
+NETIF=0x81E70BEC	# stock tcpip record of context 1 (SIM 1): address, DNS1, DNS2
+NETIF2=0x81E7836C	# the same for SIM 2 (NETIF + 30592)
 
 stop_mocord() {
     pidof mocord >/dev/null 2>&1 || return 0
@@ -149,6 +150,9 @@ start_mocord() {
 }
 
 sim_and_radio_on() {
+    # 0x81505E74(sim, 1, 1): sets per-SIM data-enabled flag [[0x81C49E5C + 4*sim]] + 4601 = 1
+    # and notifies SM/LLC, preventing cell indication from clobbering msg+28 to 0 (GPRS detach).
+    at '!call:0x81505E74:0:1:1' >/dev/null
     p=$(val $MNC_CTX)
     [ "$p" != 0 ] || return 1
     at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
@@ -329,22 +333,46 @@ data_down() {
 
 # Mobile data on SIM 2 (DATASIM=2, only when SIM 2 is ready): standard AT on
 # SIM 2's channel, and mocord's mdm0 uplink moved to SIM 2 (!datasim:1).
-# Not tried on a real SIM 2 yet (docs/modem.md). SIM 1 is detached first: one SIM
-# carries packet data at a time (dual standby, one radio).
+# Direct activation via 0x815E01F8(1, $m, 0) avoids AT+CGDCONT type mismatch on cid 1.
+# SIM 1 is detached first: one SIM carries packet data at a time (dual standby, one radio).
 data_up2() {
+    [ "${#APN}" -le 63 ] || { say "data_up2: APN too long (${#APN} > 63)"; return 1; }
+    at '!call:0x81505E74:0:0:0' >/dev/null
+    at '!call:0x81505E74:1:1:1' >/dev/null
     at2 'AT+CGATT?' | grep -q 'CGATT: 1' || T=60 at2 'AT+CGATT=1' >/dev/null
     at2 'AT+CGATT?' | grep -q 'CGATT: 1' || return 1
-    at2 "AT+CGDCONT=1,\"IP\",\"$APN\"" >/dev/null
-    at2 'AT+CGACT?' | grep -q '^+CGACT: *1,1' || T=60 at2 'AT+CGACT=1,1' >/dev/null
-    a=$(at2 'AT+CGPADDR=1' | sed -n 's/^+CGPADDR: *1, *"\{0,1\}\([0-9][0-9.]*\).*/\1/p')
-    case $a in ''|0.0.0.0) return 1 ;; esac
+    a=$(val $NETIF2)
+    if [ "$a" = 0 ]; then
+        m=$(at '!call:0x81518B46:64:0:1:609' | sed -n 's/.*returned \([0-9a-fx]*\).*/\1/p')
+        case $m in 0x[0-9a-f]*|[0-9]*) m=$((m)) ;; *) return 1 ;; esac
+        [ "$m" != 0 ] || return 1
+        i=0; s="$APN"
+        while :; do
+            w=0
+            for k in 0 1 2 3; do
+                c=${s:$((i + k)):1}
+                [ -n "$c" ] && w=$(( w | $(printf '%d' "'$c") << (8 * k) ))
+            done
+            at "!set:$(hex $((m + i))):$(hex $w)" >/dev/null
+            i=$((i + 4)); [ $i -gt ${#s} ] && break
+        done
+        at "!call:0x815E01F8:1:$m:0" >/dev/null	# define + activate context 1 on SIM 2
+        for _ in $(seq 1 15); do
+            pidof mocord >/dev/null || return 1
+            sleep 2
+            pidof mocord >/dev/null || return 1
+            a=$(val $NETIF2); [ "$a" != 0 ] && break
+        done
+    fi
+    [ "$a" != 0 ] || return 1
+    d1=$(ip4 "$(val $((NETIF2 + 4)))"); d2=$(ip4 "$(val $((NETIF2 + 8)))")
     at '!datasim:1' >/dev/null
     ip link set mdm0 up mtu 1400
     ip addr flush dev mdm0 2>/dev/null
-    ip addr add "$a/32" dev mdm0
+    ip addr add "$(ip4 "$a")/32" dev mdm0
     set_mdm_route
-    write_resolv 8.8.8.8 1.1.1.1
-    say "data up on SIM 2: $a"
+    write_resolv "$d1" "$d2"
+    say "data up on SIM 2: $(ip4 "$a") dns $d1 $d2"
 }
 data_check2() {
     lostwhy="?"
@@ -397,6 +425,8 @@ data_on() {
     if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then
         at2 'AT+CGATT=0' >/dev/null; at '!datasim:0' >/dev/null
     fi
+    at '!call:0x81505E74:1:0:0' >/dev/null
+    at '!call:0x81505E74:0:1:1' >/dev/null
     attach && data_up
 }
 
