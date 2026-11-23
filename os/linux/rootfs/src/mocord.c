@@ -2036,10 +2036,10 @@ static void mbox_drain(void)
 static void fwd_open(void)
 {
 	/* 10 / 13: stock's SIM controllers (usim_drv.c 0x80f31f5c), in the mocirq
-	 * node from image 2026-11-14c on; 93: the GPRS LLC cipher engine
-	 * (0x21C00000, llc_cipher.c), from the zram/wtui image on; an older image
-	 * just reports a line missing */
-	static const int lines[] = { 68, 69, 113, 115, 10, 13, 93 };
+	 * node from image 2026-11-14c on; 54: LTE SEC engine (sec_phy.c);
+	 * 93: the GPRS LLC cipher engine (0x21C00000, llc_cipher.c), from the
+	 * zram/wtui image on; an older image just reports a line missing */
+	static const int lines[] = { 68, 69, 113, 115, 10, 13, 54, 93 };
 	int sig = SIG_HW;
 
 	fwd_fd = open("/dev/mocirq", O_RDWR | O_NONBLOCK);
@@ -3951,22 +3951,80 @@ static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t 
  * runs a private copy of that code), points the command there, and copies the
  * output back when stock takes the job's status (h_secstatus), or with
  * secbounce:all on every engine signal (sec_check, the first version). */
-#define SECB_PHYS	0x80FF0000u
+#define SECB_PHYS	0x80FE0000u
 #define SECB_SLOTS	8
-#define SECB_SLOT	0x1000u
+#define SECB_SLOT	0x4000u
+#define SECB_MAX_NODES	16
 /* secb: uncached /dev/mem mapping of the bounce area (declared above) */
-static struct { uint32_t out_node, out_data, len; uint8_t mod, ctx; int busy; } secb_job[SECB_SLOTS];
+static struct {
+	uint32_t out_node[SECB_MAX_NODES], out_data[SECB_MAX_NODES], len[SECB_MAX_NODES], out_boff[SECB_MAX_NODES];
+	unsigned n_out;
+	uint8_t mod, ctx;
+	int busy;
+} secb_job[SECB_SLOTS];
 static uint8_t secb_orig[12], secs_orig[12];
 static void *secb_stub, *secs_stub;
 static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e);
 static void secb_retire(int k);
 
-static int secb_node_ok(uint32_t node)
+/* Walk a 2D scatter-gather list (n[0]=nextPdu, n[1]=nextSegment) into a bounce
+ * slot, rewriting links and data pointers to physical addresses in pslot. */
+static int secb_copy_list(uint32_t head, volatile uint8_t *slot, uint32_t pslot,
+			  uint32_t *off_p, int is_out, int slot_idx)
 {
-	const volatile uint32_t *n = (const volatile uint32_t *)(uintptr_t)node;
+	uint32_t cur_pdu = head, prev_pdu_off = 0;
+	unsigned pdu_count = 0;
 
-	return spy_readable(node, 32) && n[0] == 0 && n[1] == 0 && n[3] && n[3] <= 0x700 &&
-	       spy_readable(n[2], n[3]);
+	while (cur_pdu) {
+		uint32_t cur_seg = cur_pdu, prev_seg_off = 0, pdu_head_off = 0;
+
+		while (cur_seg) {
+			const uint32_t *n = (const uint32_t *)(uintptr_t)cur_seg;
+			uint32_t node_off, data_off, slen;
+
+			if (++pdu_count > SECB_MAX_NODES || !spy_readable(cur_seg, 32))
+				return 0;
+			slen = n[3];
+			if (!slen || slen > 0x2800u || !spy_readable(n[2], slen))
+				return 0;
+			node_off = (*off_p + 63u) & ~63u;
+			data_off = (node_off + 32u + 63u) & ~63u;
+			if (data_off + slen > SECB_SLOT)
+				return 0;
+			*off_p = data_off + slen;
+
+			volatile uint32_t *b = (volatile uint32_t *)(slot + node_off);
+			for (int j = 0; j < 8; j++)
+				b[j] = n[j];
+			b[0] = 0;
+			b[1] = 0;
+			b[2] = pslot + data_off;
+			if (is_out) {
+				unsigned idx = secb_job[slot_idx].n_out++;
+				secb_job[slot_idx].out_node[idx] = cur_seg;
+				secb_job[slot_idx].out_data[idx] = n[2];
+				secb_job[slot_idx].len[idx] = slen;
+				secb_job[slot_idx].out_boff[idx] = node_off;
+				for (uint32_t j = 0; j < slen; j++)
+					slot[data_off + j] = 0;
+			} else {
+				const uint8_t *src = (const uint8_t *)(uintptr_t)n[2];
+				for (uint32_t j = 0; j < slen; j++)
+					slot[data_off + j] = src[j];
+			}
+			if (!pdu_head_off)
+				pdu_head_off = node_off;
+			if (prev_seg_off)
+				((volatile uint32_t *)(slot + prev_seg_off))[1] = pslot + node_off;
+			prev_seg_off = node_off;
+			cur_seg = n[1];
+		}
+		if (prev_pdu_off)
+			((volatile uint32_t *)(slot + prev_pdu_off))[0] = pslot + pdu_head_off;
+		prev_pdu_off = pdu_head_off;
+		cur_pdu = ((const uint32_t *)(uintptr_t)cur_pdu)[0];
+	}
+	return pdu_count > 0;
 }
 
 static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
@@ -3989,31 +4047,29 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 		}
 	for (int j = 0; j < SECB_SLOTS && secb_job[k].busy; j++)
 		k = (k + 1) % SECB_SLOTS;
-	if (secb && secb_node_ok(in) && secb_node_ok(out) && !secb_job[k].busy) {
+	if (secb && !secb_job[k].busy) {
 		volatile uint8_t *slot = secb + k * SECB_SLOT;
 		uint32_t pslot = SECB_PHYS + k * SECB_SLOT;
-		const uint32_t *ni = (const uint32_t *)(uintptr_t)in, *no = (const uint32_t *)(uintptr_t)out;
-		volatile uint32_t *bi = (volatile uint32_t *)slot, *bo = (volatile uint32_t *)(slot + 0x20);
+		uint32_t off = 0, in_off = 0, out_off;
 
-		for (int j = 0; j < 8; j++) { bi[j] = ni[j]; bo[j] = no[j]; }
-		bi[2] = pslot + 0x100;
-		bo[2] = pslot + 0x800;
-		for (uint32_t j = 0; j < ni[3]; j++) slot[0x100 + j] = ((const uint8_t *)(uintptr_t)ni[2])[j];
-		for (uint32_t j = 0; j < no[3]; j++) slot[0x800 + j] = 0;
-		secb_job[k].out_node = out;
-		secb_job[k].out_data = no[2];
-		secb_job[k].len = no[3];
-		secb_job[k].mod = mod;
-		secb_job[k].ctx = ctx;
-		secb_job[k].busy = 1;
-		secb_next = (k + 1) % SECB_SLOTS;
-		w[7] = pslot;
-		w[8] = pslot + 0x20;
-		bounced = 1;
-		secb_n++;
-		if (secb_n <= 16)
-			printf("  secbounce %u: slot %u ctx %u module %u in %#x(%u) out %#x(%u) -> %#x\n",
-			       secb_n, k, ctx, mod, ni[2], ni[3], no[2], no[3], pslot);
+		secb_job[k].n_out = 0;
+		if (secb_copy_list(in, slot, pslot, &off, 0, k) &&
+		    (out_off = (off + 63u) & ~63u, off = out_off,
+		     secb_copy_list(out, slot, pslot, &off, 1, k))) {
+			secb_job[k].mod = mod;
+			secb_job[k].ctx = ctx;
+			secb_job[k].busy = 1;
+			secb_next = (k + 1) % SECB_SLOTS;
+			w[7] = pslot + in_off;
+			w[8] = pslot + out_off;
+			bounced = 1;
+			secb_n++;
+			if (secb_n <= 16)
+				printf("  secbounce %u: slot %u ctx %u module %u (%u out nodes, %u B) -> %#x\n",
+				       secb_n, k, ctx, mod, secb_job[k].n_out, off, pslot);
+		} else if (secb_n < 16) {
+			printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
+		}
 	} else if (secb_n < 16) {
 		printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
 	}
@@ -4294,18 +4350,23 @@ static void adx_install(int drop)
 	}
 }
 
-/* copy slot k's output data and node back to stock's buffers and free it */
+/* copy slot k's output data and nodes back to stock's buffers and free it */
 static void secb_retire(int k)
 {
 	volatile uint8_t *slot = secb + k * SECB_SLOT;
-	volatile uint32_t *bo = (volatile uint32_t *)(slot + 0x20);
-	uint32_t *no = (uint32_t *)(uintptr_t)secb_job[k].out_node;
 
-	for (uint32_t j = 0; j < secb_job[k].len; j++)
-		((uint8_t *)(uintptr_t)secb_job[k].out_data)[j] = slot[0x800 + j];
-	for (int j = 3; j < 8; j++)
-		if (j != 6)
-			no[j] = bo[j];
+	for (unsigned i = 0; i < secb_job[k].n_out; i++) {
+		volatile uint32_t *bo = (volatile uint32_t *)(slot + secb_job[k].out_boff[i]);
+		uint32_t *no = (uint32_t *)(uintptr_t)secb_job[k].out_node[i];
+		uint32_t data_off = (secb_job[k].out_boff[i] + 32u + 63u) & ~63u;
+		uint8_t *dst = (uint8_t *)(uintptr_t)secb_job[k].out_data[i];
+
+		for (uint32_t j = 0; j < secb_job[k].len[i]; j++)
+			dst[j] = slot[data_off + j];
+		for (int j = 3; j < 8; j++)
+			if (j != 6)
+				no[j] = bo[j];
+	}
 	secb_job[k].busy = 0;
 	secb_back++;
 }
