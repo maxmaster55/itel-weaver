@@ -142,7 +142,7 @@ struct upmic {
 
 	struct led_classdev torch, kbd, vibra;
 	struct delayed_work vibra_off;
-	unsigned int vibra_seq;
+	unsigned long vibra_deadline;
 
 	struct input_dev *hs;		/* headset jack and button */
 	struct delayed_work hs_poll;
@@ -464,13 +464,15 @@ static int upmic_bat_get(struct power_supply *psy, enum power_supply_property ps
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
 		return 0;
 	case POWER_SUPPLY_PROP_STATUS:
-		mv = battery_mv(p);
 		chg = charger_present(p);
 		if (chg < 0)
 			return -ENODATA;
-		if (!chg)
+		if (!chg) {
 			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-		else if (mv >= 4150)
+			return 0;
+		}
+		mv = battery_mv(p);
+		if (mv >= 4150)
 			val->intval = POWER_SUPPLY_STATUS_FULL;
 		else
 			val->intval = POWER_SUPPLY_STATUS_CHARGING;
@@ -609,32 +611,36 @@ static int vibra_hw(struct upmic *p, int level)
 static int upmic_vibra_set(struct led_classdev *led, enum led_brightness b)
 {
 	struct upmic *p = container_of(led, struct upmic, vibra);
+	unsigned int max_ms = READ_ONCE(vibra_max_ms);
 	int ret;
 
 	mutex_lock(&p->lock);
-	p->vibra_seq++;
 	ret = vibra_hw(p, b);
-	mutex_unlock(&p->lock);
-	/* a crashed or killed user must not leave the motor running */
-	if (b && vibra_max_ms)
-		mod_delayed_work(system_wq, &p->vibra_off, msecs_to_jiffies(vibra_max_ms));
-	else
+	if (b && max_ms) {
+		p->vibra_deadline = jiffies + msecs_to_jiffies(max_ms);
+		mod_delayed_work(system_wq, &p->vibra_off, msecs_to_jiffies(max_ms));
+	} else {
+		p->vibra_deadline = 0;
 		cancel_delayed_work(&p->vibra_off);
+	}
+	mutex_unlock(&p->lock);
 	return ret;
 }
 
 static void upmic_vibra_off(struct work_struct *work)
 {
 	struct upmic *p = container_of(to_delayed_work(work), struct upmic, vibra_off);
-	unsigned int seq;
 
 	mutex_lock(&p->lock);
-	seq = p->vibra_seq;
-	if (p->vibra.brightness) {
-		vibra_hw(p, 0);
-		p->vibra.brightness = 0;
+	if (p->vibra.brightness && p->vibra_deadline) {
+		if (time_after_eq(jiffies, p->vibra_deadline)) {
+			vibra_hw(p, 0);
+			p->vibra.brightness = 0;
+			p->vibra_deadline = 0;
+		} else {
+			mod_delayed_work(system_wq, &p->vibra_off, p->vibra_deadline - jiffies);
+		}
 	}
-	(void)seq;
 	mutex_unlock(&p->lock);
 }
 
@@ -666,10 +672,11 @@ static void hs_button(struct upmic *p, bool down)
 static void upmic_hs_poll(struct work_struct *work)
 {
 	struct upmic *p = container_of(to_delayed_work(work), struct upmic, hs_poll);
-	bool in = false, btn, plug_changed = false;
+	bool in = false, hs_in = false, btn, plug_changed = false;
 	int v;
 
 	mutex_lock(&p->lock);
+	hs_in = p->hs_in;
 	v = rd(p, EIC_DATA);
 	if (v < 0) {
 		p->hs_errs++;
@@ -694,6 +701,7 @@ static void upmic_hs_poll(struct work_struct *work)
 		input_sync(p->hs);
 		plug_changed = true;
 	}
+	hs_in = p->hs_in;
 	/*
 	 * The button counts only with the plug in and settled (1 s). Held for
 	 * 5 s it is taken as a plug without a microphone (a 3-pole headset ties
@@ -716,7 +724,7 @@ static void upmic_hs_poll(struct work_struct *work)
 	}
 again:
 	schedule_delayed_work(&p->hs_poll,
-			      msecs_to_jiffies((p->hs_in || plug_changed) ? HS_POLL_MS : HS_POLL_IDLE_MS));
+			      msecs_to_jiffies((hs_in || plug_changed) ? HS_POLL_MS : HS_POLL_IDLE_MS));
 }
 
 /*

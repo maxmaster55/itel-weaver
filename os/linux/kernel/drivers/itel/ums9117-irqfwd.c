@@ -29,11 +29,13 @@
 #include <linux/sched.h>
 #include <linux/miscdevice.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/pid.h>
 #include <linux/platform_device.h>
 #include <linux/poll.h>
 #include <linux/sched/signal.h>
+#include <linux/sched/task.h>
 #include <linux/uaccess.h>
 #include <linux/wait.h>
 
@@ -50,7 +52,8 @@ struct mocirq {
 	unsigned int n;
 	int irq[MOCIRQ_MAX];
 	u32 line[MOCIRQ_MAX];
-	unsigned long claimed, masked;	/* bit per line; masked under lock */
+	unsigned long claimed, masked;	/* bit per line; claimed under ctl_lock, masked under lock */
+	struct mutex ctl_lock;		/* serializes CLAIM/SIGNAL/release */
 	spinlock_t lock;
 	unsigned long pending;
 	unsigned long count[MOCIRQ_MAX];
@@ -69,6 +72,8 @@ static irqreturn_t mocirq_handler(int irq, void *data)
 {
 	struct mocirq_line *l = data;
 	struct mocirq *m = l->m;
+	struct pid *pid;
+	int signo;
 	unsigned long flags;
 
 	spin_lock_irqsave(&m->lock, flags);
@@ -78,10 +83,12 @@ static irqreturn_t mocirq_handler(int irq, void *data)
 	}
 	m->pending |= BIT(l->idx);
 	m->count[l->idx]++;
+	pid = m->pid;
+	signo = m->signo;
 	spin_unlock_irqrestore(&m->lock, flags);
 	wake_up_interruptible(&m->wait);
-	if (m->pid && m->signo)
-		kill_pid(m->pid, m->signo, 1);
+	if (pid && signo)
+		kill_pid(pid, signo, 1);
 	return IRQ_HANDLED;
 }
 
@@ -98,13 +105,24 @@ static void mocirq_boost(unsigned int irq, void *cookie)
 {
 	struct sched_param sp = { .sched_priority = MOCIRQ_THREAD_PRIO };
 	struct irq_desc *desc = irq_to_desc(irq);
+	struct task_struct *thread = NULL;
 	struct irqaction *a;
+	unsigned long flags;
 
 	if (!desc)
 		return;
-	for (a = desc->action; a; a = a->next)
-		if (a->dev_id == cookie && a->thread)
-			sched_setscheduler_nocheck(a->thread, SCHED_FIFO, &sp);
+	raw_spin_lock_irqsave(&desc->lock, flags);
+	for (a = desc->action; a; a = a->next) {
+		if (a->dev_id == cookie && a->thread) {
+			thread = get_task_struct(a->thread);
+			break;
+		}
+	}
+	raw_spin_unlock_irqrestore(&desc->lock, flags);
+	if (thread) {
+		sched_setscheduler_nocheck(thread, SCHED_FIFO, &sp);
+		put_task_struct(thread);
+	}
 }
 
 static struct mocirq *mocirq_of(struct file *file)
@@ -137,16 +155,22 @@ static int mocirq_open(struct inode *inode, struct file *file)
 static int mocirq_release(struct inode *inode, struct file *file)
 {
 	struct mocirq *m = mocirq_of(file);
+	unsigned long flags;
 	unsigned int i;
 
+	mutex_lock(&m->ctl_lock);
 	for (i = 0; i < m->n; i++)
 		if (m->claimed & BIT(i))
 			free_irq(m->irq[i], &mocirq_cookie[i]);
 	m->claimed = 0;
+	spin_lock_irqsave(&m->lock, flags);
 	m->masked = 0;
+	m->pending = 0;
 	m->signo = 0;
+	spin_unlock_irqrestore(&m->lock, flags);
 	put_pid(m->pid);
 	m->pid = NULL;
+	mutex_unlock(&m->ctl_lock);
 	clear_bit(0, &m->open);
 	return 0;
 }
@@ -164,7 +188,11 @@ static long mocirq_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 	case MOCIRQ_IOC_SIGNAL:
 		if (v < 0 || v > _NSIG)
 			return -EINVAL;
+		mutex_lock(&m->ctl_lock);
+		spin_lock_irqsave(&m->lock, flags);
 		m->signo = v;
+		spin_unlock_irqrestore(&m->lock, flags);
+		mutex_unlock(&m->ctl_lock);
 		return 0;
 	case MOCIRQ_IOC_INDEX:
 		return mocirq_index(m, v);
@@ -172,15 +200,21 @@ static long mocirq_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 		idx = mocirq_index(m, v);
 		if (idx < 0)
 			return idx;
-		if (m->claimed & BIT(idx))
+		mutex_lock(&m->ctl_lock);
+		if (m->claimed & BIT(idx)) {
+			mutex_unlock(&m->ctl_lock);
 			return idx;
+		}
 		mocirq_cookie[idx].m = m;
 		mocirq_cookie[idx].idx = idx;
 		ret = request_irq(m->irq[idx], mocirq_handler, 0, "mocirq", &mocirq_cookie[idx]);
-		if (ret)
+		if (ret) {
+			mutex_unlock(&m->ctl_lock);
 			return ret;
+		}
 		mocirq_boost(m->irq[idx], &mocirq_cookie[idx]);
 		m->claimed |= BIT(idx);
+		mutex_unlock(&m->ctl_lock);
 		return idx;
 	case MOCIRQ_IOC_ACK:
 		mask = (unsigned int)v;
@@ -221,8 +255,14 @@ static ssize_t mocirq_read(struct file *file, char __user *buf, size_t len, loff
 		if (ret)
 			return ret;
 	}
-	if (put_user(pending, (u32 __user *)buf))
+	if (put_user(pending, (u32 __user *)buf)) {
+		if (pending) {
+			spin_lock_irqsave(&m->lock, flags);
+			m->pending |= pending;
+			spin_unlock_irqrestore(&m->lock, flags);
+		}
 		return -EFAULT;
+	}
 	return sizeof(pending);
 }
 
@@ -270,6 +310,7 @@ static int mocirq_probe(struct platform_device *pdev)
 	if (!m)
 		return -ENOMEM;
 	m->dev = dev;
+	mutex_init(&m->ctl_lock);
 	spin_lock_init(&m->lock);
 	init_waitqueue_head(&m->wait);
 	n = of_property_count_u32_elems(dev->of_node, "itel,lines");

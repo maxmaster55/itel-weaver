@@ -461,9 +461,13 @@ static long gdsp_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 static int gdsp_mmap(struct file *file, struct vm_area_struct *vma)
 {
 	struct gdsp *g = gdsp_of(file);
-	unsigned long off = vma->vm_pgoff << PAGE_SHIFT;
+	unsigned long off;
 	unsigned long len = vma->vm_end - vma->vm_start;
 	resource_size_t phys;
+
+	if (vma->vm_pgoff > (ULONG_MAX >> PAGE_SHIFT))
+		return -EINVAL;
+	off = vma->vm_pgoff << PAGE_SHIFT;
 
 	if (off == GSMDSP_MMAP_DP) {
 		/* the dual-port area does not start on a page: map its pages */

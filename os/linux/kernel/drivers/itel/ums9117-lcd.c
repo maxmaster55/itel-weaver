@@ -454,6 +454,20 @@ static void ulcd_push(struct ulcd *l)
 	if (l->shadow)
 		memcpy(l->shadow, l->fb, LCD_W * LCD_H * 2);
 	ulcd_hw_lock(l);
+	if (READ_ONCE(l->blanked) || l->sleeping) {
+		/* ulcd_blank(off) raced ahead and gated clocks / slept panel:
+		 * leave dirty set so unblank pushes the frame immediately. */
+		atomic_set(&l->dirty, 1);
+		ulcd_hw_unlock(l);
+		return;
+	}
+	if (!ulcd_marked(l)) {
+		dev_warn(l->dev, "panel set-up lost, setting it up again\n");
+		WRITE_ONCE(l->ready, false);
+		l->busy = false;
+		ulcd_setup(l);
+		WRITE_ONCE(l->ready, true);
+	}
 	ulcd_start(l, l->shadow ? l->shadow_dma : l->fb_dma);
 	ulcd_hw_unlock(l);
 
@@ -497,16 +511,6 @@ static int ulcd_thread(void *data)
 		}
 		if (atomic_xchg(&l->dirty, 0) ||
 		    time_after(jiffies, last + msecs_to_jiffies(200))) {
-			if (!ulcd_marked(l)) {
-				dev_warn(l->dev, "panel set-up lost, setting it up again\n");
-				/* keep console/panic pushes out while we reprogram */
-				ulcd_hw_lock(l);
-				WRITE_ONCE(l->ready, false);
-				l->busy = false;
-				ulcd_setup(l);
-				WRITE_ONCE(l->ready, true);
-				ulcd_hw_unlock(l);
-			}
 			ulcd_push(l);
 			last = jiffies;
 		}
