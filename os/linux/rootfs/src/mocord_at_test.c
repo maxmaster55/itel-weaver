@@ -161,6 +161,131 @@ static void pieces(void)
 	CHECK(at_route_free(&r));
 }
 
+/* line-anchored final result codes: every valid code matches, and substrings
+ * inside SMS bodies / phonebook entries / long lines never corrupt ownership */
+static void result_anchoring(void)
+{
+	struct at_route r = AT_ROUTE_INIT;
+	char long_false[160], long_cme[160];
+
+	/* direct at_result() positive cases */
+	CHECK(at_result("OK\r"));
+	CHECK(at_result("OK\n"));
+	CHECK(at_result("\r\nOK\r\n"));
+	CHECK(at_result("\r\nERROR\r\n"));
+	CHECK(at_result("\r\n+CME ERROR: 10\r\n"));
+	CHECK(at_result("\r\n+CME ERROR: SIM not inserted\r\n"));
+	CHECK(at_result("\r\n+CMS ERROR: 304\r\n"));
+	CHECK(at_result("\r\nBUSY\r\n"));
+	CHECK(at_result("\r\nNO CARRIER\r\n"));
+	CHECK(at_result("\r\nNO ANSWER\r\n"));
+	CHECK(at_result("\r\nNO DIALTONE\r\n"));
+	CHECK(at_result("\r\nCONNECT\r\n"));
+	CHECK(at_result("\r\nCONNECT 115200\r\n"));
+	CHECK(at_result("foo\r\nBUSY\r\n"));
+
+	/* direct at_result() negative cases (substrings, missing terminator, extra text) */
+	CHECK(!at_result("OK"));
+	CHECK(!at_result("ERROR"));
+	CHECK(!at_result("+CME ERROR: 10"));
+	CHECK(!at_result("OKAY\r\n"));
+	CHECK(!at_result("LOOK\r\n"));
+	CHECK(!at_result(" OK\r\n"));
+	CHECK(!at_result("OK \r\n"));
+	CHECK(!at_result("There was an ERROR\r\n"));
+	CHECK(!at_result("ERROR: details\r\n"));
+	CHECK(!at_result("SYSTEM ERROR\r\n"));
+	CHECK(!at_result("I am BUSY right now\r\n"));
+	CHECK(!at_result("BUSYBODY\r\n"));
+	CHECK(!at_result("NO CARRIER SIGNAL\r\n"));
+	CHECK(!at_result("MY NO CARRIER\r\n"));
+	CHECK(!at_result("NO ANSWER YET\r\n"));
+	CHECK(!at_result("NO DIALTONE HERE\r\n"));
+	CHECK(!at_result("DISCONNECT\r\n"));
+	CHECK(!at_result("PLEASE CONNECT\r\n"));
+	CHECK(!at_result("CONNECT TO WIFI\r\n"));
+	CHECK(!at_result("CONNECTING\r\n"));
+	CHECK(!at_result("SMS says +CME ERROR: 10\r\n"));
+	CHECK(!at_result("SMS says +CMS ERROR: 304\r\n"));
+
+	/* SMS body with ERROR / BUSY / NO CARRIER / CONNECT does not free channel */
+	at_route_send(&r, 1, 0);
+	CHECK(ans(&r, "\r\n+CMGR: \"REC READ\",\"+201029914996\",,\"26/11/23,12:00:00+08\"\r\n") == 1);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "Sorry, BUSY now! Got ERROR, NO CARRIER, NO ANSWER, NO DIALTONE.\r\n") == 1);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "Try to CONNECT later or see +CME ERROR: 5 and +CMS ERROR: 1\r\n") == 1);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "+CPBR: 1,\"123\",129,\"BUSY BOB\"\r\n") == 1);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "\r\nOK\r\n") == 1);
+	CHECK(at_route_free(&r));
+
+	/* long line overflowing tail buffer and ending in ERROR/OK must not false-match */
+	memset(long_false, 'a', 120);
+	memcpy(long_false + 120, "ERROR\r\n", 8);
+	at_route_send(&r, 2, 0);
+	CHECK(ans(&r, long_false) == 2);
+	CHECK(!at_route_free(&r));
+	memcpy(long_false + 120, "OK\r\n", 5);
+	CHECK(ans(&r, long_false) == 2);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "\r\nOK\r\n") == 2);
+	CHECK(at_route_free(&r));
+
+	/* long +CME ERROR: exceeding tail buffer still matches on line terminator */
+	memcpy(long_cme, "+CME ERROR: ", 12);
+	memset(long_cme + 12, 'e', 130);
+	memcpy(long_cme + 142, "\r\n", 3);
+	at_route_send(&r, 0, 0);
+	CHECK(ans(&r, long_cme) == 0);
+	CHECK(at_route_free(&r));
+
+	/* split chunks across +CME ERROR: stay owned until CR/LF */
+	at_route_send(&r, 3, 0);
+	CHECK(ans(&r, "\r\n+CME ") == 3);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "ERROR:") == 3);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, " 30") == 3);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "\r\n") == 3);
+	CHECK(at_route_free(&r));
+
+	/* all other final result codes end ownership when on their own line */
+	const char *const codes[] = {
+		"\r\nERROR\r\n", "\r\nBUSY\r\n", "\r\nNO CARRIER\r\n",
+		"\r\nNO ANSWER\r\n", "\r\nNO DIALTONE\r\n", "\r\nCONNECT\r\n",
+		"\r\nCONNECT 9600\r\n", "\r\n+CMS ERROR: 500\r\n"
+	};
+	for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+		at_route_send(&r, 1, 0);
+		CHECK(ans(&r, codes[i]) == 1);
+		CHECK(at_route_free(&r));
+	}
+
+	/* embedded NUL bytes must not spoof anchored codes */
+	at_route_send(&r, 0, 0);
+	CHECK(at_route_answer(&r, "\0OK\r\n", 5) == 0);
+	CHECK(!at_route_free(&r));
+	CHECK(at_route_answer(&r, "\0+CME ERROR: 1\r\n", 16) == 0);
+	CHECK(!at_route_free(&r));
+	CHECK(ans(&r, "OK\r\n") == 0);
+	CHECK(at_route_free(&r));
+
+	/* split SMS prompt and non-prompt lines starting with "> " */
+	at_route_send(&r, 2, 0);
+	CHECK(ans(&r, "\r\n>") == 2);
+	CHECK(!at_route_wants_text(&r));
+	CHECK(ans(&r, " ") == 2);
+	CHECK(at_route_wants_text(&r));
+	at_route_text(&r, 100);
+	CHECK(ans(&r, "> quoted text\r\n") == 2);
+	CHECK(!at_route_wants_text(&r));
+	CHECK(ans(&r, "OK\r\n") == 2);
+	CHECK(at_route_free(&r));
+}
+
 int main(void)
 {
 	plain_answer();
@@ -169,6 +294,7 @@ int main(void)
 	sms_prompt();
 	sms_prompt_abandoned();
 	pieces();
+	result_anchoring();
 	printf("%s\n", fails ? "mocord_at: FAILED" : "mocord_at: all passed");
 	return fails != 0;
 }

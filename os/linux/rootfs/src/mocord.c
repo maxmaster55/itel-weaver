@@ -141,6 +141,87 @@ static void load_file(const char *name, uint32_t va, uint32_t max)
 	close(fd);
 }
 
+/* ---- async-signal-safe writer for fault / signal paths ---- */
+
+struct sigbuf {
+	int fd;
+	size_t n;
+	char buf[512];
+};
+
+static void sb_flush(struct sigbuf *b)
+{
+	size_t off = 0;
+
+	while (off < b->n) {
+		ssize_t w = write(b->fd, b->buf + off, b->n - off);
+
+		if (w < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (w == 0)
+			break;
+		off += (size_t)w;
+	}
+	b->n = 0;
+}
+
+static void sb_putc(struct sigbuf *b, char c)
+{
+	if (b->n == sizeof(b->buf))
+		sb_flush(b);
+	b->buf[b->n++] = c;
+}
+
+static void sb_puts(struct sigbuf *b, const char *s)
+{
+	while (*s)
+		sb_putc(b, *s++);
+}
+
+static void sb_hex(struct sigbuf *b, unsigned long v, int width, int prefix)
+{
+	static const char xd[] = "0123456789abcdef";
+	char tmp[16];
+	int i = 0;
+
+	if (prefix)
+		sb_puts(b, "0x");
+	do {
+		tmp[i++] = xd[v & 15];
+		v >>= 4;
+	} while (v);
+	while (i < width)
+		tmp[i++] = '0';
+	while (i > 0)
+		sb_putc(b, tmp[--i]);
+}
+
+static void sb_u64(struct sigbuf *b, uint64_t v)
+{
+	char tmp[24];
+	int i = 0;
+
+	do {
+		tmp[i++] = (char)('0' + (v % 10));
+		v /= 10;
+	} while (v);
+	while (i > 0)
+		sb_putc(b, tmp[--i]);
+}
+
+static void sb_dec(struct sigbuf *b, long v)
+{
+	if (v < 0) {
+		sb_putc(b, '-');
+		sb_u64(b, (uint64_t)(-(v + 1)) + 1u);
+	} else {
+		sb_u64(b, (uint64_t)v);
+	}
+}
+
 /* ---- physical memory (/dev/mem or the fake file) ---- */
 
 static volatile void *phys_alias(uint32_t pa)
@@ -154,8 +235,17 @@ static volatile void *phys_alias(uint32_t pa)
 			return cache[i].va + (pa & (PG - 1));
 	char *va = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, (off_t)page);
 
-	if (va == MAP_FAILED)
-		die("alias %#x: %s", pa, strerror(errno));
+	if (va == MAP_FAILED) {
+		struct sigbuf b = { .fd = 2 };
+
+		sb_puts(&b, "alias ");
+		sb_hex(&b, pa, 0, 1);
+		sb_puts(&b, ": mmap failed (errno ");
+		sb_dec(&b, errno);
+		sb_puts(&b, ")\n");
+		sb_flush(&b);
+		_exit(1);
+	}
 	if (cache[next].va)
 		munmap(cache[next].va, PG);
 	cache[next].page = page;
@@ -342,18 +432,40 @@ static void iot_parse(const char *e)
 
 static void iot_dump(const char *why)
 {
+	struct sigbuf b = { .fd = 1 };
+	unsigned n;
+
 	if (!iot_n || iot_dumps++ >= 12)
 		return;
-	printf("  iotrap ring (%s): last %u of %lu accesses, t in us since start\n", why,
-	       iot_count < 64 ? (unsigned)iot_count : 64, iot_count);
-	unsigned n = iot_count < 64 ? (unsigned)iot_count : 64;
-
+	n = iot_count < 64 ? (unsigned)iot_count : 64;
+	sb_puts(&b, "  iotrap ring (");
+	sb_puts(&b, why);
+	sb_puts(&b, "): last ");
+	sb_u64(&b, n);
+	sb_puts(&b, " of ");
+	sb_u64(&b, iot_count);
+	sb_puts(&b, " accesses, t in us since start\n");
 	for (unsigned i = 0; i < n; i++) {
 		const struct iot_ent *e = &iot_ring[(iot_pos - n + i) % 64];
 
-		printf("    t=%u %c%u %#x %s %#x took %u us pc %#x lr %#x\n", e->t, e->load ? 'R' : 'W',
-		       e->size * 8, e->pa, e->load ? "->" : "=", e->v, e->us, e->pc, e->lr);
+		sb_puts(&b, "    t=");
+		sb_u64(&b, e->t);
+		sb_putc(&b, ' ');
+		sb_putc(&b, e->load ? 'R' : 'W');
+		sb_u64(&b, (uint64_t)e->size * 8);
+		sb_putc(&b, ' ');
+		sb_hex(&b, e->pa, 0, 1);
+		sb_puts(&b, e->load ? " -> " : " = ");
+		sb_hex(&b, e->v, 0, 1);
+		sb_puts(&b, " took ");
+		sb_u64(&b, e->us);
+		sb_puts(&b, " us pc ");
+		sb_hex(&b, e->pc, 0, 1);
+		sb_puts(&b, " lr ");
+		sb_hex(&b, e->lr, 0, 1);
+		sb_putc(&b, '\n');
 	}
+	sb_flush(&b);
 }
 
 static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size, uint32_t pc, uint32_t lr);
@@ -366,9 +478,19 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 		 * too: it is a garbage pointer (stock's NVM Idle task once read
 		 * 0xE0010002 that way and mocord died of SIGBUS, docs/lte.md). Reads
 		 * give 0, writes are dropped. */
-		if (unaligned_io++ < 8)
-			printf("  unaligned I/O %s at %#x (pc %#lx): %s\n", load ? "read" : "write", a,
-			       mc->arm_pc & ~1ul, load ? "0" : "dropped");
+		if (unaligned_io++ < 8) {
+			struct sigbuf b = { .fd = 1 };
+
+			sb_puts(&b, "  unaligned I/O ");
+			sb_puts(&b, load ? "read" : "write");
+			sb_puts(&b, " at ");
+			sb_hex(&b, a, 0, 1);
+			sb_puts(&b, " (pc ");
+			sb_hex(&b, mc->arm_pc & ~1ul, 0, 1);
+			sb_puts(&b, "): ");
+			sb_puts(&b, load ? "0\n" : "dropped\n");
+			sb_flush(&b);
+		}
 		if (load)
 			*reg(mc, rt) = 0;
 		return;
@@ -388,9 +510,19 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 		 * trace level of a null context) and gets away with it: reads
 		 * give 0, writes are dropped, both counted. */
 		stray_accesses++;
-		if (stray_accesses <= 8)
-			printf("  stray %s at %#x (pc %#lx): %s\n", load ? "read" : "write", a,
-			       mc->arm_pc & ~1ul, load ? "0" : "dropped");
+		if (stray_accesses <= 8) {
+			struct sigbuf b = { .fd = 1 };
+
+			sb_puts(&b, "  stray ");
+			sb_puts(&b, load ? "read" : "write");
+			sb_puts(&b, " at ");
+			sb_hex(&b, a, 0, 1);
+			sb_puts(&b, " (pc ");
+			sb_hex(&b, mc->arm_pc & ~1ul, 0, 1);
+			sb_puts(&b, "): ");
+			sb_puts(&b, load ? "0\n" : "dropped\n");
+			sb_flush(&b);
+		}
 		if (load)
 			*reg(mc, rt) = 0;
 		return;
@@ -399,8 +531,20 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 		uint32_t v = iot_n && iot_match(a) ? iot_access(1, a, 0, size, mc->arm_pc, mc->arm_lr)
 						   : prd(a, size);
 
-		if (tracing)
-			printf("  %08lx R%d %#x -> %#x\n", mc->arm_pc & ~1ul, size * 8, a, v);
+		if (tracing) {
+			struct sigbuf b = { .fd = 1 };
+
+			sb_puts(&b, "  ");
+			sb_hex(&b, mc->arm_pc & ~1ul, 8, 0);
+			sb_puts(&b, " R");
+			sb_u64(&b, (uint64_t)size * 8);
+			sb_putc(&b, ' ');
+			sb_hex(&b, a, 0, 1);
+			sb_puts(&b, " -> ");
+			sb_hex(&b, v, 0, 1);
+			sb_putc(&b, '\n');
+			sb_flush(&b);
+		}
 		if (sign && size == 1)
 			v = (int8_t)v;
 		if (sign && size == 2)
@@ -411,8 +555,20 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt, uin
 
 		if (size < 4)
 			v &= (1u << (size * 8)) - 1;
-		if (tracing)
-			printf("  %08lx W%d %#x = %#x\n", mc->arm_pc & ~1ul, size * 8, a, v);
+		if (tracing) {
+			struct sigbuf b = { .fd = 1 };
+
+			sb_puts(&b, "  ");
+			sb_hex(&b, mc->arm_pc & ~1ul, 8, 0);
+			sb_puts(&b, " W");
+			sb_u64(&b, (uint64_t)size * 8);
+			sb_putc(&b, ' ');
+			sb_hex(&b, a, 0, 1);
+			sb_puts(&b, " = ");
+			sb_hex(&b, v, 0, 1);
+			sb_putc(&b, '\n');
+			sb_flush(&b);
+		}
 		if (iot_n && iot_match(a))
 			iot_access(0, a, v, size, mc->arm_pc, mc->arm_lr);
 		else
@@ -568,11 +724,30 @@ static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size, uint32_t 
 		iot_max_pc = pc & ~1u;
 	}
 	if (us >= 1000) {
+		struct sigbuf b = { .fd = 1 };
+
 		iot_slow++;
-		printf("  iotrap SLOW: %c%u %#x %s %#x took %u us, pc %#x lr %#x, thread \"%s\", "
-		       "DSP words [0x80467C40] %#x [0x80467E14] %#x\n", load ? 'R' : 'W', size * 8, a,
-		       load ? "->" : "=", v, us, pc & ~1u, lr, tx_name(*(volatile uint32_t *)0x81C21F78u),
-		       *(volatile uint32_t *)0x80467C40u, *(volatile uint32_t *)0x80467E14u);
+		sb_puts(&b, "  iotrap SLOW: ");
+		sb_putc(&b, load ? 'R' : 'W');
+		sb_u64(&b, (uint64_t)size * 8);
+		sb_putc(&b, ' ');
+		sb_hex(&b, a, 0, 1);
+		sb_puts(&b, load ? " -> " : " = ");
+		sb_hex(&b, v, 0, 1);
+		sb_puts(&b, " took ");
+		sb_u64(&b, us);
+		sb_puts(&b, " us, pc ");
+		sb_hex(&b, pc & ~1u, 0, 1);
+		sb_puts(&b, " lr ");
+		sb_hex(&b, lr, 0, 1);
+		sb_puts(&b, ", thread \"");
+		sb_puts(&b, tx_name(*(volatile uint32_t *)0x81C21F78u));
+		sb_puts(&b, "\", DSP words [0x80467C40] ");
+		sb_hex(&b, *(volatile uint32_t *)0x80467C40u, 0, 1);
+		sb_puts(&b, " [0x80467E14] ");
+		sb_hex(&b, *(volatile uint32_t *)0x80467E14u, 0, 1);
+		sb_putc(&b, '\n');
+		sb_flush(&b);
 		if (rtp)
 			rtp_log(15, a, us);
 		iot_dump("slow access");
@@ -586,10 +761,68 @@ static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size, uint32_t 
 static volatile int cipher_probing;
 static sigjmp_buf cipher_jb;
 
+/* Fault-recovery guard for live !get / !set / !call commands in serve_cmd. */
+static volatile int live_guard, live_guard_sig;
+static volatile uint32_t live_guard_thread, live_guard_fa;
+static sigjmp_buf live_jb;
+
+static int pc_readable(uint32_t pc)
+{
+	extern char __executable_start[], _end[];
+	uint32_t lo = (uint32_t)(uintptr_t)__executable_start;
+	uint32_t hi = (uint32_t)(uintptr_t)_end;
+
+	if (pc & 1u)
+		return 0;
+	return (pc >= CODE_VA && pc + 4u <= 0x81A92000u) ||
+	       (user_len >= 4u && pc >= 0x88000000u && pc - 0x88000000u <= user_len - 4u) ||
+	       (pc >= IRAM_ALIAS && pc + 4u <= IRAM_ALIAS + 0x2000u) ||
+	       (pc >= lo && pc + 4u <= hi);
+}
+
+static void raw_dump_threads(void)
+{
+	struct sigbuf b = { .fd = 2 };
+	uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head;
+	uint32_t cur = *(volatile uint32_t *)0x81C21F78u;
+	unsigned count = 0;
+
+	while (t && count < 300) {
+		if ((t & 3u) || !((t >= DATA_LO && t < 0x84900000u) ||
+				  (t >= 0x90000000u && t < 0xA0000000u)))
+			break;
+		uint32_t *w = (uint32_t *)(uintptr_t)t;
+
+		sb_puts(&b, "  ");
+		sb_hex(&b, t, 0, 1);
+		sb_puts(&b, " prio ");
+		sb_u64(&b, w[11]);
+		sb_puts(&b, " state ");
+		sb_u64(&b, w[12]);
+		sb_puts(&b, " runs ");
+		sb_u64(&b, w[1]);
+		sb_puts(&b, " \"");
+		sb_puts(&b, tx_name(t));
+		sb_putc(&b, '"');
+		if (t == cur)
+			sb_puts(&b, "  <- current");
+		sb_putc(&b, '\n');
+		count++;
+		t = w[42];
+		if (t == head)
+			break;
+	}
+	sb_puts(&b, "  ");
+	sb_u64(&b, count);
+	sb_puts(&b, " threads\n");
+	sb_flush(&b);
+}
+
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
 	mcontext_t *mc = &((ucontext_t *)ctx)->uc_mcontext;
 	uint32_t fa = (uint32_t)(uintptr_t)si->si_addr;
+	struct sigbuf b = { .fd = 2 };
 
 	(void)sig;
 	if (cipher_probing) {
@@ -623,35 +856,89 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		if (mmap((void *)(fa & ~(PG - 1)), PG, PROT_READ | PROT_WRITE,
 			 MAP_SHARED | MAP_FIXED, memfd, (off_t)(fa & ~(PG - 1))) != MAP_FAILED) {
 			mapped_pages++;
-			if (rtp)	/* which device pages stock touches, and when (docs/lte.md) */
-				printf("  io page %#x mapped at t=%llu ms, pc %#lx lr %#lx\n", fa & ~(PG - 1),
-				       (unsigned long long)(rtp_now() / 1000), mc->arm_pc, mc->arm_lr);
+			if (rtp) {	/* which device pages stock touches, and when (docs/lte.md) */
+				struct sigbuf ob = { .fd = 1 };
+
+				sb_puts(&ob, "  io page ");
+				sb_hex(&ob, fa & ~(PG - 1), 0, 1);
+				sb_puts(&ob, " mapped at t=");
+				sb_u64(&ob, rtp_now() / 1000);
+				sb_puts(&ob, " ms, pc ");
+				sb_hex(&ob, mc->arm_pc, 0, 1);
+				sb_puts(&ob, " lr ");
+				sb_hex(&ob, mc->arm_lr, 0, 1);
+				sb_putc(&ob, '\n');
+				sb_flush(&ob);
+			}
 			return;
 		}
 	}
-	fprintf(stderr, "!! signal %d, fault at %#x, pc %#lx (%04x %04x)\n", si->si_signo, fa,
-		mc->arm_pc, *(uint16_t *)mc->arm_pc, *(uint16_t *)(mc->arm_pc + 2));
-	fprintf(stderr, "   lr %#lx sp %#lx r0 %#lx r1 %#lx r2 %#lx r3 %#lx, thread %#x\n",
-		mc->arm_lr, mc->arm_sp, mc->arm_r0, mc->arm_r1, mc->arm_r2, mc->arm_r3,
-		*(volatile uint32_t *)0x81C21F78u);
-	if (mc->arm_sp >= DATA_LO && mc->arm_sp < 0x84000000u - 64) {	/* return addresses */
+	sb_puts(&b, "!! signal ");
+	sb_dec(&b, si->si_signo);
+	sb_puts(&b, ", fault at ");
+	sb_hex(&b, fa, 0, 1);
+	sb_puts(&b, ", pc ");
+	sb_hex(&b, mc->arm_pc, 0, 1);
+	sb_puts(&b, " (");
+	if (pc_readable((uint32_t)mc->arm_pc)) {
+		sb_hex(&b, *(uint16_t *)mc->arm_pc, 4, 0);
+		sb_putc(&b, ' ');
+		sb_hex(&b, *(uint16_t *)(mc->arm_pc + 2), 4, 0);
+	} else {
+		sb_puts(&b, "???? ????");
+	}
+	sb_puts(&b, ")\n   lr ");
+	sb_hex(&b, mc->arm_lr, 0, 1);
+	sb_puts(&b, " sp ");
+	sb_hex(&b, mc->arm_sp, 0, 1);
+	sb_puts(&b, " r0 ");
+	sb_hex(&b, mc->arm_r0, 0, 1);
+	sb_puts(&b, " r1 ");
+	sb_hex(&b, mc->arm_r1, 0, 1);
+	sb_puts(&b, " r2 ");
+	sb_hex(&b, mc->arm_r2, 0, 1);
+	sb_puts(&b, " r3 ");
+	sb_hex(&b, mc->arm_r3, 0, 1);
+	sb_puts(&b, ", thread ");
+	sb_hex(&b, *(volatile uint32_t *)0x81C21F78u, 0, 1);
+	sb_putc(&b, '\n');
+	if (mc->arm_sp >= DATA_LO && mc->arm_sp < 0x84000000u - 384 && !(mc->arm_sp & 3u)) {
 		uint32_t *sp = (uint32_t *)mc->arm_sp;
 
-		fprintf(stderr, "   stack:");
+		sb_puts(&b, "   stack:");
 		for (int i = 0, k = 0; i < 96 && k < 10; i++)
 			if ((sp[i] & 1) && sp[i] >= CODE_VA && sp[i] < 0x89180000u) {
-				fprintf(stderr, " %#x", sp[i]);
+				sb_putc(&b, ' ');
+				sb_hex(&b, sp[i], 0, 1);
 				k++;
 			}
-		fprintf(stderr, "\n");
+		sb_putc(&b, '\n');
 	}
-	if (mc->arm_pc >= 0x90000000u && mc->arm_pc < 0xA0000000u)
-		fprintf(stderr, "   inside mocord, emulating stock pc %#x (lr %#x): %s of %u bytes at phys %#x\n",
-			last_stock_pc, last_stock_lr, last_load ? "read" : "write", last_size, last_pa);
+	if (mc->arm_pc >= 0x90000000u && mc->arm_pc < 0xA0000000u) {
+		sb_puts(&b, "   inside mocord, emulating stock pc ");
+		sb_hex(&b, last_stock_pc, 0, 1);
+		sb_puts(&b, " (lr ");
+		sb_hex(&b, last_stock_lr, 0, 1);
+		sb_puts(&b, "): ");
+		sb_puts(&b, last_load ? "read" : "write");
+		sb_puts(&b, " of ");
+		sb_u64(&b, last_size);
+		sb_puts(&b, " bytes at phys ");
+		sb_hex(&b, last_pa, 0, 1);
+		sb_putc(&b, '\n');
+	}
+	sb_flush(&b);
 	if (in_call)
 		siglongjmp(abort_call, 1);
+	if (live_guard && *(volatile uint32_t *)0x81C21F94u == 0 &&
+	    (!live_guard_thread || *(volatile uint32_t *)0x81C21F78u == live_guard_thread)) {
+		live_guard = 0;
+		live_guard_sig = si->si_signo;
+		live_guard_fa = fa;
+		siglongjmp(live_jb, 1);
+	}
 	if (*(volatile uint32_t *)0x81C21F80u)
-		tx_dump_threads();
+		raw_dump_threads();
 	_exit(2);
 }
 
@@ -659,6 +946,7 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 {
 	mcontext_t *mc = &((ucontext_t *)ctx)->uc_mcontext;
 	uint16_t h1 = *(uint16_t *)mc->arm_pc, h2 = *(uint16_t *)(mc->arm_pc + 2);
+	struct sigbuf b = { .fd = 2 };
 
 	(void)sig;
 	(void)si;
@@ -686,9 +974,23 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 		it_advance(mc);
 		return;
 	}
-	fprintf(stderr, "!! illegal instruction at %#lx (%04x %04x)\n", mc->arm_pc, h1, h2);
+	sb_puts(&b, "!! illegal instruction at ");
+	sb_hex(&b, mc->arm_pc, 0, 1);
+	sb_puts(&b, " (");
+	sb_hex(&b, h1, 4, 0);
+	sb_putc(&b, ' ');
+	sb_hex(&b, h2, 4, 0);
+	sb_puts(&b, ")\n");
+	sb_flush(&b);
 	if (in_call)
 		siglongjmp(abort_call, 1);
+	if (live_guard && *(volatile uint32_t *)0x81C21F94u == 0 &&
+	    (!live_guard_thread || *(volatile uint32_t *)0x81C21F78u == live_guard_thread)) {
+		live_guard = 0;
+		live_guard_sig = SIGILL;
+		live_guard_fa = (uint32_t)mc->arm_pc;
+		siglongjmp(live_jb, 1);
+	}
 	_exit(3);
 }
 
@@ -698,10 +1000,17 @@ static unsigned call_timeout = 5;
 static void on_alarm(int sig, siginfo_t *si, void *uc_)
 {
 	ucontext_t *uc = uc_;
+	struct sigbuf b = { .fd = 1 };
 
 	(void)sig; (void)si;
-	printf("!! call timed out after %u s at pc %#lx lr %#lx\n", call_timeout,
-	       uc->uc_mcontext.arm_pc, uc->uc_mcontext.arm_lr);
+	sb_puts(&b, "!! call timed out after ");
+	sb_u64(&b, call_timeout);
+	sb_puts(&b, " s at pc ");
+	sb_hex(&b, uc->uc_mcontext.arm_pc, 0, 1);
+	sb_puts(&b, " lr ");
+	sb_hex(&b, uc->uc_mcontext.arm_lr, 0, 1);
+	sb_putc(&b, '\n');
+	sb_flush(&b);
 	if (in_call)
 		siglongjmp(abort_call, 1);
 	_exit(5);
@@ -881,15 +1190,34 @@ static unsigned upages_nlocked;
 
 static long mem_available_kb(void)
 {
-	char line[128];
+	char buf[1024], *p;
+	ssize_t n;
+	size_t off = 0;
 	long kb = -1;
-	FILE *fp = fopen("/proc/meminfo", "r");
+	int fd = open("/proc/meminfo", O_RDONLY);
 
-	while (fp && fgets(line, sizeof(line), fp))
-		if (sscanf(line, "MemAvailable: %ld", &kb) == 1)
+	if (fd < 0)
+		return -1;
+	while (off + 1 < sizeof(buf)) {
+		n = read(fd, buf + off, sizeof(buf) - 1 - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
 			break;
-	if (fp)
-		fclose(fp);
+		}
+		if (n == 0)
+			break;
+		off += (size_t)n;
+	}
+	close(fd);
+	buf[off] = 0;
+	p = strstr(buf, "MemAvailable:");
+	if (p) {
+		p += 13;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		kb = strtol(p, NULL, 10);
+	}
 	return kb;
 }
 
@@ -1442,7 +1770,8 @@ void tx_dump_threads(void)
 #define LTELOCK_STACK_KB 8192u
 static unsigned ltelock_stacks, ltelock_kb;
 
-static void lte_lock_stack(uint32_t thread)
+/* Non-blocking stack lock for newly created threads inside tx_load (signal context). */
+static void lte_lock_stack_onfault(uint32_t thread)
 {
 	const uint32_t *w = (const uint32_t *)(uintptr_t)thread;
 	uint32_t lo = w[3] & ~(PG - 1), hi = (w[4] + PG) & ~(PG - 1);	/* stack start, end */
@@ -1450,39 +1779,89 @@ static void lte_lock_stack(uint32_t thread)
 	if (lo < DATA_LO || hi > 0x84900000u || hi <= lo || hi - lo > 0x40000u ||
 	    ltelock_kb + (hi - lo) / 1024 > LTELOCK_STACK_KB)
 		return;
-	if (!mlock((void *)(uintptr_t)lo, hi - lo)) {
+	if (!syscall(SYS_mlock2, lo, hi - lo, 1 /* MLOCK_ONFAULT */)) {
 		ltelock_stacks++;
 		ltelock_kb += (hi - lo) / 1024;
 	}
 }
 
+/* Snapshot thread stack ranges with virq_off=1, then lock pages with virq_off=0
+ * so timer ticks and modem IRQs are never blocked behind up to 8 MiB of faults. */
 static const char *lte_lock(void)
 {
-	uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head;
-	long before = mem_available_kb(), after;
-	int user = 0;
+	struct { uint32_t lo, hi; } stacks[300];
+	unsigned nstacks = 0, pages = 0;
+	long before, after;
+	int user = 0, low_mem = 0;
 
 	if (!ltelock)
 		return "off (MOCORD_LTELOCK=1)";
-	for (unsigned count = 0; t && count < 300; count++) {
-		lte_lock_stack(t);
-		t = ((const uint32_t *)(uintptr_t)t)[42];
-		if (t == head)
-			break;
+	if (ltelock == 2)
+		return "already on";
+	before = mem_available_kb();
+	virq_off = 1;
+	{
+		uint32_t head = *(volatile uint32_t *)0x81C21F80u, t = head;
+
+		for (unsigned count = 0; t && count < 300; count++) {
+			const uint32_t *w = (const uint32_t *)(uintptr_t)t;
+			uint32_t lo = w[3] & ~(PG - 1), hi = (w[4] + PG) & ~(PG - 1);
+
+			if (lo >= DATA_LO && hi <= 0x84900000u && hi > lo && hi - lo <= 0x40000u) {
+				stacks[nstacks].lo = lo;
+				stacks[nstacks].hi = hi;
+				nstacks++;
+			}
+			t = w[42];
+			if (t == head)
+				break;
+		}
+	}
+	virq_off = 0;
+	deliver_pending();
+
+	for (unsigned i = 0; i < nstacks && !low_mem; i++) {
+		uint32_t lo = stacks[i].lo, hi = stacks[i].hi;
+		int locked_any = 0;
+
+		if (ltelock_kb + (hi - lo) / 1024 > LTELOCK_STACK_KB)
+			continue;
+		for (uint32_t p = lo; p < hi; p += PG) {
+			if ((pages & 63u) == 0) {
+				long avail = mem_available_kb();
+
+				if (avail >= 0 && avail < 4096) {
+					low_mem = 1;
+					break;
+				}
+			}
+			if (!mlock((void *)(uintptr_t)p, PG)) {
+				ltelock_kb += PG / 1024;
+				pages++;
+				locked_any = 1;
+			}
+		}
+		if (locked_any)
+			ltelock_stacks++;
 	}
 	ltelock = 2;	/* from now on: new threads too (tx_load) */
 	after = mem_available_kb();
 	if (user_len && after >= (long)(user_len / 1024) + 4096 &&
 	    !syscall(SYS_mlock2, 0x88000000u, user_len, 1 /* MLOCK_ONFAULT */))
 		user = 1;
-	printf("  ltelock: user image %s, %u thread stacks locked (%u kB), MemAvailable %ld -> %ld kB\n",
-	       user ? "locked on fault" : "NOT locked", ltelock_stacks, ltelock_kb, before,
-	       mem_available_kb());
+	virq_off = 1;
+	printf("  ltelock: user image %s, %u thread stacks locked (%u kB%s), MemAvailable %ld -> %ld kB\n",
+	       user ? "locked on fault" : "NOT locked", ltelock_stacks, ltelock_kb,
+	       low_mem ? ", stopped at 4 MB reserve" : "", before, mem_available_kb());
+	virq_off = 0;
+	deliver_pending();
 	return user ? "on" : "stacks only (memory or mlock2 refused)";
 }
 
 static const char *tx_name(uint32_t thread)
 {
+	if (!thread)
+		return "-";
 	uint32_t p = *(uint32_t *)(uintptr_t)(thread + 0x28);
 
 	return p >= CODE_VA && p < 0x89180000u ? (const char *)(uintptr_t)p : "?";
@@ -1515,7 +1894,7 @@ static void tx_load(ucontext_t *uc)
 		c->virq = 0;
 		c->live = 1;
 		if (ltelock == 2)
-			lte_lock_stack(next);
+			lte_lock_stack_onfault(next);
 	}
 	if (next)
 		(*(volatile uint32_t *)(uintptr_t)(next + 4))++;	/* run count */
@@ -1657,10 +2036,10 @@ static void mbox_drain(void)
 static void fwd_open(void)
 {
 	/* 10 / 13: stock's SIM controllers (usim_drv.c 0x80f31f5c), in the mocirq
-	 * node from image 2026-11-14c on; 93: the GPRS LLC cipher engine
-	 * (0x21C00000, llc_cipher.c), from the zram/wtui image on; an older image
-	 * just reports a line missing */
-	static const int lines[] = { 68, 69, 113, 115, 10, 13, 93 };
+	 * node from image 2026-11-14c on; 54: LTE SEC engine (sec_phy.c);
+	 * 93: the GPRS LLC cipher engine (0x21C00000, llc_cipher.c), from the
+	 * zram/wtui image on; an older image just reports a line missing */
+	static const int lines[] = { 68, 69, 113, 115, 10, 13, 54, 93 };
 	int sig = SIG_HW;
 
 	fwd_fd = open("/dev/mocirq", O_RDWR | O_NONBLOCK);
@@ -2514,12 +2893,30 @@ static int say_start(const char *path, unsigned repeat, unsigned gap_ms, uint32_
 			close(fd);
 		return -1;
 	}
-	raw = malloc(st.st_size);
-	if (!raw || read(fd, raw, st.st_size) != st.st_size) {
+	raw = malloc((size_t)st.st_size);
+	if (!raw) {
 		close(fd);
-		free(raw);
-		snprintf(out, outsz, "! say: read failed\r\n");
+		snprintf(out, outsz, "! say: no memory\r\n");
 		return -1;
+	}
+	for (off_t done = 0; done < st.st_size;) {
+		ssize_t n = read(fd, raw + done, (size_t)(st.st_size - done));
+
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			close(fd);
+			free(raw);
+			snprintf(out, outsz, "! say: read failed\r\n");
+			return -1;
+		}
+		if (n == 0) {
+			close(fd);
+			free(raw);
+			snprintf(out, outsz, "! say: short read\r\n");
+			return -1;
+		}
+		done += n;
 	}
 	close(fd);
 	bytes = st.st_size;
@@ -2532,6 +2929,10 @@ static int say_start(const char *path, unsigned repeat, unsigned gap_ms, uint32_
 				off += 8;
 				if (len < bytes - off)
 					bytes = off + len;
+				break;
+			}
+			if (len > bytes - off - 8) {
+				off = bytes;
 				break;
 			}
 			off += 8 + len + (len & 1);
@@ -2662,6 +3063,48 @@ static unsigned mn_calls_in_use(void)
 	return n;
 }
 
+static int parse_u32(const char *s, uint32_t *out)
+{
+	char *end;
+	unsigned long long v;
+
+	if (!s || !*s || *s == '-' || *s == '+' || *s == ' ' || *s == '\t')
+		return 0;
+	errno = 0;
+	v = strtoull(s, &end, 0);
+	if (errno || *end != '\0' || v > 0xFFFFFFFFull)
+		return 0;
+	*out = (uint32_t)v;
+	return 1;
+}
+
+static int live_read_ok(uint32_t a)
+{
+	if (a & 3u)
+		return 0;
+	return (a >= 0x00002000u && a < 0x00020000u) ||
+	       (a >= 0x80000000u && a < 0x84000000u) ||
+	       (a >= POOL_VA && a < POOL_VA + POOL_SIZE) ||
+	       (user_len >= 4u && a >= 0x88000000u && a - 0x88000000u <= user_len - 4u);
+}
+
+static int live_write_ok(uint32_t a)
+{
+	if (a & 3u)
+		return 0;
+	return (a >= 0x80000000u && a < CODE_VA) ||
+	       (a >= DATA_LO && a < 0x84000000u) ||
+	       (a >= POOL_VA && a < POOL_VA + POOL_SIZE);
+}
+
+static int live_call_ok(uint32_t fn)
+{
+	uint32_t a = fn & ~1u;
+
+	return is_text(a) ||
+	       (user_len >= 2u && a >= 0x88000000u && a - 0x88000000u <= user_len - 2u);
+}
+
 /*
  * Live commands on the serve socket (a line starting with '!'):
  *   !calls                number of calls MN holds (any state), answered even
@@ -2691,12 +3134,8 @@ static void serve_cmd(char *s, int who)
 		deliver_pending();
 		snprintf(out, sizeof(out), "! upmark %s\r\n", upages_mark ? "taken" : "failed");
 	} else if (n == 1 && !strcmp(f[0], "ltelock")) {	/* MOCORD_LTELOCK, docs/lte.md */
-		const char *r;
+		const char *r = lte_lock();
 
-		virq_off = 1;
-		r = lte_lock();
-		virq_off = 0;
-		deliver_pending();
 		snprintf(out, sizeof(out), "! ltelock %s\r\n", r);
 	} else if (n == 1 && !strcmp(f[0], "upages")) {
 		virq_off = 1;
@@ -2714,8 +3153,17 @@ static void serve_cmd(char *s, int who)
 		static const uint16_t offs[] = { 0x10, 0x24, 0x28, 0x2c, 0x30, 0x34, 0x38, 0x3c, 0x40, 0x44, 0x210 };
 		volatile uint32_t v[11] = { 0 }, ahb = 0, rst = 0;
 		volatile int ok = 0;
+		sigset_t async, old;
 		int o;
 
+		sigemptyset(&async);
+		sigaddset(&async, SIG_TICK);
+		sigaddset(&async, SIG_IRQ);
+		sigaddset(&async, SIG_HW);
+		sigaddset(&async, SIG_SWITCH);
+		/* Guard phys_alias() and cipher_jb against concurrent on_irq/on_segv. */
+		virq_off = 1;
+		sigprocmask(SIG_BLOCK, &async, &old);
 		if (!sec_regs) {
 			void *m = mmap(NULL, PG, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, (off_t)0x60810000u);
 			if (m != MAP_FAILED)
@@ -2730,6 +3178,7 @@ static void serve_cmd(char *s, int who)
 			ok = 1;
 		}
 		cipher_probing = 0;
+		sigprocmask(SIG_SETMASK, &old, NULL);
 		{
 			char line[320];
 
@@ -2742,6 +3191,8 @@ static void serve_cmd(char *s, int who)
 			snprintf(out, sizeof(out), "! sec %u/%u st28 %#x ahb34 %#x\r\n",
 				 SEC_SUBMITTED, SEC_COMPLETED, v[2], ahb);
 		}
+		virq_off = 0;
+		deliver_pending();
 	} else if (n >= 2 && !strcmp(f[0], "say")) {
 		if (!strcmp(f[1], "stop")) {
 			say_stop();
@@ -2755,18 +3206,41 @@ static void serve_cmd(char *s, int who)
 				  n > 4 ? num(f[4]) : 0, n > 5 ? num(f[5]) : 1, out, sizeof(out));
 		}
 	} else if (n >= 2 && !strcmp(f[0], "call")) {
-		uint32_t a[4] = { 0 }, fn = num(f[1]), r;
+		uint32_t a[4] = { 0 }, fn = 0;
+		volatile uint32_t r = 0;
+		int bad = !parse_u32(f[1], &fn);
 
-		for (int i = 2; i < n; i++)
-			a[i - 2] = num(f[i]);
-		virq_off = 1;
-		printf("> live call %#x(%#x, %#x, %#x, %#x)\n", fn, a[0], a[1], a[2], a[3]);
-		fflush(stdout);
-		virq_off = 0;
-		deliver_pending();
-		r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(fn | 1))(
-			a[0], a[1], a[2], a[3]);
-		snprintf(out, sizeof(out), "! %#x returned %#x\r\n", fn, r);
+		for (int i = 2; i < n && !bad; i++)
+			if (!parse_u32(f[i], &a[i - 2]))
+				bad = 1;
+		if (bad || !live_call_ok(fn)) {
+			snprintf(out, sizeof(out), "! refused: bad call address %s\r\n", f[1]);
+		} else {
+			virq_off = 1;
+			printf("> live call %#x(%#x, %#x, %#x, %#x)\n", fn, a[0], a[1], a[2], a[3]);
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
+			live_guard_sig = 0;
+			live_guard_fa = 0;
+			live_guard_thread = TX_CUR;
+			if (!sigsetjmp(live_jb, 1)) {
+				live_guard = 1;
+				r = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(fn | 1))(
+					a[0], a[1], a[2], a[3]);
+				live_guard = 0;
+				live_guard_thread = 0;
+				snprintf(out, sizeof(out), "! %#x returned %#x\r\n", fn, r);
+			} else {
+				live_guard = 0;
+				live_guard_thread = 0;
+				in_hook = 0;
+				virq_off = 0;
+				deliver_pending();
+				snprintf(out, sizeof(out), "! fault in call %#x (sig %d at %#x)\r\n",
+					 fn, live_guard_sig, live_guard_fa);
+			}
+		}
 	} else if ((n == 1 || n == 2) && !strcmp(f[0], "sim")) {
 		if (n == 2 && num(f[1]) < NSIM)
 			cli_sim[who] = num(f[1]);
@@ -2776,19 +3250,59 @@ static void serve_cmd(char *s, int who)
 			tun_sim = num(f[1]);
 		snprintf(out, sizeof(out), "! datasim: %u\r\n", tun_sim);
 	} else if (n == 2 && !strcmp(f[0], "get")) {
-		uint32_t a = num(f[1]);
+		uint32_t a = 0;
+		volatile uint32_t val = 0;
 
-		snprintf(out, sizeof(out), "! [%#x] = %#x\r\n", a, *(volatile uint32_t *)(uintptr_t)a);
-	} else if (n == 3 && !strcmp(f[0], "set")) {
-		uint32_t a = num(f[1]);
-
-		if (a < 0x80000000u) {
-			/* stock's RAM is 0x80000000 up; lower means a caller
-			 * computed it from a failed !get (0) */
-			snprintf(out, sizeof(out), "! refused: %#x is below stock RAM\r\n", a);
+		if (!parse_u32(f[1], &a) || !live_read_ok(a)) {
+			snprintf(out, sizeof(out), "! refused: bad read address %s\r\n", f[1]);
 		} else {
-			*(volatile uint32_t *)(uintptr_t)a = num(f[2]);
-			snprintf(out, sizeof(out), "! [%#x] := %#x\r\n", a, num(f[2]));
+			virq_off = 1;
+			live_guard_sig = 0;
+			live_guard_fa = 0;
+			live_guard_thread = TX_CUR;
+			if (!sigsetjmp(live_jb, 1)) {
+				live_guard = 1;
+				val = *(volatile uint32_t *)(uintptr_t)a;
+				live_guard = 0;
+				live_guard_thread = 0;
+				virq_off = 0;
+				deliver_pending();
+				snprintf(out, sizeof(out), "! [%#x] = %#x\r\n", a, val);
+			} else {
+				live_guard = 0;
+				live_guard_thread = 0;
+				virq_off = 0;
+				deliver_pending();
+				snprintf(out, sizeof(out), "! fault reading %#x (sig %d at %#x)\r\n",
+					 a, live_guard_sig, live_guard_fa);
+			}
+		}
+	} else if (n == 3 && !strcmp(f[0], "set")) {
+		uint32_t a = 0, v = 0;
+
+		if (!parse_u32(f[1], &a) || !parse_u32(f[2], &v) || !live_write_ok(a)) {
+			snprintf(out, sizeof(out), "! refused: bad write address %s\r\n", f[1]);
+		} else {
+			virq_off = 1;
+			live_guard_sig = 0;
+			live_guard_fa = 0;
+			live_guard_thread = TX_CUR;
+			if (!sigsetjmp(live_jb, 1)) {
+				live_guard = 1;
+				*(volatile uint32_t *)(uintptr_t)a = v;
+				live_guard = 0;
+				live_guard_thread = 0;
+				virq_off = 0;
+				deliver_pending();
+				snprintf(out, sizeof(out), "! [%#x] := %#x\r\n", a, v);
+			} else {
+				live_guard = 0;
+				live_guard_thread = 0;
+				virq_off = 0;
+				deliver_pending();
+				snprintf(out, sizeof(out), "! fault writing %#x (sig %d at %#x)\r\n",
+					 a, live_guard_sig, live_guard_fa);
+			}
 		}
 	} else {
 		snprintf(out, sizeof(out), "! bad command\r\n");
@@ -2871,9 +3385,22 @@ static void serve_entry(uint32_t arg)
 			at_cancel_text("no text within 60 s");
 		for (int i = 0; i < NCLI; i++) {
 			char c;
-			ssize_t k = 0;
+			int dead = 0;
 
-			while (cli[i] >= 0 && !ready[i] && (k = read(cli[i], &c, 1)) == 1) {
+			while (cli[i] >= 0 && !ready[i]) {
+				ssize_t k = read(cli[i], &c, 1);
+
+				if (k == 0) {
+					dead = 1;
+					break;
+				}
+				if (k < 0) {
+					if (errno == EINTR)
+						continue;
+					if (errno != EAGAIN && errno != EWOULDBLOCK)
+						dead = 1;
+					break;
+				}
 				if (c == '\r')
 					continue;
 				if (c != '\n') {
@@ -2890,7 +3417,7 @@ static void serve_entry(uint32_t arg)
 				if (len[i])
 					ready[i] = 1;
 			}
-			if (cli[i] >= 0 && k == 0 && i != pty_slot) {	/* client gone */
+			if (cli[i] >= 0 && dead && i != pty_slot) {	/* client gone or reset */
 				close(cli[i]);
 				cli[i] = -1;
 				ready[i] = 0;
@@ -2962,12 +3489,20 @@ static void serve_start(unsigned port)
 	typedef uint32_t (*create_fn)(void *, const char *, void (*)(uint32_t), uint32_t,
 				      void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 	static uint8_t cb[0x200], stack[0x8000];
-	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+	const char *bind_all = getenv("MOCORD_BIND_ALL");
+	int any = bind_all && *bind_all && strcmp(bind_all, "0");
+	struct sockaddr_in a = {
+		.sin_family = AF_INET,
+		.sin_port = htons(port),
+		.sin_addr.s_addr = htonl(any ? INADDR_ANY : INADDR_LOOPBACK),
+	};
 	int one = 1;
 
 	srv_fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+	if (srv_fd < 0)
+		die("serve port %u: %s", port, strerror(errno));
 	setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-	if (srv_fd < 0 || bind(srv_fd, (struct sockaddr *)&a, sizeof(a)) || listen(srv_fd, NCLI))
+	if (bind(srv_fd, (struct sockaddr *)&a, sizeof(a)) || listen(srv_fd, NCLI))
 		die("serve port %u: %s", port, strerror(errno));
 	/* the same AT channel as a serial device, like a USB modem's AT port:
 	 * a pty whose slave is linked to /dev/ttyMODEM0 (raw, no echo). mocord
@@ -2996,7 +3531,7 @@ static void serve_start(unsigned port)
 	}
 	((create_fn)TX_THREAD_CREATE)(cb, "mocord serve", serve_entry, 0, stack, sizeof(stack),
 				      221, 221, 0, 1);
-	printf("  AT commands on TCP port %u\n", port);
+	printf("  AT commands on TCP %s:%u\n", any ? "0.0.0.0" : "127.0.0.1", port);
 }
 
 /*
@@ -3277,6 +3812,30 @@ static void hook(uint32_t at, void *fn)
 	__builtin___clear_cache((char *)at, (char *)at + 12);
 }
 
+static void *make_hook_stub(void *fn)
+{
+	static uint32_t *stubs;
+	static unsigned used;
+	void *p;
+
+	if (!stubs) {
+		stubs = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC,
+			     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (stubs == MAP_FAILED)
+			die("stub page: %s", strerror(errno));
+	}
+	if (used + 4 > 0x4000 / 4)
+		die("too many hooks");
+	stubs[used] = 0xE59FC000;	/* ldr ip, [pc]     */
+	stubs[used + 1] = 0xE59FF000;	/* ldr pc, [pc]     */
+	stubs[used + 2] = (uint32_t)(uintptr_t)fn;
+	stubs[used + 3] = (uint32_t)(uintptr_t)hook_common;
+	__builtin___clear_cache((char *)&stubs[used], (char *)&stubs[used + 4]);
+	p = &stubs[used];
+	used += 4;
+	return p;
+}
+
 /* spy:ADDR (up to 4): log a stock function's arguments, then run it unchanged
  * (the entry is unpatched for the call and patched again after). Made for the
  * LTE security engine's command writers 0x8183FCAE / 0x8183FDBC (docs/lte.md):
@@ -3287,6 +3846,7 @@ static void hook(uint32_t at, void *fn)
 #define SPY_MAX 4
 static uint32_t spy_at[SPY_MAX];
 static uint8_t spy_orig[SPY_MAX][12];
+static void *spy_stub[SPY_MAX];
 static unsigned spy_calls[SPY_MAX];
 
 static const char *spy_where(uint32_t a)
@@ -3369,10 +3929,16 @@ static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t 
 			}
 		}
 	}
-	memcpy((void *)(uintptr_t)at, spy_orig[i], 12);
-	__builtin___clear_cache((char *)(uintptr_t)at, (char *)(uintptr_t)at + 12);
-	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(at | 1))(r0, r1, r2, r3);
-	hook(at, spy_fn[i]);
+	{
+		int prev_virq = virq_off;
+
+		virq_off = 1;
+		memcpy((void *)(uintptr_t)at, spy_orig[i], 12);
+		__builtin___clear_cache((char *)(uintptr_t)at, (char *)(uintptr_t)at + 12);
+		ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(uintptr_t)(at | 1))(r0, r1, r2, r3);
+		hook(at, spy_stub[i]);
+		virq_off = prev_virq;
+	}
 	return ret;
 }
 
@@ -3385,21 +3951,80 @@ static uint32_t spy_call(int i, uint32_t r0, uint32_t r1, uint32_t r2, uint32_t 
  * runs a private copy of that code), points the command there, and copies the
  * output back when stock takes the job's status (h_secstatus), or with
  * secbounce:all on every engine signal (sec_check, the first version). */
-#define SECB_PHYS	0x80FF0000u
+#define SECB_PHYS	0x80FE0000u
 #define SECB_SLOTS	8
-#define SECB_SLOT	0x1000u
+#define SECB_SLOT	0x4000u
+#define SECB_MAX_NODES	16
 /* secb: uncached /dev/mem mapping of the bounce area (declared above) */
-static struct { uint32_t out_node, out_data, len; uint8_t mod, ctx; int busy; } secb_job[SECB_SLOTS];
+static struct {
+	uint32_t out_node[SECB_MAX_NODES], out_data[SECB_MAX_NODES], len[SECB_MAX_NODES], out_boff[SECB_MAX_NODES];
+	unsigned n_out;
+	uint8_t mod, ctx;
+	int busy;
+} secb_job[SECB_SLOTS];
 static uint8_t secb_orig[12], secs_orig[12];
+static void *secb_stub, *secs_stub;
 static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e);
 static void secb_retire(int k);
 
-static int secb_node_ok(uint32_t node)
+/* Walk a 2D scatter-gather list (n[0]=nextPdu, n[1]=nextSegment) into a bounce
+ * slot, rewriting links and data pointers to physical addresses in pslot. */
+static int secb_copy_list(uint32_t head, volatile uint8_t *slot, uint32_t pslot,
+			  uint32_t *off_p, int is_out, int slot_idx)
 {
-	const volatile uint32_t *n = (const volatile uint32_t *)(uintptr_t)node;
+	uint32_t cur_pdu = head, prev_pdu_off = 0;
+	unsigned pdu_count = 0;
 
-	return spy_readable(node, 32) && n[0] == 0 && n[1] == 0 && n[3] && n[3] <= 0x700 &&
-	       spy_readable(n[2], n[3]);
+	while (cur_pdu) {
+		uint32_t cur_seg = cur_pdu, prev_seg_off = 0, pdu_head_off = 0;
+
+		while (cur_seg) {
+			const uint32_t *n = (const uint32_t *)(uintptr_t)cur_seg;
+			uint32_t node_off, data_off, slen;
+
+			if (++pdu_count > SECB_MAX_NODES || !spy_readable(cur_seg, 32))
+				return 0;
+			slen = n[3];
+			if (!slen || slen > 0x2800u || !spy_readable(n[2], slen))
+				return 0;
+			node_off = (*off_p + 63u) & ~63u;
+			data_off = (node_off + 32u + 63u) & ~63u;
+			if (data_off + slen > SECB_SLOT)
+				return 0;
+			*off_p = data_off + slen;
+
+			volatile uint32_t *b = (volatile uint32_t *)(slot + node_off);
+			for (int j = 0; j < 8; j++)
+				b[j] = n[j];
+			b[0] = 0;
+			b[1] = 0;
+			b[2] = pslot + data_off;
+			if (is_out) {
+				unsigned idx = secb_job[slot_idx].n_out++;
+				secb_job[slot_idx].out_node[idx] = cur_seg;
+				secb_job[slot_idx].out_data[idx] = n[2];
+				secb_job[slot_idx].len[idx] = slen;
+				secb_job[slot_idx].out_boff[idx] = node_off;
+				for (uint32_t j = 0; j < slen; j++)
+					slot[data_off + j] = 0;
+			} else {
+				const uint8_t *src = (const uint8_t *)(uintptr_t)n[2];
+				for (uint32_t j = 0; j < slen; j++)
+					slot[data_off + j] = src[j];
+			}
+			if (!pdu_head_off)
+				pdu_head_off = node_off;
+			if (prev_seg_off)
+				((volatile uint32_t *)(slot + prev_seg_off))[1] = pslot + node_off;
+			prev_seg_off = node_off;
+			cur_seg = n[1];
+		}
+		if (prev_pdu_off)
+			((volatile uint32_t *)(slot + prev_pdu_off))[0] = pslot + pdu_head_off;
+		prev_pdu_off = pdu_head_off;
+		cur_pdu = ((const uint32_t *)(uintptr_t)cur_pdu)[0];
+	}
+	return pdu_count > 0;
 }
 
 static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
@@ -3407,8 +4032,12 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 	volatile uint32_t *w = (volatile uint32_t *)(uintptr_t)d;
 	uint32_t in = w[7], out = w[8], ret, k = secb_next;
 	uint8_t ctx = ((volatile uint8_t *)w)[36];
-	int bounced = 0;
+	int bounced = 0, prev_virq = virq_off;
 
+	/* Installed via hook_common (in_hook > 0) and guarded with virq_off=1 so
+	 * unhook -> call -> rehook and secb_job[] updates cannot race with IRQs
+	 * or another ThreadX thread. */
+	virq_off = 1;
 	for (int j = 0; j < SECB_SLOTS; j++)
 		if (secb_job[j].busy && secb_job[j].mod == mod && secb_job[j].ctx == ctx) {
 			/* its status was never taken and stock reuses the context:
@@ -3418,44 +4047,43 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 		}
 	for (int j = 0; j < SECB_SLOTS && secb_job[k].busy; j++)
 		k = (k + 1) % SECB_SLOTS;
-	if (secb && secb_node_ok(in) && secb_node_ok(out) && !secb_job[k].busy) {
+	if (secb && !secb_job[k].busy) {
 		volatile uint8_t *slot = secb + k * SECB_SLOT;
 		uint32_t pslot = SECB_PHYS + k * SECB_SLOT;
-		const uint32_t *ni = (const uint32_t *)(uintptr_t)in, *no = (const uint32_t *)(uintptr_t)out;
-		volatile uint32_t *bi = (volatile uint32_t *)slot, *bo = (volatile uint32_t *)(slot + 0x20);
+		uint32_t off = 0, in_off = 0, out_off;
 
-		for (int j = 0; j < 8; j++) { bi[j] = ni[j]; bo[j] = no[j]; }
-		bi[2] = pslot + 0x100;
-		bo[2] = pslot + 0x800;
-		for (uint32_t j = 0; j < ni[3]; j++) slot[0x100 + j] = ((const uint8_t *)(uintptr_t)ni[2])[j];
-		for (uint32_t j = 0; j < no[3]; j++) slot[0x800 + j] = 0;
-		secb_job[k].out_node = out;
-		secb_job[k].out_data = no[2];
-		secb_job[k].len = no[3];
-		secb_job[k].mod = mod;
-		secb_job[k].ctx = ctx;
-		secb_job[k].busy = 1;
-		secb_next = (k + 1) % SECB_SLOTS;
-		w[7] = pslot;
-		w[8] = pslot + 0x20;
-		bounced = 1;
-		secb_n++;
-		if (secb_n <= 16)
-			printf("  secbounce %u: slot %u ctx %u module %u in %#x(%u) out %#x(%u) -> %#x\n",
-			       secb_n, k, ctx, mod, ni[2], ni[3], no[2], no[3], pslot);
+		secb_job[k].n_out = 0;
+		if (secb_copy_list(in, slot, pslot, &off, 0, k) &&
+		    (out_off = (off + 63u) & ~63u, off = out_off,
+		     secb_copy_list(out, slot, pslot, &off, 1, k))) {
+			secb_job[k].mod = mod;
+			secb_job[k].ctx = ctx;
+			secb_job[k].busy = 1;
+			secb_next = (k + 1) % SECB_SLOTS;
+			w[7] = pslot + in_off;
+			w[8] = pslot + out_off;
+			bounced = 1;
+			secb_n++;
+			if (secb_n <= 16)
+				printf("  secbounce %u: slot %u ctx %u module %u (%u out nodes, %u B) -> %#x\n",
+				       secb_n, k, ctx, mod, secb_job[k].n_out, off, pslot);
+		} else if (secb_n < 16) {
+			printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
+		}
 	} else if (secb_n < 16) {
 		printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
 	}
 	memcpy((void *)(uintptr_t)0x8183FCAEu, secb_orig, 12);
 	__builtin___clear_cache((char *)0x8183FCAEu, (char *)0x8183FCAEu + 12);
 	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8183FCAFu)(d, mod, c, e);
-	hook(0x8183FCAEu, h_secbounce);
+	hook(0x8183FCAEu, secb_stub);
 	if (bounced) {
 		w[7] = in;
 		w[8] = out;
 		if (ret)	/* not queued (fifo full): free the slot */
 			secb_job[k].busy = 0;
 	}
+	virq_off = prev_virq;
 	return ret;
 }
 
@@ -3472,8 +4100,9 @@ static uint32_t h_secstatus(uint32_t st, uint32_t mod, uint32_t c, uint32_t e)
 {
 	uint32_t ret;
 	uint8_t ctx;
-	int k, waiting;
+	int k, waiting, prev_virq = virq_off;
 
+	virq_off = 1;
 	/* the pop reads the port with no empty check (an empty FIFO reads as ctx 0):
 	 * retire a slot only when the module's entry count (0x81840038's second
 	 * byte) says an entry was there; read the way stock reads it */
@@ -3482,11 +4111,12 @@ static uint32_t h_secstatus(uint32_t st, uint32_t mod, uint32_t c, uint32_t e)
 	memcpy((void *)(uintptr_t)0x8183FC0Eu, secs_orig, 12);
 	__builtin___clear_cache((char *)0x8183FC0Eu, (char *)0x8183FC0Eu + 12);
 	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))0x8183FC0Fu)(st, mod, c, e);
-	hook(0x8183FC0Eu, h_secstatus);
+	hook(0x8183FC0Eu, secs_stub);
 	ctx = *(volatile uint8_t *)(uintptr_t)st;
 	if (!waiting) {
 		if (secb_miss++ < 16)
 			printf("  secbounce: status pop on module %u with an empty FIFO, no slot retired\n", mod);
+		virq_off = prev_virq;
 		return ret;
 	}
 	for (k = 0; k < SECB_SLOTS; k++)
@@ -3500,6 +4130,7 @@ static uint32_t h_secstatus(uint32_t st, uint32_t mod, uint32_t c, uint32_t e)
 	} else if (secb_miss++ < 16) {
 		printf("  secbounce: status ctx %u module %u matches no slot\n", ctx, mod);
 	}
+	virq_off = prev_virq;
 	return ret;
 }
 
@@ -3522,10 +4153,11 @@ static uint32_t h_secstatus(uint32_t st, uint32_t mod, uint32_t c, uint32_t e)
  * h_adx_commit) neither advances usInIndex nor rings the DSP. The DSP then
  * sees what it saw during the stand-still itself: no new command for that
  * subframe. N is 1..5 (2 if unparsable). */
+#define ADXD_SLOTS 4
 static uint8_t adxw_orig[12];
 static struct { uint32_t t, thread; uint16_t in, out; } adxw_hist[16];
-static uint32_t adxd_buf[448 / 4];	/* where a dropped command is written */
-static uint32_t adxd_thread[4];		/* threads whose next commit is dropped */
+static uint32_t adxd_buf[ADXD_SLOTS][448 / 4];	/* per-slot scratch for dropped commands */
+static uint32_t adxd_thread[ADXD_SLOTS];	/* threads whose next commit is dropped */
 static uint8_t adxc_orig[2][12];	/* the two commit functions' entries */
 
 static void adxw_hist_print(void)
@@ -3598,15 +4230,31 @@ static uint32_t h_adxwait(void)
 		adxw_dump();	/* a healthy moment, to compare */
 	if (adxd_max && TX_CUR && in < 6 && out < 6 && (in + 6 - out) % 6 >= adxd_max) {
 		uint32_t cur = TX_CUR;	/* 0 would mark a free entry: never drop outside a thread */
+		int prev_virq = virq_off, slot = -1;
 
-		for (int k = 0; k < 4; k++)
-			if (!adxd_thread[k] || adxd_thread[k] == cur) {
-				adxd_thread[k] = cur;
-				adxd_n++;
-				if (adxd_n <= 20 || adxd_n % 1000 == 0)
-					adxw_note(in, out, " dropped (backlog)");
-				return (uint32_t)(uintptr_t)adxd_buf;
+		virq_off = 1;
+		for (int k = 0; k < ADXD_SLOTS; k++)
+			if (adxd_thread[k] == cur) {
+				slot = k;
+				break;
 			}
+		if (slot < 0)
+			for (int k = 0; k < ADXD_SLOTS; k++)
+				if (!adxd_thread[k]) {
+					adxd_thread[k] = cur;
+					slot = k;
+					break;
+				}
+		if (slot >= 0) {
+			adxd_n++;
+			if (adxd_n <= 20 || adxd_n % 1000 == 0)
+				adxw_note(in, out, " dropped (backlog)");
+		}
+		virq_off = prev_virq;
+		if (!prev_virq)
+			deliver_pending();
+		if (slot >= 0)
+			return (uint32_t)(uintptr_t)adxd_buf[slot];
 		/* no free entry (cannot happen with one producer): stock's way */
 	}
 	adxw_note(in, out, (in + 1) % 6 == out ? " FULL" : ".");
@@ -3646,11 +4294,22 @@ static uint32_t adx_commit(int which)
 	volatile uint16_t *h = (volatile uint16_t *)(uintptr_t)*(volatile uint32_t *)0x81C8E4B4u;
 	uint32_t cur = TX_CUR, in = h[0];
 
-	for (int k = 0; k < 4; k++)
-		if (adxd_thread[k] == cur && cur) {
-			adxd_thread[k] = 0;
+	if (cur) {
+		int prev_virq = virq_off, dropped = 0;
+
+		virq_off = 1;
+		for (int k = 0; k < ADXD_SLOTS; k++)
+			if (adxd_thread[k] == cur) {
+				adxd_thread[k] = 0;
+				dropped = 1;
+				break;
+			}
+		virq_off = prev_virq;
+		if (!prev_virq)
+			deliver_pending();
+		if (dropped)
 			return 0;
-		}
+	}
 	if (ADX_LOADING == 1 || in >= 6) {
 		/* stock's assert path ("sending interrupt to DSP ... when DSP is
 		 * loading"): put the original back and let it report */
@@ -3691,18 +4350,23 @@ static void adx_install(int drop)
 	}
 }
 
-/* copy slot k's output data and node back to stock's buffers and free it */
+/* copy slot k's output data and nodes back to stock's buffers and free it */
 static void secb_retire(int k)
 {
 	volatile uint8_t *slot = secb + k * SECB_SLOT;
-	volatile uint32_t *bo = (volatile uint32_t *)(slot + 0x20);
-	uint32_t *no = (uint32_t *)(uintptr_t)secb_job[k].out_node;
 
-	for (uint32_t j = 0; j < secb_job[k].len; j++)
-		((uint8_t *)(uintptr_t)secb_job[k].out_data)[j] = slot[0x800 + j];
-	for (int j = 3; j < 8; j++)
-		if (j != 6)
-			no[j] = bo[j];
+	for (unsigned i = 0; i < secb_job[k].n_out; i++) {
+		volatile uint32_t *bo = (volatile uint32_t *)(slot + secb_job[k].out_boff[i]);
+		uint32_t *no = (uint32_t *)(uintptr_t)secb_job[k].out_node[i];
+		uint32_t data_off = (secb_job[k].out_boff[i] + 32u + 63u) & ~63u;
+		uint8_t *dst = (uint8_t *)(uintptr_t)secb_job[k].out_data[i];
+
+		for (uint32_t j = 0; j < secb_job[k].len[i]; j++)
+			dst[j] = slot[data_off + j];
+		for (int j = 3; j < 8; j++)
+			if (j != 6)
+				no[j] = bo[j];
+	}
 	secb_job[k].busy = 0;
 	secb_back++;
 }
@@ -3743,24 +4407,7 @@ static void load_hooks(void)
 		if (impls[i].raw) {
 			hook(addr, impls[i].fn);
 		} else {	/* ARM stub: ip = the hook, jump to hook_common */
-			static uint32_t *stubs;
-			static unsigned used;
-
-			if (!stubs) {
-				stubs = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC,
-					     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-				if (stubs == MAP_FAILED)
-					die("stub page: %s", strerror(errno));
-			}
-			if (used + 4 > 0x4000 / 4)
-				die("too many hooks");
-			stubs[used] = 0xE59FC000;	/* ldr ip, [pc]     */
-			stubs[used + 1] = 0xE59FF000;	/* ldr pc, [pc]     */
-			stubs[used + 2] = (uint32_t)(uintptr_t)impls[i].fn;
-			stubs[used + 3] = (uint32_t)(uintptr_t)hook_common;
-			__builtin___clear_cache((char *)&stubs[used], (char *)&stubs[used + 4]);
-			hook(addr, &stubs[used]);
-			used += 4;
+			hook(addr, make_hook_stub(impls[i].fn));
 		}
 		n++;
 	}
@@ -4002,10 +4649,12 @@ static void run(char *cmd)
 			secb = m;
 			secb_all = n == 2;
 			memcpy(secb_orig, (void *)(uintptr_t)0x8183FCAEu, 12);
-			hook(0x8183FCAEu, h_secbounce);
+			secb_stub = make_hook_stub(h_secbounce);
+			hook(0x8183FCAEu, secb_stub);
 			if (!secb_all) {
 				memcpy(secs_orig, (void *)(uintptr_t)0x8183FC0Eu, 12);
-				hook(0x8183FC0Eu, h_secstatus);
+				secs_stub = make_hook_stub(h_secstatus);
+				hook(0x8183FC0Eu, secs_stub);
 			}
 			printf("  secbounce on: %u slots at phys %#x, copy-back %s\n", SECB_SLOTS, SECB_PHYS,
 			       secb_all ? "of all slots on each signal" : "per job (status FIFO)");
@@ -4025,7 +4674,8 @@ static void run(char *cmd)
 		} else {
 			spy_at[i] = at;
 			memcpy(spy_orig[i], (void *)(uintptr_t)at, 12);
-			hook(at, spy_fn[i]);
+			spy_stub[i] = make_hook_stub(spy_fn[i]);
+			hook(at, spy_stub[i]);
 			printf("  spy %d on %#x\n", i, at);
 		}
 	} else if (n == 1 && !strcmp(f[0], "txinit")) {
