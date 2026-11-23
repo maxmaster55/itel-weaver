@@ -4,19 +4,19 @@
 
 // ---- core: in the resident `wtui`
 pub mod alarm;
-pub mod allapps;
 pub mod call;
 pub mod calllog;
 pub mod card;
 pub mod contacts;
 pub mod dial;
+pub mod drawer;
 pub mod emergency;
 pub mod home;
 pub mod lock;
-pub mod menu;
 pub mod msgs;
 pub mod notifs;
 pub mod power;
+pub mod registry;
 pub mod route;
 pub mod sims;
 pub mod wasmidx;

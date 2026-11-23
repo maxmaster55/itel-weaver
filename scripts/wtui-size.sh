@@ -28,11 +28,13 @@
 # Host builds on the owner's NixOS machine need RUSTFLAGS="-Clinker-features=-lld".
 set -uo pipefail
 
-# PC gate: x86-64 `size` text+data of the core (wtui), in bytes: the design's
-# ceiling since phase 2 emptied the core (section 0 of
+# PC gate: x86-64 `size` text+data of the core (wtui), in bytes (section 0 of
 # docs/design-rune-drawer-claude.md: ceiling 2.4 MB, target 2.1 MB). Phase 2
-# measured 2,344,746 B.
-PC_GATE_BYTES=2400000
+# measured 2,344,746 B, phase 5 2,409,963 B; the core trim of 2026-11-21
+# (settings.conf without toml/serde, one shared sort, deflated font atlases)
+# brought it to 2,049,115 B, and the gate follows it (rounded up to 10 KB) so
+# growth is a decision, not drift.
+PC_GATE_BYTES=2050000
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 tui=$root/os/linux/tui
@@ -43,7 +45,7 @@ while [ $# -gt 0 ]; do
     --no-arm) arm=0 ;;
     --no-rss) rss=0 ;;
     --top) shift; top=${1:-20} ;;
-    --initramfs) mode=initramfs; if [ $# -gt 1 ]; then shift; list=$1; fi ;;
+    --initramfs) mode=initramfs; if [ $# -gt 1 ] && [ "${2#-}" = "$2" ]; then shift; list=$1; fi ;;
     *) sed -n 2,16p "$0"; exit 2 ;;
   esac
   shift
@@ -84,6 +86,7 @@ group_nm() {
       $1 == "M" && nm++ < top { if (!hm++) { printf "%s\n  %-28s %9s\n", tot, "wtui module", "KB" }; printf "  %-28s %9.0f\n", $3, $2 / 1024 }'
 }
 
+fmt_mb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1048576 }'; }
 total_td() { size "$1" | awk 'NR==2{print $1+$2}'; }
 fail=0
 
@@ -95,21 +98,22 @@ apps=target/size/release/wtui-apps
 td=$(total_td "$bin")
 size "$bin" | sed 's/^/  /'
 group_nm "$bin"
-printf '\n  PC gate (core): text+data %d B (%.2f MB), limit %d B (%.2f MB): ' "$td" "$(echo "$td/1048576" | bc -l)" "$PC_GATE_BYTES" "$(echo "$PC_GATE_BYTES/1048576" | bc -l)"
+printf '\n  PC gate (core): text+data %d B (%s MB), limit %d B (%s MB): ' "$td" "$(fmt_mb "$td")" "$PC_GATE_BYTES" "$(fmt_mb "$PC_GATE_BYTES")"
 if [ "$td" -gt "$PC_GATE_BYTES" ]; then echo "OVER"; fail=1; else echo "ok"; fi
 echo "  wast/wat/wasm_encoder symbols: $(nm -C "$bin" | grep -cE '(^| |<)(wast|wat|wasm_encoder)::')"
 
 echo; echo "== x86-64: card apps (wtui-apps) =="
 size "$apps" | sed 's/^/  /'
 group_nm "$apps"
-printf '\n  text+data %d B (%.2f MB), no gate\n' "$(total_td "$apps")" "$(echo "$(total_td "$apps")/1048576" | bc -l)"
+apps_td=$(total_td "$apps")
+printf '\n  text+data %d B (%s MB), no gate\n' "$apps_td" "$(fmt_mb "$apps_td")"
 
 if [ $rss = 1 ]; then
   echo; echo "== --host --fake RSS =="
   run=$(mktemp -d "${TMPDIR:-/tmp}/wtui-size.XXXX")
   mkfifo "$run/keys"; mkdir "$run/data"
   # the core alone: devlink (a wtui-apps service) is measured with it off
-  echo "devlink = false" > "$run/data/settings.toml"
+  echo "devlink=false" > "$run/data/settings.conf"
   WTUI_APPS_BIN=$PWD/$apps "$bin" --fbout "$run/fb.raw" --keys "$run/keys" --fake --host --data "$run/data" 2> "$run/err.log" &
   pid=$!
   exec 3> "$run/keys"      # keep the fifo from reading EOF
@@ -117,11 +121,11 @@ if [ $rss = 1 ]; then
   st() { grep -E '^(VmRSS|RssAnon|RssFile|Threads)' "/proc/$1/status" | tr -s ' \t' ' ' | tr '\n' ' ' | sed 's/^/  /'; echo; }
   if kill -0 $pid 2> /dev/null; then
     echo "  core at Home:"; st $pid
-    # Menu, down five rows, right two, OK: Calculator in its own process
-    # (apps::menu::cell_of("Calculator"))
-    for k in ']' d d d d d r r o; do printf '%s' "$k" >&3; sleep 0.3; done
+    # Home's right soft opens the drawer; T9 "2252" (c-a-l-c) leaves only
+    # Calculator (drawer::keys_for), OK opens it in its own process
+    for k in ']' 2 2 5 2 o; do printf '%s' "$k" >&3; sleep 0.3; done
     sleep 2
-    app=$(pgrep -P $pid -x wtui-apps | head -1)
+    app=$(for a in $(pgrep -P $pid -x wtui-apps); do tr '\0' ' ' < /proc/$a/cmdline | grep -q ' calc' && echo $a; done | head -1)
     echo "  core with Calculator open:"; st $pid
     if [ -n "$app" ]; then echo "  wtui-apps calc:"; st "$app"; else echo "  wtui-apps calc did not start: $(tail -2 "$run/err.log")"; fi
   else echo "  wtui exited early: $(tail -2 "$run/err.log")"; fi
@@ -137,7 +141,9 @@ if [ $arm = 1 ]; then
     CROSS=${CROSS:-arm-linux-gnueabihf-}
     armflags="-C target-feature=+crt-static -C relocation-model=static"
     if command -v "${CROSS}gcc" > /dev/null; then
-      RUSTFLAGS="$armflags" CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
+      RUSTFLAGS="$armflags" \
+        CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
+        CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
         cargo build -q --release --no-default-features --bin wtui --target $tgt --target-dir target/size-arm 2> target/size-arm.log \
         || { tail -20 target/size-arm.log; echo "  armv7 build failed"; exit 1; }
       obj=target/size-arm/$tgt/release/wtui; echo "  (real static binary)"

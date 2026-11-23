@@ -151,6 +151,8 @@ struct Shell {
     keybar_cache: (String, String, String),
     usb: usbbanner::UsbBanner,
     banner: notif::Banner,
+    /// the rising screen, drawn here and faded in (only while one rises)
+    rise: Option<Canvas>,
 }
 
 impl Shell {
@@ -424,7 +426,7 @@ fn main() {
     cx.apply_display();
 
     let mut sh = Shell {
-        stack: vec![Box::new(apps::home::Home::new())],
+        stack: vec![Box::new(apps::home::screen())],
         leaving: None,
         trans: Anim::frac(1.0, tok::GLIDE),
         pushing: true,
@@ -433,6 +435,7 @@ fn main() {
         keybar_cache: Default::default(),
         usb: usbbanner::UsbBanner::new(host),
         banner: notif::Banner::new(),
+        rise: None,
     };
     sh.top().enter(&mut cx);
     let mut g = Canvas::new();
@@ -736,6 +739,8 @@ fn main() {
         }
         if sh.trans.value() >= 0.999 && !sh.trans.is_active() {
             sh.leaving = None;
+            // the riser's buffer is only kept while one moves
+            sh.rise = None;
         }
         if let Some(t) = cx.toast.take() {
             cx.mascot.react(if mascot::is_error(&t) { mascot::Ev::Error } else { mascot::Ev::Toast });
@@ -857,7 +862,26 @@ fn main() {
         let body = Rect::new(0, BODY_Y, W, if top_bare { H - BODY_Y } else { BODY_H });
         let n = sh.stack.len();
         let slide = |q: f64| (q * W as f64).round() as i32;
-        if sh.pushing && p < 0.999 && n >= 2 {
+        // the screen that rises (in, or out as it leaves) instead of sliding
+        let rising = if sh.pushing { n >= 2 && sh.stack[n - 1].rises() } else { sh.leaving.as_ref().is_some_and(|l| l.rises()) };
+        if rising && p < 0.999 && (sh.pushing || sh.leaving.is_some()) {
+            // the screen under it stays; the riser comes up 24 px and fades
+            // in over it (out: sinks and fades), on the same GLIDE springs
+            let (under, q) = if sh.pushing { (n - 2, p) } else { (n - 1, 1.0 - p) };
+            g.view(0, BODY_Y, body);
+            sh.stack[under].draw(&mut g, &cx);
+            g.reset();
+            let r = sh.rise.get_or_insert_with(Canvas::new);
+            r.reset();
+            r.fill(0, BODY_Y, W, body.h, cx.t.ground);
+            r.view(0, BODY_Y + ((1.0 - q.min(1.0)) * 24.0).round() as i32, body);
+            match (sh.pushing, sh.leaving.as_mut()) {
+                (false, Some(l)) => l.draw(r, &cx),
+                _ => sh.stack[n - 1].draw(r, &cx),
+            }
+            // opacity ahead of the rise (sqrt): Home is soon behind it, not through it
+            g.blend_rows(r, BODY_Y, body.h, (q.clamp(0.0, 1.0).sqrt() * 255.0).round() as u32);
+        } else if sh.pushing && p < 0.999 && n >= 2 {
             // the old screen eases left under the new one sliding in
             g.view(-slide(p) / 4, BODY_Y, body);
             sh.stack[n - 2].draw(&mut g, &cx);
@@ -930,10 +954,12 @@ fn main() {
         prev_frame = t_draw;
     }
     // Clean exit on SIGTERM/SIGINT: drop screens (releasing RemoteScreen Rc
-    // clones), stop and reap running card apps/services, flush cardq, then let
-    // Drop for Lcd unblank and restore /dev/tty1 from KD_GRAPHICS.
+    // clones), stop and reap running card apps/services, flush any deferred
+    // drawer.conf edits and cardq, then let Drop for Lcd unblank and restore
+    // /dev/tty1 from KD_GRAPHICS.
     drop(sh);
     cx.apps.shutdown();
+    wtui::apps::drawer::flush(&cx.data, false);
     cardq::flush();
 }
 

@@ -4,7 +4,8 @@
 //! process, and the app process must go away with the screen, also when it
 //! is stopped, killed or pre-empted by a call
 //! (docs/design-rune-drawer-claude.md, section 7, phases 1 and 2). Phase 2
-//! opens one app of each batch it moved through the core's menu and back.
+//! opens one app of each batch it moved through the core's app drawer (its
+//! T9 search) and back.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ impl Core {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         if devlink.is_none() {
-            std::fs::write(dir.join("data/settings.toml"), "devlink = false\n").unwrap();
+            std::fs::write(dir.join("data/settings.conf"), "devlink=false\n").unwrap();
         }
         let fifo = dir.join("keys");
         let log = std::fs::File::create(dir.join("err.log")).unwrap();
@@ -98,17 +99,23 @@ impl Core {
     fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("err.log")).unwrap_or_default()
     }
-    /// Home, the menu, then the arrows to Calculator's cell.
+    /// Home, the drawer, Calculator.
     fn open_calc(&mut self) -> i32 {
         self.open("Calculator", "calc")
     }
-    /// Home, the menu, the arrows to app `name`'s cell, OK: card app `id`
-    /// starts and its first frame equals its root screen drawn in process.
-    fn open(&mut self, name: &str, id: &str) -> i32 {
-        let (row, col) = wtui::apps::menu::cell_of(name).unwrap_or_else(|| panic!("{name} is in the menu"));
-        self.press("e]");
-        self.press(&("d".repeat(row) + &"r".repeat(col)));
+    /// From Home, the drawer (right soft key), the T9 keys that find app
+    /// `name` alone, OK.
+    fn drawer_open(&mut self, name: &str) {
+        let keys = wtui::apps::drawer::keys_for(name).unwrap_or_else(|| panic!("{name} is in the drawer"));
+        self.press("]");
+        self.press(&keys);
         self.press("o");
+    }
+    /// Home, the drawer, app `name`: card app `id` starts and its first
+    /// frame equals its root screen drawn in process.
+    fn open(&mut self, name: &str, id: &str) -> i32 {
+        self.press("e");
+        self.drawer_open(name);
         let app = wait(Duration::from_secs(5), || self.apps().first().copied()).unwrap_or_else(|| panic!("wtui-apps {id} started; log:\n{}", self.log()));
         // its first frame is up (the placeholder is gone)
         let first = root_frame(id);
@@ -394,10 +401,7 @@ fn media_music_keeps_playing_off_screen() {
     std::fs::create_dir_all(&songs).unwrap();
     std::fs::write(songs.join("quiet.wav"), wav(60)).unwrap();
     // (its first frame shows the scan of this card: not the fresh reference)
-    let (row, col) = wtui::apps::menu::cell_of("Music").unwrap();
-    core.press("]");
-    core.press(&("d".repeat(row) + &"r".repeat(col)));
-    core.press("o");
+    core.drawer_open("Music");
     let app = wait(Duration::from_secs(5), || core.apps().first().copied()).expect("wtui-apps music started");
     // wait for the card scan, then All songs, the first song: it plays
     std::thread::sleep(Duration::from_millis(1000));
@@ -416,12 +420,10 @@ fn media_music_keeps_playing_off_screen() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(core.apps(), vec![app], "still the one player after the call");
     // opened again: the same process, shown again
-    let (row, col) = wtui::apps::menu::cell_of("Music").unwrap();
     // the ended call closes itself (1.8 s); red then dismisses the missed-call banner
     std::thread::sleep(Duration::from_millis(2000));
-    core.press("ee]");
-    core.press(&("d".repeat(row) + &"r".repeat(col)));
-    core.press("o");
+    core.press("ee");
+    core.drawer_open("Music");
     std::thread::sleep(Duration::from_millis(800));
     let cmd = |p: &i32| std::fs::read_to_string(format!("/proc/{p}/cmdline")).unwrap_or_default().replace('\0', " ");
     assert_eq!(core.apps(), vec![app], "re-attached, not started again: {:?}; log:\n{}", core.apps().iter().map(cmd).collect::<Vec<_>>(), core.log());
@@ -458,10 +460,7 @@ fn tools_clock_keeps_its_stopwatch_in_the_core() {
     wait(Duration::from_secs(3), || Core::state(app).is_none().then_some(())).expect("Clock exited");
     std::thread::sleep(Duration::from_millis(1200));
     // opened again: not the fresh 00:00, the core's running stopwatch
-    let (row, col) = wtui::apps::menu::cell_of("Clock").unwrap();
-    core.press("]");
-    core.press(&("d".repeat(row) + &"r".repeat(col)));
-    core.press("o");
+    core.drawer_open("Clock");
     wait(Duration::from_secs(5), || core.apps().first().copied()).expect("Clock again");
     let fresh = root_frame("clock");
     std::thread::sleep(Duration::from_millis(800));

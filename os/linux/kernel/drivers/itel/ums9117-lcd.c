@@ -698,8 +698,13 @@ static void ulcd_con_write(struct console *con, const char *s, unsigned int n)
 	}
 	if (++l->con_stall >= 20) {
 		l->con_stall = 0;
-		ulcd_push_sync(l);
-		l->con_seen = READ_ONCE(l->frames);
+		if (oops_in_progress) {
+			ulcd_push_sync(l);
+			l->con_seen = READ_ONCE(l->frames);
+		} else {
+			atomic_set(&l->dirty, 1);
+			wake_up_interruptible(&l->kick);
+		}
 	}
 }
 
@@ -805,7 +810,6 @@ static int ulcd_probe(struct platform_device *pdev)
 	if (ret)
 		goto err_dma;
 	platform_set_drvdata(pdev, l);
-	ulcd_bl_register(l);
 	ulcd_push_sync(l);	/* fbcon's first screen, even if no thread runs */
 
 	atomic_set(&l->dirty, 1);
@@ -815,6 +819,7 @@ static int ulcd_probe(struct platform_device *pdev)
 		unregister_framebuffer(info);
 		goto err_dma;
 	}
+	ulcd_bl_register(l);
 
 	strscpy(l->con.name, "itellcd", sizeof(l->con.name));
 	l->con.write = ulcd_con_write;

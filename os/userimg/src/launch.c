@@ -277,14 +277,20 @@ int wos_entry_mmi_update(int argument) {
     th[FW_THREAD_PARAM_WORD] = TRIED_MARK;
     uint32_t *stage = (uint32_t *)SCI_ALLOC(size, FW_APP_POOL, "weaveros-image", 1);
     uint32_t *tramp = (uint32_t *)SCI_ALLOC(code + 64u, FW_APP_POOL, "weaveros-handoff", 1);
-    if (!stage || !tramp)
+    if (!stage || !tramp) {
+        if (stage) ((void (*)(void *))FW_SCI_FREE)(stage);
+        if (tramp) ((void (*)(void *))FW_SCI_FREE)(tramp);
         return STOCK_UPDATE(argument);
+    }
     uint32_t s = (uint32_t)stage, t = ((uint32_t)tramp + 31u) & ~31u;
     if ((s & 3u) || overlaps(t, code, LOAD_ADDR, size) ||
         overlaps(t, code, RAM_WINDOW_LO, LOAD_ADDR - RAM_WINDOW_LO) ||
         overlaps(s, size, RAM_WINDOW_LO, LOAD_ADDR - RAM_WINDOW_LO) ||
-        !identity_mapped(s, size) || !identity_mapped(t, code))
-        return STOCK_UPDATE(argument);   /* blocks leak; stock carries on */
+        !identity_mapped(s, size) || !identity_mapped(t, code)) {
+        ((void (*)(void *))FW_SCI_FREE)(stage);
+        ((void (*)(void *))FW_SCI_FREE)(tramp);
+        return STOCK_UPDATE(argument);
+    }
 
     const uint32_t *img = (const uint32_t *)wos_ram_image;
     for (uint32_t i = 0; i < size / 4u; i++) stage[i] = img[i];   /* demand-pages */

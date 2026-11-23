@@ -31,11 +31,14 @@ while true; do
         # /bin/wtui is the core, in RAM (initramfs); its card apps are
         # /sdcard/.weaveros/bin/wtui-apps. One malloc arena: glibc otherwise
         # gives each thread its own (the apps inherit it too).
-        (while sleep 60; do
+        # Only rotate /tmp/wtui.log here; phoned owns /tmp/phoned.log and /tmp/mocord.log.
+        (trap 'kill "$sp" 2>/dev/null; exit 0' TERM INT
+         while true; do
+            sleep 60 &
+            sp=$!
+            wait "$sp" 2>/dev/null || break
             rotlog /tmp/wtui.log 262144
-            rotlog /tmp/phoned.log 262144
-            rotlog /tmp/mocord.log 524288
-        done) &
+         done) &
         logwatch=$!
         MALLOC_ARENA_MAX=1 /bin/wtui --tty "$CONSOLE_TTY" --data "$d" 2>>/tmp/wtui.log
         kill "$logwatch" 2>/dev/null

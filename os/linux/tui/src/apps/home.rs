@@ -1,88 +1,72 @@
-//! Home (Rune): a big clock with the mascot beside it, the date, a grouped
-//! card of what is going on (network, messages or missed calls, the alarm)
-//! and a dock of four tiles whose focus ring glides on a spring. Up, down or
-//! the right soft key open the menu grid; digits start dialling; the green
-//! key opens the call log.
+//! Home (a Rune view): a big clock with the mascot beside it, the date, a
+//! grouped card of what is going on (network, messages or missed calls,
+//! the alarm, apps at work off screen) and the dock: the first three pinned
+//! apps and Apps (design 3.4; the pins are the drawer's, `drawer::Conf`).
+//! The dock's focus ring glides on a spring. Up, down or the right soft key
+//! open the app drawer; digits start dialling; the green key opens the call
+//! log.
 
-use super::arrow;
-use crate::app::{Cx, Kind, Nav, Screen};
-use crate::gfx::{assets::*, Canvas, W};
+use super::drawer;
+use super::registry::{self, Entry};
+use crate::app::{Cx, Kind, Nav};
+use crate::gfx::assets::*;
 use crate::input::{Ev, Key};
-use crate::motion::{tok, Anim};
+use crate::rune::kit::{self, type_, AppIcon, Comp, MASCOT};
+use crate::rune::{act, act_arg, canvas, col, row, text, Act, El, Hl, Id, Tok, View, ViewScreen, Vx, C};
 use crate::ui::{self, BODY_H};
 
-pub struct Item {
-    pub name: &'static str,
-    pub icon: &'static [u8],
-}
-
-pub const ITEMS: [Item; 15] = [
-    Item { name: "Phone", icon: &ICON_PHONE },
-    Item { name: "Messages", icon: &ICON_MESSAGE },
-    Item { name: "Contacts", icon: &ICON_CONTACT },
-    Item { name: "Calls", icon: &ICON_HISTORY },
-    Item { name: "Network", icon: &ICON_SIGNAL },
-    Item { name: "Terminal", icon: &ICON_TERMINAL },
-    Item { name: "Apps", icon: &ICON_APPS },
-    Item { name: "Files", icon: &ICON_FOLDER },
-    Item { name: "Clock", icon: &ICON_ALARM },
-    Item { name: "Torch", icon: &ICON_TORCH },
-    Item { name: "Settings", icon: &ICON_SETTINGS },
-    Item { name: "Power", icon: &ICON_POWER },
-    Item { name: "Agent", icon: &ICON_AGENT },
-    Item { name: "Alerts", icon: &ICON_BELL },
-    Item { name: "Claude", icon: &ICON_SPARKLES },
-];
-
-/// Open item `i` of `ITEMS`: a core screen, or a card app (launcher).
-pub fn open(i: usize, cx: &mut Cx) -> Nav {
-    use super::card;
-    use crate::launcher::open as card_app;
-    let s: Box<dyn Screen> = match i {
-        0 => Box::new(super::dial::Dial::new(String::new())),
-        1 => Box::new(super::msgs::Inbox::new()),
-        2 => Box::new(super::contacts::Contacts::new()),
-        3 => Box::new(super::calllog::CallLog::new()),
-        4 => return card_app(cx, &card::NETWORK),
-        5 => return card_app(cx, &card::TERMINAL),
-        6 => return card_app(cx, &card::WAPPS),
-        7 => return card_app(cx, &card::FILES),
-        8 => return card_app(cx, &card::CLOCK),
-        9 => return card_app(cx, &card::TORCH),
-        10 => return card_app(cx, &card::SETTINGS),
-        12 => return card_app(cx, &card::AGENT),
-        13 => Box::new(super::notifs::screen()),
-        14 => return card_app(cx, &card::CLAUDE),
-        _ => Box::new(super::power::screen()),
-    };
-    Nav::Push(s)
-}
-
-pub struct Home {
-    sel: usize,
-    hx: Anim,
-    started: bool,
-}
-
-/// The dock: four big tiles (the rest are in the menu): Phone, Messages,
-/// Claude and Apps, the grid of everything (the owner's choice, design 3.4).
-const DOCK: [(&str, usize); 4] = [("Phone", 0), ("Messages", 1), ("Claude", 14), ("Apps", 99)];
+/// The dock: this many pins, then Apps.
+const DOCK_PINS: usize = 3;
 const TILE: i32 = 44;
 const DOCK_Y: i32 = BODY_H - TILE - 24;
+/// A status card row.
+const RH: i32 = 28;
+const DOCK: u16 = 1;
+/// The Apps tile's place in `DOCK`'s argument.
+const APPS: u16 = u16::MAX;
+
+pub struct Home {
+    /// the pinned apps on the dock
+    dock: Vec<Entry>,
+    /// the drawer state they were read from
+    gen: u64,
+}
+
+pub fn screen() -> ViewScreen {
+    ViewScreen::new(Home { dock: Vec::new(), gen: 0 })
+}
+
+fn drawer_screen() -> Nav {
+    Nav::Push(Box::new(drawer::screen()))
+}
 
 impl Home {
-    pub fn new() -> Self {
-        Home { sel: 0, hx: Anim::px(0.0, tok::SNAP), started: false }
+    /// The first pins, as apps (a wasm pin needs the index: read only then,
+    /// and not in a call).
+    fn load_dock(&mut self, cx: &Cx) {
+        let conf = drawer::conf(&cx.data);
+        self.gen = drawer::generation(&cx.data);
+        let pins: Vec<&String> = conf.pinned.iter().take(DOCK_PINS).collect();
+        let wasm = pins.iter().any(|p| p.starts_with("wasm:")) && cx.calls.is_empty();
+        let all = if wasm { registry::entries(&cx.data, true).0 } else { registry::builtins() };
+        self.dock = pins.iter().filter_map(|p| all.iter().find(|e| e.id == **p).cloned()).collect();
     }
-    fn tile_x(i: usize) -> i32 {
-        let gap = (W - 4 * TILE) / 5;
-        gap + i as i32 * (TILE + gap)
-    }
-    fn open_dock(&self, cx: &mut Cx) -> Nav {
-        match DOCK[self.sel].1 {
-            99 => Nav::Push(Box::new(super::menu::Menu::new())),
-            i => open(i, cx),
+
+    fn tile(&self, vx: &Vx, i: u16, ic: AppIcon, name: &str, badge: usize) -> El {
+        let k = vx.kit();
+        let key = Id::of("dock").mix(i as u64);
+        let focus = vx.focused(key);
+        let mut cell = col()
+            .w(TILE)
+            .items_center()
+            .focus_highlight(Hl::Tile)
+            .child(kit::app_tile(ic, focus, false, TILE).key(key).on_press(act(DOCK, i)))
+            .child(text(name.to_string()).font(type_::LABEL).color(if focus { k.c.text_base } else { k.c.text_muted }).mt(5));
+        if badge > 0 {
+            let w = Comp::Badge(badge.min(99) as u8).size().0;
+            cell = cell.child(kit::badge(k, badge).absolute(TILE - 2 - w / 2, -5));
         }
+        cell
     }
 }
 
@@ -115,123 +99,140 @@ fn greeting(cx: &Cx) -> (String, String) {
     (hello.to_string(), line)
 }
 
-impl Screen for Home {
+/// The status card's rows: (dot colour, what, value; a value of "data" is
+/// green).
+fn rows(cx: &Cx) -> Vec<(Tok, String, String)> {
+    let net = if !cx.st.up {
+        "Modem off".to_string()
+    } else if cx.st.registered() {
+        let o = if cx.st.oper.is_empty() { "Network".to_string() } else { cx.st.oper.clone() };
+        format!("{o} \u{b7} {}", cx.st.radio())
+    } else {
+        crate::modem::reg_name(cx.st.creg).to_string()
+    };
+    let data = if cx.st.cgatt == Some(true) { "data" } else { "" };
+    let mut rows = vec![(if cx.st.registered() { Tok::Ok } else { Tok::Danger }, net, data.to_string())];
+    let (hello, line) = greeting(cx);
+    let news = cx.notifs.list.iter().any(|n| !n.read && matches!(n.kind, crate::notif::NKind::Sms | crate::notif::NKind::Missed));
+    if news || !cx.calls.is_empty() {
+        let who = cx.notifs.list.iter().rev().find(|n| !n.read).map_or(String::new(), |n| n.title.clone());
+        rows.push((Tok::Accent, capital(&line), who));
+    }
+    if cx.clock.alarm_on {
+        rows.push((Tok::Dim, "Alarm".into(), format!("{:02}:{:02}", cx.clock.alarm.0, cx.clock.alarm.1)));
+    }
+    // apps still at work off screen (music playing, a reply coming): what
+    // they say, and which app (room for four rows above the dock)
+    for (app, label, _) in cx.apps.background().into_iter().take(3) {
+        if rows.len() < 4 {
+            rows.push((Tok::Accent, label, app.name.into()));
+        }
+    }
+    if rows.len() == 1 {
+        rows.push((Tok::Dim, hello, capital(&line)));
+    }
+    rows
+}
+
+fn clock(cx: &Cx) -> String {
+    let (h, m, _) = crate::local_hm();
+    let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
+    format!("{h:02}:{m:02}")
+}
+
+impl View for Home {
     fn title(&self) -> String {
         "WeaverOS".into()
     }
     fn kind(&self) -> Kind {
         Kind::Home
     }
-    fn keys(&self, _cx: &Cx) -> (String, String, String) {
+    fn keys(&self, _vx: &Vx, _cx: &Cx) -> (String, String, String) {
         ("Lock".into(), "Open".into(), "Apps".into())
     }
-    fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
-        if let Some(k) = arrow(e) {
-            match k {
-                Key::Left => self.sel = (self.sel + 3) % 4,
-                Key::Right => self.sel = (self.sel + 1) % 4,
-                Key::Up | Key::Down => return Nav::Push(Box::new(super::menu::Menu::new())),
-                _ => {}
-            }
-            return Nav::Stay;
+    fn enter(&mut self, cx: &mut Cx) {
+        if self.gen != drawer::generation(&cx.data) || self.dock.is_empty() {
+            self.load_dock(cx);
         }
+    }
+    fn stamp(&self, cx: &Cx) -> u64 {
+        // what the view shows from `cx`: the clock to the minute, the date,
+        // the card's rows, the badges, the pins
+        let mut id = Id::of(&clock(cx)).bytes(crate::clock_str("%A, %d %B").as_bytes());
+        for (c, what, val) in rows(cx) {
+            id = id.mix(c as u64).bytes(what.as_bytes()).bytes(val.as_bytes());
+        }
+        id.mix(cx.notifs.unread() as u64).mix(drawer::generation(&cx.data)).0
+    }
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        drawer::flush(&cx.data, !cx.calls.is_empty());
+        if self.gen != drawer::generation(&cx.data) {
+            self.load_dock(cx);
+        }
+        Nav::Stay
+    }
+    fn key(&mut self, e: Ev, _vx: &mut Vx, cx: &mut Cx) -> Option<Nav> {
         match e {
-            Ev::Press(Key::Ok) => self.open_dock(cx),
-            Ev::Press(Key::Call) => open(3, cx),
+            Ev::Press(Key::Up | Key::Down) | Ev::Press(Key::SoftR) => Some(drawer_screen()),
+            Ev::Press(Key::Call) => Some(Nav::Push(Box::new(super::calllog::CallLog::new()))),
             Ev::Press(Key::SoftL) => {
                 cx.locked = true;
-                Nav::Stay
+                Some(Nav::Stay)
             }
-            Ev::Press(Key::SoftR) => Nav::Push(Box::new(super::menu::Menu::new())),
-            Ev::Press(Key::Digit(d)) => Nav::Push(Box::new(super::dial::Dial::new(((b'0' + d) as char).to_string()))),
-            Ev::Press(Key::Star) => Nav::Push(Box::new(super::dial::Dial::new("*".into()))),
-            Ev::Press(Key::Hash) => Nav::Push(Box::new(super::dial::Dial::new("#".into()))),
-            _ => Nav::Stay,
+            // digits, * and # start dialling
+            Ev::Press(k @ (Key::Digit(_) | Key::Star | Key::Hash)) => {
+                let c = match k {
+                    Key::Digit(d) => (b'0' + d) as char,
+                    Key::Star => '*',
+                    _ => '#',
+                };
+                Some(Nav::Push(Box::new(super::dial::Dial::new(c.to_string()))))
+            }
+            _ => None,
         }
     }
-    fn advance(&mut self, dt: f64) -> bool {
-        self.hx.advance(dt)
+    fn on(&mut self, a: Act, _vx: &mut Vx, cx: &mut Cx) -> Nav {
+        let i = act_arg(a);
+        if i == APPS {
+            return drawer_screen();
+        }
+        let Some(e) = self.dock.get(i as usize) else { return Nav::Stay };
+        let id = e.id.clone();
+        let nav = e.open(cx);
+        if matches!(nav, Nav::Push(_)) {
+            drawer::update(&cx.data, !cx.calls.is_empty(), &mut |c| c.launched(&id));
+        }
+        nav
     }
-    fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
-        let t = &cx.t;
-        use crate::gfx::assets::{M11, M13, M52, R11, R13};
-        // the clock, the date, and the mascot beside them
-        let (h, m, _) = crate::local_hm();
-        let h = if cx.prefs.clock24 { h } else { (h + 11) % 12 + 1 };
-        g.tx(&M52, ui::CX0 - 2, 50, &format!("{h:02}:{m:02}"), t.ink);
-        g.tx(&R13, ui::CX0, 72, &crate::clock_str("%A, %d %B"), t.dim);
-        cx.mascot.draw(g, t, W - ui::GUTTER - 62, 2, 60, true, ui::calm());
-
-        // what is going on, one row each: a dot, what, a value
-        let net = if !cx.st.up {
-            "Modem off".to_string()
-        } else if cx.st.registered() {
-            let o = if cx.st.oper.is_empty() { "Network".to_string() } else { cx.st.oper.clone() };
-            format!("{o} \u{b7} {}", cx.st.radio())
-        } else {
-            crate::modem::reg_name(cx.st.creg).to_string()
-        };
-        let data = if cx.st.cgatt == Some(true) { "data" } else { "" };
-        let mut rows: Vec<(u32, String, String)> = vec![(if cx.st.registered() { t.ok } else { t.danger }, net, data.into())];
-        let (hello, line) = greeting(cx);
-        let news = cx.notifs.list.iter().any(|n| !n.read && matches!(n.kind, crate::notif::NKind::Sms | crate::notif::NKind::Missed));
-        if news || !cx.calls.is_empty() {
-            let who = cx.notifs.list.iter().rev().find(|n| !n.read).map_or(String::new(), |n| n.title.clone());
-            rows.push((t.accent, capital(&line), who));
-        }
-        if cx.clock.alarm_on {
-            rows.push((t.dim, "Alarm".into(), format!("{:02}:{:02}", cx.clock.alarm.0, cx.clock.alarm.1)));
-        }
-        // apps still at work off screen (music playing, a reply coming):
-        // what they say, and which app (room for four rows above the dock)
-        for (app, label, _) in cx.apps.background().into_iter().take(3) {
-            if rows.len() < 4 {
-                rows.push((t.accent, label, app.name.into()));
-            }
-        }
-        if rows.len() == 1 {
-            rows.push((t.dim, hello, capital(&line)));
-        }
-        const RH: i32 = 28;
-        let (x0, w) = (ui::GUTTER, W - 2 * ui::GUTTER);
-        let y0 = 86;
-        ui::surface(g, t, x0, y0, w, rows.len() as i32 * RH, ui::R_CARD);
-        for (i, (dot, what, val)) in rows.iter().enumerate() {
-            let y = y0 + i as i32 * RH;
-            if i > 0 {
-                g.hline(x0 + ui::PAD, y, w - 2 * ui::PAD, t.sep);
-            }
-            g.disc(ui::CX0 + 3, y + RH / 2, 3, *dot);
-            let vw = if val.is_empty() { 0 } else { crate::gfx::tw(&R11, val).min(80) + 8 };
-            g.tx_fit(&M13, ui::CX0 + 12, y + 18, what, ui::CX1 - ui::CX0 - 12 - vw, t.ink);
-            if !val.is_empty() {
-                g.tx_fit(&R11, ui::CX1 - vw + 8, y + 18, val, vw - 8, if *val == "data" { t.ok } else { t.dim });
-            }
-        }
-
-        // the dock
-        let tx = Home::tile_x(self.sel) as f64;
-        if !self.started {
-            self.started = true;
-            self.hx.snap(tx);
-        }
-        self.hx.set_target(tx);
-        ui::tile_ring(g, t, self.hx.value().round() as i32, DOCK_Y, TILE);
-        for (i, (name, item)) in DOCK.iter().enumerate() {
-            let x = Home::tile_x(i);
-            let icon: &[u8] = if *item == 99 { &ICON_APPS } else { ITEMS[*item].icon };
-            ui::tile(g, t, x, DOCK_Y, TILE, icon, i == self.sel);
-            g.tx_center(&M11, x + TILE / 2, DOCK_Y + TILE + 16, name, if i == self.sel { t.ink } else { t.dim });
-            // unread messages on the Messages tile, every alert on Apps
-            let n = match *item {
-                1 => cx.notifs.list.iter().filter(|n| !n.read && n.kind == crate::notif::NKind::Sms).count(),
-                99 => cx.notifs.unread(),
+    fn view(&self, vx: &Vx, cx: &Cx) -> El {
+        let k = vx.kit();
+        let sms = cx.notifs.list.iter().filter(|n| !n.read && n.kind == crate::notif::NKind::Sms).count();
+        let unread = cx.notifs.unread();
+        let rows = rows(cx);
+        let card = kit::card(k).absolute(ui::GUTTER, 86).w(crate::gfx::W - 2 * ui::GUTTER).separators().children(rows.into_iter().map(|(dot, what, val)| {
+            let green = val == "data";
+            row().h(RH).px(ui::PAD).items_start()
+                .child(kit::dot(C::T(dot)).size(6, 6).mt(11))
+                .child(text(what).font(type_::BODY).truncate().grow().ml(6).mt(5))
+                .maybe((!val.is_empty()).then(|| text(val).font(type_::CAPTION).color(if green { k.c.success } else { k.c.text_muted }).truncate().max_w(80).ml(8).mt(7)))
+        }));
+        let n = self.dock.len() as i32 + 1;
+        let gap = (crate::gfx::W - n * TILE) / (n + 1);
+        let tiles = self.dock.iter().enumerate().map(|(i, e)| {
+            let badge = match e.id.as_str() {
+                "messages" => sms,
+                "alerts" => unread,
                 _ => 0,
             };
-            if n > 0 {
-                ui::badge(g, t, x + TILE - 2, DOCK_Y + 2, n);
-            }
-        }
+            self.tile(vx, i as u16, e.icon, &e.name, badge)
+        });
+        let dock = row().key("dock").absolute(0, DOCK_Y).w_full().px(gap).gap(gap).role("menubar").focus_group().children(tiles).child(self.tile(vx, APPS, AppIcon::Mask(&ICON_APPS), "Apps", unread));
+        col().w_full().h_full()
+            .child(text(clock(cx)).font(&M52).absolute(ui::CX0 - 2, 50 - M52.ascent))
+            .child(text(crate::clock_str("%A, %d %B")).font(&R13).color(k.c.text_muted).absolute(ui::CX0, 72 - R13.ascent))
+            .child(canvas(MASCOT).size(60, 60).absolute(crate::gfx::W - ui::GUTTER - 62, 2))
+            .child(card)
+            .child(dock)
     }
 }
 
@@ -239,4 +240,37 @@ impl Screen for Home {
 fn capital(s: &str) -> String {
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rune::focus::Dir;
+    use crate::rune::tree::Tree;
+
+    #[test]
+    fn the_dock_is_the_first_three_pins_and_apps() {
+        let _l = drawer::test_lock();
+        let d = std::env::temp_dir().join(format!("wtui-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let cx = Cx::new(d.clone(), true, crate::modem::Modem::proxy().0, crate::notif::Store::memory());
+        let mut h = Home { dock: Vec::new(), gen: 0 };
+        h.load_dock(&cx);
+        assert_eq!(h.dock.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Phone", "Messages", "Claude"]);
+        drawer::update(&d, false, &mut |c| {
+            c.unpin("phone");
+            c.pin("music");
+            c.pin("calc");
+        });
+        h.load_dock(&cx);
+        assert_eq!(h.dock.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Messages", "Claude", "Music"]);
+        let mut t = Tree::new(240, BODY_H);
+        t.commit(h.view(&Vx::default(), &cx), &cx.t);
+        assert_eq!(t.focus_key(), Some(Id::of("dock").mix(0)));
+        // Left from the first wraps to Apps (a menubar)
+        assert!(t.move_focus(Dir::Left));
+        assert_eq!(t.focus_key(), Some(Id::of("dock").mix(APPS as u64)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

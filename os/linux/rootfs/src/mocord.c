@@ -945,34 +945,39 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 static void on_ill(int sig, siginfo_t *si, void *ctx)
 {
 	mcontext_t *mc = &((ucontext_t *)ctx)->uc_mcontext;
-	uint16_t h1 = *(uint16_t *)mc->arm_pc, h2 = *(uint16_t *)(mc->arm_pc + 2);
+	uint16_t h1 = 0, h2 = 0;
 	struct sigbuf b = { .fd = 2 };
 
 	(void)sig;
 	(void)si;
-	if ((mc->arm_cpsr & 0x20) && (h1 & 0xEF00) == 0xEE00 && ((h2 >> 8) & 15) == 15) {
-		if ((h1 & 0x10) && (h2 >> 12) != 15)	/* MRC p15: reads as 0 */
-			*reg(mc, h2 >> 12) = 0;
-		mc->arm_pc += 4;
-		it_advance(mc);
-		return;
-	}
-	if (!(mc->arm_cpsr & 0x20)) {	/* ARM mode MRC/MCR p15 (cache maintenance, */
-		uint32_t w = *(uint32_t *)mc->arm_pc;	/* e.g. the v7 flush-all in _VBC_DMA_Open) */
+	if (pc_readable(mc->arm_pc) && pc_readable(mc->arm_pc + 2)) {
+		h1 = *(uint16_t *)mc->arm_pc;
+		h2 = *(uint16_t *)(mc->arm_pc + 2);
 
-		if ((w & 0x0F000F10) == 0x0E000F10) {
-			uint32_t rt = (w >> 12) & 15;
-
-			if ((w & (1u << 20)) && rt != 15)	/* MRC reads as 0: CLIDR 0 ends the loop */
-				*reg(mc, rt) = 0;
+		if ((mc->arm_cpsr & 0x20) && (h1 & 0xEF00) == 0xEE00 && ((h2 >> 8) & 15) == 15) {
+			if ((h1 & 0x10) && (h2 >> 12) != 15)	/* MRC p15: reads as 0 */
+				*reg(mc, h2 >> 12) = 0;
 			mc->arm_pc += 4;
+			it_advance(mc);
 			return;
 		}
-	}
-	if ((mc->arm_cpsr & 0x20) && (h1 == 0xBF30 || h1 == 0xBF20)) {	/* WFI / WFE */
-		mc->arm_pc += 2;
-		it_advance(mc);
-		return;
+		if (!(mc->arm_cpsr & 0x20) && !(mc->arm_pc & 3)) {	/* ARM mode MRC/MCR p15 */
+			uint32_t w = *(uint32_t *)mc->arm_pc;	/* e.g. the v7 flush-all in _VBC_DMA_Open */
+
+			if ((w & 0x0F000F10) == 0x0E000F10) {
+				uint32_t rt = (w >> 12) & 15;
+
+				if ((w & (1u << 20)) && rt != 15)	/* MRC reads as 0: CLIDR 0 ends the loop */
+					*reg(mc, rt) = 0;
+				mc->arm_pc += 4;
+				return;
+			}
+		}
+		if ((mc->arm_cpsr & 0x20) && (h1 == 0xBF30 || h1 == 0xBF20)) {	/* WFI / WFE */
+			mc->arm_pc += 2;
+			it_advance(mc);
+			return;
+		}
 	}
 	sb_puts(&b, "!! illegal instruction at ");
 	sb_hex(&b, mc->arm_pc, 0, 1);
@@ -2724,10 +2729,16 @@ static void tx_run(unsigned ms)
 			sim_coal_check();
 			sigprocmask(SIG_SETMASK, &old, NULL);
 		}
-		if (lte_poll && !TX_EXEC && !irq_pending)
+		if (lte_poll && !TX_EXEC && !irq_pending) {
+			sigprocmask(SIG_BLOCK, &async, &old);
 			lte_resp_poll();
-		if (sec_poll && !TX_EXEC && !irq_pending)
+			sigprocmask(SIG_SETMASK, &old, NULL);
+		}
+		if (sec_poll && !TX_EXEC && !irq_pending) {
+			sigprocmask(SIG_BLOCK, &async, &old);
 			sec_check(1);
+			sigprocmask(SIG_SETMASK, &old, NULL);
+		}
 		deliver_pending();
 	}
 	if (tx_timer) {

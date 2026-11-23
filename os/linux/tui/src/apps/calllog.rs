@@ -53,6 +53,7 @@ pub struct CallLog {
 }
 
 impl CallLog {
+    #[inline(never)] // several openers (drawer, Home, routes): one copy in the core
     pub fn new() -> Self {
         CallLog { list: List::new(), recs: Vec::new(), names: Vec::new() }
     }

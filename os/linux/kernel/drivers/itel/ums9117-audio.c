@@ -1779,8 +1779,8 @@ static ssize_t fm_store(struct device *dev, struct device_attribute *attr,
 				uaud_power_off(a);
 			}
 		}
-	} else if (a->ss && a->running) {
-		ret = -EBUSY;		/* a sound is playing; try again after it */
+	} else if (a->ss) {
+		ret = -EBUSY;		/* playback stream open; try again after it closes */
 	} else if (a->cs) {
 		ret = -EBUSY;		/* the microphone is recording */
 	} else if (!a->fm || a->rate != v) {

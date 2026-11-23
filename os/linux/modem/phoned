@@ -329,6 +329,7 @@ data_down() {
     ip route del default dev mdm0 2>/dev/null
     ip addr flush dev mdm0 2>/dev/null
     at 'AT+CGATT=0' >/dev/null
+    at "!set:$NETIF:0" >/dev/null
 }
 
 # Mobile data on SIM 2 (DATASIM=2, only when SIM 2 is ready): standard AT on
@@ -376,8 +377,12 @@ data_up2() {
 }
 data_check2() {
     lostwhy="?"
+    a=$(word $NETIF2) || return
+    [ "$a" = 0 ] && { lostwhy="SIM 2: no address"; return; }
     g=$(at2 'AT+CGATT?') || return
     case $g in *'CGATT: 0'*) lostwhy="SIM 2: GPRS detached"; return ;; *'CGATT: 1'*) ;; *) return ;; esac
+    r=$(at2 'AT+CGREG?') || return
+    case $r in *'CGREG: '*',1'*|*'CGREG: '*',5'*) ;; *'CGREG:'*) lostwhy="SIM 2: GPRS not registered"; return ;; *) return ;; esac
     c=$(at2 'AT+CGACT?') || return
     echo "$c" | grep -q '^+CGACT: *1,1' || { lostwhy="SIM 2: context 1 not active"; return; }
     lostwhy=""
@@ -519,7 +524,12 @@ data_check() {
 # it open, drop the stale address so data_up activates it again, configure
 # mdm0. No modem restart.
 reconnect() {
-    [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ] && { data_up2; return; }
+    if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then
+        at2 'AT+CGACT?' | grep -q '^+CGACT: *1,1' && T=30 at2 'AT+CGACT=0,1' >/dev/null 2>&1
+        at "!set:$NETIF2:0" >/dev/null
+        data_up2
+        return
+    fi
     at 'AT+CGATT?' | grep -q 'CGATT: 1' || attach || return 1
     at 'AT+CGACT?' | grep -q '^+CGACT: *1,1' && atc -q -t 30 'AT+CGACT=0,1' >/dev/null 2>&1
     at "!set:$NETIF:0" >/dev/null

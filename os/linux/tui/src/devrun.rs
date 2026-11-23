@@ -71,7 +71,7 @@ const NEVER_WORD: &[&str] = &["halt", "shutdown", "mtd", "ubi"];
 /// /dev nodes that are harmless.
 const DEV_OK: &[&str] = &["/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/stdin", "/dev/stdout", "/dev/stderr"];
 /// Places a writing program may not name.
-const SYSTEM: &[&str] = &["/proc", "/sys", "/etc", "/bin", "/sbin", "/lib", "/usr", "/sdcard/.weaveros", "/boot", "/root"];
+const SYSTEM: &[&str] = &["/proc", "/sys", "/etc", "/bin", "/sbin", "/lib", "/usr", "/sdcard/.weaveros", "/boot", "/root", "/tmp", "/run", "/var", "/mnt"];
 
 /// Split a command line into words: spaces, 'single' and "double" quotes,
 /// backslash. Anything else (| ; & < > ` $) stays literal, there is no shell.
@@ -109,10 +109,14 @@ pub fn split(s: &str) -> Result<Vec<String>, String> {
 }
 
 fn under(arg: &str, dir: &str) -> bool {
-    // the path appears anywhere in the argument (`-o/etc/x`, `--out=/etc/x`)
+    // Match the directory at the start of a path value (`/tmp`, `--out=/tmp`,
+    // `-o/tmp`), never inside a legitimate subpath like `/sdcard/tmp`.
     arg.match_indices(dir).any(|(i, _)| {
+        let boundary = i == 0
+            || arg.as_bytes()[i - 1] == b'='
+            || (arg.starts_with('-') && !arg.starts_with("--") && i == 2);
         let rest = &arg[i + dir.len()..];
-        rest.is_empty() || rest.starts_with('/')
+        boundary && (rest.is_empty() || rest.starts_with('/'))
     })
 }
 
@@ -200,12 +204,22 @@ fn sd_ok(r: &str) -> bool {
     inside("/sdcard") && !inside("/sdcard/.weaveros")
 }
 
-/// The arguments that may be paths: the plain ones and the value of `--opt=value`
-/// (URLs and bare options are left out).
+/// The arguments that may be paths: plain args, `--opt=value`, and attached
+/// short path flags like `-o/path`, `-O/path`, `-t/path`, `-f/path`, `-d/path`.
 fn path_args(argv: &[String]) -> Vec<String> {
     argv.iter()
         .skip(1)
-        .filter_map(|a| if a.starts_with('-') { a.split_once('=').map(|x| x.1) } else { Some(a.as_str()) })
+        .filter_map(|a| {
+            if !a.starts_with('-') {
+                Some(a.as_str())
+            } else if let Some((_, v)) = a.split_once('=') {
+                Some(v)
+            } else if a.len() > 2 && matches!(a.as_bytes()[1], b'o' | b'O' | b't' | b'f' | b'd' | b'C') {
+                Some(&a[2..])
+            } else {
+                None
+            }
+        })
         .filter(|p| !p.is_empty() && !p.contains("://"))
         .map(String::from)
         .collect()

@@ -871,6 +871,10 @@ static void eapol_rx(const uint8_t *f, size_t len)
 		{
 			uint8_t tmp[1600];
 
+			if (blen > sizeof(tmp) - 4) {
+				L("eapol: oversized body %zu", blen);
+				return;
+			}
 			memcpy(tmp, e, 4 + blen);
 			memset(tmp + 4 + 77, 0, 16);
 			hmac_sha1(W.ptk, 16, tmp, 4 + blen, mic);
@@ -1806,19 +1810,28 @@ static int client(int argc, char **argv)
 	int s, i, scanning = !strcmp(argv[0], "scan");
 	ssize_t r;
 
-	n = snprintf(line, sizeof(line), "%s", argv[0]);
+	int w = snprintf(line, sizeof(line), "%s", argv[0]);
+	if (w < 0 || (size_t)w >= sizeof(line) - 2)
+		return fprintf(stderr, "wcnd: command too long\n"), 1;
+	n = (size_t)w;
 	if (!strcmp(argv[0], "connect") || !strcmp(argv[0], "forget")) {
 		/* SSID and password as hex: any bytes survive */
 		for (i = 1; i < argc && i < 3; i++) {
 			const char *v = argv[i];
 
+			if (n >= sizeof(line) - 3)
+				break;
 			line[n++] = ' ';
 			for (; *v && n < sizeof(line) - 3; v++)
 				n += sprintf(line + n, "%02x", (unsigned char)*v);
 		}
 	} else {
-		for (i = 1; i < argc; i++)
-			n += snprintf(line + n, sizeof(line) - n, " %s", argv[i]);
+		for (i = 1; i < argc; i++) {
+			w = snprintf(line + n, sizeof(line) - n, " %s", argv[i]);
+			if (w < 0 || (size_t)w >= sizeof(line) - n - 2)
+				return fprintf(stderr, "wcnd: command too long\n"), 1;
+			n += (size_t)w;
+		}
 	}
 	line[n++] = '\n';
 	line[n] = 0;

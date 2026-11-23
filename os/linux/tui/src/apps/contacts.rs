@@ -27,7 +27,7 @@ pub fn load_from(data: &std::path::Path) -> Vec<Contact> {
             out.push(c);
         }
     }
-    out.sort_by_key(|c| c.name.to_lowercase());
+    crate::sort::by_key(&mut out, |c| c.name.to_lowercase());
     out
 }
 
@@ -126,6 +126,7 @@ pub struct Contacts {
 }
 
 impl Contacts {
+    #[inline(never)] // several openers (drawer, routes): one copy in the core
     pub fn new() -> Self {
         Contacts { list: List::new(), all: Vec::new(), sim: Vec::new(), reading: false }
     }

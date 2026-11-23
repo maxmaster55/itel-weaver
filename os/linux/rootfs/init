@@ -104,8 +104,10 @@ export CONSOLE_TTY=/dev/${tty:-tty1}
 /bin/getty-loop &
 gp=$!
 # Keep PID 1 dedicated to reaping orphaned children while getty-loop/wtui run.
+# Wait specifically on $gp (bare `wait` blocks on long-lived background jobs like
+# gsmdspd/ttyGS0 and would never respawn getty-loop).
 while true; do
-    wait
+    wait "$gp"
     kill -0 "$gp" 2>/dev/null || { /bin/getty-loop & gp=$!; }
     sleep 1
 done

@@ -557,6 +557,8 @@ fn flusher_loop() {
                         }
                     }
                     Err(_) if !force_all => {
+                        // Stop an async drain pass on error so the 30 s RETRY backoff is respected.
+                        s.async_flush = false;
                         s.q.requeue_failed(item, now + RETRY);
                     }
                     Err(_) => {}
@@ -675,7 +677,9 @@ pub fn remove(p: impl AsRef<Path>, when: When) -> io::Result<()> {
     submit(p.as_ref(), Op::Remove, when)
 }
 pub fn read_to_string(p: impl AsRef<Path>) -> io::Result<String> {
-    let p = p.as_ref();
+    read_to_string_path(p.as_ref())
+}
+fn read_to_string_path(p: &Path) -> io::Result<String> {
     let mut s = state();
     loop {
         if s.active.iter().any(|a| a == p) {

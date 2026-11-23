@@ -534,10 +534,11 @@ void loader_main(void)
 	}
 	line(buf, GREEN);
 
+	extern uint8_t __bss_end[];
 	zsize = (uint32_t)(zimage_end - zimage_start);
 	if (be32(dtb) != 0xd00dfeedu || dsize > 0x10000 ||
 	    zsize < 0x10000 || ZIMAGE_ADDR + zsize > DTB_ADDR ||
-	    (uint32_t)dtb_arch_end > ZIMAGE_ADDR)	/* source must not overlap the copies */
+	    (uint32_t)__bss_end > ZIMAGE_ADDR)	/* loader + bss must not overlap the copies */
 		stop("4 payload is damaged");
 	copy_words(DTB_ADDR, dtb, dsize);
 	if (patch_rate((uint8_t *)DTB_ADDR, dsize, ra) < 1)

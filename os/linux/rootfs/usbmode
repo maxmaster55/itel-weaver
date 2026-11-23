@@ -49,6 +49,11 @@ card_services_start() {
     if [ -f "$CARD_DIR/.weaveros/swap" ] && ! grep -q "^$CARD_DIR/" "$PROC_SWAPS" 2>/dev/null; then
         swapon "$CARD_DIR/.weaveros/swap" 2>/dev/null
     fi
+    if [ -d /sys/class/net/usb0 ] && [ -x /bin/gsmdspd ] && ! pidof gsmdspd >/dev/null 2>&1; then
+        gsmdspd >"$KMSG" 2>&1 </dev/null &
+    fi
+    [ -f "$CARD_DIR/.weaveros/remote/link.conf" ] && [ -f "$CARD_DIR/.weaveros/remote/remote-link.sh" ] &&
+        sh "$CARD_DIR/.weaveros/remote/remote-link.sh" start >"$KMSG" 2>&1
     [ -f "$CARD_DIR/.weaveros/mocord/phoned" ] && sh "$CARD_DIR/.weaveros/mocord/phoned" start >"$KMSG" 2>&1
     return 0
 }
@@ -77,8 +82,10 @@ stop_proc() {
 # card: before the card goes it starts again with its data in RAM (the apps
 # end with it), and with its data on the card again when the card is back
 wtui_on_card() {
-    p=$(pidof wtui 2>/dev/null | cut -d' ' -f1)
-    [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q " $CARD_DIR/"
+    for p in $(pidof wtui 2>/dev/null); do
+        tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q " $CARD_DIR/" && return 0
+    done
+    return 1
 }
 wtui_restart() {
     stop_proc wtui
@@ -87,7 +94,11 @@ wtui_restart() {
 card_from_phone() {
     card_mounted || return 0
     [ -f "$CARD_DIR/.weaveros/mocord/phoned" ] && sh "$CARD_DIR/.weaveros/mocord/phoned" stop >"$KMSG" 2>&1
+    [ -f "$CARD_DIR/.weaveros/remote/remote-link.sh" ] && sh "$CARD_DIR/.weaveros/remote/remote-link.sh" stop >"$KMSG" 2>&1
     stop_proc mocord
+    stop_proc gsmdspd
+    stop_proc wcnd
+    stop_proc dbclient
     was_wtui_on_card=0
     if wtui_on_card; then
         was_wtui_on_card=1
@@ -218,5 +229,6 @@ extra "$mode"
 echo "$mode" > "$STATE"
 rm -f "$NEXT_STATE"
 # back from files mode: wtui keeps its data on the card again (and has its card apps)
-[ "$old" = files ] && [ "$mode" != files ] && ! wtui_on_card && (sleep 1; wtui_restart) &
+# Close inherited stdout/stderr so callers using Command::output() do not block.
+[ "$old" = files ] && [ "$mode" != files ] && ! wtui_on_card && (sleep 1; wtui_restart) >"$KMSG" 2>&1 </dev/null &
 echo "$mode"

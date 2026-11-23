@@ -74,6 +74,7 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    #[inline(never)] // several openers (drawer, routes): one copy in the core
     pub fn new() -> Self {
         Inbox { list: List::new(), th: Vec::new(), loading: true }
     }
@@ -128,7 +129,7 @@ impl Screen for Inbox {
                     None => th.push(Thread { name: book.iter().find(|c| contacts::same(&c.num, &num)).map(|c| c.name.clone()), num, last: String::new(), date: String::new(), n: 0, draft: Some(text) }),
                 }
             }
-            th.sort_by(|a, b| b.date.cmp(&a.date));
+            crate::sort::by(&mut th, |a, b| b.date.cmp(&a.date));
             self.th = th;
             self.list.n = self.th.len();
             self.list.set(self.list.sel);
