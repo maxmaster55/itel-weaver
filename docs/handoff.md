@@ -2,7 +2,30 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-24 (Full Web Browser + YouTube App + Wireless EDGE OTA)
+## Latest handoff — 2026-11-24 (Self-Improving On-Phone OTA "Update now / Later" + Resilient YouTube Relay + Safe 4G/LTE Fallback)
+
+### 0b. On-Phone "Update now / Later" OTA System, Resilient YouTube Relay & Safe LTE Fallback (2026-11-24)
+- **Live Browser + YouTube build (`7ee9290`, `56e0eb8f...`, `wtui-apps` `33e1c4d2...`) OTA-flashed & verified live on phone over Vodafone EDGE:**
+  - `wota write` + `wota verify` (`20/140` changed blocks, `MATCH: all 0x1180000 bytes equal`, `ALLOW_AFTER=N`), rebooted cleanly (`uptime_s: 357`), verified encrypted SSH tunnel `127.0.0.1:8790` to `dubai-vm`'s `yt-relay.py` live from the phone (`GET /health -> 200`, live `/search`, `/thumb`, `/info` used by the owner on the phone!).
+- **Fixed YouTube "needs cookies" & Made `yt-relay.py` + YouTube App Much More Reliable (`scripts/yt-relay.py`, `os/linux/tui/src/apps/youtube/{player,mod}.rs`):**
+  - `dubai-vm` (Oracle Cloud IP `139.185.38.211`) hits YouTube's cloud-IP sign-in check, while `max-l5` (residential IP `156.207.221.244`) extracts YouTube streams cleanly with **zero cookies**.
+  - Upgraded `scripts/yt-relay.py` with `--upstream http://100.125.99.73:8790` (so `dubai-vm` serves `/search`, `/info`, `/thumb` locally and proxies `/audio` + `/video` over private Tailscale to `max-l5`), **PTS-ordered audio+video WYT1 interleaving** (frame 1 arrives within 2 KB of stream start, perfectly synced to MP3 audio!), `StableServer` (`daemon_threads`, `allow_reuse_address`, 35 s socket timeouts), concurrency cap (`Semaphore(3)`), `os.killpg` process-tree cleanup (zero zombie `ffmpeg`), HLS `-protocol_whitelist`, and auto-restarting supervisor loops on both `max-l5` and `dubai-vm`.
+  - Upgraded `apps/youtube/{player,mod}.rs`: automatic 3-try reconnect from `POS_MS` on mid-stream EDGE drops, audio-priority JPEG decode pacing (`220 ms` EDGE / `90 ms` Wi-Fi) so single-core ARMv7 audio never stutters, and immediate cancellation of background list/poster thumbnail downloads when opening `Watch` or starting playback so 100% of EDGE bandwidth feeds the stream.
+- **On-Phone "Update ready — Update now / Later" OTA System (`os/linux/tui/src/apps/ota.rs`, `src/bin/wtui.rs`, `src/apps/settings.rs`, `scripts/ota-stage-edge.py`, `docs/roadmap-auto.md`):**
+  - Staged updates write `/sdcard/.weaveros/ota/pending.conf` (via `scripts/ota-stage-edge.py`, never force-rebooting without the owner's consent).
+  - `wtui` core polls `pending.conf` every 15 s when awake & idle on Home (never during calls, lock, or alarms), posts an Alert, and displays a Rune dialog showing title, changelog bullets, battery check, and **`Update now`** / **`Later`** buttons. Tapping **`Later`** snoozes the popup while keeping the update ready in **Settings > System update** (`apps/settings.rs`).
+  - Tapping **`Update now`** verifies all SHA-256s on a background thread, backs up previous files to `/sdcard/.weaveros/ota/prev/`, installs `wtui-apps` / `phoned` / `mocord`, flashes **only** `/dev/userimg` via `wota write` + `wota verify` (always restoring `allow_write=0`), logs to `history.log`, and reboots cleanly (or finishes without reboot for apps-only updates!).
+- **4G/LTE Diagnostics & Safe Fallback (`os/linux/modem/phoned`):**
+  - Live `phoned.log` on the phone confirmed `LTE=1` hit `nam.c:0x37fb (NAM_IND_AS_AL_powerOn_Confirm failure!)` (the 20 s LTE DSP VERSION timeout documented in `docs/lte.md`: LTE DSP only boots reliably after a real cold power-off/on, NOT warm `reboot -f`, and deep LTE data testing requires a USB session because failed LTE runs can wedge GSM until a battery/power cycle).
+  - Added 5 s `MNC_CTX` startup wait and automatic safe fallback to 2G GSM/EDGE in `os/linux/modem/phoned` after 2 consecutive LTE asserts (`nam.c`/`LTE_ADX`/`mar_pal_mimoon`/`dsp assert`) so toggling 4G/LTE never traps the phone in an endless no-signal loop (`scripts/test-phoned.sh`: all passed). Also staging updated `mocord` (`e69011fc...` with 42 MB RAM `lte_lock()` + per-job `secbounce`) and `phoned` alongside the OTA.
+- **Verification & Build Artifacts:**
+  - `cargo test`: **258 unit + 14 integration + 144 core-only PASS**; `clippy`: **0 errors**; `scripts/test-phoned.sh`: **all passed**.
+  - ARM `build-linux.sh`: **PASS**:
+    - `user-linux.bin`: `sha256 6ea85f24d729bb448a9842f8d52aa11315a23a943ef0c9d70e523bc74c10ec5b` (`free 0x15585c`)
+    - `wtui-apps`: `sha256 4b576d790a717ddc703fa90995a978a4f788e16a4c0ae9d145cd214245285e92` (`5,656,940 B`)
+    - `phoned`: `sha256 3ef15375a05cbf91014011d59f007be8673036ecfbf6bf6acbcfa280db5b0657`
+    - `mocord`: `sha256 e69011fc0ad9b21aa886cd7139fa442f98494788805503cca5991c43ff67ecdf`
+    - Total EDGE delta bundle: `5.13 MB`.
 
 ### 0a. Full Web Browser & YouTube App + Wireless EDGE OTA (2026-11-24)
 - **Previous build (`c8f0f24`, `f0a665d9...`, `wtui-apps` `484ca81d...`, `remote-link.sh` `-K 15 -I 60`) flashed live over Vodafone 2G/EDGE via `dubai-vm` (`127.0.0.1:4760`):**

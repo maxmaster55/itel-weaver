@@ -259,7 +259,9 @@ impl YouTube {
         }
     }
 
-    fn open_watch(&self, item: VideoItem) -> Nav {
+    fn open_watch(&mut self, item: VideoItem) -> Nav {
+        // Stop background list thumbnail fetches so EDGE bandwidth goes 100% to Watch/stream
+        self.thumb_job = None;
         Nav::Push(Box::new(Watch::new(item, self.conf.clone(), self.relay_ok, self.relay_media)))
     }
 
@@ -773,6 +775,8 @@ impl Watch {
             cx.say("Set yt-relay URL in Menu for playback");
             return;
         }
+        // Cancel pending poster download so EDGE bandwidth goes 100% to media streaming
+        self.poster_job = None;
         cx.snd.stop();
         let q = self.conf.quality.effective(cx.host).to_string();
         let dur_s = self.details.as_ref().map_or(self.item.duration_s, |d| d.duration_s.max(self.item.duration_s));

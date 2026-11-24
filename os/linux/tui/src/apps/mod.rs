@@ -15,6 +15,7 @@ pub mod home;
 pub mod lock;
 pub mod msgs;
 pub mod notifs;
+pub mod ota;
 pub mod power;
 pub mod registry;
 pub mod route;

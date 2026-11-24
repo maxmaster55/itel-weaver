@@ -285,6 +285,7 @@ pub fn main_page() -> Page {
             it("Developer", "what an agent on a computer may do", "", Kind::Open(|| Box::new(developer())))
                 .value(|cx| if cx.prefs.dev_shell { "shell on".into() } else { String::new() }),
             it("USB", "network, files, keyboard, mouse", "", Kind::Open(|| Box::new(Usb::new()))).value(|cx| usb_name(&cx.prefs.usb).into()),
+            it("System update", "staged OTA updates (now or later)", "", Kind::Act(|cx| Nav::Push(Box::new(super::ota::OtaScreen::settings(cx))))).value(super::ota::summary),
             it("About phone", "version, IMEI, storage", "", Kind::Open(|| Box::new(About::new()))),
             it("Hardware test", "vibration, lights, keys, screen", "", Kind::Open(|| Box::new(hardware()))),
             it("Operating system", "switch to the stock OS", "", Kind::Open(|| Box::new(super::ossel::OsSelect::new()))).value(|_| "WeaverOS".into()),

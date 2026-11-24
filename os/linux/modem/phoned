@@ -168,7 +168,8 @@ sim_and_radio_on() {
     # 0x81505E74(sim, 1, 1): sets per-SIM data-enabled flag [[0x81C49E5C + 4*sim]] + 4601 = 1
     # and notifies SM/LLC, preventing cell indication from clobbering msg+28 to 0 (GPRS detach).
     at '!call:0x81505E74:0:1:1' >/dev/null
-    p=$(val $MNC_CTX)
+    p=0
+    for _ in 1 2 3 4 5; do p=$(val $MNC_CTX); [ "$p" != 0 ] && break; sleep 1; done
     [ "$p" != 0 ] || return 1
     at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
     sleep 5
@@ -738,6 +739,17 @@ run() {
         say "$why"; plog "$why"
         tail -c 262144 /tmp/mocord.log > /tmp/mocord.last.log 2>/dev/null
         fails=$((fails + 1)); state "restarting ($fails)"
+        if [ "$LTE" = 1 ]; then
+            case $why in *nam.c*|*LTE_ADX*|*mar_pal_mimoon*|*dsp*assert*)
+                lte_fails=$(( ${lte_fails:-0} + 1 ))
+                if [ "$lte_fails" -ge 2 ]; then
+                    LTE=0
+                    say "LTE failed ($lte_fails asserts; needs full power-off/on): falling back to GSM/EDGE"
+                    plog "LTE failed ($lte_fails asserts; needs full power-off/on): falling back to GSM/EDGE"
+                fi
+                ;;
+            esac
+        fi
         sleep 3
     done
 }

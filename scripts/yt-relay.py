@@ -5,6 +5,10 @@ Runs on the owner's relay host (bound to 127.0.0.1:8790 by default) and is
 reached from the phone encrypted over its existing SSH tunnel via
 `-L 127.0.0.1:8790:127.0.0.1:8790` in remote-link.sh (zero public ports!).
 
+Supports `--upstream http://<tailscale-ip>:8790` so a cloud relay (like dubai-vm)
+can serve /search, /info, /thumb locally while delegating /audio and /video media
+extraction + transcoding to a residential Tailscale peer (zero cookies needed!).
+
 Endpoints:
   GET /health
   GET /search?q=<query>&n=15
@@ -15,16 +19,20 @@ Endpoints:
 """
 
 import argparse
+import glob
 import json
 import os
 import queue
 import re
 import shutil
+import signal
+import socket
 import struct
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,12 +40,36 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 INNERTUBE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 VID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
-# Simple in-memory caches (bounded)
 THUMB_CACHE = {}
 THUMB_LOCK = threading.Lock()
 URL_CACHE = {}  # id -> (ts, audio_url, video_url, dur_s)
 URL_LOCK = threading.Lock()
+STREAM_SEM = threading.Semaphore(3)  # cap concurrent ffmpeg transcodes
+
 COOKIES_PATH = None
+UPSTREAM_URL = None
+YT_DLP_BIN = None
+FFMPEG_BIN = None
+
+
+def find_bin(name):
+    if name == "yt-dlp" and YT_DLP_BIN:
+        return YT_DLP_BIN
+    if name == "ffmpeg" and FFMPEG_BIN:
+        return FFMPEG_BIN
+    cands = [
+        shutil.which(name),
+        os.path.expanduser(f"~/.local/bin/{name}"),
+        f"/usr/local/bin/{name}",
+        f"/usr/bin/{name}",
+    ]
+    # Also find Nix store binaries on NixOS if not on PATH
+    if os.path.isdir("/nix/store"):
+        cands.extend(sorted(glob.glob(f"/nix/store/*{name}*/bin/{name}"), reverse=True)[:4])
+    for p in cands:
+        if p and os.path.isfile(p) and os.access(p, os.X_OK):
+            return p
+    return None
 
 
 def cookies_file():
@@ -51,16 +83,20 @@ def cookies_file():
     return None
 
 
-def find_bin(name):
-    for p in (
-        shutil.which(name),
-        os.path.expanduser(f"~/.local/bin/{name}"),
-        f"/usr/local/bin/{name}",
-        f"/usr/bin/{name}",
-    ):
-        if p and os.path.isfile(p) and os.access(p, os.X_OK):
-            return p
-    return None
+def kill_proc_tree(proc):
+    if proc is None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        pass
 
 
 def text_of(v):
@@ -178,6 +214,11 @@ def yt_info(vid):
     return info
 
 
+def is_direct_proto(f):
+    proto = str(f.get("protocol") or "")
+    return proto in ("https", "http", "m3u8_native", "m3u8")
+
+
 def resolve_media_urls(vid, need_video=False):
     now = time.time()
     with URL_LOCK:
@@ -191,7 +232,6 @@ def resolve_media_urls(vid, need_video=False):
         raise RuntimeError("yt-dlp not installed on relay")
 
     url = f"https://www.youtube.com/watch?v={vid}"
-    # Fetch compact JSON with audio-only and low-res video stream URLs
     cmd = [ytdlp, "--no-playlist", "--no-warnings", "-J"]
     cf = cookies_file()
     if cf:
@@ -203,24 +243,33 @@ def resolve_media_urls(vid, need_video=False):
         if "Sign in to confirm" in proc.stderr or "not a bot" in proc.stderr:
             raise RuntimeError("Relay needs YouTube cookies (~/.config/yt-relay/cookies.txt)")
         raise RuntimeError(err)
+
     meta = json.loads(proc.stdout)
     dur_s = int(meta.get("duration") or 0)
-    fmts = meta.get("formats") or []
+    fmts = [f for f in (meta.get("formats") or []) if f.get("url") and is_direct_proto(f)]
 
-    # Best small audio-only stream (low server bandwidth, clean decode)
-    aud_cands = [f for f in fmts if f.get("url") and f.get("acodec") not in (None, "none") and f.get("vcodec") in (None, "none")]
-    aud_cands.sort(key=lambda f: f.get("abr") or 999)
+    # Prefer non-dubbed, non-HLS direct audio first, then HLS audio, lowest bitrate >= 24k
+    aud_cands = [f for f in fmts if f.get("acodec") not in (None, "none") and f.get("vcodec") in (None, "none")]
+    aud_cands.sort(key=lambda f: (
+        1 if "dubbed" in str(f.get("format_note") or "").lower() or "dubbed" in str(f.get("url") or "").lower() else 0,
+        0 if str(f.get("protocol") or "") in ("https", "http") else 1,
+        abs((f.get("abr") or 48) - 48),
+    ))
     audio_url = aud_cands[0]["url"] if aud_cands else None
 
-    # Lowest-bandwidth video stream (144p..360p) for transcoding to 160x90 / 240x135
-    vid_cands = [f for f in fmts if f.get("url") and f.get("vcodec") not in (None, "none") and (f.get("height") or 9999) <= 360]
-    vid_cands.sort(key=lambda f: (f.get("height") or 9999, f.get("tbr") or 9999))
+    # Lowest-bandwidth video stream (144p..360p)
+    vid_cands = [f for f in fmts if f.get("vcodec") not in (None, "none") and (f.get("height") or 9999) <= 360]
+    vid_cands.sort(key=lambda f: (
+        0 if str(f.get("protocol") or "") in ("https", "http") else 1,
+        f.get("height") or 9999,
+        f.get("tbr") or 9999,
+    ))
     video_url = vid_cands[0]["url"] if vid_cands else None
 
-    # Fallback: combined muxed stream
+    # Fallback: combined muxed stream (e.g. itag 18 360p mp4)
     if not audio_url or (need_video and not video_url):
-        mux = [f for f in fmts if f.get("url") and f.get("acodec") not in (None, "none") and f.get("vcodec") not in (None, "none")]
-        mux.sort(key=lambda f: f.get("height") or 9999)
+        mux = [f for f in fmts if f.get("acodec") not in (None, "none") and f.get("vcodec") not in (None, "none")]
+        mux.sort(key=lambda f: (0 if str(f.get("protocol") or "") in ("https", "http") else 1, f.get("height") or 9999))
         if mux:
             audio_url = audio_url or mux[0]["url"]
             video_url = video_url or mux[0]["url"]
@@ -262,11 +311,42 @@ def get_thumb_bytes(vid, w, h):
     return out
 
 
+def upstream_ok():
+    if not UPSTREAM_URL:
+        return False
+    try:
+        with urllib.request.urlopen(f"{UPSTREAM_URL}/health", timeout=3) as r:
+            d = json.loads(r.read())
+            return bool(d.get("ok") and d.get("yt_dlp") and d.get("ffmpeg"))
+    except Exception:
+        return False
+
+
+def ffmpeg_input_args(url, start):
+    args = [
+        "-hide_banner", "-loglevel", "error",
+        "-probesize", "65536", "-analyzeduration", "1000000",
+        "-protocol_whitelist", "file,http,https,tcp,tls,crypto",
+        "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+    ]
+    if start > 0:
+        args += ["-ss", str(start)]
+    args += ["-i", url]
+    return args
+
+
+class StableServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 35
 
     def log_message(self, fmt, *args):
         sys.stderr.write(f"[yt-relay] {self.address_string()} - {fmt % args}\n")
+        sys.stderr.flush()
 
     def send_json(self, code, obj):
         body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -277,6 +357,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def proxy_upstream(self):
+        """Stream response directly from --upstream residential relay."""
+        target = f"{UPSTREAM_URL}{self.path}"
+        req = urllib.request.Request(target, headers={"User-Agent": "WeaverOS-yt-relay/1"})
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                self.send_response(resp.status)
+                ct = resp.headers.get("Content-Type", "application/octet-stream")
+                self.send_header("Content-Type", ct)
+                cl = resp.headers.get("Content-Length")
+                if cl:
+                    self.send_header("Content-Length", cl)
+                self.send_header("Connection", "close")
+                self.end_headers()
+                while True:
+                    chunk = resp.read(2048)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            return True
+        except urllib.error.HTTPError as e:
+            body = e.read()
+            self.send_response(e.code)
+            self.send_header("Content-Type", e.headers.get("Content-Type", "application/json"))
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            return True
+        except (BrokenPipeError, ConnectionResetError):
+            return True
+        except Exception as e:
+            sys.stderr.write(f"[yt-relay] upstream failed ({e}), falling back locally\n")
+            return False
+
     def do_GET(self):
         parsed = urllib.parse.urlsplit(self.path)
         qs = urllib.parse.parse_qs(parsed.query)
@@ -284,11 +400,13 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             if parsed.path == "/health":
+                up = upstream_ok()
                 self.send_json(200, {
                     "ok": True,
-                    "yt_dlp": bool(find_bin("yt-dlp")),
-                    "ffmpeg": bool(find_bin("ffmpeg")),
+                    "yt_dlp": bool(find_bin("yt-dlp")) or up,
+                    "ffmpeg": bool(find_bin("ffmpeg")) or up,
                     "cookies": bool(cookies_file()),
+                    "upstream": up,
                 })
                 return
 
@@ -325,15 +443,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(img)
                 return
 
-            if parsed.path == "/audio":
-                self.handle_audio(q1)
-                return
-
-            if parsed.path == "/video":
-                self.handle_video(q1)
+            if parsed.path in ("/audio", "/video"):
+                if UPSTREAM_URL and self.proxy_upstream():
+                    return
+                if parsed.path == "/audio":
+                    self.handle_audio(q1)
+                else:
+                    self.handle_video(q1)
                 return
 
             self.send_json(404, {"error": "not found"})
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            pass
         except Exception as e:
             try:
                 self.send_json(500, {"error": str(e)})
@@ -354,35 +475,33 @@ class Handler(BaseHTTPRequestHandler):
         bitrate = "64k" if q == "wifi" else "24k"
         audio_url, _, _ = resolve_media_urls(vid, need_video=False)
 
-        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-        if start > 0:
-            cmd += ["-ss", str(start)]
-        cmd += [
-            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-            "-i", audio_url,
-            "-vn", "-ac", "1", "-ar", "22050", "-b:a", bitrate,
-            "-f", "mp3", "pipe:1",
-        ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "audio/mpeg")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            while True:
-                chunk = proc.stdout.read(2048)
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
+        with STREAM_SEM:
+            cmd = [ffmpeg] + ffmpeg_input_args(audio_url, start) + [
+                "-vn", "-ac", "1", "-ar", "22050", "-b:a", bitrate,
+                "-flush_packets", "1", "-f", "mp3", "pipe:1",
+            ]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
             try:
-                proc.kill()
-                proc.wait(timeout=2)
-            except Exception:
+                first = proc.stdout.read(2048)
+                if not first:
+                    self.send_json(502, {"error": "Audio transcode produced no data"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/mpeg")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(first)
+                self.wfile.flush()
+                while True:
+                    chunk = proc.stdout.read(2048)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, socket.timeout):
                 pass
+            finally:
+                kill_proc_tree(proc)
 
     def handle_video(self, q1):
         vid = q1("id").strip()
@@ -402,118 +521,130 @@ class Handler(BaseHTTPRequestHandler):
 
         audio_url, video_url, dur_s = resolve_media_urls(vid, need_video=True)
 
-        # Spawn audio MP3 pipeline and video MJPEG pipeline in parallel
-        acmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-        vcmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-        if start > 0:
-            acmd += ["-ss", str(start)]
-            vcmd += ["-ss", str(start)]
-        acmd += [
-            "-reconnect", "1", "-reconnect_streamed", "1",
-            "-i", audio_url, "-vn", "-ac", "1", "-ar", "22050", "-b:a", abr, "-f", "mp3", "pipe:1",
-        ]
-        vcmd += [
-            "-reconnect", "1", "-reconnect_streamed", "1",
-            "-i", video_url, "-an",
-            "-vf", f"fps={fps},scale={vw}:{vh}:force_original_aspect_ratio=decrease",
-            "-q:v", qv, "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
-        ]
-        aproc = subprocess.Popen(acmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        vproc = subprocess.Popen(vcmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        pkt_q = queue.Queue(maxsize=32)
-        stop_ev = threading.Event()
+        with STREAM_SEM:
+            acmd = [ffmpeg] + ffmpeg_input_args(audio_url, start) + [
+                "-vn", "-ac", "1", "-ar", "22050", "-b:a", abr,
+                "-flush_packets", "1", "-f", "mp3", "pipe:1",
+            ]
+            vcmd = [ffmpeg] + ffmpeg_input_args(video_url, start) + [
+                "-an",
+                "-vf", f"fps={fps},scale={vw}:{vh}:force_original_aspect_ratio=decrease",
+                "-q:v", qv, "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            ]
+            aproc = subprocess.Popen(acmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            vproc = subprocess.Popen(vcmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+            aq = queue.Queue(maxsize=12)
+            vq = queue.Queue(maxsize=12)
+            stop_ev = threading.Event()
 
-        def read_audio():
-            pts = start * 1000
-            bytes_per_sec = 6000 if q == "wifi" else 2000
-            try:
+            def put_q(qu, item):
                 while not stop_ev.is_set():
-                    data = aproc.stdout.read(2048)
-                    if not data:
-                        break
-                    pkt_q.put((1, int(pts), data))
-                    pts += len(data) * 1000 / bytes_per_sec
-            finally:
-                pkt_q.put((0, 0, b""))
+                    try:
+                        qu.put(item, timeout=0.5)
+                        return
+                    except queue.Full:
+                        pass
 
-        def read_video():
-            buf = bytearray()
-            frame_idx = 0
-            step_ms = 10000.0 / fps_x10
-            try:
-                while not stop_ev.is_set():
-                    chunk = vproc.stdout.read(4096)
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    while True:
-                        soi = buf.find(b"\xff\xd8")
-                        if soi < 0:
-                            buf.clear()
-                            break
-                        if soi > 0:
-                            del buf[:soi]
-                        eoi = buf.find(b"\xff\xd9", 2)
-                        if eoi < 0:
-                            break
-                        jpeg = bytes(buf[:eoi + 2])
-                        del buf[:eoi + 2]
-                        pts = int(start * 1000 + frame_idx * step_ms)
-                        frame_idx += 1
-                        pkt_q.put((2, pts, jpeg))
-            finally:
-                pkt_q.put((0, 0, b""))
-
-        ta = threading.Thread(target=read_audio, daemon=True)
-        tv = threading.Thread(target=read_video, daemon=True)
-        ta.start()
-        tv.start()
-
-        try:
-            self.send_response(200)
-            self.send_header("Content-Type", "application/octet-stream")
-            self.send_header("Connection", "close")
-            self.end_headers()
-            # WYT1 16-byte header
-            self.wfile.write(struct.pack("<4sHHHHI", b"WYT1", vw, vh, fps_x10, 22050, dur_s))
-            self.wfile.flush()
-            done_cnt = 0
-            while done_cnt < 2:
-                kind, pts, payload = pkt_q.get()
-                if kind == 0:
-                    done_cnt += 1
-                    continue
-                hdr = struct.pack("<BII", kind, pts & 0xFFFFFFFF, len(payload))
-                self.wfile.write(hdr)
-                self.wfile.write(payload)
-                self.wfile.flush()
-            self.wfile.write(struct.pack("<BII", 3, 0, 0))
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        finally:
-            stop_ev.set()
-            for p in (aproc, vproc):
+            def read_audio():
+                pts = start * 1000
+                bytes_per_sec = 6000 if q == "wifi" else 2000
                 try:
-                    p.kill()
-                    p.wait(timeout=2)
-                except Exception:
-                    pass
+                    while not stop_ev.is_set():
+                        data = aproc.stdout.read(2048)
+                        if not data:
+                            break
+                        put_q(aq, (1, int(pts), data))
+                        pts += len(data) * 1000 / bytes_per_sec
+                finally:
+                    put_q(aq, None)
+
+            def read_video():
+                buf = bytearray()
+                frame_idx = 0
+                step_ms = 10000.0 / fps_x10
+                try:
+                    while not stop_ev.is_set():
+                        chunk = vproc.stdout.read(4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        while True:
+                            soi = buf.find(b"\xff\xd8")
+                            if soi < 0:
+                                buf.clear()
+                                break
+                            if soi > 0:
+                                del buf[:soi]
+                            eoi = buf.find(b"\xff\xd9", 2)
+                            if eoi < 0:
+                                break
+                            jpeg = bytes(buf[:eoi + 2])
+                            del buf[:eoi + 2]
+                            pts = int(start * 1000 + frame_idx * step_ms)
+                            frame_idx += 1
+                            put_q(vq, (2, pts, jpeg))
+                finally:
+                    put_q(vq, None)
+
+            threading.Thread(target=read_audio, daemon=True).start()
+            threading.Thread(target=read_video, daemon=True).start()
+
+            try:
+                # Wait for first audio + first video before sending header so errors stay clean
+                next_a = aq.get(timeout=25)
+                next_v = vq.get(timeout=25)
+                if next_a is None and next_v is None:
+                    self.send_json(502, {"error": "Video transcode produced no data"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(struct.pack("<4sHHHHI", b"WYT1", vw, vh, fps_x10, 22050, dur_s))
+                self.wfile.flush()
+                # PTS-ordered merge: always emit whichever stream has the earlier PTS!
+                while next_a is not None or next_v is not None:
+                    if next_v is None or (next_a is not None and next_a[1] <= next_v[1]):
+                        kind, pts, payload = next_a
+                        next_a = aq.get(timeout=25)
+                    else:
+                        kind, pts, payload = next_v
+                        next_v = vq.get(timeout=25)
+                    hdr = struct.pack("<BII", kind, pts & 0xFFFFFFFF, len(payload))
+                    self.wfile.write(hdr)
+                    self.wfile.write(payload)
+                    self.wfile.flush()
+                self.wfile.write(struct.pack("<BII", 3, 0, 0))
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, socket.timeout, queue.Empty):
+                pass
+            finally:
+                stop_ev.set()
+                kill_proc_tree(aproc)
+                kill_proc_tree(vproc)
 
 
 def main():
-    global COOKIES_PATH
+    global COOKIES_PATH, UPSTREAM_URL, YT_DLP_BIN, FFMPEG_BIN
     ap = argparse.ArgumentParser(description="WeaverOS YouTube Relay")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--cookies", default=None, help="Path to Netscape cookies.txt for yt-dlp")
+    ap.add_argument("--upstream", default=None, help="Upstream residential yt-relay URL for /audio and /video")
+    ap.add_argument("--yt-dlp", dest="yt_dlp", default=None)
+    ap.add_argument("--ffmpeg", default=None)
     args = ap.parse_args()
     COOKIES_PATH = args.cookies
-    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    UPSTREAM_URL = args.upstream.rstrip("/") if args.upstream else None
+    YT_DLP_BIN = args.yt_dlp
+    FFMPEG_BIN = args.ffmpeg
+    srv = StableServer((args.host, args.port), Handler)
     sys.stderr.write(
         f"[yt-relay] listening on http://{args.host}:{args.port} "
-        f"(yt-dlp={bool(find_bin('yt-dlp'))}, ffmpeg={bool(find_bin('ffmpeg'))}, cookies={bool(cookies_file())})\n"
+        f"(yt-dlp={find_bin('yt-dlp')}, ffmpeg={find_bin('ffmpeg')}, "
+        f"cookies={bool(cookies_file())}, upstream={UPSTREAM_URL})\n"
     )
+    sys.stderr.flush()
     srv.serve_forever()
 
 

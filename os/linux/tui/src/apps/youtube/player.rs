@@ -360,53 +360,79 @@ fn run_audio_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
     if relay.is_empty() {
         return Err("No yt-relay configured".into());
     }
-    let url = format!("{}/audio?id={}&q={}&start={start_s}", relay.trim_end_matches('/'), net::url_encode(id), quality);
-    let mut player = Mp3Pcm::new(start_s, host);
-    let mut err: Option<String> = None;
-    let mut err_body = Vec::new();
-    let mut got_audio = false;
-    let res = net::stream_get(&url, &[], Some(cancel), &mut |head, chunk| {
-        if cancel.load(Ordering::Relaxed) {
-            return false;
+    let mut cur_start = start_s;
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        if cancel.load(Ordering::Relaxed) || crate::audio::CALL_GATE.on() {
+            return Ok(());
         }
-        if head.code >= 400 {
-            if err_body.len() < 4096 {
-                err_body.extend_from_slice(chunk);
+        let url = format!("{}/audio?id={}&q={}&start={cur_start}", relay.trim_end_matches('/'), net::url_encode(id), quality);
+        let mut player = Mp3Pcm::new(cur_start, host);
+        let mut err: Option<String> = None;
+        let mut err_body = Vec::new();
+        let mut got_audio = false;
+        let res = net::stream_get(&url, &[], Some(cancel), &mut |head, chunk| {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
             }
-            if err.is_none() {
-                err = Some(format!("Relay HTTP {}", head.code));
+            if head.code >= 400 {
+                if err_body.len() < 4096 {
+                    err_body.extend_from_slice(chunk);
+                }
+                if err.is_none() {
+                    err = Some(format!("Relay HTTP {}", head.code));
+                }
+                return err_body.len() < 4096;
             }
-            return err_body.len() < 4096;
+            if chunk.is_empty() {
+                return !crate::audio::CALL_GATE.on();
+            }
+            BYTES_RECV.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            if !got_audio {
+                got_audio = true;
+                if let Some(s) = lock().as_mut() {
+                    if s.gen == gen {
+                        s.buffering = false;
+                    }
+                }
+            }
+            if let Err(e) = player.feed(chunk) {
+                err = Some(e);
+                return false;
+            }
+            true
+        });
+        if !err_body.is_empty() {
+            let s = String::from_utf8_lossy(&err_body);
+            if let Some(msg) = net::json_str(&s, "error") {
+                return Err(msg);
+            }
         }
-        if chunk.is_empty() {
-            return !crate::audio::CALL_GATE.on();
+        if let Some(e) = err {
+            return Err(e);
         }
-        BYTES_RECV.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        if !got_audio {
-            got_audio = true;
-            if let Some(s) = lock().as_mut() {
-                if s.gen == gen {
-                    s.buffering = false;
+        match res {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                last_err = e.msg;
+                // Only retry on transient network drops after we connected or on attempt 0
+                if attempt < 2 {
+                    cur_start = (POS_MS.load(Ordering::Relaxed) / 1000) as u32;
+                    if let Some(s) = lock().as_mut() {
+                        if s.gen == gen {
+                            s.buffering = true;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    continue;
                 }
             }
         }
-        if let Err(e) = player.feed(chunk) {
-            err = Some(e);
-            return false;
-        }
-        true
-    });
-    if !err_body.is_empty() {
-        let s = String::from_utf8_lossy(&err_body);
-        if let Some(msg) = net::json_str(&s, "error") {
-            return Err(msg);
-        }
     }
-    if let Some(e) = err {
-        return Err(e);
-    }
-    res.map_err(|e| e.msg)?;
-    Ok(())
+    Err(last_err)
 }
 
 /// WYT1 packet demuxer state (tested directly in unit tests!).
@@ -477,94 +503,125 @@ fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
     if relay.is_empty() {
         return Err("No yt-relay configured".into());
     }
-    let url = format!("{}/video?id={}&q={}&start={start_s}", relay.trim_end_matches('/'), net::url_encode(id), quality);
-    let mut demux = WytDemux::new();
-    let mut player = Mp3Pcm::new(start_s, host);
-    let mut err: Option<String> = None;
-    let mut err_body = Vec::new();
-    let mut cleared_buf = false;
+    let mut cur_start = start_s;
+    let mut last_err = String::new();
+    for attempt in 0..3 {
+        if cancel.load(Ordering::Relaxed) || crate::audio::CALL_GATE.on() {
+            return Ok(());
+        }
+        let url = format!("{}/video?id={}&q={}&start={cur_start}", relay.trim_end_matches('/'), net::url_encode(id), quality);
+        let mut demux = WytDemux::new();
+        let mut player = Mp3Pcm::new(cur_start, host);
+        let mut err: Option<String> = None;
+        let mut err_body = Vec::new();
+        let mut cleared_buf = false;
+        let mut last_dec = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
-    let res = net::stream_get(&url, &[], Some(cancel), &mut |head, chunk| {
-        if cancel.load(Ordering::Relaxed) {
-            return false;
-        }
-        if head.code >= 400 {
-            if err_body.len() < 4096 {
-                err_body.extend_from_slice(chunk);
+        let res = net::stream_get(&url, &[], Some(cancel), &mut |head, chunk| {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
             }
-            if err.is_none() {
-                err = Some(format!("Relay HTTP {}", head.code));
+            if head.code >= 400 {
+                if err_body.len() < 4096 {
+                    err_body.extend_from_slice(chunk);
+                }
+                if err.is_none() {
+                    err = Some(format!("Relay HTTP {}", head.code));
+                }
+                return err_body.len() < 4096;
             }
-            return err_body.len() < 4096;
-        }
-        if chunk.is_empty() {
-            return !crate::audio::CALL_GATE.on();
-        }
-        BYTES_RECV.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        demux.push(chunk);
-        loop {
-            match demux.next_packet() {
-                Ok(None) => break,
-                Ok(Some(WytPacket::Eof)) => return false,
-                Ok(Some(WytPacket::Audio { data, .. })) => {
-                    if !cleared_buf {
-                        cleared_buf = true;
-                        if let Some(s) = lock().as_mut() {
-                            if s.gen == gen {
-                                s.buffering = false;
-                                if s.dur_s == 0 && demux.dur_s > 0 {
-                                    s.dur_s = demux.dur_s;
+            if chunk.is_empty() {
+                return !crate::audio::CALL_GATE.on();
+            }
+            BYTES_RECV.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            demux.push(chunk);
+            loop {
+                match demux.next_packet() {
+                    Ok(None) => break,
+                    Ok(Some(WytPacket::Eof)) => return false,
+                    Ok(Some(WytPacket::Audio { data, .. })) => {
+                        if !cleared_buf {
+                            cleared_buf = true;
+                            if let Some(s) = lock().as_mut() {
+                                if s.gen == gen {
+                                    s.buffering = false;
+                                    if s.dur_s == 0 && demux.dur_s > 0 {
+                                        s.dur_s = demux.dur_s;
+                                    }
+                                }
+                            }
+                        }
+                        if let Err(e) = player.feed(&data) {
+                            err = Some(e);
+                            return false;
+                        }
+                    }
+                    Ok(Some(WytPacket::Video { pts_ms, jpeg })) => {
+                        if !cleared_buf {
+                            cleared_buf = true;
+                            if let Some(s) = lock().as_mut() {
+                                if s.gen == gen {
+                                    s.buffering = false;
+                                    if s.dur_s == 0 && demux.dur_s > 0 {
+                                        s.dur_s = demux.dur_s;
+                                    }
+                                }
+                            }
+                        }
+                        // Pace JPEG decodes so audio playback never stutters on single-core ARMv7
+                        let min_gap = if quality == "wifi" { 90 } else { 220 };
+                        if last_dec.elapsed().as_millis() >= min_gap {
+                            if let Ok(pic) = decode_jpeg(std::io::Cursor::new(&jpeg)) {
+                                last_dec = std::time::Instant::now();
+                                let fr = VideoFrame { w: pic.w, h: pic.h, px: pic.px, pts_ms };
+                                FRAMES_DEC.fetch_add(1, Ordering::Relaxed);
+                                if let Some(s) = lock().as_mut() {
+                                    if s.gen == gen {
+                                        s.frame = Some(fr);
+                                        s.frame_seq = s.frame_seq.wrapping_add(1);
+                                    }
                                 }
                             }
                         }
                     }
-                    if let Err(e) = player.feed(&data) {
+                    Err(e) => {
                         err = Some(e);
                         return false;
                     }
                 }
-                Ok(Some(WytPacket::Video { pts_ms, jpeg })) => {
-                    if !cleared_buf {
-                        cleared_buf = true;
-                        if let Some(s) = lock().as_mut() {
-                            if s.gen == gen {
-                                s.buffering = false;
-                                if s.dur_s == 0 && demux.dur_s > 0 {
-                                    s.dur_s = demux.dur_s;
-                                }
-                            }
-                        }
-                    }
-                    if let Ok(pic) = decode_jpeg(std::io::Cursor::new(&jpeg)) {
-                        let fr = VideoFrame { w: pic.w, h: pic.h, px: pic.px, pts_ms };
-                        FRAMES_DEC.fetch_add(1, Ordering::Relaxed);
-                        if let Some(s) = lock().as_mut() {
-                            if s.gen == gen {
-                                s.frame = Some(fr);
-                                s.frame_seq = s.frame_seq.wrapping_add(1);
-                            }
-                        }
-                    }
+            }
+            true
+        });
+        if !err_body.is_empty() {
+            let s = String::from_utf8_lossy(&err_body);
+            if let Some(msg) = net::json_str(&s, "error") {
+                return Err(msg);
+            }
+        }
+        if let Some(e) = err {
+            return Err(e);
+        }
+        match res {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(());
                 }
-                Err(e) => {
-                    err = Some(e);
-                    return false;
+                last_err = e.msg;
+                if attempt < 2 {
+                    cur_start = (POS_MS.load(Ordering::Relaxed) / 1000) as u32;
+                    if let Some(s) = lock().as_mut() {
+                        if s.gen == gen {
+                            s.buffering = true;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    continue;
                 }
             }
         }
-        true
-    });
-    if !err_body.is_empty() {
-        let s = String::from_utf8_lossy(&err_body);
-        if let Some(msg) = net::json_str(&s, "error") {
-            return Err(msg);
-        }
     }
-    if let Some(e) = err {
-        return Err(e);
-    }
-    res.map_err(|e| e.msg)?;
-    Ok(())
+    Err(last_err)
 }
 
 // ---------------------------------------------------------------- offline download

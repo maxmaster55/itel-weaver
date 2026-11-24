@@ -469,6 +469,8 @@ fn main() {
     let mut last_tick = Instant::now() - Duration::from_secs(1);
     let mut last_batt = Instant::now();
     let mut last_hs = Instant::now();
+    let mut last_ota = Instant::now();
+    let mut ota_prompted = String::new();
     let mut animating = true;
     let debug = std::env::var_os("WTUI_DEBUG").is_some();
     let mut swallow: Option<Key> = None;
@@ -757,6 +759,18 @@ fn main() {
                     roam_cut = true;
                     apps::spawn(&format!("{} data off", apps::PHONED));
                     cx.say("Roaming: mobile data off");
+                }
+            }
+            if last_ota.elapsed() >= Duration::from_secs(15) {
+                last_ota = Instant::now();
+                if !cx.asleep && !cx.locked && cx.calls.is_empty() && cx.clock.ringing == 0 && sh.top().kind() == Kind::Home {
+                    if let Some(pkg) = apps::ota::pending_unseen(&cx.data, host) {
+                        if pkg.id != ota_prompted {
+                            ota_prompted = pkg.id.clone();
+                            cx.notifs.post(notif::NKind::Info, "System update ready", pkg.title.clone(), "");
+                            sh.apply(Nav::Push(Box::new(apps::ota::OtaScreen::prompt(pkg))), &mut cx);
+                        }
+                    }
                 }
             }
             // screen off after the timeout (not in a call or while ringing).
