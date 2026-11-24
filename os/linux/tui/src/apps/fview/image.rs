@@ -280,7 +280,7 @@ pub fn decode(kind: Kind, path: Option<&PathBuf>, mem: Option<&[u8]>) -> Result<
 // ------------------------------------------------------------------ GIF
 
 pub struct Gif {
-    dec: gif::Decoder<Box<dyn Read>>,
+    dec: gif::Decoder<Box<dyn Read + Send>>,
     path: Option<PathBuf>,
     mem: Option<Vec<u8>>,
     w: u32,
@@ -297,7 +297,7 @@ pub struct Gif {
 
 impl Gif {
     fn open(path: Option<&PathBuf>, mem: Option<&[u8]>) -> Result<Gif, String> {
-        let r: Box<dyn Read> = match (path, mem) {
+        let r: Box<dyn Read + Send> = match (path, mem) {
             (Some(p), _) => Box::new(BufReader::new(File::open(p).map_err(|e| e.to_string())?)),
             (_, Some(m)) => Box::new(Cursor::new(m.to_vec())),
             _ => return Err("no data".into()),
@@ -413,12 +413,18 @@ pub fn fit_copy(p: &Pic, mw: u32, mh: u32) -> (u32, u32, Vec<u16>) {
 
 const ZOOMS: [u32; 4] = [0, 1, 2, 4]; // 0 = fit
 
+enum Decoded {
+    Pic(Pic),
+    Gif(Gif),
+}
+
 pub struct ImageView {
     name: String,
     size: u64,
     kind: Kind,
     pic: Option<Pic>,
     err: Option<String>,
+    loading: Option<std::sync::mpsc::Receiver<Result<Decoded, String>>>,
     fit: (u32, u32, Vec<u16>),
     zi: usize,
     // top-left of the window on the kept picture, in kept pixels * 1 (at zoom 1)
@@ -432,24 +438,17 @@ pub struct ImageView {
 
 impl ImageView {
     pub fn new(name: &str, kind: Kind, size: u64, path: Option<PathBuf>, mem: Option<Vec<u8>>) -> Self {
-        let mut v = ImageView { name: name.into(), size, kind, pic: None, err: None, fit: (0, 0, Vec::new()), zi: 0, px: 0, py: 0, gif: None, due: 0.0, paused: false, info: false };
-        if kind == Kind::Gif {
-            match Gif::open(path.as_ref(), mem.as_deref()).and_then(|mut g| g.next_frame().map(|_| g)) {
-                Ok(g) => {
-                    v.pic = Some(g.pic());
-                    v.due = g.delay_ms as f64 / 1000.0;
-                    v.gif = Some(g);
-                }
-                Err(e) => v.err = Some(e),
-            }
-        } else {
-            match decode(kind, path.as_ref(), mem.as_deref()) {
-                Ok(p) => v.pic = Some(p),
-                Err(e) => v.err = Some(e),
-            }
-        }
-        v.rebuild_fit();
-        v
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Decode off the UI thread so large PNG/JPEG/GIF files never trip HANG_MS.
+        let _ = std::thread::Builder::new().name("img-dec".into()).stack_size(512 * 1024).spawn(move || {
+            let res = if kind == Kind::Gif {
+                Gif::open(path.as_ref(), mem.as_deref()).and_then(|mut g| g.next_frame().map(|_| Decoded::Gif(g)))
+            } else {
+                decode(kind, path.as_ref(), mem.as_deref()).map(Decoded::Pic)
+            };
+            let _ = tx.send(res);
+        });
+        ImageView { name: name.into(), size, kind, pic: None, err: None, loading: Some(rx), fit: (0, 0, Vec::new()), zi: 0, px: 0, py: 0, gif: None, due: 0.0, paused: false, info: false }
     }
     fn rebuild_fit(&mut self) {
         if let Some(p) = &self.pic {
@@ -564,8 +563,30 @@ impl Screen for ImageView {
         }
         true
     }
+    fn tick(&mut self, _cx: &mut Cx) -> Nav {
+        if let Some(rx) = &self.loading {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(Decoded::Pic(p)) => self.pic = Some(p),
+                    Ok(Decoded::Gif(g)) => {
+                        self.pic = Some(g.pic());
+                        self.due = g.delay_ms as f64 / 1000.0;
+                        self.gif = Some(g);
+                    }
+                    Err(e) => self.err = Some(e),
+                }
+                self.loading = None;
+                self.rebuild_fit();
+            }
+        }
+        Nav::Stay
+    }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
+        if self.loading.is_some() {
+            g.text_center(W / 2, BODY_H / 2 - 6, "decoding...", t.dim);
+            return;
+        }
         if let Some(e) = &self.err {
             g.text(8, 10, "Cannot show this image", t.danger);
             g.text_fit(8, 24, e, 37, t.dim);

@@ -211,6 +211,8 @@ pub struct ArchiveView {
     entries: Vec<Entry>,
     list: List,
     err: Option<String>,
+    loading: Option<std::sync::mpsc::Receiver<Result<(Vec<Entry>, bool), String>>>,
+    extracting: Option<(String, std::sync::mpsc::Receiver<Result<Vec<u8>, String>>)>,
     truncated: bool,
     size: u64,
 }
@@ -219,29 +221,33 @@ impl ArchiveView {
     pub fn new(path: PathBuf, fmt: Fmt) -> Self {
         let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-        let mut v = ArchiveView { name, path, fmt, entries: Vec::new(), list: List::new(), err: None, truncated: false, size };
-        let r = match fmt {
-            Fmt::Zip => zip_list(&v.path).map(|e| (e, false)),
-            Fmt::Tar => tar_walk(&v.path, false, None).map(|(e, _, t)| (e, t)),
-            Fmt::TarGz => tar_walk(&v.path, true, None).map(|(e, _, t)| (e, t)),
-        };
-        match r {
-            Ok((e, t)) => {
-                v.entries = e;
-                v.truncated = t;
-            }
-            Err(e) => v.err = Some(e),
-        }
-        v.list.n = v.entries.len();
-        v
+        let p = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Walk/decompress archive index off the UI thread so large .tar.gz files never trip HANG_MS.
+        let _ = std::thread::Builder::new().name("arch-list".into()).stack_size(512 * 1024).spawn(move || {
+            let r = match fmt {
+                Fmt::Zip => zip_list(&p).map(|e| (e, false)),
+                Fmt::Tar => tar_walk(&p, false, None).map(|(e, _, t)| (e, t)),
+                Fmt::TarGz => tar_walk(&p, true, None).map(|(e, _, t)| (e, t)),
+            };
+            let _ = tx.send(r);
+        });
+        ArchiveView { name, path, fmt, entries: Vec::new(), list: List::new(), err: None, loading: Some(rx), extracting: None, truncated: false, size }
     }
-    fn read(&self, i: usize) -> Result<Vec<u8>, String> {
-        let e = &self.entries[i];
-        match self.fmt {
-            Fmt::Zip => zip_read(&self.path, e),
-            Fmt::Tar => tar_walk(&self.path, false, Some(i)).map(|r| r.1),
-            Fmt::TarGz => tar_walk(&self.path, true, Some(i)).map(|r| r.1),
-        }
+    fn start_read(&mut self, i: usize, name: String) {
+        let e = self.entries[i].clone();
+        let path = self.path.clone();
+        let fmt = self.fmt;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("arch-read".into()).stack_size(512 * 1024).spawn(move || {
+            let r = match fmt {
+                Fmt::Zip => zip_read(&path, &e),
+                Fmt::Tar => tar_walk(&path, false, Some(i)).map(|r| r.1),
+                Fmt::TarGz => tar_walk(&path, true, Some(i)).map(|r| r.1),
+            };
+            let _ = tx.send(r);
+        });
+        self.extracting = Some((name, rx));
     }
 }
 
@@ -250,28 +256,56 @@ impl Screen for ArchiveView {
         self.name.clone()
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
+        if self.loading.is_some() || self.extracting.is_some() {
+            return (String::new(), "Wait".into(), "Back".into());
+        }
         (String::new(), if self.entries.is_empty() { String::new() } else { "Open".into() }, "Back".into())
     }
-    fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        if let Some(rx) = &self.loading {
+            if let Ok(r) = rx.try_recv() {
+                match r {
+                    Ok((e, t)) => {
+                        self.entries = e;
+                        self.truncated = t;
+                        self.list.n = self.entries.len();
+                        self.list.set(self.list.sel);
+                    }
+                    Err(e) => self.err = Some(e),
+                }
+                self.loading = None;
+            }
+        }
+        let got = self.extracting.as_ref().and_then(|(_, rx)| rx.try_recv().ok());
+        if let Some(res) = got {
+            let Some((name, _)) = self.extracting.take() else { return Nav::Stay };
+            match res {
+                Ok(b) => return super::open_bytes(&name, b, cx),
+                Err(e) => cx.say(e),
+            }
+        }
+        Nav::Stay
+    }
+    fn key(&mut self, e: Ev, _cx: &mut Cx) -> Nav {
+        if let Ev::Press(Key::SoftR) = e {
+            return Nav::Pop;
+        }
+        if self.loading.is_some() || self.extracting.is_some() {
+            return Nav::Stay;
+        }
         if let Some(k) = arrow(e) {
             self.list.key(k);
             return Nav::Stay;
         }
         match e {
-            Ev::Press(Key::SoftR) => Nav::Pop,
             Ev::Press(Key::Ok) => {
                 let Some(en) = self.entries.get(self.list.sel) else { return Nav::Stay };
                 if en.dir {
                     return Nav::Stay;
                 }
                 let name = en.name.rsplit('/').next().unwrap_or(&en.name).to_string();
-                match self.read(self.list.sel) {
-                    Ok(b) => super::open_bytes(&name, b, cx),
-                    Err(e) => {
-                        cx.say(e);
-                        Nav::Stay
-                    }
-                }
+                self.start_read(self.list.sel, name);
+                Nav::Stay
             }
             _ => Nav::Stay,
         }
@@ -287,6 +321,14 @@ impl Screen for ArchiveView {
             Fmt::TarGz => "tar.gz",
         };
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &format!("{fmt} {} items, {}{}", self.entries.len(), human(self.size), if self.truncated { "+" } else { "" }));
+        if self.loading.is_some() {
+            g.text(12, 22, "opening archive...", t.dim);
+            return;
+        }
+        if let Some((name, _)) = &self.extracting {
+            g.text_fit(12, 22, &format!("extracting {name}..."), 35, t.accent);
+            return;
+        }
         if let Some(e) = &self.err {
             g.text_fit(12, 22, e, 35, t.danger);
             return;
