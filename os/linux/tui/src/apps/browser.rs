@@ -65,9 +65,9 @@ pub fn html_to_text(html: &str, links: &mut Vec<String>) -> String {
                 i = end;
                 continue;
             }
-            let end = (i..b.len()).find(|&j| b[j] == '>').unwrap_or(b.len() - 1);
-            let tag: String = b[i + 1..end].iter().collect();
-            i = end + 1;
+            let end = (i..b.len()).find(|&j| b[j] == '>').unwrap_or(b.len());
+            let tag: String = b[(i + 1).min(end)..end].iter().collect();
+            i = (end + 1).min(b.len());
             let lower = tag.to_ascii_lowercase();
             let name: String = lower.trim_start_matches('/').chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
             let closing = lower.starts_with('/');

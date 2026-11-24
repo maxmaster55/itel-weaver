@@ -114,6 +114,9 @@ pub enum ToApp {
     Media { pause_only: bool },
     /// The answer to a service's `Dev` request with this id.
     DevAnswer { id: u32, body: Vec<u8> },
+    /// Re-shown with a new argument (e.g. a notification for another chat):
+    /// updates `arg` and rebuilds the root screen when `arg` changed.
+    Reopen { arg: String },
 }
 
 /// app -> core
@@ -663,6 +666,7 @@ impl ToApp {
             ToApp::Shown(on) => Wr::new(12).bool(*on).done(),
             ToApp::Media { pause_only } => Wr::new(13).bool(*pause_only).done(),
             ToApp::DevAnswer { id, body } => Wr::new(14).u32(*id).bytes(body).done(),
+            ToApp::Reopen { arg } => Wr::new(15).str(arg).done(),
         }
     }
     pub fn decode(frame: &[u8]) -> Result<ToApp, Error> {
@@ -690,6 +694,7 @@ impl ToApp {
             12 => ToApp::Shown(r.bool()?),
             13 => ToApp::Media { pause_only: r.bool()? },
             14 => ToApp::DevAnswer { id: r.u32()?, body: r.bytes()? },
+            15 => ToApp::Reopen { arg: r.str()? },
             _ => return Err(Error::Bad("tag")),
         };
         r.end()?;
@@ -858,6 +863,8 @@ mod tests {
             ToApp::Shown(true),
             ToApp::Media { pause_only: true },
             ToApp::DevAnswer { id: 7, body: b"{\"ok\":true}".to_vec() },
+            ToApp::Reopen { arg: "conv-1".into() },
+            ToApp::Reopen { arg: String::new() },
         ]
     }
     fn from_app() -> Vec<FromApp> {

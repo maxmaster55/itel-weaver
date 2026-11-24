@@ -778,6 +778,11 @@ pub fn flush_async() {
 pub fn flush() {
     let mut s = state();
     ensure_worker(&mut s);
+    if !s.started {
+        // Worker spawn failed: drain synchronously instead of waiting forever.
+        s.q.flush();
+        return;
+    }
     s.flush_req += 1;
     let target = s.flush_req;
     WORK_CV.notify_all();

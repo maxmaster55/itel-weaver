@@ -584,12 +584,13 @@ pub const USBMODE: &str = "/bin/usbmode";
 pub struct Usb {
     list: List,
     armed: Option<usize>,
+    pending: Option<(String, String, std::sync::mpsc::Receiver<Result<(), String>>)>,
 }
 impl Usb {
     pub fn new() -> Self {
         let mut list = List::new();
         list.n = USB_MODES.len();
-        Usb { list, armed: None }
+        Usb { list, armed: None, pending: None }
     }
 }
 impl Screen for Usb {
@@ -597,20 +598,45 @@ impl Screen for Usb {
         "USB".into()
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
+        if self.pending.is_some() {
+            return (String::new(), "Wait".into(), "Back".into());
+        }
         (String::new(), if self.armed.is_some() { "Sure?".into() } else { "Select".into() }, "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
         let cur = USB_MODES.iter().position(|m| m.0 == cx.prefs.usb).unwrap_or(0);
         self.list.set(cur);
     }
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        let done = self.pending.as_ref().and_then(|(_, _, rx)| rx.try_recv().ok());
+        if let Some(res) = done {
+            let Some((id, name, _)) = self.pending.take() else { return Nav::Stay };
+            match res {
+                Ok(()) => {
+                    cx.set_prefs(|p| p.usb = id.clone());
+                    cx.say(format!("USB: {name}"));
+                    if matches!(id.as_str(), "keyboard" | "mouse") {
+                        return Nav::Push(Box::new(super::usbhid::Hid::new(id == "mouse")));
+                    }
+                }
+                Err(e) => cx.say(e),
+            }
+        }
+        Nav::Stay
+    }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        if let Ev::Press(Key::SoftR) = e {
+            return Nav::Pop;
+        }
+        if self.pending.is_some() {
+            return Nav::Stay;
+        }
         if let Some(k) = arrow(e) {
             self.list.key(k);
             self.armed = None;
             return Nav::Stay;
         }
         match e {
-            Ev::Press(Key::SoftR) => Nav::Pop,
             Ev::Press(Key::Ok) => {
                 let i = self.list.sel;
                 let (id, name, _) = USB_MODES[i];
@@ -627,18 +653,21 @@ impl Screen for Usb {
                     return Nav::Stay;
                 }
                 if !cx.host {
-                    let out = std::process::Command::new(USBMODE).arg(id).output();
-                    match out {
-                        Ok(o) if o.status.success() => {}
-                        Ok(o) => {
-                            cx.say(format!("usbmode: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("failed")));
-                            return Nav::Stay;
-                        }
-                        Err(e) => {
-                            cx.say(format!("usbmode: {e}"));
-                            return Nav::Stay;
-                        }
-                    }
+                    // Run `/bin/usbmode` off the UI thread so slow gadget/modem
+                    // transitions never trigger the launcher's 5 s HANG_MS kill.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let arg = id.to_string();
+                    let _ = std::thread::Builder::new().name("usbmode".into()).stack_size(256 * 1024).spawn(move || {
+                        let res = match std::process::Command::new(USBMODE).arg(&arg).output() {
+                            Ok(o) if o.status.success() => Ok(()),
+                            Ok(o) => Err(format!("usbmode: {}", String::from_utf8_lossy(&o.stderr).lines().last().unwrap_or("failed"))),
+                            Err(e) => Err(format!("usbmode: {e}")),
+                        };
+                        let _ = tx.send(res);
+                    });
+                    self.pending = Some((id.into(), name.into(), rx));
+                    cx.say(format!("Switching to {name}..."));
+                    return Nav::Stay;
                 }
                 cx.set_prefs(|p| p.usb = id.into());
                 cx.say(format!("USB: {name}"));

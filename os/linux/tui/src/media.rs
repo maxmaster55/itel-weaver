@@ -241,6 +241,9 @@ fn parse_wav(f: &mut BufReader<File>) -> Option<(WavReader, Info)> {
             if n > 64 {
                 f.seek(SeekFrom::Current(n as i64 - 64)).ok()?;
             }
+            if b.len() < 16 {
+                return None;
+            }
             fmt = u16::from_le_bytes([b[0], b[1]]);
             ch = u16::from_le_bytes([b[2], b[3]]);
             rate = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
@@ -1026,7 +1029,11 @@ fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
                 }
                 return End::Interrupted;
             }
-            if let Some(s) = c.seek_to.take() {
+            let seek_req = c.seek_to.take();
+            if let Some(s) = seek_req {
+                // Perform slow SD seek without holding CTL so the UI thread's
+                // status()/background() calls never stall waiting on CTL.
+                drop(c);
                 if dec.seek(s, info.rate) {
                     src.clear();
                     base = s * rate / 1000;
@@ -1035,6 +1042,13 @@ fn play_file(path: &Path, gen: u32, host: bool, book: bool) -> End {
                     sonic = None;
                     ms = s;
                     POS_MS.store(ms, Ordering::Relaxed);
+                }
+                c = ctl();
+                if c.gen != gen {
+                    if book {
+                        save(path, ms);
+                    }
+                    return End::Interrupted;
                 }
             }
             let mut fade = 256;

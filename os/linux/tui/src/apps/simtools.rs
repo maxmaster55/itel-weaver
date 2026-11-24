@@ -153,6 +153,9 @@ impl Screen for Pin {
             return Nav::Stay;
         }
         if self.id != 0 {
+            if let Ev::Press(Key::SoftR) = e {
+                return Nav::Pop;
+            }
             return Nav::Stay; // waiting for the SIM
         }
         let (min, max) = self.limits();
@@ -259,6 +262,9 @@ impl Screen for Ussd {
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if self.id != 0 {
+            if let Ev::Press(Key::SoftR) = e {
+                return Nav::Pop;
+            }
             return Nav::Stay;
         }
         match e {

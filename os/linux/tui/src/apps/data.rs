@@ -12,7 +12,7 @@ pub use super::PHONED;
 
 pub struct Data {
     hist: Vec<Option<u8>>,
-    last: Instant,
+    last: Option<Instant>,
     ip: String,
     busy_since: Option<Instant>,
     lte_cfg: bool,
@@ -22,7 +22,7 @@ impl Data {
     pub fn new() -> Self {
         Data {
             hist: Vec::new(),
-            last: Instant::now() - std::time::Duration::from_secs(9),
+            last: None,
             ip: String::new(),
             busy_since: None,
             lte_cfg: false,
@@ -31,12 +31,30 @@ impl Data {
 }
 
 fn mdm0_ip() -> String {
-    // the address of mdm0 from /proc/net/fib_trie is awkward; ask ip
-    let out = std::process::Command::new("ip").args(["-4", "-o", "addr", "show", "mdm0"]).output();
-    out.ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.split_whitespace().skip_while(|w| *w != "inet").nth(1).map(|a| a.split('/').next().unwrap_or("").to_string()))
-        .unwrap_or_default()
+    // Query IPv4 address of mdm0 directly via getifaddrs (no fork/blocking).
+    let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut addrs) } != 0 || addrs.is_null() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut p = addrs;
+    while !p.is_null() {
+        unsafe {
+            let ifa = &*p;
+            if !ifa.ifa_name.is_null() && !ifa.ifa_addr.is_null() && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET {
+                let name = std::ffi::CStr::from_ptr(ifa.ifa_name);
+                if name.to_bytes() == b"mdm0" {
+                    let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
+                    let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                    out = ip.to_string();
+                    break;
+                }
+            }
+            p = ifa.ifa_next;
+        }
+    }
+    unsafe { libc::freeifaddrs(addrs) };
+    out
 }
 
 impl Screen for Data {
@@ -52,8 +70,8 @@ impl Screen for Data {
         (lte_lbl.into(), if on { "Data off".into() } else { "Data on".into() }, "Back".into())
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
-        if self.last.elapsed().as_secs() >= 2 {
-            self.last = Instant::now();
+        if self.last.is_none_or(|t| t.elapsed().as_secs() >= 2) {
+            self.last = Some(Instant::now());
             self.hist.push(cx.st.csq.filter(|&c| c <= 31));
             if self.hist.len() > 54 {
                 self.hist.remove(0);

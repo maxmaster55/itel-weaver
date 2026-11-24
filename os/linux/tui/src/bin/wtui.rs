@@ -163,6 +163,21 @@ impl Shell {
         match nav {
             Nav::Stay => return,
             Nav::Push(mut s) => {
+                self.leaving = None;
+                // If this card app is already buried on the stack, remove the
+                // old entry (its session token was bumped in open_with, so
+                // dropping it is a no-op) and bring the app cleanly to the top.
+                if let Some(pid) = s.proc_id() {
+                    let mut i = 1;
+                    while i < self.stack.len() {
+                        if self.stack[i].proc_id() == Some(pid) {
+                            let mut dup = self.stack.remove(i);
+                            dup.leave(cx);
+                        } else {
+                            i += 1;
+                        }
+                    }
+                }
                 cx.mascot.react(match s.kind() {
                     Kind::Lock => mascot::Ev::Lock,
                     Kind::Call if cx.calls.iter().any(|c| (c.stat == 4 || c.stat == 5) && c.num.is_empty()) => mascot::Ev::IncomingPrivate,
@@ -174,18 +189,22 @@ impl Shell {
                 self.pushing = true;
             }
             Nav::Replace(mut s) => {
-                s.enter(cx);
-                let old = self.stack.pop();
-                self.stack.push(s);
                 self.leaving = None;
-                let _ = old;
+                if let Some(mut old) = self.stack.pop() {
+                    old.leave(cx);
+                }
+                s.enter(cx);
+                self.stack.push(s);
                 self.pushing = true;
             }
             Nav::Pop => {
                 if self.stack.len() > 1 {
-                    self.leaving = self.stack.pop();
-                    if self.leaving.as_ref().is_some_and(|l| l.kind() == Kind::Lock) {
-                        cx.mascot.react(mascot::Ev::Unlock);
+                    if let Some(mut old) = self.stack.pop() {
+                        old.leave(cx);
+                        if old.kind() == Kind::Lock {
+                            cx.mascot.react(mascot::Ev::Unlock);
+                        }
+                        self.leaving = Some(old);
                     }
                     self.pushing = false;
                     self.top().enter(cx);
@@ -193,8 +212,14 @@ impl Shell {
             }
             Nav::Home => {
                 if self.stack.len() > 1 {
-                    self.leaving = self.stack.pop();
-                    self.stack.truncate(1);
+                    if let Some(mut old) = self.stack.pop() {
+                        old.leave(cx);
+                        self.leaving = Some(old);
+                    }
+                    let rest: Vec<Box<dyn Screen>> = self.stack.drain(1..).collect();
+                    for mut s in rest.into_iter().rev() {
+                        s.leave(cx);
+                    }
                     self.pushing = false;
                     self.top().enter(cx);
                 }
@@ -446,7 +471,7 @@ fn main() {
     let mut last_hs = Instant::now();
     let mut animating = true;
     let debug = std::env::var_os("WTUI_DEBUG").is_some();
-    let mut swallow = false;
+    let mut swallow: Option<Key> = None;
     let mut prev_frame = Instant::now();
     let mut roam_cut = false;
     let mut batt_warned = false;
@@ -597,7 +622,7 @@ fn main() {
             // sleeping, and no key swallowed: the first press answers. A
             // lock stays underneath and is back after the call.
             wake(&mut cx, &mut lcd);
-            swallow = false;
+            swallow = None;
             // a voice take or a memo stops first: the call needs the codec
             #[cfg(feature = "apps")]
             apps::recorder::stop_for_call();
@@ -627,22 +652,29 @@ fn main() {
 
         // keys
         for e in std::mem::take(&mut input.queue) {
-            if let Ev::Press(_) = e {
+            if let Ev::Press(k) = e {
                 cx.last_key = Instant::now();
                 if cx.asleep {
                     // the first key only wakes the screen
                     wake(&mut cx, &mut lcd);
-                    swallow = true;
+                    swallow = Some(k);
                     continue;
                 }
+                // A fresh press always clears any lingering wake-key swallow so
+                // rolled keys or FIFO events can never get stuck swallowed.
+                swallow = None;
                 cx.tick_vibe();
                 cx.mascot.react(mascot::Ev::Key);
             }
-            if swallow {
-                if let Ev::Release(_) = e {
-                    swallow = false;
+            if let Some(sk) = swallow {
+                match e {
+                    Ev::Release(k) if k == sk => {
+                        swallow = None;
+                        continue;
+                    }
+                    Ev::Repeat(k) | Ev::Long(k) if k == sk => continue,
+                    _ => {}
                 }
-                continue;
             }
             if let Ev::Press(Key::End) = e {
                 if sh.banner.dismiss() {
@@ -650,11 +682,19 @@ fn main() {
                 }
             }
             let kind = sh.top().kind();
-            // red: home from anywhere but a call, the terminal and the lock
+            // red: home from anywhere but a call, the terminal and the lock.
+            // Over a lock screen (Emergency, Power), pop back to Lock instead
+            // of wiping the user's open screens underneath Lock.
             if let Ev::Press(Key::End) = e {
                 if !matches!(kind, Kind::Call | Kind::Term | Kind::Lock | Kind::Clock) {
-                    let n = if kind == Kind::Home { Nav::Stay } else { Nav::Home };
-                    sh.apply(n, &mut cx);
+                    if cx.locked && sh.has(Kind::Lock) {
+                        while sh.stack.len() > 1 && sh.top().kind() != Kind::Lock {
+                            sh.apply(Nav::Pop, &mut cx);
+                        }
+                    } else {
+                        let n = if kind == Kind::Home { Nav::Stay } else { Nav::Home };
+                        sh.apply(n, &mut cx);
+                    }
                     continue;
                 }
             }
@@ -768,6 +808,8 @@ fn main() {
         // `asleep` first): skip spring/fade/mascot work too on idle sleep ticks.
         if cx.asleep {
             cx.toast = None;
+            sh.leaving = None;
+            sh.rise = None;
             animating = false;
             continue;
         }
@@ -787,9 +829,10 @@ fn main() {
         cx.t = now_t;
         shown = now_t;
         moving |= fading;
-        for s in sh.stack.iter_mut() {
-            moving |= s.advance(dt);
-        }
+        // Only the top screen drives animation (covered RemoteScreens are not
+        // drawn, so polling them here would pin `animating = true` at 30 fps
+        // while covered by Lock, Power, Call, or another app).
+        moving |= sh.top().advance(dt);
         if sh.trans.value() >= 0.999 && !sh.trans.is_active() {
             sh.leaving = None;
             // the riser's buffer is only kept while one moves
@@ -904,14 +947,18 @@ fn main() {
             // in over it (out: sinks and fades), on the same GLIDE springs
             let (under, q) = if sh.pushing { (n - 2, p) } else { (n - 1, 1.0 - p) };
             g.view(0, BODY_Y, body);
-            sh.stack[under].draw(&mut g, &cx);
+            if sh.pushing {
+                sh.stack[under].draw_under(&mut g, &cx);
+            } else {
+                sh.stack[under].draw(&mut g, &cx);
+            }
             g.reset();
             let r = sh.rise.get_or_insert_with(Canvas::new);
             r.reset();
             r.fill(0, BODY_Y, W, body.h, cx.t.ground);
             r.view(0, BODY_Y + ((1.0 - q.min(1.0)) * 24.0).round() as i32, body);
             match (sh.pushing, sh.leaving.as_mut()) {
-                (false, Some(l)) => l.draw(r, &cx),
+                (false, Some(l)) => l.draw_under(r, &cx),
                 _ => sh.stack[n - 1].draw(r, &cx),
             }
             // opacity ahead of the rise (sqrt): Home is soon behind it, not through it
@@ -919,7 +966,7 @@ fn main() {
         } else if sh.pushing && p < 0.999 && n >= 2 {
             // the old screen eases left under the new one sliding in
             g.view(-slide(p) / 4, BODY_Y, body);
-            sh.stack[n - 2].draw(&mut g, &cx);
+            sh.stack[n - 2].draw_under(&mut g, &cx);
             g.reset();
             g.fill_a(0, BODY_Y, W, body.h, cx.t.ground, (p * 140.0) as u32);
             let x = slide(1.0 - p);
@@ -936,7 +983,7 @@ fn main() {
             let x = slide(p);
             g.view(x, BODY_Y, body);
             g.fill(0, 0, W, body.h, cx.t.ground);
-            sh.leaving.as_mut().unwrap().draw(&mut g, &cx);
+            sh.leaving.as_mut().unwrap().draw_under(&mut g, &cx);
             g.reset();
             g.vline(x - 1, BODY_Y, body.h, cx.t.edge);
         } else {

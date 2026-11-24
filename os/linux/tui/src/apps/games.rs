@@ -105,6 +105,10 @@ impl Trail {
         self.place();
     }
     fn place(&mut self) {
+        if self.body.len() >= (GW * GH) as usize {
+            self.over = true;
+            return;
+        }
         loop {
             let p = (self.rng.below(GW as u32) as i32, self.rng.below(GH as u32) as i32);
             if !self.body.contains(&p) {

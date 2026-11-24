@@ -2,9 +2,31 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-24 (live `#39` OTA flashed & verified, Marlin2 power-down + sleep mode live, `lte_lock()` fix)
+## Latest handoff — 2026-11-24 (app-switching & card-app hang/panic audit + live `#39` speaker PA / calls / Marlin2 / sleep verified)
 
-### 0. Live Phone Session (2026-11-24, on kernel `#39` via `rocky-Vostro` USB `192.168.7.2`)
+### 0. App-Switching, Lifecycle & Card-App Stability Audit (2026-11-24, offline after USB unplug)
+- **Core Shell & Card-App Lifecycle Fixes (`os/linux/tui/src/{app.rs,ipc.rs,launcher.rs,apphost.rs,bin/wtui.rs}`):**
+  - **Fixed `sh.leaving` / `RemoteScreen` exit-glide race & double-ownership kill:** Added `Screen::leave()`, `Screen::draw_under()`, `Screen::proc_id()`, and per-session tokens (`Proc::session`). Leaving a card app now detaches/quits immediately on pop/home/replace instead of waiting ~300 ms (or indefinitely across sleep), `draw_under()` blits cached pixels without sending `ToApp::Draw` to covered/leaving apps, and stale `RemoteScreen::drop()` can never kill or hide a newly re-opened session.
+  - **Fixed buried-app re-open & background `arg` updates:** `Shell::apply(Nav::Push)` deduplicates buried `RemoteScreen`s by `proc_id()`, and `ToApp::Reopen { arg }` (IPC tag 15, wire-compatible with `PROTO = 2`) passes new arguments (e.g., opening a specific Claude notification while Claude runs in background).
+  - **Fixed false 5 s `End::Hang` kill in background & 30 fps covered-screen spin:** Added `Machine::detach()` (clears `draw_at`/`want`/`more` on `Shown(false)` / background `Exit`), and `bin/wtui.rs` only advances the visible top screen so covered `RemoteScreen`s under `Lock`/`Power`/`Call` never pin `animating = true` at 30 fps.
+  - **Fixed overlapping `Phase::Quitting` spawns:** `launcher::open_with()` waits up to 250 ms (then SIGKILL+reaps) any dying copy of the same app before spawning a fresh one.
+  - **Fixed `apphost::reattach()` empty-stack trap** (sets `exit = Some(false)` if `card::make()` returns `None`), **stuck wake-key `swallow`** (`Option<Key>`, cleared on any new `Ev::Press`), and **Red key over `Lock`** (pops `Emergency`/`Power` back to `Lock` without wiping user apps underneath `Lock`).
+- **Card-App Freezes, Deadlocks, Exit Traps & Panics:**
+  - `apps/term.rs`: Capped PTY drain to 16 KB/frame so continuous output never freezes UI until 5 s `HANG_MS` kill; fixed post-`fork()` env/allocator deadlock, missing `pid < 0` check, `O_CLOEXEC`, non-blocking `waitpid`, and process-group kill; labeled `SoftR` `"Back"` when empty and handled cursor-at-col-0 deletion.
+  - `apps/simtools.rs`: Allowed `SoftR` (Back) to escape `Pin` and `Ussd` while waiting on AT replies.
+  - `apps/settings.rs` & `apps/usbhid.rs`: Moved `/bin/usbmode` onto a worker thread polled in `tick()`; opened `/dev/hidg0` with `O_NONBLOCK` so unplugged USB never hangs Settings.
+  - `apps/radio.rs`: Tracked active `wcnctl` PID so `Wcn::drop()` / `stop_for_call()` kill it immediately instead of blocking 12 s in `join()` or tripping `AUDIO_MS`; added `CALL_GEN` guard so an in-flight `fm play` cannot re-assert `ON_AIR` during a call; cleared `ON_AIR` on `SoftR`; read `radio.txt` via `cardq` on first `enter()` only.
+  - `apps/mic.rs`, `apps/recorder.rs`, `apps/agent.rs`, & `launcher.rs`: Released capture PCM and decremented `LIVE` *before* `take.finish()`; added `Drop` for `AlsaMic`, hard 45 s voice-take cap inside capture thread, `Agent::leave()` to stop active mic recording on `Shown(false)`, and stop-recording before playback in `Recorder`; raised `AUDIO_MS` to 500 ms.
+  - `apps/claude/worker.rs`, `apps/data.rs`, `media.rs`, `apps/music.rs`, `cardq.rs`, `apps/browser.rs`, `apps/games.rs`, `apps/fview/image.rs`: Fixed `Instant` underflow panics (post-call `SIGSTOP` in `claude/worker.rs` and early boot in `data.rs`/`claude/worker.rs`), replaced blocking `ip` fork in `data.rs` with `libc::getifaddrs`, dropped `CTL` lock during slow SD seeks in `media.rs`, guarded short WAV `fmt ` chunks, fixed `Music::draw()` TOCTOU index panic, guarded `cardq::flush()` on worker spawn failure, fixed trailing-`<` slice panic in `html_to_text`, full-board loop in `Trail::place`, and zero-dim JPEG / GIF `u16` overflow.
+- **Verification & Build Artifacts (Ready to Deploy When Phone Reconnects):**
+  - `cargo test` + `cargo test --features apps`: **246 unit + 12 integration (`cardcall` + `launch`) PASS**, plus new `ipc::tests` (6/6) & `launcher::tests` (16/16).
+  - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**.
+  - `scripts/wtui-size.sh --check`: **PASS** (`1,760,996 B <= 2,050,000 B` core gate; `0` wast/wat/wasm_encoder symbols).
+  - `nix develop .#linux -c scripts/build-linux.sh`: **PASS** (includes `ums9117-audio.c` `regs_show` fix + all `wtui`/`wtui-apps` fixes):
+    - `user-linux.bin`: `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 e21ec3ba2b26d1d5227215f5925fc66d1ad5f9c9d3ac00fcfb8d050e27c0226b`, free `0x156dfc`)
+    - `wtui-apps`: `/mnt/data/agent-scratch/linux/card/.weaveros/bin/wtui-apps` (`sha256 b597a578cd2eb1a0c31a86b74f30ab1720fab296f67d7f4db13c7c833d289151`)
+
+### 1. Live Phone Session (2026-11-24, on kernel `#39` via `rocky-Vostro` USB `192.168.7.2`)
 - **OTA Flashed & Verified Kernel `#39` (`user-linux.bin` `9f8bb691...`, `/dev/userimg` only, owner-approved):**
   - `wota write` + `wota verify`: `MATCH: all 0x1180000 bytes equal`, `0 refresh, 0 uncorrectable`, `allow_write` restored to `0`.
   - **Fixed USB ECM MAC verified live:** `enx029117922001` (`02:91:17:92:20:01`), `0.5 ms` ping.

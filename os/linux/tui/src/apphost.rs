@@ -108,18 +108,32 @@ impl Host {
                 self.stack.push(s);
             }
             Nav::Replace(mut s) => {
+                if let Some(mut old) = self.stack.pop() {
+                    old.leave(cx);
+                }
                 s.enter(cx);
-                self.stack.pop();
                 self.stack.push(s);
             }
             Nav::Pop if self.stack.len() > 1 => {
-                self.stack.pop();
+                if let Some(mut old) = self.stack.pop() {
+                    old.leave(cx);
+                }
                 if let Some(s) = self.stack.last_mut() {
                     s.enter(cx);
                 }
             }
-            Nav::Pop => self.exit = Some(false),
-            Nav::Home => self.exit = Some(true),
+            Nav::Pop => {
+                if let Some(s) = self.stack.last_mut() {
+                    s.leave(cx);
+                }
+                self.exit = Some(false);
+            }
+            Nav::Home => {
+                for s in self.stack.iter_mut().rev() {
+                    s.leave(cx);
+                }
+                self.exit = Some(true);
+            }
         }
     }
     /// Advance, draw the top screen, put the changed rows in the memfd.
@@ -187,14 +201,28 @@ impl Host {
         }
         self.shown || self.bg.is_some()
     }
-    /// Shown again by the core: the same stack, or a new root if it closed.
-    fn reattach(&mut self, cx: &mut Cx) {
+    /// Shown again by the core: the same stack, or a new root if it closed
+    /// or was reopened with a different argument.
+    fn reattach(&mut self, cx: &mut Cx, new_arg: Option<String>) {
         self.shown = true;
         self.exit = None;
+        if let Some(arg) = new_arg {
+            if arg != self.arg {
+                for s in self.stack.iter_mut().rev() {
+                    s.leave(cx);
+                }
+                self.stack.clear();
+                self.arg = arg;
+            }
+        }
         if self.stack.is_empty() {
             match card::make(&self.id, &self.arg, cx) {
                 Some((root, _)) => self.stack.push(root),
-                None => return,
+                None => {
+                    // Never trap the user on an empty stack with no Back handler.
+                    self.exit = Some(false);
+                    return;
+                }
             }
         }
         if let Some(s) = self.stack.last_mut() {
@@ -413,9 +441,22 @@ pub fn run(id: &str, arg: &str) -> i32 {
                 }
             }
             Some(ToApp::Media { pause_only }) => media_key(pause_only),
-            Some(ToApp::Shown(true)) => h.reattach(&mut cx),
-            Some(ToApp::Shown(false)) => h.shown = false,
-            Some(ToApp::Quit) => break,
+            Some(ToApp::Shown(true)) => h.reattach(&mut cx, None),
+            Some(ToApp::Reopen { arg }) => h.reattach(&mut cx, Some(arg)),
+            Some(ToApp::Shown(false)) => {
+                if h.shown {
+                    h.shown = false;
+                    if let Some(s) = h.stack.last_mut() {
+                        s.leave(&mut cx);
+                    }
+                }
+            }
+            Some(ToApp::Quit) => {
+                for s in h.stack.iter_mut().rev() {
+                    s.leave(&mut cx);
+                }
+                break;
+            }
             Some(ToApp::Hello { .. } | ToApp::DevAnswer { .. }) => {}
         }
         let keep = h.background(&mut cx);

@@ -166,6 +166,9 @@ pub fn decode_jpeg<R: Read>(r: R) -> Result<Pic, String> {
     d.read_info().map_err(|e| e.to_string())?;
     let info = d.info().ok_or("no JPEG header")?;
     let (w, h) = (info.width as u32, info.height as u32);
+    if w == 0 || h == 0 {
+        return Err("empty JPEG".into());
+    }
     if w as u64 * h as u64 > MAX_SRC_PX {
         return Err(format!("{w}x{h} is too big"));
     }
@@ -347,14 +350,16 @@ impl Gif {
     }
     fn clear_rect(&mut self, x: u16, y: u16, w: u16, h: u16) {
         let f = self.f;
+        let (x0, y0) = (x as u32, y as u32);
+        let (x1, y1) = (x0 + w as u32, y0 + h as u32);
         for cy in 0..self.ch {
             let yy = cy * f;
-            if yy < y as u32 || yy >= (y + h) as u32 {
+            if yy < y0 || yy >= y1 {
                 continue;
             }
             for cx in 0..self.cw {
                 let xx = cx * f;
-                if xx >= x as u32 && xx < (x + w) as u32 {
+                if xx >= x0 && xx < x1 {
                     self.canvas[(cy * self.cw + cx) as usize] = self.bg;
                 }
             }

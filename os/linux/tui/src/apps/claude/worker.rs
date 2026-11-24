@@ -127,7 +127,7 @@ impl Shared {
             if self.stopped() {
                 return false;
             }
-            std::thread::sleep((end - Instant::now()).min(Duration::from_millis(100)));
+            std::thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
         }
         !self.stopped()
     }
@@ -355,7 +355,7 @@ fn attempt(sh: &Shared, conf: &Conf, body: &[u8], try_n: u8) -> Out {
     let mut text = String::new();
     let (mut stop, mut ended, mut err_ev): (Option<Stop>, bool, Option<(String, String)>) = (None, false, None);
     let mut errbody: Vec<u8> = Vec::new();
-    let mut last_wake = Instant::now() - Duration::from_secs(1);
+    let mut last_wake: Option<Instant> = None;
     let res = net::stream("POST", &api::url(conf), &api::headers(conf), body, &mut |h: &Head, d: &[u8]| {
         if sh.stopped() {
             return false;
@@ -380,8 +380,8 @@ fn attempt(sh: &Shared, conf: &Conf, body: &[u8], try_n: u8) -> Out {
                         l.phase = Phase::Writing;
                         l.text = t;
                     });
-                    if last_wake.elapsed() >= Duration::from_millis(200) {
-                        last_wake = Instant::now();
+                    if last_wake.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
+                        last_wake = Some(Instant::now());
                         sh.wake();
                     }
                 }

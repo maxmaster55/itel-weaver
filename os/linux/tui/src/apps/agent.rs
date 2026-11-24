@@ -510,6 +510,12 @@ impl Screen for Agent {
         self.field.key(e);
         Nav::Stay
     }
+    fn leave(&mut self, _cx: &mut Cx) {
+        // Stop any active voice recording when sent to background (`Shown(false)`).
+        if self.rec.is_some() {
+            self.end_rec();
+        }
+    }
     fn advance(&mut self, dt: f64) -> bool {
         // the cap and a capture that ended by itself (a call came) hold also
         // while another screen (call, lock) is on top: advance runs for all

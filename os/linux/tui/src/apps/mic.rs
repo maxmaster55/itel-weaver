@@ -161,7 +161,7 @@ impl AlsaMic {
     }
     /// A voice take (Agent, Terminal): all in RAM, levelled, written once.
     pub fn voice() -> Self {
-        AlsaMic { take: true, ..Self::new() }
+        AlsaMic { run: None, last: Default::default(), take: true }
     }
     /// Seconds recorded so far (of the last take once stopped).
     pub fn secs(&self, rate: u32) -> f64 {
@@ -196,9 +196,16 @@ impl AlsaMic {
         let mut s = vec![0i16; frames as usize];
         let gen = CALL_GEN.load(Ordering::Acquire);
         let res = (|| {
+            // Hard cap on voice takes (45 s) inside the capture thread itself
+            // so a detached/backgrounded screen can never record until disk full.
+            let max_samples = if take.level_it { Some(take.rate as u64 * 45) } else { None };
+            let mut got = 0u64;
             while !sh.stop.load(Ordering::Relaxed) {
                 if CALL_GEN.load(Ordering::Acquire) != gen {
                     return Err(std::io::Error::other("a call came"));
+                }
+                if max_samples.is_some_and(|m| got >= m) {
+                    break;
                 }
                 let n = match pcm.read(&mut buf) {
                     Ok(n) => n & !1,
@@ -218,14 +225,27 @@ impl AlsaMic {
                     *o = i16::from_le_bytes([c[0], c[1]]);
                 }
                 take.push(&s[..n / 2])?;
-                sh.samples.fetch_add(n as u64 / 2, Ordering::Relaxed);
+                let add = n as u64 / 2;
+                got += add;
+                sh.samples.fetch_add(add, Ordering::Relaxed);
             }
             Ok(())
         })();
+        // Release the capture PCM and decrement LIVE *before* take.finish()
+        // writes/normalizes on /sdcard, so a call's stop_for_call() returns
+        // immediately without hitting launcher's AUDIO_MS kill timer.
+        drop(pcm);
+        LIVE.fetch_sub(1, Ordering::AcqRel);
         // what was heard is kept, also when the capture ended on an error
         // (a call came); the first error is the one reported
         let done = take.finish();
         res.and(done)
+    }
+}
+
+impl Drop for AlsaMic {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -260,8 +280,7 @@ impl MicBackend for AlsaMic {
             .name("mic".into())
             .spawn(move || {
                 LIVE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                let r = Self::record(pcm, take, frames, &t); // closes the PCM
-                LIVE.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                let r = Self::record(pcm, take, frames, &t); // closes PCM and decrements LIVE before finish()
                 if let Err(e) = r {
                     *t.error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!("Recording stopped: {e}"));
                 }

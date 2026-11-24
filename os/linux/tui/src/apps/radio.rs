@@ -52,6 +52,12 @@ const WCNCTL: &str = "/bin/wcnctl";
 
 /// The radio plays (the chip is up and tuned); cleared when it stops.
 static ON_AIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Incremented whenever a call stops the radio so an in-flight `fm play`
+/// cannot re-assert `ON_AIR` after `stop_for_call()` ran.
+static CALL_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// PID of the active `wcnctl` child, so `Drop` / `stop_for_call` can kill a
+/// 12 s bring-up instead of blocking the UI thread or exceeding `AUDIO_MS`.
+static WCN_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 /// The FM radio app's background work: on air keeps it playing after Home
 /// (its screen stays in the app); Back closes the screen and stops it.
@@ -60,12 +66,29 @@ pub fn background(_cx: &mut Cx, _shown: bool) -> Option<super::card::Bg> {
 }
 const FM_ROUTE: &str = "/sys/bus/platform/devices/40020000.audio/fm";
 
+fn kill_active_wcnctl() {
+    let pid = WCN_PID.swap(0, std::sync::atomic::Ordering::AcqRel);
+    if pid > 0 {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
 /// Release the FM audio path and stop the Marlin2 FM receiver before a call
-/// takes the codec (called from `apphost::call_audio`).
+/// takes the codec (called from `apphost::call_audio`). Must return well
+/// inside `launcher::AUDIO_MS` so the app is not killed as `HeldAudio`.
 pub fn stop_for_call() {
-    if ON_AIR.swap(false, std::sync::atomic::Ordering::Relaxed) {
+    use std::sync::atomic::Ordering;
+    CALL_GEN.fetch_add(1, Ordering::AcqRel);
+    let was = ON_AIR.swap(false, Ordering::AcqRel);
+    kill_active_wcnctl();
+    if was {
         let _ = std::fs::write(FM_ROUTE, "0\n");
-        let _ = wcnctl(&["fm", "stop"]);
+        let _ = std::process::Command::new(WCNCTL)
+            .args(["fm", "stop"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
     }
 }
 
@@ -96,7 +119,21 @@ pub struct Wcn {
 }
 
 fn wcnctl(args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new(WCNCTL).args(args).output().map_err(|e| format!("wcnctl: {e}"))?;
+    use std::sync::atomic::Ordering;
+    let child = std::process::Command::new(WCNCTL)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("wcnctl: {e}"))?;
+    let pid = child.id() as i32;
+    WCN_PID.store(pid, Ordering::Release);
+    let out = child.wait_with_output().map_err(|e| {
+        let _ = WCN_PID.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
+        format!("wcnctl: {e}")
+    })?;
+    let _ = WCN_PID.compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Relaxed);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.status.success() {
         Ok(text)
@@ -146,10 +183,17 @@ impl Wcn {
                 set(&|g| g.busy = true);
                 match cmd {
                     WcnCmd::Tune(f) => {
+                        let gen = CALL_GEN.load(std::sync::atomic::Ordering::Acquire);
                         let playing = ON_AIR.load(std::sync::atomic::Ordering::Relaxed)
                             && s2.lock().map(|g| g.playing).unwrap_or(false);
                         let m = mhz(f);
                         let r = if playing { wcnctl(&["fm", "tune", &m]) } else { wcnctl(&["fm", "play", &m]) };
+                        if CALL_GEN.load(std::sync::atomic::Ordering::Acquire) != gen {
+                            // A call interrupted this tune: do not re-assert ON_AIR.
+                            let _ = std::fs::write(FM_ROUTE, "0\n");
+                            set(&|g| g.playing = false);
+                            continue;
+                        }
                         set(&|g| match &r {
                             Ok(t) => {
                                 g.playing = true;
@@ -167,6 +211,7 @@ impl Wcn {
                         let _ = wcnctl(&["fm", if on { "mute" } else { "unmute" }]);
                     }
                     WcnCmd::Stop => {
+                        let _ = std::fs::write(FM_ROUTE, "0\n");
                         let _ = wcnctl(&["fm", "stop"]);
                         set(&|g| g.playing = false);
                         ON_AIR.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -182,10 +227,13 @@ impl Wcn {
 
 impl Drop for Wcn {
     fn drop(&mut self) {
+        ON_AIR.store(false, std::sync::atomic::Ordering::Release);
+        let _ = std::fs::write(FM_ROUTE, "0\n");
+        kill_active_wcnctl();
         let _ = self.tx.send(WcnCmd::Stop);
-        if let Some(h) = self.worker.take() {
-            let _ = h.join();
-        }
+        // Never block the UI thread in join(): the worker runs `fm stop` and
+        // exits asynchronously without tripping HANG_MS / QUIT_MS.
+        drop(self.worker.take());
     }
 }
 
@@ -233,10 +281,11 @@ pub struct Radio {
     presets: [u32; 9],
     muted: bool,
     msg: Option<String>,
+    loaded: bool,
 }
 
 fn load(cx: &Cx) -> (u32, [u32; 9]) {
-    let s = std::fs::read_to_string(cx.path("radio.txt")).unwrap_or_default();
+    let s = crate::cardq::read_to_string(cx.path("radio.txt")).unwrap_or_default();
     let mut n = s.split_whitespace().filter_map(|x| x.parse::<u32>().ok());
     let f = n.next().filter(|f| (MIN..=MAX).contains(f)).unwrap_or(987);
     let mut p = [0u32; 9];
@@ -249,7 +298,7 @@ fn load(cx: &Cx) -> (u32, [u32; 9]) {
 impl Radio {
     pub fn new() -> Self {
         let be: Box<dyn FmBackend> = if Wcn::available() { Box::new(Wcn::new()) } else { Box::new(NoDriver) };
-        Radio { be, f: 987, presets: [0; 9], muted: false, msg: None }
+        Radio { be, f: 987, presets: [0; 9], muted: false, msg: None, loaded: false }
     }
     fn save(&self, cx: &Cx) {
         let p: Vec<String> = self.presets.iter().map(|v| v.to_string()).collect();
@@ -273,11 +322,14 @@ impl Screen for Radio {
         ("Save".into(), if self.muted { "Unmute".into() } else { "Mute".into() }, "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
-        let (f, p) = load(cx);
-        self.f = f;
-        self.presets = p;
-        // start playing the last station (a no-op without a driver)
-        self.msg = self.be.tune(self.f).err().or_else(|| self.be.ready().err());
+        if !self.loaded {
+            self.loaded = true;
+            let (f, p) = load(cx);
+            self.f = f;
+            self.presets = p;
+            // start playing the last station (a no-op without a driver)
+            self.msg = self.be.tune(self.f).err().or_else(|| self.be.ready().err());
+        }
     }
     fn tick(&mut self, _cx: &mut Cx) -> Nav {
         // the worker reports in the background: show its errors as they come
@@ -345,7 +397,12 @@ impl Screen for Radio {
                 }
                 self.save(cx);
             }
-            Ev::Press(Key::SoftR) => return Nav::Pop,
+            Ev::Press(Key::SoftR) => {
+                // Back explicitly stops FM playback so apphost exits cleanly
+                // instead of keeping the process alive in background.
+                ON_AIR.store(false, std::sync::atomic::Ordering::Release);
+                return Nav::Pop;
+            }
             _ => {}
         }
         Nav::Stay

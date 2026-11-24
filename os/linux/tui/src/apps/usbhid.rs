@@ -102,7 +102,10 @@ impl Screen for Hid {
     }
     fn enter(&mut self, cx: &mut Cx) {
         if self.dev.is_none() && !cx.host {
-            match std::fs::OpenOptions::new().write(true).open(DEV) {
+            use std::os::unix::fs::OpenOptionsExt;
+            // O_NONBLOCK prevents f_hid writes from blocking indefinitely when
+            // no USB host is polling HID IN (which would trigger HANG_MS kill).
+            match std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(DEV) {
                 Ok(f) => self.dev = Some(f),
                 Err(e) => self.log = format!("{DEV}: {e}"),
             }

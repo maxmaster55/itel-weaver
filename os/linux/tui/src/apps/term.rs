@@ -187,13 +187,19 @@ impl Term {
 
     fn start(&mut self) {
         unsafe {
-            let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
-            if m < 0 || libc::grantpt(m) < 0 || libc::unlockpt(m) < 0 {
+            let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+            if m < 0 {
+                self.feed(b"pty failed\n");
+                return;
+            }
+            if libc::grantpt(m) < 0 || libc::unlockpt(m) < 0 {
+                libc::close(m);
                 self.feed(b"pty failed\n");
                 return;
             }
             let mut name = [0 as libc::c_char; 64];
             if libc::ptsname_r(m, name.as_mut_ptr(), name.len()) != 0 {
+                libc::close(m);
                 self.feed(b"ptsname failed\n");
                 return;
             }
@@ -202,10 +208,29 @@ impl Term {
             let sh = std::env::var("WTUI_SHELL").unwrap_or_else(|_| "/bin/sh".into());
             let sh = std::ffi::CString::new(sh).unwrap();
             let arg0 = std::ffi::CString::new("sh").unwrap();
+            // Prepare environment strings before fork() so the child performs
+            // only async-signal-safe syscalls (no allocator/env locks).
+            let mut env_buf: Vec<std::ffi::CString> = std::env::vars()
+                .filter(|(k, _)| !matches!(k.as_str(), "TERM" | "PS1" | "COLUMNS"))
+                .filter_map(|(k, v)| std::ffi::CString::new(format!("{k}={v}")).ok())
+                .collect();
+            env_buf.push(std::ffi::CString::new("TERM=dumb").unwrap());
+            env_buf.push(std::ffi::CString::new("PS1=# ").unwrap());
+            env_buf.push(std::ffi::CString::new(format!("COLUMNS={COLS}")).unwrap());
+            let mut envp: Vec<*const libc::c_char> = env_buf.iter().map(|s| s.as_ptr()).collect();
+            envp.push(std::ptr::null());
             let pid = libc::fork();
+            if pid < 0 {
+                libc::close(m);
+                self.feed(b"fork failed\n");
+                return;
+            }
             if pid == 0 {
                 libc::setsid();
                 let s = libc::open(name.as_ptr(), libc::O_RDWR);
+                if s < 0 {
+                    libc::_exit(127);
+                }
                 libc::ioctl(s, libc::TIOCSCTTY, 0);
                 libc::dup2(s, 0);
                 libc::dup2(s, 1);
@@ -214,11 +239,8 @@ impl Term {
                     libc::close(s);
                 }
                 libc::close(m);
-                std::env::set_var("TERM", "dumb");
-                std::env::set_var("PS1", "# ");
-                std::env::set_var("COLUMNS", COLS.to_string());
                 let argv = [arg0.as_ptr(), std::ptr::null()];
-                libc::execv(sh.as_ptr(), argv.as_ptr());
+                libc::execve(sh.as_ptr(), argv.as_ptr(), envp.as_ptr());
                 libc::_exit(127);
             }
             libc::fcntl(m, libc::F_SETFL, libc::O_NONBLOCK);
@@ -690,7 +712,12 @@ impl Term {
             Ev::Press(Key::SoftR) | Ev::Repeat(Key::SoftR) => {
                 if self.seq.pop().is_some() {
                     self.recompute();
-                } else if self.line.pop().is_none() && self.after.is_empty() && matches!(e, Ev::Press(_)) {
+                } else if self.line.pop().is_some() {
+                    // deleted before cursor
+                } else if !self.after.is_empty() {
+                    // cursor at col 0 with text after it: forward-delete so SoftR never stalls
+                    self.after.remove(0);
+                } else if matches!(e, Ev::Press(_)) {
                     // nothing to delete: leave
                     return Nav::Pop;
                 }
@@ -801,7 +828,7 @@ impl Drop for Term {
         if self.pid > 0 {
             unsafe {
                 libc::kill(-self.pid, libc::SIGHUP);
-                libc::kill(self.pid, libc::SIGKILL);
+                libc::kill(-self.pid, libc::SIGKILL);
                 libc::waitpid(self.pid, std::ptr::null_mut(), 0);
             }
         }
@@ -832,7 +859,7 @@ impl Screen for Term {
             return ("".into(), "Edit".into(), "Close".into());
         }
         let l = if self.mode == Mode::T9 && !self.cands.is_empty() { "Take" } else { "Quick" };
-        let r = if self.line.is_empty() && self.after.is_empty() && self.seq.is_empty() { "" } else { "Del" };
+        let r = if self.line.is_empty() && self.after.is_empty() && self.seq.is_empty() { "Back" } else { "Del" };
         (l.into(), "Run".into(), r.into())
     }
     fn enter(&mut self, cx: &mut Cx) {
@@ -888,19 +915,32 @@ impl Screen for Term {
         nav
     }
     fn advance(&mut self, _dt: f64) -> bool {
+        let mut capped = false;
         if self.pty >= 0 {
+            // Cap bytes drained per frame so continuous output (`yes`, logs)
+            // never blocks the UI thread past HANG_MS or starves Ctrl-C.
+            const MAX_PER_FRAME: usize = 16 * 1024;
             let mut b = [0u8; 4096];
+            let mut total = 0usize;
             loop {
                 let n = unsafe { libc::read(self.pty, b.as_mut_ptr() as _, b.len()) };
                 if n > 0 {
-                    self.feed(&b[..n as usize].to_vec());
+                    let n = n as usize;
+                    self.feed(&b[..n]);
                     self.last_out = Instant::now();
+                    total += n;
+                    if total >= MAX_PER_FRAME {
+                        capped = true;
+                        break;
+                    }
                     continue;
                 }
                 if n == 0 || (n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EIO)) {
                     unsafe {
                         libc::close(self.pty);
-                        libc::waitpid(self.pid, std::ptr::null_mut(), 0);
+                        if self.pid > 0 {
+                            libc::waitpid(self.pid, std::ptr::null_mut(), libc::WNOHANG);
+                        }
                     }
                     self.pty = -1;
                     self.pid = 0;
@@ -911,7 +951,7 @@ impl Screen for Term {
             }
         }
         // keep polling quickly while output flows, and keep the meter moving
-        self.last_out.elapsed() < Duration::from_millis(400) || self.ask.as_ref().is_some_and(|a| a.rec.is_some())
+        capped || self.last_out.elapsed() < Duration::from_millis(400) || self.ask.as_ref().is_some_and(|a| a.rec.is_some())
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;

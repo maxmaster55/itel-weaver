@@ -64,7 +64,7 @@ pub struct AppInfo {
 
 pub const START_MS: u64 = 5000;
 pub const HANG_MS: u64 = 5000;
-pub const AUDIO_MS: u64 = 250;
+pub const AUDIO_MS: u64 = 500;
 pub const QUIT_MS: u64 = 500;
 /// The 4 Hz an idle core screen is drawn and ticked at.
 pub const TICK_MS: u64 = 250;
@@ -139,6 +139,13 @@ impl Machine {
     /// Draw again (the look changed, it is shown again).
     pub fn refresh(&mut self) {
         self.want = true;
+    }
+    /// Screen left the stack while the process stays (or is quitting): drop
+    /// any pending draw deadline so background work cannot trip `HANG_MS`.
+    pub fn detach(&mut self) {
+        self.draw_at = None;
+        self.want = false;
+        self.more = false;
     }
     /// A key for the app. Keys sent before `Ready` wait in the socket, in
     /// order. Red is the core's, but for a terminal's (not its long press:
@@ -347,6 +354,8 @@ pub struct Proc {
     pub bg: Option<(String, Option<bool>)>,
     /// its screen is on the core's stack
     shown: bool,
+    /// generation counter for the active `RemoteScreen` owning this process
+    session: u64,
     /// it closed its last screen while keeping background work: Some(home)
     screen_exit: Option<bool>,
 }
@@ -425,6 +434,7 @@ impl Proc {
             status: None,
             bg: None,
             shown: true,
+            session: 1,
             screen_exit: None,
         };
         let hello = ToApp::Hello { proto: ipc::PROTO, body_y: BODY_Y as i16, body_h: BODY_H as i16, host, data: data.to_string_lossy().into_owned() };
@@ -793,33 +803,81 @@ pub fn open(cx: &mut Cx, info: &'static AppInfo) -> Nav {
 }
 
 /// Open a card app with an argument (`wtui-apps <id> <arg>`). An instance
-/// already running in the background is shown again instead.
+/// already running in the background (or buried on the stack) is shown again
+/// instead; a quitting instance of the same app is waited out first so two
+/// copies never race on files or audio.
 pub fn open_with(cx: &mut Cx, info: &'static AppInfo, arg: &str) -> Nav {
     if !cx.calls.is_empty() {
         cx.say(format!("{} opens after the call", info.name));
         return Nav::Stay;
     }
+    let same = |p: &Proc| p.info.id == info.id && (!info.multi || p.arg == arg);
+    // If an older copy of this app is still quitting, let it finish cleanly
+    // (up to 250 ms) or force-kill it before spawning a new copy.
+    let quitting: Vec<Rc<RefCell<Proc>>> = cx
+        .apps
+        .procs
+        .iter()
+        .filter(|p| {
+            let p = p.borrow();
+            same(&p) && matches!(p.m.phase, Phase::Quitting { .. })
+        })
+        .cloned()
+        .collect();
+    if !quitting.is_empty() {
+        let deadline = Instant::now() + Duration::from_millis(250);
+        for rc in &quitting {
+            loop {
+                if rc.borrow_mut().reap().is_some() || rc.borrow().reaped {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let mut p = rc.borrow_mut();
+                    unsafe { libc::kill(p.pid, libc::SIGKILL) };
+                    let mut st = 0;
+                    unsafe { libc::waitpid(p.pid, &mut st, 0) };
+                    p.reaped = true;
+                    p.m.phase = Phase::Gone(End::Quit);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut p = rc.borrow_mut();
+            if p.reaped && p.m.alive() {
+                p.m.phase = Phase::Gone(End::Quit);
+            }
+        }
+        cx.apps.procs.retain(|p| {
+            let p = p.borrow();
+            p.m.alive() || !p.reaped
+        });
+    }
     let running = cx.apps.procs.iter().find(|p| {
         let p = p.borrow();
-        p.info.id == info.id && (!info.multi || p.arg == arg) && p.m.phase == Phase::Live
+        same(&p) && p.m.phase == Phase::Live
     });
     if let Some(p) = running.cloned() {
         let mut q = p.borrow_mut();
-        if q.shown {
-            return Nav::Stay;
-        }
+        q.session = q.session.wrapping_add(1);
+        let session = q.session;
         q.shown = true;
         q.screen_exit = None;
         q.m.refresh();
-        q.send(&ToApp::Shown(true));
+        if q.arg != arg {
+            q.arg = arg.into();
+            q.send(&ToApp::Reopen { arg: arg.into() });
+        } else {
+            q.send(&ToApp::Shown(true));
+        }
         drop(q);
-        return Nav::Push(Box::new(RemoteScreen { p, done: false }));
+        return Nav::Push(Box::new(RemoteScreen { p, session, done: false, left: false }));
     }
     match Proc::spawn(info, arg, &cx.data, cx.host) {
         Ok(p) => {
+            let session = p.session;
             let p = Rc::new(RefCell::new(p));
             cx.apps.procs.push(p.clone());
-            Nav::Push(Box::new(RemoteScreen { p, done: false }))
+            Nav::Push(Box::new(RemoteScreen { p, session, done: false, left: false }))
         }
         Err(e) => {
             eprintln!("wtui: {}: {e}", info.id);
@@ -1024,6 +1082,7 @@ fn drain(l: &mut Launcher, cx: &mut Cx, rc: &Rc<RefCell<Proc>>) {
         if let (FromApp::Exit { home }, Some(_), Phase::Live) = (&m, &p.bg, p.m.phase) {
             p.screen_exit = Some(*home);
             p.shown = false;
+            p.m.detach();
             continue;
         }
         let acts = p.m.got(&m);
@@ -1075,8 +1134,50 @@ fn handle(l: &mut Launcher, cx: &mut Cx, rc: &Rc<RefCell<Proc>>, m: &FromApp) {
 /// frames are drawn in the body, the core draws the bars and transitions.
 pub struct RemoteScreen {
     p: Rc<RefCell<Proc>>,
+    /// session token matching `Proc::session` when this screen is the active owner
+    session: u64,
     /// the end was acted on
     done: bool,
+    /// `leave()` already detached/quit this session (glide-out only blits cached body)
+    left: bool,
+}
+
+impl RemoteScreen {
+    fn blit_body(p: &Proc, g: &mut Canvas, cx: &Cx) {
+        let h = if p.chrome.bare { crate::gfx::H - BODY_Y } else { BODY_H };
+        if p.framed {
+            g.blit(0, 0, W, h, &p.body, W as usize);
+        } else {
+            // until the first frame: the app's icon and name
+            let t = &cx.t;
+            g.icon(W / 2 - 7, h / 2 - 22, p.info.icon, t.dim);
+            g.tx_center(&crate::gfx::assets::M11, W / 2, h / 2 + 6, p.info.name, t.dim);
+        }
+    }
+    fn detach_or_quit(&mut self) {
+        if self.left {
+            return;
+        }
+        self.left = true;
+        let mut p = self.p.borrow_mut();
+        // If a newer RemoteScreen already re-attached this process, never
+        // touch its live session.
+        if p.session != self.session {
+            return;
+        }
+        // background work: the process stays without its screen
+        if p.bg.is_some() && p.m.phase == Phase::Live {
+            p.m.detach();
+            if std::mem::replace(&mut p.shown, false) {
+                p.send(&ToApp::Shown(false));
+            }
+            return;
+        }
+        p.shown = false;
+        p.m.detach();
+        let acts = p.m.quit(Instant::now());
+        p.run(acts);
+    }
 }
 
 impl Screen for RemoteScreen {
@@ -1089,6 +1190,9 @@ impl Screen for RemoteScreen {
     fn bare(&self) -> bool {
         self.p.borrow().chrome.bare
     }
+    fn proc_id(&self) -> Option<i32> {
+        Some(self.p.borrow().pid)
+    }
     fn kind(&self) -> Kind {
         // a terminal keeps red (the core does not go Home on it)
         if self.p.borrow().m.term {
@@ -1099,37 +1203,53 @@ impl Screen for RemoteScreen {
     }
     fn key(&mut self, e: Ev, _cx: &mut Cx) -> Nav {
         let mut p = self.p.borrow_mut();
+        if self.left || p.session != self.session {
+            return Nav::Stay;
+        }
         let acts = p.m.key(e);
         p.run(acts);
         Nav::Stay
     }
     fn advance(&mut self, _dt: f64) -> bool {
-        self.p.borrow().m.busy()
+        if self.left {
+            return false;
+        }
+        let p = self.p.borrow();
+        p.session == self.session && p.m.busy()
     }
     fn enter(&mut self, _cx: &mut Cx) {
-        self.p.borrow_mut().m.refresh();
+        let mut p = self.p.borrow_mut();
+        if !self.left && p.session == self.session {
+            p.m.refresh();
+        }
+    }
+    fn leave(&mut self, _cx: &mut Cx) {
+        self.detach_or_quit();
     }
     fn event(&mut self, e: &Event, _cx: &mut Cx) {
         let mut p = self.p.borrow_mut();
-        if p.m.phase == Phase::Live {
+        if !self.left && p.session == self.session && p.m.phase == Phase::Live {
             p.send(&ToApp::ModemEvent(e.clone()));
         }
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let mut p = self.p.borrow_mut();
-        let h = if p.chrome.bare { crate::gfx::H - BODY_Y } else { BODY_H };
-        if p.framed {
-            g.blit(0, 0, W, h, &p.body, W as usize);
-        } else {
-            // until the first frame: the app's icon and name
-            let t = &cx.t;
-            g.icon(W / 2 - 7, h / 2 - 22, p.info.icon, t.dim);
-            g.tx_center(&crate::gfx::assets::M11, W / 2, h / 2 + 6, p.info.name, t.dim);
+        Self::blit_body(&p, g, cx);
+        if !self.left && p.session == self.session {
+            let acts = p.m.frame(Instant::now());
+            p.run(acts);
         }
-        let acts = p.m.frame(Instant::now());
-        p.run(acts);
+    }
+    fn draw_under(&mut self, g: &mut Canvas, cx: &Cx) {
+        Self::blit_body(&self.p.borrow(), g, cx);
     }
     fn poll(&mut self, cx: &mut Cx) -> Nav {
+        if self.p.borrow().session != self.session {
+            if std::mem::replace(&mut self.done, true) {
+                return Nav::Stay;
+            }
+            return Nav::Pop;
+        }
         let exit = self.p.borrow().screen_exit;
         if let Some(home) = exit {
             if std::mem::replace(&mut self.done, true) {
@@ -1160,17 +1280,7 @@ impl Screen for RemoteScreen {
 
 impl Drop for RemoteScreen {
     fn drop(&mut self) {
-        let mut p = self.p.borrow_mut();
-        // background work: the process stays without its screen
-        if p.bg.is_some() && p.m.phase == Phase::Live {
-            if std::mem::replace(&mut p.shown, false) {
-                p.send(&ToApp::Shown(false));
-            }
-            return;
-        }
-        p.shown = false;
-        let acts = p.m.quit(Instant::now());
-        p.run(acts);
+        self.detach_or_quit();
     }
 }
 
@@ -1374,6 +1484,21 @@ mod tests {
         m.call(true, false, t);
         assert_eq!(m.quit(t), vec![Act::Kill]);
         assert_eq!(m.phase, Phase::Gone(End::Quit));
+    }
+
+    #[test]
+    fn detach_clears_hang_deadline_and_busy() {
+        let t = Instant::now();
+        let mut m = ready(t);
+        m.frame(t); // Draw is in flight
+        assert_eq!(m.deadline(), Some(ms(t, HANG_MS)));
+        assert!(m.busy());
+        m.detach();
+        assert_eq!(m.deadline(), None);
+        assert!(!m.busy());
+        // Long time off-screen must not trigger a false Hang kill.
+        assert!(m.timers(ms(t, HANG_MS * 10)).is_empty());
+        assert_eq!(m.phase, Phase::Live);
     }
 
     #[test]

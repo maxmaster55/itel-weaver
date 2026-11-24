@@ -82,6 +82,9 @@ impl Screen for Recorder {
                 }
             }
             Ev::Press(Key::SoftL) => {
+                if self.recording.take().is_some() {
+                    self.be.stop();
+                }
                 if let Some(p) = self.files.get(self.list.sel) {
                     cx.snd.stop();
                     crate::media::play_list(vec![p.clone()], 0, cx.host);

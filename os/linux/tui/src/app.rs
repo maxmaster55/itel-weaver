@@ -37,6 +37,12 @@ pub trait Screen {
     /// Draw the body: (0,0) is the top left of the area between the bars,
     /// BODY_H high (the whole screen below the status bar when `bare`).
     fn draw(&mut self, g: &mut Canvas, cx: &Cx);
+    /// Draw as a covered or leaving layer during a screen transition.
+    /// Card apps override this to blit their cached frame without sending a
+    /// new `Draw` request to a covered or exiting process.
+    fn draw_under(&mut self, g: &mut Canvas, cx: &Cx) {
+        self.draw(g, cx);
+    }
     /// Move animations on by dt seconds; true while something moves.
     fn advance(&mut self, _dt: f64) -> bool {
         false
@@ -53,6 +59,14 @@ pub trait Screen {
     }
     /// Shown again (pushed, or the screen above it closed).
     fn enter(&mut self, _cx: &mut Cx) {}
+    /// Leaving the screen (popped, replaced, or sent to background). Called
+    /// immediately on navigation — before any exit glide animation runs.
+    fn leave(&mut self, _cx: &mut Cx) {}
+    /// Process id if this screen is a card app (`RemoteScreen`), so the shell
+    /// can deduplicate buried screens when the same app is reopened.
+    fn proc_id(&self) -> Option<i32> {
+        None
+    }
     fn kind(&self) -> Kind {
         Kind::Normal
     }

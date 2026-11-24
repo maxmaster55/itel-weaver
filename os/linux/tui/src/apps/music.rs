@@ -246,11 +246,12 @@ impl Screen for Music {
             _ => self.heading.chars().take(26).collect(),
         };
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, &head);
-        self.list.n = self.rows();
         let (bx, by, bw, bh) = (ui::GUTTER + 2, 16, W - 2 * ui::GUTTER - 4, BODY_H - 24);
         match self.mode {
             Mode::Menu => {
                 let items = self.menu_items();
+                self.list.n = items.len();
+                self.list.set(self.list.sel);
                 let st = media::status();
                 self.list.draw(g, t, bx, by, bw, bh - 14, ROW + 12, |g, i, y, sel| {
                     let it = items[i];
@@ -276,6 +277,8 @@ impl Screen for Music {
                 g.tx_fit(&crate::gfx::assets::R11, ui::CX0, BODY_H - 12, &msg, ui::CX1 - ui::CX0, t.dim);
             }
             Mode::Groups(_) => {
+                self.list.n = self.groups.len();
+                self.list.set(self.list.sel);
                 let groups = &self.groups;
                 self.list.draw(g, t, bx, by, bw, bh, ROW + 12, |g, i, y, sel| {
                     g.icon(12, y + 6, if sel { &ICON_FOLDER } else { &ICON_NOTE }, if sel { t.accent } else { t.dim });
@@ -284,6 +287,8 @@ impl Screen for Music {
                 });
             }
             Mode::Tracks => {
+                self.list.n = self.tracks.len();
+                self.list.set(self.list.sel);
                 let l = self.lib.lock().unwrap();
                 let tracks = &self.tracks;
                 let cur = media::status();
