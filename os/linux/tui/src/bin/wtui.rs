@@ -704,9 +704,18 @@ fn main() {
                     cx.say("Roaming: mobile data off");
                 }
             }
-            // screen off after the timeout (not in a call or while ringing)
+            // screen off after the timeout (not in a call or while ringing).
+            // On the lock screen enter real sleep after 8 s (panel SLPIN + CPU
+            // 512 MHz + modem backoff); with Battery Saver on, cap at 15 s.
             let busy = !cx.calls.is_empty() || cx.clock.ringing != 0;
-            let tmo = cx.prefs.timeout_s as u64;
+            let base_tmo = cx.prefs.timeout_s as u64;
+            let tmo = if sh.top().kind() == Kind::Lock {
+                if base_tmo == 0 { 8 } else { base_tmo.min(8) }
+            } else if cx.prefs.saver {
+                if base_tmo == 0 { 15 } else { base_tmo.min(15) }
+            } else {
+                base_tmo
+            };
             if busy && cx.asleep {
                 wake(&mut cx, &mut lcd);
             } else if !busy && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {

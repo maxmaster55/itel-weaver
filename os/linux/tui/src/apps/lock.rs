@@ -1,5 +1,6 @@
-//! The lock screen: a big clock; * then OK unlocks. The backlight dims
-//! while locked and comes back on a key.
+//! The lock screen: a big clock; * then OK unlocks. Screen sleep (8 s on the
+//! lock screen: panel SLPIN, CPU 512 MHz, backlight off, modem backoff) is
+//! driven by the main loop in `bin/wtui.rs`.
 
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{mix, Canvas, W};
@@ -11,25 +12,11 @@ pub struct Lock {
     pin: String,
     wrong: u8,
     star: Option<Instant>,
-    woke: Instant,
-    dim: bool,
 }
 
 impl Lock {
     pub fn new() -> Self {
-        Lock { pin: String::new(), wrong: 0, star: None, woke: Instant::now(), dim: false }
-    }
-    fn light(&mut self, cx: &Cx, on: bool) {
-        if self.dim == !on || cx.host {
-            return;
-        }
-        self.dim = !on;
-        if on {
-            cx.apply_display();
-        } else {
-            let _ = std::fs::write("/sys/class/backlight/ums9117-bl/brightness", "0");
-            let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", "0");
-        }
+        Lock { pin: String::new(), wrong: 0, star: None }
     }
 }
 
@@ -45,8 +32,6 @@ impl Screen for Lock {
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         let Ev::Press(k) = e else { return Nav::Stay };
-        self.woke = Instant::now();
-        self.light(cx, true);
         // emergency calls without unlocking: left soft key or green
         if matches!(k, Key::SoftL | Key::Call) {
             return Nav::Push(Box::new(super::emergency::Emergency::new()));
@@ -83,11 +68,7 @@ impl Screen for Lock {
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
         if !cx.locked {
-            self.light(cx, true);
             return Nav::Pop;
-        }
-        if self.woke.elapsed().as_secs() > 8 {
-            self.light(cx, false);
         }
         Nav::Stay
     }
