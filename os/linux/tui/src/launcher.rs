@@ -605,7 +605,7 @@ impl Launcher {
         let now = Instant::now();
         for p in &self.procs {
             let mut p = p.borrow_mut();
-            let pcm = holds_pcm(p.pid);
+            let pcm = holds_pcm(p.pid) || (p.info.id == "radio" && p.bg.is_some());
             let acts = p.m.call(true, pcm, now);
             p.run(acts);
         }
@@ -870,7 +870,7 @@ fn step(l: &mut Launcher, cx: &mut Cx) {
         l.in_call = in_call;
         for p in &l.procs {
             let mut p = p.borrow_mut();
-            let pcm = in_call && holds_pcm(p.pid);
+            let pcm = in_call && (holds_pcm(p.pid) || (p.info.id == "radio" && p.bg.is_some()));
             let acts = p.m.call(in_call, pcm, now);
             p.run(acts);
         }

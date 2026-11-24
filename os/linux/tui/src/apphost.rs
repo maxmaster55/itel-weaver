@@ -460,6 +460,7 @@ fn call_audio(on: bool, gate: bool) {
     crate::media::call_pause(on);
     if on {
         crate::apps::mic::stop_for_call();
+        crate::apps::radio::stop_for_call();
     }
     if gate {
         crate::audio::call_audio(on);

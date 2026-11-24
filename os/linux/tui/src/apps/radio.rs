@@ -60,6 +60,15 @@ pub fn background(_cx: &mut Cx, _shown: bool) -> Option<super::card::Bg> {
 }
 const FM_ROUTE: &str = "/sys/bus/platform/devices/40020000.audio/fm";
 
+/// Release the FM audio path and stop the Marlin2 FM receiver before a call
+/// takes the codec (called from `apphost::call_audio`).
+pub fn stop_for_call() {
+    if ON_AIR.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        let _ = std::fs::write(FM_ROUTE, "0\n");
+        let _ = wcnctl(&["fm", "stop"]);
+    }
+}
+
 /// What the worker last heard from the chip.
 #[derive(Default)]
 struct WcnState {
@@ -83,6 +92,7 @@ enum WcnCmd {
 pub struct Wcn {
     tx: std::sync::mpsc::Sender<WcnCmd>,
     st: std::sync::Arc<std::sync::Mutex<WcnState>>,
+    worker: Option<std::thread::JoinHandle<()>>,
 }
 
 fn wcnctl(args: &[&str]) -> Result<String, String> {
@@ -119,7 +129,7 @@ impl Wcn {
         let (tx, rx) = std::sync::mpsc::channel::<WcnCmd>();
         let st = std::sync::Arc::new(std::sync::Mutex::new(WcnState::default()));
         let s2 = st.clone();
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let set = |f: &dyn Fn(&mut WcnState)| {
                 if let Ok(mut g) = s2.lock() {
                     f(&mut g)
@@ -136,7 +146,8 @@ impl Wcn {
                 set(&|g| g.busy = true);
                 match cmd {
                     WcnCmd::Tune(f) => {
-                        let playing = s2.lock().map(|g| g.playing).unwrap_or(false);
+                        let playing = ON_AIR.load(std::sync::atomic::Ordering::Relaxed)
+                            && s2.lock().map(|g| g.playing).unwrap_or(false);
                         let m = mhz(f);
                         let r = if playing { wcnctl(&["fm", "tune", &m]) } else { wcnctl(&["fm", "play", &m]) };
                         set(&|g| match &r {
@@ -165,13 +176,16 @@ impl Wcn {
                 set(&|g| g.busy = false);
             }
         });
-        Wcn { tx, st }
+        Wcn { tx, st, worker: Some(worker) }
     }
 }
 
 impl Drop for Wcn {
     fn drop(&mut self) {
         let _ = self.tx.send(WcnCmd::Stop);
+        if let Some(h) = self.worker.take() {
+            let _ = h.join();
+        }
     }
 }
 
