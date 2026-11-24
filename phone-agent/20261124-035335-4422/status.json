@@ -1,0 +1,1 @@
+{"state": "failed", "message": "That's a question, not an app. In Terminal type: sqlite3 /sdcard/notes.db 'select count(*) from notes'", "time": 1795490080}
