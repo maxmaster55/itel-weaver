@@ -6,6 +6,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -45,6 +46,7 @@ struct Url {
 }
 
 fn parse(url: &str) -> Result<Url, String> {
+    let url = url.split('#').next().unwrap_or(url).trim();
     let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -52,9 +54,13 @@ fn parse(url: &str) -> Result<Url, String> {
     } else {
         return Err(format!("not an http(s) URL: {url}"));
     };
-    let (hp, path) = rest.split_once('/').map_or((rest, "/".to_string()), |(a, b)| (a, format!("/{b}")));
+    let (hp, path) = match rest.find(['/', '?']) {
+        Some(i) if rest.as_bytes()[i] == b'/' => (&rest[..i], rest[i..].to_string()),
+        Some(i) => (&rest[..i], format!("/{}", &rest[i..])),
+        None => (rest, "/".to_string()),
+    };
     let (host, port) = match hp.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), p.parse().map_err(|_| "bad port")?),
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => (h.to_string(), p.parse().map_err(|_| "bad port")?),
         _ => (hp.to_string(), if tls { 443 } else { 80 }),
     };
     if host.is_empty() {
@@ -136,7 +142,11 @@ fn tls_stream(u: &Url, tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::Cli
 /// The request line and headers (Connection: close), ending in the blank line.
 fn request_head(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> String {
     let host = if u.port == if u.tls { 443 } else { 80 } { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
-    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: WeaverOS-phone/1\r\n", u.path);
+    let has_ua = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
+    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n", u.path);
+    if !has_ua {
+        req += "User-Agent: WeaverOS-phone/1\r\n";
+    }
     for (k, v) in headers {
         req += &format!("{k}: {v}\r\n");
     }
@@ -561,6 +571,394 @@ fn stream_io<S: Read + Write>(s: &mut S, req: &[u8], body: &[u8], idle: Duration
     }
 }
 
+// ---- full HTTP(S) client (Browser & YouTube): gzip, cookies, redirects, cancel
+
+/// Response of `fetch_url`: status, effective URL after redirects, headers
+/// the browser cares about, and decompressed body.
+#[derive(Clone, Debug)]
+pub struct HttpResp {
+    pub code: u16,
+    pub final_url: String,
+    pub content_type: String,
+    pub set_cookies: Vec<String>,
+    pub body: Vec<u8>,
+    pub truncated: bool,
+}
+
+/// Resolve a relative/root-relative/protocol-relative `href` against `base`
+/// (RFC 3986 path normalization).
+pub fn resolve_url(base: &str, href: &str) -> String {
+    let href = href.trim();
+    if href.is_empty() {
+        return base.split('#').next().unwrap_or(base).to_string();
+    }
+    if href.starts_with("http://") || href.starts_with("https://") {
+        return href.to_string();
+    }
+    let base_no_frag = base.split('#').next().unwrap_or(base);
+    let (scheme, rest) = base_no_frag.split_once("://").unwrap_or(("https", base_no_frag));
+    if let Some(r) = href.strip_prefix("//") {
+        return format!("{scheme}://{r}");
+    }
+    let host_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    if href.starts_with('#') {
+        return format!("{base_no_frag}{href}");
+    }
+    let base_path_q = &rest[host_end..];
+    let base_path = base_path_q.split('?').next().unwrap_or(base_path_q);
+    if href.starts_with('?') {
+        let p = if base_path.is_empty() { "/" } else { base_path };
+        return format!("{scheme}://{host}{p}{href}");
+    }
+    let (hpath, htail) = match href.find(['?', '#']) {
+        Some(i) => (&href[..i], &href[i..]),
+        None => (href, ""),
+    };
+    let combined = if hpath.starts_with('/') {
+        hpath.to_string()
+    } else {
+        let dir = match base_path.rfind('/') {
+            Some(p) => &base_path[..=p],
+            None => "/",
+        };
+        format!("{dir}{hpath}")
+    };
+    // Normalize `.` and `..` segments
+    let trailing_slash = combined.ends_with('/') || combined.ends_with("/.") || combined.ends_with("/..");
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            s => segs.push(s),
+        }
+    }
+    let mut norm = String::from("/");
+    norm.push_str(&segs.join("/"));
+    if trailing_slash && norm.len() > 1 {
+        norm.push('/');
+    }
+    format!("{scheme}://{host}{norm}{htail}")
+}
+
+/// Percent-encode a string for URL query / `application/x-www-form-urlencoded`.
+pub fn url_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            b => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(Ordering::Relaxed))
+}
+
+struct FullHead {
+    code: u16,
+    chunked: bool,
+    len: Option<usize>,
+    location: Option<String>,
+    content_type: String,
+    gzip: bool,
+    set_cookies: Vec<String>,
+}
+
+fn parse_full_head(head: &str) -> Result<FullHead, String> {
+    let mut lines = head.split("\r\n");
+    let code: u16 = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).ok_or("bad status line")?;
+    let mut fh = FullHead { code, chunked: false, len: None, location: None, content_type: String::new(), gzip: false, set_cookies: Vec::new() };
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            match k.as_str() {
+                "transfer-encoding" if v.to_ascii_lowercase().contains("chunked") => fh.chunked = true,
+                "content-length" => fh.len = v.parse().ok(),
+                "location" => fh.location = Some(v.to_string()),
+                "content-type" => fh.content_type = v.to_string(),
+                "content-encoding" if v.to_ascii_lowercase().contains("gzip") => fh.gzip = true,
+                "set-cookie" => fh.set_cookies.push(v.to_string()),
+                _ => {}
+            }
+        }
+    }
+    Ok(fh)
+}
+
+fn exchange_cancel<S: Read + Write>(s: &mut S, req: &[u8], body: &[u8], max_bytes: usize, cancel: Option<&AtomicBool>) -> Result<(FullHead, Vec<u8>, bool), String> {
+    s.write_all(req).and_then(|_| s.write_all(body)).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 4096];
+    let mut raw: Vec<u8> = Vec::new();
+    let mut head: Option<FullHead> = None;
+    let mut dc = Dechunk::default();
+    let mut out: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let mut last = std::time::Instant::now();
+    // Cap compressed/wire bytes slightly above max_bytes when gzipped
+    let wire_cap = max_bytes.saturating_add(64 * 1024).min(MAX_BODY);
+    loop {
+        if cancelled(cancel) {
+            return Err("Cancelled".into());
+        }
+        let n = match s.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if last.elapsed() >= Duration::from_secs(35) {
+                    if head.is_some() && !out.is_empty() {
+                        truncated = true;
+                        break;
+                    }
+                    return Err("timed out: no response".into());
+                }
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && head.is_some() => 0,
+            Err(e) => {
+                if head.is_some() && !out.is_empty() {
+                    truncated = true;
+                    break;
+                }
+                return Err(e.to_string());
+            }
+        };
+        last = std::time::Instant::now();
+        let mut fresh = None;
+        if head.is_none() {
+            if n == 0 {
+                return Err("connection closed before a response".into());
+            }
+            raw.extend_from_slice(&buf[..n]);
+            let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if raw.len() > 32 << 10 {
+                    return Err("response header too large".into());
+                }
+                continue;
+            };
+            head = Some(parse_full_head(&String::from_utf8_lossy(&raw[..end]))?);
+            fresh = Some(raw.split_off(end + 4));
+        }
+        let fh = head.as_ref().expect("head");
+        let data: &[u8] = fresh.as_deref().unwrap_or(&buf[..n]);
+        if !data.is_empty() {
+            if fh.chunked {
+                dc.feed(data, &mut out)?;
+            } else {
+                out.extend_from_slice(data);
+            }
+        }
+        let cap = if fh.gzip { wire_cap } else { max_bytes };
+        if out.len() >= cap {
+            out.truncate(cap);
+            truncated = true;
+            break;
+        }
+        let complete = if fh.chunked { dc.done() } else { fh.len.is_some_and(|l| out.len() >= l) };
+        if complete || n == 0 {
+            if let Some(l) = fh.len {
+                if out.len() > l {
+                    out.truncate(l);
+                }
+            }
+            break;
+        }
+    }
+    let fh = head.ok_or("no HTTP header")?;
+    if fh.gzip && !out.is_empty() {
+        let mut gz = flate2::read::GzDecoder::new(&out[..]);
+        let mut dec = Vec::new();
+        let _ = (&mut gz).take((max_bytes + 1) as u64).read_to_end(&mut dec);
+        if dec.len() > max_bytes {
+            dec.truncate(max_bytes);
+            truncated = true;
+        }
+        if !dec.is_empty() {
+            out = dec;
+        }
+    }
+    Ok((fh, out, truncated))
+}
+
+/// Full HTTP(S) request for the Browser & YouTube: supports `Accept-Encoding: gzip`,
+/// up to 6 redirects (including 301/302/303 POST->GET), cookie collection,
+/// response truncation cap, and responsive cancellation.
+pub fn fetch_url(method: &str, url: &str, headers: &[(&str, String)], body: &[u8], max_bytes: usize, cancel: Option<&AtomicBool>) -> Result<HttpResp, String> {
+    let mut cur_url = url.to_string();
+    let mut cur_method = method.to_string();
+    let mut cur_body = body.to_vec();
+    let mut hdrs: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept-encoding")) {
+        hdrs.push(("Accept-Encoding".into(), "gzip".into()));
+    }
+    let mut all_cookies = Vec::new();
+    for _ in 0..7 {
+        if cancelled(cancel) {
+            return Err("Cancelled".into());
+        }
+        let u = parse(&cur_url)?;
+        let tcp = connect(&u)?;
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(1)));
+        let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
+        let hrefs: Vec<(&str, String)> = hdrs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        let req = request_head(&cur_method, &u, &hrefs, &cur_body);
+        let (fh, out, truncated) = if u.tls {
+            let mut s = tls_stream(&u, tcp)?;
+            exchange_cancel(&mut s, req.as_bytes(), &cur_body, max_bytes, cancel)?
+        } else {
+            let mut s = tcp;
+            exchange_cancel(&mut s, req.as_bytes(), &cur_body, max_bytes, cancel)?
+        };
+        all_cookies.extend(fh.set_cookies);
+        if matches!(fh.code, 301 | 302 | 303 | 307 | 308) {
+            if let Some(loc) = fh.location {
+                let next = resolve_url(&cur_url, &loc);
+                if parse(&next).ok().map(|nu| nu.host) != Some(u.host) {
+                    hdrs.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization") && !k.eq_ignore_ascii_case("cookie"));
+                }
+                if matches!(fh.code, 301 | 302 | 303) && cur_method == "POST" {
+                    cur_method = "GET".into();
+                    cur_body.clear();
+                    hdrs.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+                }
+                cur_url = next;
+                continue;
+            }
+        }
+        return Ok(HttpResp { code: fh.code, final_url: cur_url, content_type: fh.content_type, set_cookies: all_cookies, body: out, truncated });
+    }
+    Err("too many redirects".into())
+}
+
+/// Streaming GET that follows up to 5 redirects and checks `cancel` frequently
+/// (for YouTube live audio/video streams and offline downloads).
+pub fn stream_get(url: &str, headers: &[(&str, String)], cancel: Option<&AtomicBool>, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<Head, StreamErr> {
+    let early = |msg: String| StreamErr { msg, head: None, got: 0 };
+    let mut cur = url.to_string();
+    let mut hdrs: Vec<(&str, String)> = headers.to_vec();
+    for _ in 0..6 {
+        if cancelled(cancel) {
+            return Err(early("Cancelled".into()));
+        }
+        let u = parse(&cur).map_err(early)?;
+        let tcp = connect(&u).map_err(early)?;
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
+        let req = request_head("GET", &u, &hdrs, &[]);
+        // Read response head first so redirects can be followed transparently
+        let res = if u.tls {
+            let mut s = tls_stream(&u, tcp).map_err(early)?;
+            stream_get_io(&mut s, req.as_bytes(), cancel, sink)
+        } else {
+            let mut s = tcp;
+            stream_get_io(&mut s, req.as_bytes(), cancel, sink)
+        };
+        match res {
+            Ok(StreamStep::Done(h)) => return Ok(h),
+            Ok(StreamStep::Redirect(loc)) => {
+                let next = resolve_url(&cur, &loc);
+                if parse(&next).ok().map(|nu| nu.host) != Some(u.host) {
+                    hdrs.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                }
+                cur = next;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(early("too many redirects".into()))
+}
+
+enum StreamStep {
+    Done(Head),
+    Redirect(String),
+}
+
+fn stream_get_io<S: Read + Write>(s: &mut S, req: &[u8], cancel: Option<&AtomicBool>, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<StreamStep, StreamErr> {
+    let fail = |msg: String, h: &Option<Head>, got: usize| StreamErr { msg, head: h.clone(), got };
+    s.write_all(req).and_then(|_| s.flush()).map_err(|e| fail(e.to_string(), &None, 0))?;
+    let mut buf = [0u8; 4096];
+    let mut raw = Vec::new();
+    let mut fh: Option<FullHead> = None;
+    let mut head_pub: Option<Head> = None;
+    let (mut dc, mut got, mut last) = (Dechunk::default(), 0usize, std::time::Instant::now());
+    let mut out = Vec::new();
+    loop {
+        if cancelled(cancel) {
+            return match head_pub {
+                Some(h) => Ok(StreamStep::Done(h)),
+                None => Err(fail("Cancelled".into(), &None, 0)),
+            };
+        }
+        let n = match s.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if last.elapsed() >= STREAM_IDLE {
+                    return Err(fail("timed out: no data".into(), &head_pub, got));
+                }
+                if let Some(h) = &head_pub {
+                    if !sink(h, &[]) {
+                        return Ok(StreamStep::Done(h.clone()));
+                    }
+                }
+                continue;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && fh.as_ref().is_some_and(|f| !f.chunked && f.len.is_none()) => 0,
+            Err(e) => return Err(fail(e.to_string(), &head_pub, got)),
+        };
+        last = std::time::Instant::now();
+        let mut fresh = None;
+        if fh.is_none() {
+            if n == 0 {
+                return Err(fail("connection closed before a response".into(), &None, 0));
+            }
+            raw.extend_from_slice(&buf[..n]);
+            let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+                if raw.len() > 16 << 10 {
+                    return Err(fail("response header too large".into(), &None, 0));
+                }
+                continue;
+            };
+            let parsed = parse_full_head(&String::from_utf8_lossy(&raw[..end])).map_err(|e| fail(e, &None, 0))?;
+            if matches!(parsed.code, 301 | 302 | 303 | 307 | 308) {
+                if let Some(loc) = parsed.location {
+                    return Ok(StreamStep::Redirect(loc));
+                }
+            }
+            head_pub = Some(Head { code: parsed.code, retry_after: None });
+            fh = Some(parsed);
+            fresh = Some(raw.split_off(end + 4));
+        }
+        let f = fh.as_ref().expect("head");
+        let h = head_pub.as_ref().expect("head_pub");
+        let data: &[u8] = fresh.as_deref().unwrap_or(&buf[..n]);
+        out.clear();
+        if f.chunked {
+            dc.feed(data, &mut out).map_err(|e| fail(e, &head_pub, got))?;
+        } else {
+            out.extend_from_slice(data);
+        }
+        if !out.is_empty() {
+            got += out.len();
+            if !sink(h, &out) {
+                return Ok(StreamStep::Done(h.clone()));
+            }
+        }
+        let complete = if f.chunked { dc.done() } else { f.len.is_some_and(|l| got >= l) };
+        if complete {
+            return Ok(StreamStep::Done(h.clone()));
+        }
+        if n == 0 {
+            return if f.chunked || f.len.is_some() { Err(fail("connection closed mid-response".into(), &head_pub, got)) } else { Ok(StreamStep::Done(h.clone())) };
+        }
+    }
+}
+
 /// A JSON string value by key (first match, any depth), with escapes undone.
 /// Enough for the few fields the Agent screen reads.
 pub fn json_str(json: &str, key: &str) -> Option<String> {
@@ -726,6 +1124,18 @@ mod tests {
         let e = stream_io(&mut s, b"", b"", Duration::ZERO, &mut |_, _| true).unwrap_err();
         assert!(e.msg.contains("timed out") && e.head.is_some());
     }
+    #[test]
+    fn url_resolution_and_encoding() {
+        assert_eq!(resolve_url("https://a.com/x/y/z.html", "../w.html"), "https://a.com/x/w.html");
+        assert_eq!(resolve_url("https://a.com/x/y/", "sub/p"), "https://a.com/x/y/sub/p");
+        assert_eq!(resolve_url("https://a.com/x/y", "/root?k=1"), "https://a.com/root?k=1");
+        assert_eq!(resolve_url("https://a.com/x/y", "//cdn.a.com/i.png"), "https://cdn.a.com/i.png");
+        assert_eq!(resolve_url("https://a.com/x/y?old=1", "?new=2"), "https://a.com/x/y?new=2");
+        assert_eq!(url_encode("hello world & café"), "hello+world+%26+caf%C3%A9");
+        let u = parse("https://example.com?q=1#frag").unwrap();
+        assert_eq!((u.host.as_str(), u.path.as_str()), ("example.com", "/?q=1"));
+    }
+
     /// Real network: DNS (our resolver) and a verified TLS handshake.
     /// cargo test --release net::tests::live -- --ignored
     #[test]

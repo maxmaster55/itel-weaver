@@ -37,6 +37,8 @@ pub mod setfx;
 #[cfg(feature = "apps")]
 pub mod browser;
 #[cfg(feature = "apps")]
+pub mod youtube;
+#[cfg(feature = "apps")]
 pub mod claude;
 #[cfg(feature = "apps")]
 pub mod kit;

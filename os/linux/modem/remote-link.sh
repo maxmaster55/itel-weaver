@@ -15,15 +15,15 @@
 #   known_hosts             the relay's host key (pinned on first connect)
 #
 # On the relay the phone's key should be restricted, for example:
-#   restrict,port-forwarding,permitlisten="127.0.0.1:2323",permitlisten="127.0.0.1:4760",command="/bin/false" ssh-ed25519 AAAA... weaveros-phone
-# By default only devlink (token-protected, port 4760) is forwarded; the relay
-# reaches it at 127.0.0.1:4760 and the PC's devlink MCP uses it through the
-# relay. Telnet (no password) stays bound to usb0 and is never forwarded.
+#   restrict,port-forwarding,permitlisten="127.0.0.1:2323",permitlisten="127.0.0.1:4760",permitopen="127.0.0.1:8790",command="/bin/false" ssh-ed25519 AAAA... weaveros-phone
+# By default devlink (token-protected, port 4760) is reverse-forwarded to the
+# relay and yt-relay (port 8790 on the relay) is locally forwarded to the phone
+# at 127.0.0.1:8790 (zero idle traffic when unused). Telnet stays on usb0.
 D=/sdcard/.weaveros/remote
 LOG=/tmp/remote-link.log
 OFF=/tmp/remote-link.off
 PIDF=/tmp/remote-link.pid
-FWD="-R 127.0.0.1:4760:127.0.0.1:4760"
+FWD="-R 127.0.0.1:4760:127.0.0.1:4760 -L 127.0.0.1:8790:127.0.0.1:8790"
 PORT=22
 [ -f "$D/link.conf" ] && . "$D/link.conf"
 

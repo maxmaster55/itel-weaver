@@ -515,3 +515,29 @@ fn rapid_exit_and_reopen_never_gets_stuck() {
     assert!(Core::state(app1).is_none(), "old calc was cleanly reaped");
     assert!(!core.log().contains("ended:"), "{}", core.log());
 }
+
+/// Both the full Browser and the YouTube card apps launch through the core
+/// drawer, render cleanly, switch tabs, and exit cleanly without crashes.
+#[test]
+fn browser_and_youtube_open_render_and_close_cleanly() {
+    let mut core = Core::start("web-yt");
+    // Open Browser via drawer T9 search, open address modal, cancel, exit
+    core.drawer_open("Browser");
+    let bpid = wait(Duration::from_secs(5), || core.apps().first().copied()).expect("wtui-apps browser started");
+    std::thread::sleep(Duration::from_millis(400));
+    // Switch tabs (Right -> History, Right -> Tabs) and exit via Back
+    core.press("rl]");
+    wait(Duration::from_secs(5), || Core::state(bpid).is_none().then_some(())).unwrap_or_else(|| panic!("Browser closed; log:\n{}", core.log()));
+
+    // Open YouTube via drawer T9 search (configure empty relay so it stays offline-safe in unit tests)
+    std::fs::write(core.dir.join("data/youtube.conf"), "relay=\nquality=edge\n").unwrap();
+    core.press("e");
+    std::thread::sleep(Duration::from_millis(200));
+    core.drawer_open("YouTube");
+    let ypid = wait(Duration::from_secs(5), || core.apps().first().copied()).expect("wtui-apps youtube started");
+    std::thread::sleep(Duration::from_millis(400));
+    // Switch tabs (Right -> Saved, Right -> Offline) and exit cleanly
+    core.press("rr]");
+    wait(Duration::from_secs(5), || Core::state(ypid).is_none().then_some(())).unwrap_or_else(|| panic!("YouTube closed; log:\n{}", core.log()));
+    assert!(!core.log().contains("ended:"), "{}", core.log());
+}

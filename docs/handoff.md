@@ -2,7 +2,30 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-24 (app-switching & card-app hang/panic audit + live `#39` speaker PA / calls / Marlin2 / sleep verified)
+## Latest handoff — 2026-11-24 (Full Web Browser + YouTube App + Wireless EDGE OTA)
+
+### 0a. Full Web Browser & YouTube App + Wireless EDGE OTA (2026-11-24)
+- **Previous build (`c8f0f24`, `f0a665d9...`, `wtui-apps` `484ca81d...`, `remote-link.sh` `-K 15 -I 60`) flashed live over Vodafone 2G/EDGE via `dubai-vm` (`127.0.0.1:4760`):**
+  - Transferred 5.9 MB delta bundle (48/48 128 KB chunks, 0 drops), `wota write` + `wota verify` (`29/140` changed blocks, `MATCH: all 0x1180000 bytes equal`, `allow_write` restored to `N`), cleanly rebooted and verified online (`/device`: `uptime_s: 590`, Vodafone EDGE 83%, 62% battery).
+- **Enhanced HTTP(S) client (`os/linux/tui/src/net.rs` & `src/media.rs`):**
+  - Added `net::fetch_url` (verified `rustls` + `webpki-roots` HTTPS, `Accept-Encoding: gzip` via `flate2`, up to 6 redirects with 301/302/303 POST->GET, `Set-Cookie` collection, truncation cap, 1 s cancelable read ticks), `net::stream_get` (redirect-following cancelable streaming), RFC 3986 `net::resolve_url`, and `net::url_encode`.
+  - Exposed `media::PcmOut` and `media::volume()` so live audio/video streams share the exact `audio::CALL_GATE`-safe mono 22050 Hz ALSA PCM path.
+- **Full Web Browser (`os/linux/tui/src/apps/browser/{mod,http,html,layout}.rs`, replacing `browser.rs`):**
+  - Replaced busybox `wget` with verified HTTPS + gzip + in-memory domain/path/secure `CookieJar` + HTTP fallback for bare domains.
+  - Structured HTML parser preserving full UTF-8 & Arabic RTL, HTML5 entities, headings `h1..h6`, paragraphs, quotes, code blocks, lists, `<hr>`, inline/block `<a href>`, `<img src alt>`, full `<form>` controls (`input` text/search/password/hidden/checkbox/radio/submit, `textarea`, `select`/`option`, `button`, GET & POST), and **Reader Mode** (`<article>`/`<main>` focus). Keeps `html_to_text` export for `apps/reader.rs`.
+  - Proportional Inter + Noto Sans Arabic pixel layout with directly focusable interactive links/inputs/buttons/images, async inline RGB565 images (`0` toggles, `OK` opens fullscreen zoomable `ImageView`), up to 4 **Tabs**, **Smart Address/Search bar** (DuckDuckGo Lite for plain queries), **Find in Page** (`3` next match), **Bookmarks** & **History** (`cardq`), direct image viewing, and **Watch in YouTube** handoff for YouTube URLs.
+- **YouTube App (`os/linux/tui/src/apps/youtube/{mod,api,player}.rs`, `apps/card.rs`, `apps/registry.rs`, `scripts/yt-relay.py`, `os/linux/modem/remote-link.sh`):**
+  - Registered `YOUTUBE` (`"youtube"`, `"YouTube"`, `ICON_PLAY`, Section `Media`, T9 `968`). Core `wtui` size delta: only `+320 B` (`1,761,844 B <= 2,050,000 B`).
+  - Dual-mode API: works standalone via direct YouTube InnerTube (`youtubei/v1/search` & `youtubei/v1/next` for search, topics, metadata, description, related videos, JPEG thumbnails) AND accelerates via `scripts/yt-relay.py` over the existing SSH tunnel (`-L 127.0.0.1:8790:127.0.0.1:8790` in `remote-link.sh`, `permitopen="127.0.0.1:8790"` on `dubai-vm`, zero public ports) for tiny ~741 B thumbnails, compact JSON, live **Audio** (`24k`/`64k` mono 22050 Hz MP3, background playback via `youtube::background`), live **Video+Audio** (`WYT1` interleaved MP3 + JPEG container: `160x90@2.5fps` EDGE / `240x135@8fps` Wi-Fi, fullscreen toggle), and offline MP3 download to `/sdcard/YouTube/`.
+  - Note on `dubai-vm` `yt-relay.py`: `/health`, `/search`, `/info`, and `/thumb` (741 B JPEGs) are live right now; YouTube requires a Netscape cookies file on cloud IPs for media streams (drop at `~/.config/yt-relay/cookies.txt` on `dubai-vm` — `yt-relay.py` auto-detects it and surfaces the clear message on the phone if absent).
+- **Verification & Build Artifacts:**
+  - `cargo test` (`--features apps` & `--no-default-features --lib`): **257 unit + 14 integration (`cardcall` + `launch`, including `browser_and_youtube_open_render_and_close_cleanly`) + 143 core-only unit tests PASS**.
+  - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**.
+  - `scripts/wtui-size.sh --check`: **PASS** (`1,761,844 B <= 2,050,000 B`, `0` wast/wat symbols).
+  - `nix develop .#linux -c scripts/build-linux.sh`: **PASS**:
+    - `user-linux.bin`: `sha256 56e0eb8f35e96cb08dd88187029d4d9659542cbda82aa8e62b3e48ece8c54935` (`free 0x156e7c`)
+    - `wtui-apps`: `sha256 33e1c4d23cde0e02431f0e78ee9d3c66c31b42f5ca70d7a97c7408ce2a154673` (`5,628,268 B`)
+    - EDGE delta bundle: `2.74 MB` `wtui-apps.gz` + `1.98 MB` `user-linux.bin` delta (`4.72 MB` total).
 
 ### 0. App-Switching, Lifecycle & Card-App Stability Audit (2026-11-24, offline after USB unplug)
 - **Core Shell & Card-App Lifecycle Fixes (`os/linux/tui/src/{app.rs,ipc.rs,launcher.rs,apphost.rs,bin/wtui.rs}`):**

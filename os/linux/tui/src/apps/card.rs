@@ -34,6 +34,7 @@ card! {
     RECORDER "recorder" "Recorder" ICON_MIC;
     FILES "files" "Files" ICON_FOLDER;
     BROWSER "browser" "Browser" ICON_GLOBE;
+    YOUTUBE "youtube" "YouTube" ICON_PLAY;
     AGENT "agent" "Agent" ICON_AGENT;
     TERMINAL "terminal" "Terminal" ICON_TERMINAL;
     CLAUDE "claude" "Claude" ICON_SPARKLES;
@@ -97,7 +98,8 @@ pub fn make(id: &str, arg: &str, cx: &mut crate::app::Cx) -> Option<(Box<dyn cra
         "recorder" => (Box::new(recorder::Recorder::new()), None),
         // Files plays songs in place (fview): the same work as Music
         "files" => (Box::new(files::Files::new()), Some(crate::media::background)),
-        "browser" => (Box::new(browser::Browser::new()), None),
+        "browser" => (Box::new(browser::Browser::with_url((!arg.is_empty()).then(|| arg.to_string()))), None),
+        "youtube" => (Box::new(youtube::YouTube::new(arg)), Some(youtube::background)),
         "agent" => (Box::new(agent::Agent::new()), Some(agent::background)),
         "terminal" => (Box::new(term::Term::new()), Some(agent::terminal)),
         // `wtui-apps claude <conversation id>`: that chat (from a notification)

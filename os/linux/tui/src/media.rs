@@ -26,6 +26,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const DEVICE: &str = "/dev/snd/pcmC0D0p";
+pub const OUT_RATE: u32 = RATE;
 const RATE: u32 = 22_050;
 const PERIOD: usize = 480;
 const PERIODS: u32 = 4;
@@ -190,6 +191,30 @@ impl Sink {
             }
         }
     }
+}
+
+/// Direct mono 22050 Hz S16_LE PCM output gated by `audio::CALL_GATE`
+/// (shared by live streams such as YouTube). Dropping it drains and closes
+/// the codec cleanly.
+pub struct PcmOut(Sink);
+
+impl PcmOut {
+    pub fn open(host: bool) -> Result<Self, String> {
+        Sink::open(host).map(PcmOut)
+    }
+    pub fn write(&mut self, samples: &[i16]) -> Result<(), String> {
+        let g = gain(VOLUME.load(Ordering::Relaxed));
+        if g == 256 {
+            return self.0.write(samples);
+        }
+        let scaled: Vec<i16> = samples.iter().map(|&s| ((s as i32 * g) >> 8).clamp(-32768, 32767) as i16).collect();
+        self.0.write(&scaled)
+    }
+}
+
+/// Current media volume (0..=10).
+pub fn volume() -> u32 {
+    VOLUME.load(Ordering::Relaxed)
 }
 
 // ------------------------------------------------------------ decoders

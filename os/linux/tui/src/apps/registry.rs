@@ -94,6 +94,7 @@ static BUILTIN: &[Def] = &[
     core("calllog", "History", &ICON_HISTORY, || Box::new(super::calllog::CallLog::new()), "missed log recent dialled", Phone),
     core("alerts", "Alerts", &ICON_BELL, || Box::new(super::notifs::screen()), "notifications bell", Phone),
     app(&card::MUSIC, "songs mp3 player", Media),
+    app(&card::YOUTUBE, "video watch stream", Media),
     app(&card::AUDIOBOOKS, "books listen", Media),
     app(&card::RADIO, "fm tuner", Media),
     app(&card::RECORDER, "voice mic memo", Media),
