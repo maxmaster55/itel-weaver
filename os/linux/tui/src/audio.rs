@@ -155,7 +155,8 @@ impl Mixer {
     }
 
     pub fn idle(&self) -> bool {
-        self.alert.is_none() && self.key.is_none() && self.stream.is_none() && self.buzz.is_none()
+        let stream_active = self.stream.as_ref().is_some_and(|s| !s.st.paused.load(std::sync::atomic::Ordering::Relaxed) && !s.st.stop.load(std::sync::atomic::Ordering::Relaxed));
+        self.alert.is_none() && self.key.is_none() && !stream_active && self.buzz.is_none()
     }
 
     /// Shake at `hz` for `ms` (0 = stop).
@@ -550,9 +551,25 @@ fn run(rx: Receiver<Cmd>, mut open: Opener, linger_ms: u32, failed: &AtomicBool,
     let linger_frames = (linger_ms as u64 * SAMPLE_RATE as u64 / 1000) as usize;
     let mut buf = [0u8; PERIOD_FRAMES * 2];
     loop {
-        match rx.recv() {
-            Ok(cmd) => apply(&mut mixer, cmd),
-            Err(_) => return,
+        if let Some(s) = &mixer.stream {
+            if s.st.stop.load(Ordering::Relaxed) {
+                mixer.stream = None;
+            }
+        }
+        if mixer.idle() {
+            if mixer.stream.is_some() {
+                // Paused stream: PCM is closed (power saved); poll briefly for unpause/stop or a new command.
+                match rx.recv_timeout(Duration::from_millis(80)) {
+                    Ok(cmd) => apply(&mut mixer, cmd),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(cmd) => apply(&mut mixer, cmd),
+                    Err(_) => return,
+                }
+            }
         }
         if mixer.idle() {
             continue;

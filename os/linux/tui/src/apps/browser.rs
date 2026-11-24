@@ -194,8 +194,26 @@ pub fn fix_url(s: &str) -> String {
 
 type Fetched = Result<String, String>;
 
-fn fetch(url: String, host: bool) -> Receiver<Fetched> {
+struct FetchJob {
+    rx: Receiver<Fetched>,
+    pid: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+impl Drop for FetchJob {
+    fn drop(&mut self) {
+        let p = self.pid.swap(-1, std::sync::atomic::Ordering::AcqRel);
+        if p > 0 {
+            unsafe { libc::kill(p, libc::SIGKILL) };
+        }
+    }
+}
+
+fn fetch(url: String, host: bool) -> FetchJob {
+    use std::os::unix::process::CommandExt;
+    use std::sync::atomic::{AtomicI32, Ordering};
     let (tx, rx) = channel();
+    let pid = std::sync::Arc::new(AtomicI32::new(0));
+    let pid2 = pid.clone();
     let _ = std::thread::Builder::new().name("fetch".into()).stack_size(256 * 1024).spawn(move || {
         let r = (|| -> Fetched {
             let prog = if host && std::process::Command::new("wget").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_err() { "curl" } else { "wget" };
@@ -205,7 +223,20 @@ fn fetch(url: String, host: bool) -> Receiver<Fetched> {
             } else {
                 cmd.args(["-q", "-O", "-", "-T", "25", "-U", "WeaverOS", &url]);
             }
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                    Ok(())
+                });
+            }
             let mut ch = cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("no {prog}: {e}"))?;
+            let cpid = ch.id() as i32;
+            if pid2.compare_exchange(0, cpid, Ordering::AcqRel, Ordering::Acquire).is_err() {
+                // Already cancelled before spawn finished.
+                let _ = ch.kill();
+                let _ = ch.wait();
+                return Err("Cancelled".into());
+            }
             let mut buf = Vec::new();
             let mut out = ch.stdout.take().ok_or("no output")?;
             let _ = (&mut out).take(MAX_BYTES as u64).read_to_end(&mut buf);
@@ -213,6 +244,7 @@ fn fetch(url: String, host: bool) -> Receiver<Fetched> {
                 let _ = ch.kill();
             }
             let st = ch.wait().map_err(|e| e.to_string())?;
+            let _ = pid2.compare_exchange(cpid, 0, Ordering::AcqRel, Ordering::Relaxed);
             if buf.is_empty() {
                 return Err(if st.success() { "Empty page".into() } else { "Could not load the page (no data link, address wrong, or the site refused)".into() });
             }
@@ -220,7 +252,7 @@ fn fetch(url: String, host: bool) -> Receiver<Fetched> {
         })();
         let _ = tx.send(r);
     });
-    rx
+    FetchJob { rx, pid }
 }
 
 // ---------------------------------------------------------------- screens
@@ -339,7 +371,7 @@ impl Screen for Browser {
 /// One page of text with its links.
 pub struct Page {
     url: String,
-    rx: Option<Receiver<Fetched>>,
+    rx: Option<FetchJob>,
     view: Option<TextView>,
     links: Vec<String>,
     err: Option<String>,
@@ -432,8 +464,8 @@ impl Screen for Page {
         Nav::Stay
     }
     fn tick(&mut self, _cx: &mut Cx) -> Nav {
-        if let Some(rx) = &self.rx {
-            match rx.try_recv() {
+        if let Some(job) = &self.rx {
+            match job.rx.try_recv() {
                 Ok(Ok(body)) => {
                     let text = if body.contains('<') && (body.contains("</") || body.contains("<html") || body.contains("<p")) {
                         let mut l = Vec::new();

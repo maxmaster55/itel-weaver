@@ -237,9 +237,9 @@ fn root(cx: &Cx) -> PathBuf {
 /// Every book, last played first, then by title. (Sorted by inserting:
 /// a slice sort for one more element type costs kilobytes of binary, and
 /// the same goes for chapters and bookmarks.)
-fn scan(cx: &Cx) -> Vec<Book> {
+fn scan_dir(dir: &Path) -> Vec<Book> {
     let mut v: Vec<Book> = Vec::new();
-    for e in std::fs::read_dir(root(cx)).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if let Some(b) = Book::load(&e.path()) {
             let key = |x: &Book| (u64::MAX - x.st.played, x.title.to_lowercase());
             let k = key(&b);
@@ -255,12 +255,13 @@ fn scan(cx: &Cx) -> Vec<Book> {
 pub struct Library {
     books: Vec<Book>,
     list: List,
+    scanning: Option<std::sync::mpsc::Receiver<Vec<Book>>>,
 }
 
 impl Library {
     pub fn new() -> Self {
         media::on_save(save);
-        Library { books: Vec::new(), list: List::new() }
+        Library { books: Vec::new(), list: List::new(), scanning: None }
     }
     /// A "Continue" row on top once something was played.
     fn cont(&self) -> usize {
@@ -276,9 +277,24 @@ impl Screen for Library {
         (String::new(), if self.books.is_empty() { String::new() } else { "Open".into() }, "Back".into())
     }
     fn enter(&mut self, cx: &mut Cx) {
-        self.books = scan(cx);
-        self.list.n = self.books.len() + self.cont();
-        self.list.set(self.list.sel);
+        let dir = root(cx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Scan off the UI thread so opening many MP3 headers never trips START_MS/HANG_MS.
+        let _ = std::thread::Builder::new().name("ab-scan".into()).stack_size(256 * 1024).spawn(move || {
+            let _ = tx.send(scan_dir(&dir));
+        });
+        self.scanning = Some(rx);
+    }
+    fn tick(&mut self, _cx: &mut Cx) -> Nav {
+        if let Some(rx) = &self.scanning {
+            if let Ok(books) = rx.try_recv() {
+                self.books = books;
+                self.list.n = self.books.len() + self.cont();
+                self.list.set(self.list.sel);
+                self.scanning = None;
+            }
+        }
+        Nav::Stay
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         match arrow(e) {
@@ -305,7 +321,11 @@ impl Screen for Library {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         if self.books.is_empty() {
-            ui::empty(g, t, cx, "No audiobooks", "Put books in /sdcard/Audiobooks");
+            if self.scanning.is_some() {
+                ui::empty(g, t, cx, "Scanning...", "Looking in /sdcard/Audiobooks");
+            } else {
+                ui::empty(g, t, cx, "No audiobooks", "Put books in /sdcard/Audiobooks");
+            }
             return;
         }
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "library");

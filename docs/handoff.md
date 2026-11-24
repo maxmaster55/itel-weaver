@@ -18,13 +18,15 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
   - `apps/radio.rs`: Tracked active `wcnctl` PID so `Wcn::drop()` / `stop_for_call()` kill it immediately instead of blocking 12 s in `join()` or tripping `AUDIO_MS`; added `CALL_GEN` guard so an in-flight `fm play` cannot re-assert `ON_AIR` during a call; cleared `ON_AIR` on `SoftR`; read `radio.txt` via `cardq` on first `enter()` only.
   - `apps/mic.rs`, `apps/recorder.rs`, `apps/agent.rs`, & `launcher.rs`: Released capture PCM and decremented `LIVE` *before* `take.finish()`; added `Drop` for `AlsaMic`, hard 45 s voice-take cap inside capture thread, `Agent::leave()` to stop active mic recording on `Shown(false)`, and stop-recording before playback in `Recorder`; raised `AUDIO_MS` to 500 ms.
   - `apps/claude/worker.rs`, `apps/data.rs`, `media.rs`, `apps/music.rs`, `cardq.rs`, `apps/browser.rs`, `apps/games.rs`, `apps/fview/image.rs`: Fixed `Instant` underflow panics (post-call `SIGSTOP` in `claude/worker.rs` and early boot in `data.rs`/`claude/worker.rs`), replaced blocking `ip` fork in `data.rs` with `libc::getifaddrs`, dropped `CTL` lock during slow SD seeks in `media.rs`, guarded short WAV `fmt ` chunks, fixed `Music::draw()` TOCTOU index panic, guarded `cardq::flush()` on worker spawn failure, fixed trailing-`<` slice panic in `html_to_text`, full-board loop in `Trail::place`, and zero-dim JPEG / GIF `u16` overflow.
+  - `apps/reader.rs` & `apps/audiobooks.rs`: Moved `/sdcard` book scanning, EPUB/book loading+wrapping, and audiobook library scanning onto background threads so full SD cards or large EPUBs never trip `START_MS`/`HANG_MS` (and Back escapes while loading).
+  - `apps/browser.rs` & `src/audio.rs`: Added `PR_SET_PDEATHSIG(SIGKILL)` + `FetchJob` child-PID cancellation on page navigate/drop so `wget`/`curl` are never orphaned; treated paused streams as idle in `audio::Mixer::idle()` so pausing `AudioView` closes `/dev/snd/pcmC0D0p` and powers down the amplifier instead of streaming silence forever.
 - **Verification & Build Artifacts (Ready to Deploy When Phone Reconnects):**
-  - `cargo test` + `cargo test --features apps`: **246 unit + 12 integration (`cardcall` + `launch`) PASS**, plus new `ipc::tests` (6/6) & `launcher::tests` (16/16).
+  - `cargo test` + `cargo test --features apps`: **247 unit + 12 integration (`cardcall` + `launch`) PASS**, plus `audio::tests` (8/8), `ipc::tests` (6/6), & `launcher::tests` (16/16).
   - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**.
-  - `scripts/wtui-size.sh --check`: **PASS** (`1,760,996 B <= 2,050,000 B` core gate; `0` wast/wat/wasm_encoder symbols).
+  - `scripts/wtui-size.sh --check`: **PASS** (`1,761,524 B <= 2,050,000 B` core gate; `0` wast/wat/wasm_encoder symbols).
   - `nix develop .#linux -c scripts/build-linux.sh`: **PASS** (includes `ums9117-audio.c` `regs_show` fix + all `wtui`/`wtui-apps` fixes):
-    - `user-linux.bin`: `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 e21ec3ba2b26d1d5227215f5925fc66d1ad5f9c9d3ac00fcfb8d050e27c0226b`, free `0x156dfc`)
-    - `wtui-apps`: `/mnt/data/agent-scratch/linux/card/.weaveros/bin/wtui-apps` (`sha256 b597a578cd2eb1a0c31a86b74f30ab1720fab296f67d7f4db13c7c833d289151`)
+    - `user-linux.bin`: `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 304eb5a2e50684af4ebedf2cb9190609c97ea7de345674ac2920572d61c35b20`, free `0x156cdc`)
+    - `wtui-apps`: `/mnt/data/agent-scratch/linux/card/.weaveros/bin/wtui-apps` (`sha256 01f1f68e6840782311e64ac7e86a9334a1cd87e7850c73288c17bd88f0fb8033`)
 
 ### 1. Live Phone Session (2026-11-24, on kernel `#39` via `rocky-Vostro` USB `192.168.7.2`)
 - **OTA Flashed & Verified Kernel `#39` (`user-linux.bin` `9f8bb691...`, `/dev/userimg` only, owner-approved):**

@@ -118,11 +118,12 @@ pub struct Reader {
     books: Vec<PathBuf>,
     root: PathBuf,
     scanned: bool,
+    scanning: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
 }
 
 impl Reader {
     pub fn new() -> Self {
-        Reader { list: List::new(), books: Vec::new(), root: PathBuf::new(), scanned: false }
+        Reader { list: List::new(), books: Vec::new(), root: PathBuf::new(), scanned: false, scanning: None }
     }
 }
 
@@ -137,15 +138,31 @@ impl Screen for Reader {
         if !self.scanned {
             self.scanned = true;
             self.root = kit::card(cx);
-            let mut v = Vec::new();
-            find_books(&self.root.join("Books"), 0, &mut v);
-            find_books(&self.root, 0, &mut v);
-            v.dedup();
-            let mut seen = std::collections::HashSet::new();
-            v.retain(|p| seen.insert(p.clone()));
-            self.books = v;
-            self.list.n = self.books.len();
+            let root = self.root.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            // Scan on a background thread so a full SD card never trips START_MS before Ready.
+            let _ = std::thread::Builder::new().name("books-scan".into()).stack_size(256 * 1024).spawn(move || {
+                let mut v = Vec::new();
+                find_books(&root.join("Books"), 0, &mut v);
+                find_books(&root, 0, &mut v);
+                v.dedup();
+                let mut seen = std::collections::HashSet::new();
+                v.retain(|p| seen.insert(p.clone()));
+                let _ = tx.send(v);
+            });
+            self.scanning = Some(rx);
         }
+    }
+    fn tick(&mut self, _cx: &mut Cx) -> Nav {
+        if let Some(rx) = &self.scanning {
+            if let Ok(v) = rx.try_recv() {
+                self.books = v;
+                self.list.n = self.books.len();
+                self.list.set(self.list.sel);
+                self.scanning = None;
+            }
+        }
+        Nav::Stay
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         if let Some(k) = arrow(e) {
@@ -169,6 +186,10 @@ impl Screen for Reader {
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
         ui::panel(g, t, 2, 6, W - 4, BODY_H - 8, "books");
+        if self.scanning.is_some() && self.books.is_empty() {
+            g.text(ui::CX0, 22, "scanning for books...", t.dim);
+            return;
+        }
         if self.books.is_empty() {
             g.text(ui::CX0, 22, "no books: put .txt or .epub", t.dim);
             g.text(ui::CX0, 34, "files in /sdcard/Books", t.dim);
@@ -191,6 +212,7 @@ pub struct Book {
     path: PathBuf,
     view: Option<TextView>,
     err: Option<String>,
+    loading: Option<std::sync::mpsc::Receiver<Result<TextView, String>>>,
     dirty: bool,
 }
 
@@ -200,19 +222,25 @@ fn pos_file(cx: &Cx) -> PathBuf {
 
 impl Book {
     pub fn new(path: PathBuf, cx: &Cx) -> Self {
-        match load_text(&path) {
-            Ok(t) => {
+        let p = path.clone();
+        let pos = pos_file(cx);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Parse/inflate EPUB and wrap lines off the UI thread so large books
+        // never block past HANG_MS; Back always escapes while loading.
+        let _ = std::thread::Builder::new().name("book-load".into()).stack_size(512 * 1024).spawn(move || {
+            let res = load_text(&p).map(|t| {
                 let mut v = TextView::new(&t);
-                let key = path.to_string_lossy().into_owned();
-                if let Ok(s) = std::fs::read_to_string(pos_file(cx)) {
+                let key = p.to_string_lossy().into_owned();
+                if let Ok(s) = crate::cardq::read_to_string(pos) {
                     if let Some(n) = s.lines().find_map(|l| l.strip_prefix(&format!("{key}\t"))).and_then(|n| n.parse::<usize>().ok()) {
                         v.top = n.min(v.lines.len().saturating_sub(1));
                     }
                 }
-                Book { path, view: Some(v), err: None, dirty: false }
-            }
-            Err(e) => Book { path, view: None, err: Some(e), dirty: false },
-        }
+                v
+            });
+            let _ = tx.send(res);
+        });
+        Book { path, view: None, err: None, loading: Some(rx), dirty: false }
     }
     fn remember(&self, cx: &Cx) {
         let Some(v) = &self.view else { return };
@@ -250,12 +278,26 @@ impl Screen for Book {
         Nav::Stay
     }
     fn tick(&mut self, cx: &mut Cx) -> Nav {
+        if let Some(rx) = &self.loading {
+            if let Ok(res) = rx.try_recv() {
+                match res {
+                    Ok(v) => self.view = Some(v),
+                    Err(e) => self.err = Some(e),
+                }
+                self.loading = None;
+            }
+        }
         if std::mem::take(&mut self.dirty) {
             self.remember(cx);
         }
         Nav::Stay
     }
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
+        if self.loading.is_some() {
+            ui::panel(g, &cx.t, 2, 6, W - 4, BODY_H - 8, "reader");
+            g.text_center(W / 2, BODY_H / 2 - 6, "opening...", cx.t.dim);
+            return;
+        }
         match (&self.view, &self.err) {
             (Some(v), _) => v.draw(g, &cx.t),
             (_, Some(e)) => {
