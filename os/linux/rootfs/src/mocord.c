@@ -1773,6 +1773,9 @@ void tx_dump_threads(void)
  * MOCORD_UPAGES hot set).
  */
 #define LTELOCK_STACK_KB 8192u
+#define LTELOCK_USER_KB  2048u
+#define LTELOCK_ATC_VA   0x88B30000u	/* stock ATC module in user.bin (~1.1 MB) */
+#define LTELOCK_ATC_END  0x88C50000u
 static unsigned ltelock_stacks, ltelock_kb;
 
 /* Non-blocking stack lock for newly created threads inside tx_load (signal context). */
@@ -1850,13 +1853,60 @@ static const char *lte_lock(void)
 			ltelock_stacks++;
 	}
 	ltelock = 2;	/* from now on: new threads too (tx_load) */
-	after = mem_available_kb();
-	if (user_len && after >= (long)(user_len / 1024) + 4096 &&
-	    !syscall(SYS_mlock2, 0x88000000u, user_len, 1 /* MLOCK_ONFAULT */))
-		user = 1;
+	unsigned user_kb = 0;
+	int user_atc = 0;
+
+	/* Lock already-resident user.bin pages (startup/ATC/veneers) via mincore()
+	 * without faulting new pages, capped to LTELOCK_USER_KB and a 3.5 MB
+	 * MemAvailable floor. Checking after >= user_len/1024 + 4096 (~22 MB) was
+	 * impossible on 42 MB RAM and always left user.bin completely unlocked. */
+	if (user_len) {
+		unsigned n = user_len / PG;
+		unsigned char *vec = calloc(n, 1);
+
+		if (vec && !mincore((void *)0x88000000u, user_len, vec)) {
+			unsigned i = 0;
+
+			while (i < n && user_kb < LTELOCK_USER_KB) {
+				if (!(vec[i] & 1)) {
+					i++;
+					continue;
+				}
+				unsigned start = i;
+
+				while (i < n && (vec[i] & 1) &&
+				       user_kb + (i - start) * (PG / 1024) < LTELOCK_USER_KB)
+					i++;
+				long avail = mem_available_kb();
+
+				if (avail >= 0 && avail < 3584)
+					break;
+				size_t len = (size_t)(i - start) * PG;
+
+				if (!mlock((void *)(uintptr_t)(0x88000000u + start * PG), len)) {
+					user_kb += (unsigned)(len / 1024);
+					user = 1;
+				}
+			}
+		}
+		free(vec);
+		after = mem_available_kb();
+		if (after >= 5120 && user_len > (LTELOCK_ATC_VA - 0x88000000u)) {
+			uint32_t end = 0x88000000u + user_len;
+
+			if (end > LTELOCK_ATC_END)
+				end = LTELOCK_ATC_END;
+			if (end > LTELOCK_ATC_VA &&
+			    !syscall(SYS_mlock2, LTELOCK_ATC_VA, end - LTELOCK_ATC_VA,
+				     1 /* MLOCK_ONFAULT */)) {
+				user_atc = 1;
+				user = 1;
+			}
+		}
+	}
 	virq_off = 1;
-	printf("  ltelock: user image %s, %u thread stacks locked (%u kB%s), MemAvailable %ld -> %ld kB\n",
-	       user ? "locked on fault" : "NOT locked", ltelock_stacks, ltelock_kb,
+	printf("  ltelock: user image %u kB locked%s, %u thread stacks locked (%u kB%s), MemAvailable %ld -> %ld kB\n",
+	       user_kb, user_atc ? " (+ATC on-fault)" : "", ltelock_stacks, ltelock_kb,
 	       low_mem ? ", stopped at 4 MB reserve" : "", before, mem_available_kb());
 	virq_off = 0;
 	deliver_pending();

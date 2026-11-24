@@ -2,14 +2,19 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-24 (live phone reconnected: `mocord`/`phoned` live, `attach()` GSM fix, OTA staged)
+## Latest handoff — 2026-11-24 (live `#39` OTA flashed & verified, Marlin2 power-down + sleep mode live, `lte_lock()` fix)
 
-### 0. Live Phone Session (2026-11-24, on kernel `#25` via `rocky-Vostro` USB `192.168.7.2`)
-- Deployed and sha256-verified on `/sdcard/.weaveros/`: `mocord` (`5656805c...`), `hooks.txt` (`80f9de21...`, 41 stock functions replaced), `phoned`, `lte-test.sh`, and `wtui-apps`. Previous `mocord`/`hooks.txt`/`phoned` backed up to `/sdcard/.weaveros/ota/prev/`.
-- Staged `/sdcard/.weaveros/ota/user-linux.bin` (`sha256 9f8bb691d38e4de165a93c19085fa89033a40bf0c083f360ec5035641b9a56b8`, **not flashed yet** — awaiting owner approval). Verified `wota info` clean (`chip c8 81`, `UserImg 0x160..0x1eb`, 0 bad blocks in UserImg).
-- Live `mocord` checks passed: `41 stock functions replaced`, `!answer` responds cleanly (`! answer: no incoming call`), Vodafone EG (`60202`) registered (`+CREG: 2,1`, `+CGREG: 2,1`, `+CSQ: 23-25`, SIM files read).
-- **Fixed live-discovered `phoned::attach()` regression (`os/linux/modem/phoned`):** Skipping `attach()` whenever `+CGATT: 1` also skipped MNC SIM-init (`0x80FACF3E` msg 4204, leaving `AT+CPIN?` at `+CME ERROR: 14`) and GSM local gates on GSM (`LTE=0`) boots. Guarded the early return on `[ "$LTE" = 1 ]` only (`scripts/test-phoned.sh`: 59/59 PASS).
-- **Observed live GSM PDP reject (`+SPERROR: 3,280,"60202"` / `+CME ERROR: GPRS operation failure`):** Even after `AT+CPIN: READY` and GSM gates, Vodafone EG rejects PDP cid 1 activation (`^CEND: 1,,21,16,2`) — also seen in persistent `/sdcard/.weaveros/log/phoned.log` since `2026-11-24 01:51` (last succeeded `2026-11-23 19:17:55`).
+### 0. Live Phone Session (2026-11-24, on kernel `#39` via `rocky-Vostro` USB `192.168.7.2`)
+- **OTA Flashed & Verified Kernel `#39` (`user-linux.bin` `9f8bb691...`, `/dev/userimg` only, owner-approved):**
+  - `wota write` + `wota verify`: `MATCH: all 0x1180000 bytes equal`, `0 refresh, 0 uncorrectable`, `allow_write` restored to `0`.
+  - **Fixed USB ECM MAC verified live:** `enx029117922001` (`02:91:17:92:20:01`), `0.5 ms` ping.
+  - **Standby sleep mode verified live:** screen blanked (`brightness = 0`), AP CPU clock stepped down to `512 MHz` (`devmem 0x20E00054 = 0x1`), ~91.5% idle CPU (`wtui = 0%`, `mocord = 0%`, `phoned = 0%`), 0 zombies.
+  - **Marlin2 idle power-down + on-demand Wi-Fi wake verified live:** booted straight into `Marlin2 powered off (vddwcn + 32k + SDCLK off)`. Deployed updated `wcnd` (`065adf28...`) and `wcnctl` (`6bca63e7...`) to `/sdcard/.weaveros/bin/` (with backups in `/sdcard/.weaveros/ota/prev/`); verified `wcnd daemon` wakes Marlin2 cleanly (`WCN_POWER_CYCLE`), `wcnd scan` discovers real Wi-Fi APs, and `wcnd down` powers Marlin2 right back off (`chip powered off`, `GPIO18 level 0`).
+- **Live Modem & LTE Findings + Fixes:**
+  - **Fixed live `phoned::attach()` GSM regression (`0ddd8aa`):** Guarded `+CGATT: 1` early return on `[ "$LTE" = 1 ]` only (`scripts/test-phoned.sh`: 59/59 PASS). Deployed to phone; GSM reaches `+CPIN: READY`, `+CREG: 2,1` (Vodafone EG, `CSQ 18..25`), `+CGATT: 1`, `!answer` responds cleanly.
+  - **Observed Vodafone EG GSM PDP reject (`+SPERROR: 3,280,"60202"` / `^CEND: 1,,21,16,2`):** Present in persistent `/sdcard/.weaveros/log/phoned.log` since `2026-11-24 01:51` (last succeeded `2026-11-23 19:17:55`).
+  - **Fixed live `mocord` `lte_lock()` impossible RAM check (`os/linux/rootfs/src/mocord.c`):** Live LTE run printed `! ltelock stacks only (memory or mlock2 refused)` because `after >= user_len/1024 + 4096` (~22 MB) can never hold on 42 MB RAM (`MemAvailable ~6.5 MB`). Replaced with `mincore()`-guided locking of resident `user.bin` pages (capped at `LTELOCK_USER_KB = 2048` KB and a `3.5 MB` `MemAvailable` floor) plus bounded `MLOCK_ONFAULT` on the stock ATC module (`0x88B30000..0x88C50000`) when `MemAvailable >= 5 MB`. Rebuilt `mocord` (`e69011fc0ad9b21a`, `scripts/test-mocord-at.sh` + `qemu-arm` PASS).
+  - **Cold-boot `LTE=1` staged on phone:** Set `LTE=1` in `/sdcard/.weaveros/modem.conf` and ran PMIC `poweroff -f` (USB auto-booted through `1782:4d00` into Linux `#39`); waiting for USB cable replug on `rocky-Vostro` to inspect the live cold-boot LTE run and test incoming call answering (`ATA`).
 
 ## Previous handoff — 2026-11-23 (live phone `#25` verification + offline incoming-call `ATA` & LTE fixes)
 
