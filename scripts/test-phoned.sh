@@ -186,11 +186,18 @@ run_guard_tests() {
     check "sim_and_radio_on: LTE=1 ltelock" 1 "$(grep -c '^at:!ltelock$' "$EV")"
     LTE=0; rm -f "$LTEFW"
 
-    # attach: already attached (LTE/EPS) skips GMM pokes and 0x8150A118
-    : > "$EV"; CPIN_RET='+CPIN: READY'; CGATT_RET='+CGATT: 1'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1
+    # attach: LTE=1 already attached (+CGATT: 1) skips GMM pokes and 0x8150A118
+    : > "$EV"; LTE=1; CPIN_RET='+CPIN: READY'; CGATT_RET='+CGATT: 1'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1
     attach; rc=$?
-    check "attach: already CGATT=1 returns 0" 0 "$rc"
-    check "attach: already CGATT=1 no GMM pokes" 0 "$(grep -c '^at:!set:\|0x8150A118' "$EV")"
+    check "attach: LTE CGATT=1 returns 0" 0 "$rc"
+    check "attach: LTE CGATT=1 no GMM pokes" 0 "$(grep -c '^at:!set:\|0x8150A118' "$EV")"
+    LTE=0
+
+    # attach: GSM (LTE=0) with CGATT=1 still runs MNC SIM-init when CPIN!=READY
+    : > "$EV"; CPIN_RET='+CME ERROR: 14'; CGATT_RET='+CGATT: 1'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1
+    attach; rc=$?
+    check "attach: GSM CGATT=1 CPIN!=READY does not skip init" 1 "$rc"
+    check "attach: GSM CGATT=1 CPIN!=READY allocates msg" 1 "$(grep -c '^at:!call:0x81518B46:96:0:1:609$' "$EV")"
 
     # attach: m == 0x0 must fail without !set
     : > "$EV"; CPIN_RET='ERROR'; CGATT_RET='+CGATT: 0'; ALLOC_RET='0x0'; MEM=''; MOCORD_ALIVE=1

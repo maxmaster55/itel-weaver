@@ -272,10 +272,13 @@ set_mdm_route() {
 }
 
 # GPRS attach with the local gates forced open (scripts/phone-gprs-attach.sh
-# has the reasons for each). When LTE/EPS already attached during registration
-# (+CGATT: 1), return immediately without poking GSM-only GMM globals.
+# has the reasons for each). Only in LTE mode does registration already attach
+# EPS (+CGATT: 1); on GSM we must still run MNC SIM-init (AT+CPIN?) and the
+# local gates even if +CGATT? already reports 1.
 attach() {
-    at 'AT+CGATT?' | grep -q 'CGATT: 1' && return 0
+    if [ "$LTE" = 1 ] && at 'AT+CGATT?' | grep -q 'CGATT: 1'; then
+        return 0
+    fi
     if ! at 'AT+CPIN?' | grep -q READY; then
         # MNC's SIM-init handler with a zeroed message 4204, "app present" set
         # only for the call: left set, every PS authentication fails
