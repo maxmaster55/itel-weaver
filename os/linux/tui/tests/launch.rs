@@ -483,3 +483,35 @@ fn sigterm_cleanly_stops_and_reaps_running_card_apps() {
     assert!(st.success(), "core exited cleanly with 0, got {st}");
     wait(Duration::from_secs(2), || Core::state(app).is_none().then_some(())).expect("wtui-apps child stopped and reaped");
 }
+
+/// Regression test for rapid app switching (`sh.leaving` glide-out + `Phase::Quitting`
+/// overlap): immediately closing and re-opening a card app while the exit transition
+/// is still in flight must never silently refuse to open, leave two copies running,
+/// or let the leaving screen drop/kill the newly re-opened session.
+#[test]
+fn rapid_exit_and_reopen_never_gets_stuck() {
+    let mut core = Core::start("rapid");
+    let app1 = core.open_calc();
+    core.press("9");
+    let want9 = calc_frame("9");
+    wait(Duration::from_secs(5), || (body(&core.fb()) == body(&want9)).then_some(())).expect("first calc drew 9");
+    // Press Back from empty calc (clear 9 with [, then Back with ]) and
+    // IMMEDIATELY reopen Calculator from the drawer while `sh.leaving` is still gliding out.
+    core.press("[]");
+    std::thread::sleep(Duration::from_millis(30));
+    core.press("o");
+    let app2 = wait(Duration::from_secs(5), || {
+        let a = core.apps();
+        (a.len() == 1 && a[0] != app1).then_some(a[0])
+    })
+    .unwrap_or_else(|| panic!("fresh calc opened and replaced quitting app1 ({app1}); apps={:?}; log:\n{}", core.apps(), core.log()));
+    // Wait until the new calc renders and accepts input cleanly (after glide-out finishes too).
+    let fresh = calc_frame("");
+    wait(Duration::from_secs(5), || (body(&core.fb()) == body(&fresh)).then_some(())).unwrap_or_else(|| panic!("reopened calc drew fresh frame; log:\n{}", core.log()));
+    core.press("42");
+    let want42 = calc_frame("42");
+    wait(Duration::from_secs(5), || (body(&core.fb()) == body(&want42)).then_some(())).unwrap_or_else(|| panic!("reopened calc accepts keys; log:\n{}", core.log()));
+    assert_eq!(core.apps(), vec![app2], "only the fresh process is running");
+    assert!(Core::state(app1).is_none(), "old calc was cleanly reaped");
+    assert!(!core.log().contains("ended:"), "{}", core.log());
+}

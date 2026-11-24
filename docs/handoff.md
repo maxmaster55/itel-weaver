@@ -23,8 +23,8 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
   - `apps/files.rs`: Moved `Paste`, `Delete`, and `Install` onto background worker threads with an `Ov::Busy` progress overlay polled in `tick()` so large FAT32 SD operations never trip the launcher's 5 s `HANG_MS` SIGKILL mid-copy/mid-delete.
   - `os/linux/modem/remote-link.sh`: Tightened `dbclient` keepalive/idle timeout from `-K 30 -I 120` to `-K 15 -I 60` after live `dubai-vm` diagnostics showed Vodafone Egypt EDGE CGNAT dropping silent TCP tunnels within ~30-50 s (`lastrcv` climbing past 54 s with 0 keepalives and `dubai-vm`'s `#ClientAliveInterval 0` squatting on `127.0.0.1:4760`).
 - **Verification & Build Artifacts (Ready to Deploy When Phone Reconnects):**
-  - `cargo test` + `cargo test --features apps`: **247 unit + 12 integration (`cardcall` + `launch`) PASS**, plus `audio::tests` (8/8), `ipc::tests` (6/6), `launcher::tests` (16/16), & `apps::files::tests` (2/2).
-  - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**; `sh -n os/linux/modem/remote-link.sh` **PASS**.
+  - `cargo test` + `cargo test --features apps`: **247 unit + 13 integration (`cardcall` + `launch`, including `rapid_exit_and_reopen_never_gets_stuck`) PASS**, plus `audio::tests` (8/8), `ipc::tests` (6/6), `launcher::tests` (16/16), & `apps::files::tests` (2/2).
+  - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**; `sh -n os/linux/modem/remote-link.sh` **PASS**; `W=1` `drivers/itel/ums9117-audio.o` **0 warnings**.
   - `scripts/wtui-size.sh --check`: **PASS** (`1,761,524 B <= 2,050,000 B` core gate; `0` wast/wat/wasm_encoder symbols).
   - `nix develop .#linux -c scripts/build-linux.sh`: **PASS** (includes `ums9117-audio.c` `regs_show` fix + all `wtui`/`wtui-apps` fixes):
     - `user-linux.bin`: `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 9c9e81b8e69e4c76f6eb1b43405329306ace4c798ad56cd85e1ebacd4a6e99b5`, free `0x15741c`)
