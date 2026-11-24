@@ -114,7 +114,14 @@ start_mocord() {
     printf 'open\nstop\nload %s\nclose\n' "$FW" | gsmdspd -i >> "$LOG" 2>&1
     echo 10 > /sys/devices/platform/40600000.pmic/watchdog 2>/dev/null
     audio="" park="park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG"
-    if [ "$AUDIO" = 1 ]; then audio="call:0x80EA3602 call:0x88B738C5"; else park="$park park:T_AUDIO"; fi
+    # Register GPIO_PROD_SPEAKER_PA_EN_ID (31) -> 0x80eafd01 (0x812c3450 PMIC speaker PA)
+    # in stock's GPIO_PROD table (0x81ce5b58 + 31*16 = 0x81ce5d48); without GPIO_PROD_Init,
+    # 0x80eb5782(1) sees a NULL slot and never turns on ANA_CDC3 bit 6 (loudspeaker PA).
+    if [ "$AUDIO" = 1 ]; then
+        audio="call:0x80EA3602 call:0x88B738C5 set:0x81ce5d48:0x1f set:0x81ce5d4c:0x4 set:0x81ce5d50:0xffff0001 set:0x81ce5d54:0x80eafd01"
+    else
+        park="$park park:T_AUDIO"
+    fi
     # Battery charging is stock's charge manager (CHGMNG, charge.c): ADC init
     # 0x81042760 (efuse calibration; without it the battery NTC reads 0 V =
     # 65 C and charging is blocked) during start-up, then CHGMNG_Init
@@ -721,6 +728,10 @@ run() {
             held=""
             rst_times="$rst_times $now"; rst_streak=$((rst_streak + 1)); last_rst=$now
             say "data: restarting the modem"; plog "data: restarting the modem (lost $((now - lost_at)) s: $lostwhy; $tries reconnects failed; restart $((n + 1)) this hour)"
+            # Clean GPRS detach before killing mocord so the carrier does not hold a stale
+            # PDP/GMM session (+SPERROR: 3,280 on next boot); safe here because no_call passed.
+            T=5 at 'AT+CGATT=0' >/dev/null 2>&1
+            sleep 1
             stop_mocord
         done
         why="mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"

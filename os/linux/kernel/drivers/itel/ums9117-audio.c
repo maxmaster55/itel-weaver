@@ -1687,8 +1687,11 @@ static ssize_t regs_show(struct device *dev, struct device_attribute *attr,
 	n = uaud_dump_adi(a, buf, n, "cfga", 0x40608800u, 0x40608840u);
 	n = uaud_dump_adi(a, buf, n, "glb", 0x40608c00u, 0x40608c18u);
 	n = uaud_dump_mm(buf, n, "apb", a->apb, 0x00, 0x30);
-	n = uaud_dump_mm(buf, n, "dma0", a->dma + DMA_CHN(0), 0x00, 0x40);
-	n = uaud_dump_mm(buf, n, "dma1", a->dma + DMA_CHN(1), 0x00, 0x40);
+	/* AP DMA only answers with AHB_EB_DMA clocked (stock turns it off after a call) */
+	if (readl_relaxed(a->ahb) & AHB_EB_DMA) {
+		n = uaud_dump_mm(buf, n, "dma0", a->dma + DMA_CHN(0), 0x00, 0x40);
+		n = uaud_dump_mm(buf, n, "dma1", a->dma + DMA_CHN(1), 0x00, 0x40);
+	}
 	/* the VBC and the codec's digital part only answer with their clocks on */
 	if (a->powered) {
 		n = uaud_dump_mm(buf, n, "aud", a->aud, 0x00, 0x40);
