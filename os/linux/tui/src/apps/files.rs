@@ -83,6 +83,7 @@ enum Ov {
     Delete(Vec<String>),
     Info { title: String, rows: Vec<(String, String)> },
     Recent { list: List, paths: Vec<PathBuf> },
+    Busy(String, std::sync::mpsc::Receiver<String>),
 }
 
 pub struct Files {
@@ -467,12 +468,17 @@ impl Files {
                 }
             }
             Act::Paste => {
-                let (n, err) = paste(&self.cwd);
-                self.load();
-                cx.say(match err {
-                    Some(e) => format!("Pasted {n}, then: {e}"),
-                    None => format!("Pasted {n}"),
+                let cwd = self.cwd.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new().name("files-paste".into()).stack_size(256 * 1024).spawn(move || {
+                    let (n, err) = paste(&cwd);
+                    let msg = match err {
+                        Some(e) => format!("Pasted {n}, then: {e}"),
+                        None => format!("Pasted {n}"),
+                    };
+                    let _ = tx.send(msg);
                 });
+                self.ov = Ov::Busy("Pasting...".into(), rx);
             }
             Act::Rename => {
                 let t = self.targets();
@@ -542,12 +548,18 @@ impl Files {
             Act::Install => {
                 let Some(en) = self.focus() else { return Nav::Stay };
                 let from = self.cwd.join(&en.name);
+                let name = en.name.clone();
                 let dir: PathBuf = if cx.host { std::env::var("WTUI_APPS").unwrap_or_else(|_| "apps".into()).into() } else { "/sdcard/apps".into() };
-                let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&from, unique(&dir, &en.name)));
-                cx.say(match r {
-                    Ok(_) => "Installed: Apps > Reload".to_string(),
-                    Err(e) => format!("Install failed: {e}"),
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = std::thread::Builder::new().name("files-install".into()).stack_size(256 * 1024).spawn(move || {
+                    let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&from, unique(&dir, &name)));
+                    let msg = match r {
+                        Ok(_) => "Installed: Apps > Reload".to_string(),
+                        Err(e) => format!("Install failed: {e}"),
+                    };
+                    let _ = tx.send(msg);
                 });
+                self.ov = Ov::Busy("Installing...".into(), rx);
             }
             Act::Import => {
                 let Some(en) = self.focus() else { return Nav::Stay };
@@ -646,26 +658,35 @@ impl Files {
             }
             Ov::Delete(names) => match e {
                 Ev::Press(Key::Ok) | Ev::Press(Key::SoftL) => {
-                    let (mut n, mut bad) = (0, None);
-                    for name in &names {
-                        match remove_any(&self.cwd.join(name)) {
-                            Ok(()) => n += 1,
-                            Err(e) => {
-                                bad = Some(format!("{name}: {e}"));
-                                break;
+                    let cwd = self.cwd.clone();
+                    self.marked.clear();
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    let _ = std::thread::Builder::new().name("files-del".into()).stack_size(256 * 1024).spawn(move || {
+                        let (mut n, mut bad) = (0, None);
+                        for name in &names {
+                            match remove_any(&cwd.join(name)) {
+                                Ok(()) => n += 1,
+                                Err(e) => {
+                                    bad = Some(format!("{name}: {e}"));
+                                    break;
+                                }
                             }
                         }
-                    }
-                    self.marked.clear();
-                    self.load();
-                    cx.say(match bad {
-                        Some(b) => format!("Deleted {n}, then: {b}"),
-                        None => format!("Deleted {n}"),
+                        let msg = match bad {
+                            Some(b) => format!("Deleted {n}, then: {b}"),
+                            None => format!("Deleted {n}"),
+                        };
+                        let _ = tx.send(msg);
                     });
+                    self.ov = Ov::Busy("Deleting...".into(), rx);
                 }
                 Ev::Press(Key::SoftR) | Ev::Press(Key::End) => {}
                 _ => self.ov = Ov::Delete(names),
             },
+            Ov::Busy(label, rx) => {
+                // Keep showing progress until the worker finishes (never SIGKILLed by HANG_MS).
+                self.ov = Ov::Busy(label, rx);
+            }
             Ov::Info { title, rows } => {
                 if !matches!(e, Ev::Press(Key::SoftR | Key::Ok | Key::End | Key::SoftL)) {
                     self.ov = Ov::Info { title, rows };
@@ -704,7 +725,20 @@ impl Screen for Files {
             Ov::Delete(_) => (String::new(), "Delete".into(), "Cancel".into()),
             Ov::Info { .. } => (String::new(), String::new(), "Close".into()),
             Ov::Recent { .. } => (String::new(), "Go".into(), "Close".into()),
+            Ov::Busy(_, _) => (String::new(), "Wait".into(), String::new()),
         }
+    }
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        let done = match &self.ov {
+            Ov::Busy(_, rx) => rx.try_recv().ok(),
+            _ => None,
+        };
+        if let Some(msg) = done {
+            self.ov = Ov::None;
+            self.load();
+            cx.say(msg);
+        }
+        Nav::Stay
     }
     fn enter(&mut self, cx: &mut Cx) {
         if !self.started {
@@ -877,6 +911,11 @@ impl Screen for Files {
                     let s: String = if p.chars().count() > 30 { format!("~{}", p.chars().rev().take(29).collect::<String>().chars().rev().collect::<String>()) } else { p.to_string() };
                     g.text_fit(32, y + 3, &s, 30, t.ink);
                 });
+            }
+            Ov::Busy(label, _) => {
+                g.fill(24, 94, W - 48, 52, t.ground);
+                ui::panel(g, t, 24, 100, W - 48, 46, "files");
+                g.text_center(W / 2, 118, label, t.accent);
             }
         }
     }

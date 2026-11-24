@@ -51,8 +51,9 @@ start)
                 sleep 5; n=$((n + 1))
             done
             # -N no command, -y accept and pin the host key on first use,
-            # -K keepalive 30 s, -I idle timeout 120 s so a dead path is noticed.
-            "$D/dbclient" -N -y -K 30 -I 120 -i "$D/id_dropbear" -p "$PORT" \
+            # -K keepalive 15 s (keeps carrier CGNAT flows alive past 30-45 s
+            # idle timeouts), -I idle timeout 60 s so a dead path reconnects fast.
+            "$D/dbclient" -N -y -K 15 -I 60 -i "$D/id_dropbear" -p "$PORT" \
                 $FWD "$RELAY" >>"$LOG" 2>&1 </dev/null &
             echo $! >"$PIDF"
             t0=$(cut -d. -f1 /proc/uptime)

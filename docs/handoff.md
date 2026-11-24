@@ -20,13 +20,15 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
   - `apps/claude/worker.rs`, `apps/data.rs`, `media.rs`, `apps/music.rs`, `cardq.rs`, `apps/browser.rs`, `apps/games.rs`, `apps/fview/image.rs`: Fixed `Instant` underflow panics (post-call `SIGSTOP` in `claude/worker.rs` and early boot in `data.rs`/`claude/worker.rs`), replaced blocking `ip` fork in `data.rs` with `libc::getifaddrs`, dropped `CTL` lock during slow SD seeks in `media.rs`, guarded short WAV `fmt ` chunks, fixed `Music::draw()` TOCTOU index panic, guarded `cardq::flush()` on worker spawn failure, fixed trailing-`<` slice panic in `html_to_text`, full-board loop in `Trail::place`, and zero-dim JPEG / GIF `u16` overflow.
   - `apps/reader.rs` & `apps/audiobooks.rs`: Moved `/sdcard` book scanning, EPUB/book loading+wrapping, and audiobook library scanning onto background threads so full SD cards or large EPUBs never trip `START_MS`/`HANG_MS` (and Back escapes while loading).
   - `apps/browser.rs` & `src/audio.rs`: Added `PR_SET_PDEATHSIG(SIGKILL)` + `FetchJob` child-PID cancellation on page navigate/drop so `wget`/`curl` are never orphaned; treated paused streams as idle in `audio::Mixer::idle()` so pausing `AudioView` closes `/dev/snd/pcmC0D0p` and powers down the amplifier instead of streaming silence forever.
+  - `apps/files.rs`: Moved `Paste`, `Delete`, and `Install` onto background worker threads with an `Ov::Busy` progress overlay polled in `tick()` so large FAT32 SD operations never trip the launcher's 5 s `HANG_MS` SIGKILL mid-copy/mid-delete.
+  - `os/linux/modem/remote-link.sh`: Tightened `dbclient` keepalive/idle timeout from `-K 30 -I 120` to `-K 15 -I 60` after live `dubai-vm` diagnostics showed Vodafone Egypt EDGE CGNAT dropping silent TCP tunnels within ~30-50 s (`lastrcv` climbing past 54 s with 0 keepalives and `dubai-vm`'s `#ClientAliveInterval 0` squatting on `127.0.0.1:4760`).
 - **Verification & Build Artifacts (Ready to Deploy When Phone Reconnects):**
-  - `cargo test` + `cargo test --features apps`: **247 unit + 12 integration (`cardcall` + `launch`) PASS**, plus `audio::tests` (8/8), `ipc::tests` (6/6), & `launcher::tests` (16/16).
-  - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**.
+  - `cargo test` + `cargo test --features apps`: **247 unit + 12 integration (`cardcall` + `launch`) PASS**, plus `audio::tests` (8/8), `ipc::tests` (6/6), `launcher::tests` (16/16), & `apps::files::tests` (2/2).
+  - `cargo clippy --no-deps --features apps -- -A clippy::all -D clippy::correctness -D clippy::suspicious`: **0 errors**; `sh -n os/linux/modem/remote-link.sh` **PASS**.
   - `scripts/wtui-size.sh --check`: **PASS** (`1,761,524 B <= 2,050,000 B` core gate; `0` wast/wat/wasm_encoder symbols).
   - `nix develop .#linux -c scripts/build-linux.sh`: **PASS** (includes `ums9117-audio.c` `regs_show` fix + all `wtui`/`wtui-apps` fixes):
-    - `user-linux.bin`: `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 304eb5a2e50684af4ebedf2cb9190609c97ea7de345674ac2920572d61c35b20`, free `0x156cdc`)
-    - `wtui-apps`: `/mnt/data/agent-scratch/linux/card/.weaveros/bin/wtui-apps` (`sha256 01f1f68e6840782311e64ac7e86a9334a1cd87e7850c73288c17bd88f0fb8033`)
+    - `user-linux.bin`: `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 9c9e81b8e69e4c76f6eb1b43405329306ace4c798ad56cd85e1ebacd4a6e99b5`, free `0x15741c`)
+    - `wtui-apps`: `/mnt/data/agent-scratch/linux/card/.weaveros/bin/wtui-apps` (`sha256 9cf17e4a3266d0707796015c6e2b493391ba61c70a6d41f4465793b3a4279908`)
 
 ### 1. Live Phone Session (2026-11-24, on kernel `#39` via `rocky-Vostro` USB `192.168.7.2`)
 - **OTA Flashed & Verified Kernel `#39` (`user-linux.bin` `9f8bb691...`, `/dev/userimg` only, owner-approved):**
