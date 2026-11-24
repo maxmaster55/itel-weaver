@@ -242,9 +242,15 @@ pub fn decode(h: &str) -> Option<Got> {
     if fo & 0x40 != 0 {
         let l = *ud.first()? as usize;
         hdr = l + 1;
+        if hdr > ud.len() {
+            return None;
+        }
         let mut k = 1;
         while k + 1 < hdr {
             let (id, il) = (ud[k], ud[k + 1] as usize);
+            if k + 2 + il > hdr {
+                return None;
+            }
             let v = ud.get(k + 2..k + 2 + il)?;
             if id == 0 && il == 3 {
                 part = Some((v[0] as u16, v[1], v[2]));
@@ -292,5 +298,12 @@ mod tests {
             }
             assert_eq!(s, t);
         }
+    }
+    #[test]
+    fn malformed_udh_returns_none_without_panicking() {
+        // SMS-DELIVER with UDHI (0x44), UDL=0x20, UDHL=0x50 > remaining ud bytes
+        assert!(decode("00440481214300002611420100000020500003").is_none());
+        // SMS-DELIVER with UDHI, UDHL=0x03, IE length 0x10 exceeding UDHL
+        assert!(decode("00440481214300002611420100000006030010AABBCC").is_none());
     }
 }
