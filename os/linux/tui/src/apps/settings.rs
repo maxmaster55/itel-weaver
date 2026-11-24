@@ -498,7 +498,7 @@ fn battery() -> Page {
                     .and_then(|s| s.trim().parse::<f64>().ok())
                     .map_or("?".into(), |uv| format!("{:.2} V", uv / 1e6))
             })),
-            it("Battery saver", "dim, calm motion", "saver", Kind::Toggle(|p| p.saver, |p, v| p.saver = v)).then(fx_look),
+            it("Battery saver", "dim, 15s sleep, no kbd light", "saver", Kind::Toggle(|p| p.saver, |p, v| p.saver = v)).then(fx_look),
             it("Auto saver at", "turns saver on when low", "auto_saver", Kind::Level {
                 get: |p| p.auto_saver as i32,
                 set: |p, v| p.auto_saver = v as u32,
@@ -528,7 +528,7 @@ fn hardware() -> Page {
             })),
             it("Key light blink", "", "", Kind::Act(|cx| {
                 if !cx.host {
-                    let back = if cx.prefs.keylight { 15 } else { 0 };
+                    let back = if cx.prefs.keylight && !cx.prefs.saver { 15 } else { 0 };
                     spawn(&format!("L=/sys/class/leds/white:kbd_backlight/brightness; for i in 1 2 3; do echo 0 > $L; sleep 0.2; echo 15 > $L; sleep 0.2; done; echo {back} > $L"));
                 }
                 Nav::Stay

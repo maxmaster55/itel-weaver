@@ -50,16 +50,16 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 ### 3. Offline Build & Test Results
 - `scripts/test-mocord-at.sh`: PASS
 - `scripts/test-phoned.sh` (55 checks) & `scripts/test-usbmode.sh`: PASS
-- `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **256 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100`, `refresh_falls_back_to_cereg_on_lte`, and `wake_fd_signals_on_urc_and_call_change`)
+- `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **257 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100`, `refresh_falls_back_to_cereg_on_lte`, `wake_fd_signals_on_urc_and_call_change`, and `modem_conf_roundtrip_and_sanitizes_shell_chars`)
 - `scripts/wtui-size.sh --check`: PASS (`1,753,020 B <= 2,050,000 B` PC core gate; ARM `wtui` `2,252,392 B`)
 - `W=1` compile check on `ums9117-{irqfwd,lcd,pmic,gsmdsp,wcn,keypad}.o`: **0 warnings**
 - `nix develop .#kernel -c python3 src/re/ata_answer_emu.py`: **3/3 PASS** (Unicorn check on real `user.bin` `0x886A70FC` + `kernel.bin` `0x8174CCF0`/`0x8174CE42`: reproduces baseline `+CME ERROR: 100`, proves `h_mn_can_connect` routes `ATA` -> `MNCALL_ConnectCall` -> MN req `8196` + `0xA161` + `0x88BE0F14` + `LAYER1_VOICE_ON`, and verifies direct `!answer` fallback)
 - `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `5656805c5c459d06...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 41 hooks; `qemu-arm` `txinit txtest` smoke test PASS)
-- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `516dbc0499d97c58b2b5d35a442c825069acf30f9ea6957655150b78eb6e7034`, free space `0x157a5c`)
+- `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `afc39615c063ce1706ae352a3bb434c557428d62f782f2c7b5befe7e3d51040c`, free space `0x1574fc`)
 
 ### 4. Next Phone Session (When Reconnected)
 1. Push updated `/mnt/data/agent-scratch/mocord/{bin/mocord,hooks.txt}` and `os/linux/modem/{phoned,lte-test.sh}` to `/sdcard/.weaveros/mocord/` (and `/sdcard/.weaveros/lte-test.sh`).
-2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 516dbc0499d97c58b2b5d35a442c825069acf30f9ea6957655150b78eb6e7034`) via `wota` to install the new `wtui` (sleep backoff + `eventfd` instant modem wake + lock-screen real 8 s sleep + auto-saver standby backlight fix + USB plug-in wake + headset call-route sync + `!answer` + interactive LTE toggle), Marlin2 idle power-down + `wcnd` sleep backoff, and kernel fixes (`keypad` 160 ms deep-idle poll, MUSB `poll_until`, fixed USB MAC, audio sysfs call-guards, LCD sleep-race, `irqfwd`/`pmic`/`gsmdsp`).
+2. With owner approval, OTA-flash `/mnt/data/agent-scratch/linux/user-linux.bin` (`sha256 afc39615c063ce1706ae352a3bb434c557428d62f782f2c7b5befe7e3d51040c`) via `wota` to install the new `wtui` (sleep backoff + `eventfd` instant modem wake + lock-screen real 8 s sleep + auto-saver standby backlight fix + USB plug-in wake + headset call-route sync + `!answer` + interactive LTE toggle + sanitized `modem.conf`), Marlin2 idle power-down + `wcnd` sleep backoff, and kernel fixes (`keypad` 160 ms deep-idle poll, MUSB `poll_until`, fixed USB MAC, audio sysfs call-guards, LCD sleep-race, `irqfwd`/`pmic`/`gsmdsp`).
 3. Test incoming call answering from another phone (`ATA` + `!answer` fallback -> verify `+CLCC` transitions to `stat=0` and two-way voice works).
 4. Test Wi-Fi on/off and FM play/stop to confirm Marlin2 powers up cleanly on demand (`WCN_POWER_CYCLE`) and powers back down (`Marlin2 powered off`) when idle.
 5. For LTE testing: ensure a fresh cold power cycle (`poweroff -f`, as the LTE DSP stays silent after warm `reboot -f`), then run `sh /sdcard/.weaveros/lte-test.sh 90 prio:LGRANT+Task:11 secbounce adxwait` or set `LTE=1` in `/sdcard/.weaveros/modem.conf` and restart `phoned`.

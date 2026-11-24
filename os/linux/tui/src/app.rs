@@ -511,13 +511,17 @@ impl Cx {
     /// Set KEY=value in <data>/modem.conf (read by phoned when it starts).
     pub fn modem_conf(&self, key: &str, val: &str) -> bool {
         let f = self.path("modem.conf");
+        let clean: String = val
+            .chars()
+            .filter(|c| !c.is_control() && !c.is_whitespace() && !matches!(c, '`' | '$' | ';' | '&' | '|' | '\'' | '"' | '\\' | '<' | '>' | '(' | ')'))
+            .collect();
         let mut out: String = crate::cardq::read_to_string(&f)
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.starts_with(&format!("{key}=")))
             .map(|l| format!("{l}\n"))
             .collect();
-        out.push_str(&format!("{key}={val}\n"));
+        out.push_str(&format!("{key}={clean}\n"));
         crate::cardq::put(f, out, crate::cardq::When::Now).is_ok()
     }
     pub fn modem_conf_get(&self, key: &str) -> Option<String> {
@@ -575,5 +579,22 @@ mod tests {
         let mut d = ClockState::default();
         d.apply(&c.snap(), false);
         assert_eq!(d.snap(), c.snap());
+    }
+
+    #[test]
+    fn modem_conf_roundtrip_and_sanitizes_shell_chars() {
+        let d = std::env::temp_dir().join(format!("wtui-mconf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        crate::cardq::no_sync();
+        let (m, _rx) = Modem::proxy();
+        let cx = Cx::new(d.clone(), true, m, crate::notif::Store::open(&d));
+        assert!(cx.modem_conf("APN", "internet.net;rm -rf /"));
+        assert!(cx.modem_conf("LTE", "1"));
+        assert_eq!(cx.modem_conf_get("APN").as_deref(), Some("internet.netrm-rf/"));
+        assert_eq!(cx.modem_conf_get("LTE").as_deref(), Some("1"));
+        assert!(cx.modem_conf("LTE", "0"));
+        assert_eq!(cx.modem_conf_get("LTE").as_deref(), Some("0"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
