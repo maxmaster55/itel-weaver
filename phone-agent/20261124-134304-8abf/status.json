@@ -1,1 +1,1 @@
-{"state": "working", "message": "Listening to your voice request", "time": 1795520678}
+{"state": "failed", "message": "Heard: is the itel on your Tailscale network? That's a question, not an app; I can't see your tailnet from here. Ask for an app, e.g. a network status screen.", "time": 1795520763, "transcript": "هل انتليك اكسس على تيل سكيل نتورك بتاعتي؟", "understood_ar": "هل الهاتف (itel) متصل بشبكة Tailscale الخاصة بي؟", "understood_en": "Is my itel phone on my Tailscale network? (a question, not an app request)", "stt_model": "large-v3-turbo (5.6 s)"}
