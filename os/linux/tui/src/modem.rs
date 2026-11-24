@@ -12,9 +12,15 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+fn new_wake_fd() -> Option<Arc<OwnedFd>> {
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if fd < 0 { None } else { Some(Arc::new(unsafe { OwnedFd::from_raw_fd(fd) })) }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -170,6 +176,16 @@ pub struct Shared {
     pub events: Vec<Event>,
     /// screen is blanked: back off background AT polling (URCs still wake immediately)
     pub asleep: bool,
+    /// eventfd signaled on new events / call changes so sleeping UI poll() wakes immediately
+    wake: Option<Arc<OwnedFd>>,
+}
+impl Shared {
+    fn signal(&self) {
+        if let Some(fd) = &self.wake {
+            let one = 1u64.to_ne_bytes();
+            let _ = unsafe { libc::write(fd.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -180,7 +196,9 @@ pub struct Modem {
 
 impl Modem {
     pub fn start(fake: bool, data: std::path::PathBuf) -> Modem {
-        let sh = Arc::new(Mutex::new(Shared::default()));
+        let mut init = Shared::default();
+        init.wake = new_wake_fd();
+        let sh = Arc::new(Mutex::new(init));
         let (tx, rx) = channel();
         let s2 = sh.clone();
         std::thread::spawn(move || {
@@ -192,6 +210,17 @@ impl Modem {
             }
         });
         Modem { sh, tx }
+    }
+    /// Pollable fd signaled whenever the worker posts an event or call-list change.
+    pub fn wake_fd(&self) -> Option<i32> {
+        self.sh.lock().unwrap().wake.as_ref().map(|f| f.as_raw_fd())
+    }
+    /// Drain pending wakeups after `poll()` returns.
+    pub fn drain_wake(&self) {
+        if let Some(fd) = self.wake_fd() {
+            let mut buf = [0u8; 8];
+            let _ = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        }
     }
     /// A modem without a worker, for a card app (apphost): its requests come
     /// out of the receiver (they go to the core, which owns mocord's one AT
@@ -418,10 +447,13 @@ impl Worker {
     }
     fn urc(&mut self, l: &str) {
         if l.starts_with("+CMTI") {
-            self.sh.lock().unwrap().events.push(Event::NewSms);
+            let mut s = self.sh.lock().unwrap();
+            s.events.push(Event::NewSms);
+            s.signal();
         }
         if l.starts_with("RING") || l.starts_with("+CRING") || l.starts_with("+CLIP") || l == "NO CARRIER" {
             self.fast = true;
+            self.sh.lock().unwrap().signal();
         }
     }
     /// A line that ends an answer. Call results (NO CARRIER, BUSY ...) end
@@ -789,7 +821,11 @@ impl Worker {
         self.last_calls = Instant::now();
         self.fast = !calls.is_empty();
         Self::gate_audio(&calls);
-        self.sh.lock().unwrap().calls = calls;
+        let mut s = self.sh.lock().unwrap();
+        if s.calls != calls {
+            s.calls = calls;
+            s.signal();
+        }
     }
     /// Stock owns the codec while a call is dialled, up or held, and it is
     /// ours again once every call has ended (crate::audio::call_audio). A
@@ -930,7 +966,9 @@ impl Worker {
         Ok(())
     }
     fn push(&self, e: Event) {
-        self.sh.lock().unwrap().events.push(e);
+        let mut s = self.sh.lock().unwrap();
+        s.events.push(e);
+        s.signal();
     }
 
     fn run(mut self) {
@@ -980,14 +1018,14 @@ impl Worker {
                 self.refresh2();
             }
             // unsolicited lines, and wait a little for requests.
-            // While asleep and idle, wait longer in fill() (250 ms) + rx (250 ms)
+            // While asleep and idle, wait longer in fill() (500 ms) + rx (500 ms)
             // instead of waking 12x/sec; RING/+CMTI arrive on TCP immediately.
-            let wait_ms = if asleep && !self.fast { 250 } else { 60 };
+            let wait_ms = if asleep && !self.fast { 500 } else { 60 };
             if self.conn.is_some() {
                 self.fill(Duration::from_millis(wait_ms));
                 self.drain_idle();
             }
-            if let Ok(r) = self.rx.recv_timeout(Duration::from_millis(if asleep && !self.fast { 250 } else { 100 })) {
+            if let Ok(r) = self.rx.recv_timeout(Duration::from_millis(if asleep && !self.fast { 500 } else { 100 })) {
                 self.pending.push_back(r);
             }
         }
@@ -1551,5 +1589,25 @@ mod tests {
         assert_eq!(st.act, Some(7));
         assert_eq!(st.cgreg, Some(1));
         assert_eq!(st.radio(), "LTE");
+    }
+
+    #[test]
+    fn wake_fd_signals_on_urc_and_call_change() {
+        let (a, _) = server(vec![("AT+CLCC", 0, RINGING)]);
+        let (mut w, _tx) = worker(a);
+        w.sh.lock().unwrap().wake = new_wake_fd();
+        let fd = w.sh.lock().unwrap().wake.as_ref().unwrap().as_raw_fd();
+        let readable = |fd: i32| {
+            let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            unsafe { libc::poll(&mut p, 1, 0) > 0 && (p.revents & libc::POLLIN) != 0 }
+        };
+        assert!(!readable(fd));
+        w.urc("RING");
+        assert!(readable(fd));
+        let mut buf = [0u8; 8];
+        let _ = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        assert!(!readable(fd));
+        w.poll_calls();
+        assert!(readable(fd));
     }
 }

@@ -5,7 +5,7 @@
 //! sound to the headset, pulling it out moves it back and pauses the music,
 //! the button plays/pauses. Apps read `state` through dev_headset_i32.
 
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 pub const JACK: &str = "/sys/bus/platform/devices/40600000.pmic/headset";
 pub const ROUTE: &str = "/sys/bus/platform/devices/40020000.audio/route";
@@ -15,6 +15,8 @@ static PLUGGED: AtomicU8 = AtomicU8::new(2);
 static PRESSES: AtomicU32 = AtomicU32::new(0);
 /// 0 speaker, 1 headphone, 2 not known (no route file)
 static ROUTED: AtomicU8 = AtomicU8::new(2);
+/// route write was refused (e.g. -EBUSY while a call owned the codec); retry after call ends
+static NEED_SYNC: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, PartialEq)]
 pub enum Change {
@@ -81,7 +83,9 @@ pub fn poll() -> Vec<Change> {
     let was = PLUGGED.swap(u8::from(p), Ordering::Relaxed);
     let old_n = PRESSES.swap(n, Ordering::Relaxed);
     if was == 2 {
-        set_route(p);
+        if !set_route(p) {
+            NEED_SYNC.store(true, Ordering::Relaxed);
+        }
         return out;
     }
     if was != u8::from(p) {
@@ -95,23 +99,36 @@ pub fn poll() -> Vec<Change> {
 
 /// Main loop, a few times a second: follow the jack.
 pub fn tick(cx: &mut crate::app::Cx) {
+    let mut changed = false;
     for c in poll() {
+        changed = true;
         match c {
             Change::In => {
-                set_route(true);
-                cx.say("Headset in: sound on the headset");
+                let ok = set_route(true);
+                NEED_SYNC.store(!ok, Ordering::Relaxed);
+                cx.say(if ok { "Headset in: sound on the headset" } else { "Headset plugged in" });
             }
             Change::Out => {
-                set_route(false);
+                let ok = set_route(false);
+                NEED_SYNC.store(!ok, Ordering::Relaxed);
                 if cx.apps.media() == Some(true) {
                     cx.apps.media_key(true);
                     cx.say("Headset out: music paused");
                 } else {
-                    cx.say("Headset out: sound on the speaker");
+                    cx.say(if ok { "Headset out: sound on the speaker" } else { "Headset unplugged" });
                 }
             }
             Change::Button => {
                 cx.apps.media_key(false);
+            }
+        }
+    }
+    // If a route switch was refused during a call (-EBUSY), sync it once the call ends
+    // so ringtones and media match the jack instead of playing into an unplugged output.
+    if !changed && NEED_SYNC.load(Ordering::Relaxed) && cx.calls.is_empty() {
+        if let Some(p) = plugged() {
+            if set_route(p) {
+                NEED_SYNC.store(false, Ordering::Relaxed);
             }
         }
     }

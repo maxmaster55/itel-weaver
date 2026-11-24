@@ -80,7 +80,9 @@ static unsigned short stock_key(unsigned int pos)
 
 #define KPD_POLL_ACTIVE_MS	20
 #define KPD_POLL_IDLE_MS	80
+#define KPD_POLL_DEEP_MS	160
 #define KPD_IDLE_AFTER_MS	5000
+#define KPD_DEEP_AFTER_MS	30000
 
 struct ukpd {
 	struct device *dev;
@@ -218,8 +220,12 @@ out:
 	input_sync(input);
 	if (active || k->red_down)
 		k->last_activity = jiffies;
-	next_ms = time_before(jiffies, k->last_activity + msecs_to_jiffies(KPD_IDLE_AFTER_MS))
-		? KPD_POLL_ACTIVE_MS : KPD_POLL_IDLE_MS;
+	if (time_before(jiffies, k->last_activity + msecs_to_jiffies(KPD_IDLE_AFTER_MS)))
+		next_ms = KPD_POLL_ACTIVE_MS;
+	else if (time_before(jiffies, k->last_activity + msecs_to_jiffies(KPD_DEEP_AFTER_MS)))
+		next_ms = KPD_POLL_IDLE_MS;
+	else
+		next_ms = KPD_POLL_DEEP_MS;
 	schedule_delayed_work(&k->poll_work, msecs_to_jiffies(next_ms));
 }
 

@@ -60,18 +60,21 @@ impl UsbBanner {
         UsbBanner { plugged: plugged(), mode: mode(), shown: None }
     }
 
-    /// Call a few times a second.
-    pub fn poll(&mut self, host: bool) {
+    /// Call a few times a second. Returns true when a cable was just plugged in
+    /// or the USB mode changed while plugged in (so a sleeping screen can wake).
+    pub fn poll(&mut self, host: bool) -> bool {
         if host {
-            return;
+            return false;
         }
         let p = plugged();
         let m = mode();
-        if (p && !self.plugged) || (p && m != self.mode) {
+        let trigger = (p && !self.plugged) || (p && m != self.mode);
+        if trigger {
             self.show(&m);
         }
         self.plugged = p;
         self.mode = m;
+        trigger
     }
 
     pub fn show(&mut self, m: &str) {

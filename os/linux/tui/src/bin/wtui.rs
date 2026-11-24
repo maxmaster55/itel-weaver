@@ -467,10 +467,16 @@ fn main() {
         let mut timeout: i32 = if animating {
             (FRAME_MS - last.elapsed().as_millis() as i32).max(1)
         } else if cx.asleep {
-            1000
+            3000
         } else {
             250
         };
+        if cx.asleep {
+            if let Some(end) = cx.clock.timer_end {
+                let rem = end.saturating_duration_since(Instant::now()).as_millis().min(3000) as i32;
+                timeout = timeout.min(rem.max(1));
+            }
+        }
         if let Some(d) = due {
             timeout = timeout.min(d as i32);
         }
@@ -483,8 +489,15 @@ fn main() {
         if let Some(d) = cx.apps.timeout_ms() {
             timeout = timeout.min(d.max(1));
         }
-        let mut pfd: Vec<libc::pollfd> = input.fds().into_iter().chain(cx.apps.fds()).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+        let mut pfd: Vec<libc::pollfd> = input
+            .fds()
+            .into_iter()
+            .chain(cx.apps.fds())
+            .chain(cx.modem.wake_fd())
+            .map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 })
+            .collect();
         unsafe { libc::poll(pfd.as_mut_ptr(), pfd.len() as _, timeout) };
+        cx.modem.drain_wake();
         let now = now_ms(START.with(|s| *s));
         input.read(now);
         input.timers(now);
@@ -667,7 +680,9 @@ fn main() {
             }
             let nav = sh.top().tick(&mut cx);
             sh.apply(nav, &mut cx);
-            sh.usb.poll(host);
+            if sh.usb.poll(host) && cx.asleep && !host {
+                wake(&mut cx, &mut lcd);
+            }
             if !host && last_hs.elapsed() >= Duration::from_millis(250) {
                 last_hs = Instant::now();
                 headset::tick(&mut cx);
@@ -737,6 +752,26 @@ fn main() {
             sh.apply(Nav::Push(Box::new(apps::lock::Lock::new())), &mut cx);
         }
 
+        if let Some(n) = cx.notifs.fresh.take() {
+            cx.mascot.react(match n.kind {
+                notif::NKind::Sms => mascot::Ev::Sms { known: !n.title.starts_with(|c: char| c == '+' || c.is_ascii_digit()) && n.title != "New message", funny: mascot::is_funny(&n.body) },
+                notif::NKind::Missed => mascot::Ev::Missed,
+                notif::NKind::Battery => mascot::Ev::BattLow,
+                notif::NKind::Info => mascot::Ev::Notice,
+            });
+            if cx.asleep && !host {
+                wake(&mut cx, &mut lcd);
+            }
+            sh.banner.show(n);
+        }
+        // Nothing animates or draws while the screen is off (every wake clears
+        // `asleep` first): skip spring/fade/mascot work too on idle sleep ticks.
+        if cx.asleep {
+            cx.toast = None;
+            animating = false;
+            continue;
+        }
+
         // animate
         // After an idle wait (no animation) the first step is one frame, not
         // the whole wait: a key then starts a motion from its beginning
@@ -770,18 +805,6 @@ fn main() {
         }
         moving |= sh.toast_y.advance(dt);
         moving |= sh.usb.active();
-        if let Some(n) = cx.notifs.fresh.take() {
-            cx.mascot.react(match n.kind {
-                notif::NKind::Sms => mascot::Ev::Sms { known: !n.title.starts_with(|c: char| c == '+' || c.is_ascii_digit()) && n.title != "New message", funny: mascot::is_funny(&n.body) },
-                notif::NKind::Missed => mascot::Ev::Missed,
-                notif::NKind::Battery => mascot::Ev::BattLow,
-                notif::NKind::Info => mascot::Ev::Notice,
-            });
-            if cx.asleep && !host {
-                wake(&mut cx, &mut lcd);
-            }
-            sh.banner.show(n);
-        }
         moving |= sh.banner.active();
         if sh.toast_y.value() < 0.01 && sh.toast_y.target() == 0.0 {
             sh.toast = None;
@@ -865,12 +888,6 @@ fn main() {
         }
 
         ui::set_calm(cx.prefs.is_calm());
-        // nothing draws while the screen is off (every wake clears `asleep`
-        // first): a screen that animates under it would keep 30 fps all night
-        if cx.asleep {
-            animating = false;
-            continue;
-        }
         // draw
         let t_draw = Instant::now();
         g.reset();
