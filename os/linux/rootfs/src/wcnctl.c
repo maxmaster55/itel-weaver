@@ -792,7 +792,8 @@ static int cmd_fm(int argc, char **argv)
 		pl[0] = 0;
 		r = fm_cmd(18, pl, 1, resp, &rn) ? 1 : 0;
 #ifndef WCN_LIB
-		{
+		/* Only power Marlin2 off when wcnd is not using the combo chip for Wi-Fi. */
+		if (access("/run/wcnd.sock", F_OK) != 0) {
 			uint32_t v = WCN_POWER_OFF;
 
 			ioctl(fd, WCN_IOC_POWER, &v);
@@ -806,17 +807,35 @@ static int cmd_fm(int argc, char **argv)
 		if (f < 875 || f > 1080)
 			return fprintf(stderr, "87.5 .. 108.0 MHz\n"), 2;
 		r = chip_up();
-		if (r)
-			return printf("fm play: chip not up: %s\n", strerror(-r)), 1;
+		if (r) {
+			printf("fm play: chip not up: %s\n", strerror(-r));
+			goto fm_play_fail;
+		}
 		pl[0] = 0;
 		pl[1] = 1;
 		r = fm_cmd(0, pl, 2, resp, &rn);
-		if (r)
-			return printf("fm play: open failed\n"), 1;
+		if (r) {
+			printf("fm play: open failed\n");
+			goto fm_play_fail;
+		}
 		r = fm_tune(f, resp, &rn);
 		if (r)
-			return 1;
-		return fm_route(argc > 2 ? argv[2] : "1") ? 1 : 0;
+			goto fm_play_fail;
+		if (fm_route(argc > 2 ? argv[2] : "1")) {
+			pl[0] = 0;
+			fm_cmd(18, pl, 1, resp, &rn);
+			goto fm_play_fail;
+		}
+		return 0;
+	fm_play_fail:
+#ifndef WCN_LIB
+		if (access("/run/wcnd.sock", F_OK) != 0) {
+			uint32_t v = WCN_POWER_OFF;
+
+			ioctl(fd, WCN_IOC_POWER, &v);
+		}
+#endif
+		return 1;
 	}
 	if (!strcmp(argv[0], "open")) {
 		pl[0] = 0;
