@@ -4144,11 +4144,11 @@ static void secb_retire(int k);
 static int secb_copy_list(uint32_t head, volatile uint8_t *slot, uint32_t pslot,
 			  uint32_t *off_p, int is_out, int slot_idx)
 {
-	uint32_t cur_pdu = head, prev_pdu_off = 0;
+	uint32_t cur_pdu = head, prev_pdu_off = ~0u;
 	unsigned pdu_count = 0;
 
 	while (cur_pdu) {
-		uint32_t cur_seg = cur_pdu, prev_seg_off = 0, pdu_head_off = 0;
+		uint32_t cur_seg = cur_pdu, prev_seg_off = ~0u, pdu_head_off = ~0u;
 
 		while (cur_seg) {
 			const uint32_t *n = (const uint32_t *)(uintptr_t)cur_seg;
@@ -4184,14 +4184,14 @@ static int secb_copy_list(uint32_t head, volatile uint8_t *slot, uint32_t pslot,
 				for (uint32_t j = 0; j < slen; j++)
 					slot[data_off + j] = src[j];
 			}
-			if (!pdu_head_off)
+			if (pdu_head_off == ~0u)
 				pdu_head_off = node_off;
-			if (prev_seg_off)
+			if (prev_seg_off != ~0u)
 				((volatile uint32_t *)(slot + prev_seg_off))[1] = pslot + node_off;
 			prev_seg_off = node_off;
 			cur_seg = n[1];
 		}
-		if (prev_pdu_off)
+		if (prev_pdu_off != ~0u)
 			((volatile uint32_t *)(slot + prev_pdu_off))[0] = pslot + pdu_head_off;
 		prev_pdu_off = pdu_head_off;
 		cur_pdu = ((const uint32_t *)(uintptr_t)cur_pdu)[0];
@@ -4239,8 +4239,10 @@ static uint32_t h_secbounce(uint32_t d, uint32_t mod, uint32_t c, uint32_t e)
 			if (secb_n <= 16)
 				printf("  secbounce %u: slot %u ctx %u module %u (%u out nodes, %u B) -> %#x\n",
 				       secb_n, k, ctx, mod, secb_job[k].n_out, off, pslot);
-		} else if (secb_n < 16) {
-			printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
+		} else {
+			secb_job[k].n_out = 0;
+			if (secb_n < 16)
+				printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);
 		}
 	} else if (secb_n < 16) {
 		printf("  secbounce: command %#x not bounced (in %#x out %#x)\n", d, in, out);

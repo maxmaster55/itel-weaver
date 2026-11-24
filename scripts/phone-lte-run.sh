@@ -14,10 +14,10 @@
 # runs, then starts phoned again. The test binary lives in $DIR and is never
 # copied over /bin or the card's /sdcard/.weaveros/mocord. It must be named
 # `mocord` because lte-test.sh uses `pidof mocord`.
-# LTE_BIN overrides the binary (default: the lte8 build, sha256 c1068262...).
+# LTE_BIN overrides the binary (default: scripts/build-mocord.sh output).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BIN=${LTE_BIN:-/mnt/data/agent-scratch/lte8/bin/mocord}
+BIN=${LTE_BIN:-/mnt/data/agent-scratch/mocord/bin/mocord}
 DIR=/sdcard/.weaveros/lte/t8
 sh_() { python3 scripts/phone-sh.py --timeout "${2:-30}" "$1" | tail -n +2; }
 
