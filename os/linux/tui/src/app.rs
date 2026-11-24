@@ -464,9 +464,10 @@ impl Cx {
         self.modem.set_sims(crate::apps::sims::sim_use(&self.prefs));
         self.outbox.prefs = true;
     }
-    /// Backlight and keypad light from the settings.
+    /// Backlight and keypad light from the settings. Never lights the panel
+    /// or keypad while asleep (e.g. when auto Battery Saver triggers in standby).
     pub fn apply_display(&self) {
-        if self.host {
+        if self.host || self.asleep {
             return;
         }
         let bl = "/sys/class/backlight/ums9117-bl/";
@@ -475,7 +476,8 @@ impl Cx {
                 let _ = std::fs::write(format!("{bl}brightness"), format!("{}", (m * self.prefs.bright() + 50) / 100));
             }
         }
-        let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", if self.prefs.keylight { "15" } else { "0" });
+        let kbd = self.prefs.keylight && !self.prefs.saver;
+        let _ = std::fs::write("/sys/class/leds/white:kbd_backlight/brightness", if kbd { "15" } else { "0" });
     }
     /// Time zone from the settings (minutes east of UTC) for this process
     /// and the programs it starts.
