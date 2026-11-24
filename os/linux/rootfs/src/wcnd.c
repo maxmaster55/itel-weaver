@@ -1206,17 +1206,52 @@ static void status_text(char *o, size_t max)
 		snprintf(o + n, max - n, "error %s\n", W.err);
 }
 
+static int screen_asleep(void)
+{
+	static long checked;
+	static int cached;
+	long t = now_ms();
+
+	if (checked && t - checked < 2000)
+		return cached;
+	checked = t;
+	cached = 0;
+	{
+		int bfd = open("/sys/class/backlight/ums9117-bl/brightness", O_RDONLY);
+
+		if (bfd >= 0) {
+			char b[16];
+			ssize_t n = read(bfd, b, sizeof(b) - 1);
+
+			close(bfd);
+			if (n > 0) {
+				b[n] = 0;
+				cached = atoi(b) == 0;
+			}
+		}
+	}
+	return cached;
+}
+
 static void status_file(void)
 {
+	static char prev[600];
+	static int have_prev;
 	char b[600];
-	FILE *f = fopen(STATE_PATH ".new", "w");
+	FILE *f;
 
+	status_text(b, sizeof(b));
+	if (have_prev && !strcmp(b, prev))
+		return;
+	f = fopen(STATE_PATH ".new", "w");
 	if (!f)
 		return;
-	status_text(b, sizeof(b));
 	fputs(b, f);
 	fclose(f);
-	rename(STATE_PATH ".new", STATE_PATH);
+	if (rename(STATE_PATH ".new", STATE_PATH) == 0) {
+		strcpy(prev, b);
+		have_prev = 1;
+	}
 }
 
 static void results_text(int c)
@@ -1664,6 +1699,7 @@ static void auto_connect(long t)
 static void timers(void)
 {
 	long t = now_ms();
+	int asleep = screen_asleep();
 
 	if (W.st == S_SCANNING && t > W.scan_end) {
 		L("scan: no done event, %d networks", W.nbss);
@@ -1683,10 +1719,11 @@ static void timers(void)
 			fail("DHCP gave up");
 	}
 	if (W.st == S_CONNECTED && t > W.next_sta) {
-		/* WIFI_CMD_GET_STATION: byte 1 = signal (stock 0x811f21c0) */
-		if (wl_cmd(MODE_STA, CMD_GET_STATION, NULL, 0, 2000) == 0 && W.alen >= 2 && W.ans[1])
+		/* WIFI_CMD_GET_STATION: byte 1 = signal (stock 0x811f21c0).
+		 * Skip RSSI polling while the screen is blanked. */
+		if (!asleep && wl_cmd(MODE_STA, CMD_GET_STATION, NULL, 0, 2000) == 0 && W.alen >= 2 && W.ans[1])
 			W.cur.rssi = (int8_t)W.ans[1];
-		W.next_sta = t + 10000;
+		W.next_sta = t + (asleep ? 60000 : 10000);
 	}
 	if (W.st == S_CONNECTED && t > W.next_route) {
 		/* phoned may have put the mobile default back: Wi-Fi first */
@@ -1694,10 +1731,14 @@ static void timers(void)
 			L("default route was not Wi-Fi: fixed");
 			route_wifi(W.gw, NULL);
 		}
-		W.next_route = t + 15000;
+		W.next_route = t + (asleep ? 60000 : 15000);
 	}
-	if (W.st == S_IDLE && t > W.next_auto && access(NETS_PATH, R_OK) == 0)
-		auto_connect(t);
+	if (W.st == S_IDLE && t > W.next_auto && access(NETS_PATH, R_OK) == 0) {
+		if (asleep)
+			W.next_auto = t + 180000;
+		else
+			auto_connect(t);
+	}
 }
 
 static int daemon_main(void)
@@ -1755,7 +1796,12 @@ static int daemon_main(void)
 	while (!stop_req) {
 		struct pollfd p[3];
 		int busy = now_ms() < W.act_until;
-		int ms = busy ? 3 : W.st >= S_CONNECTING ? 25 : W.st == S_SCANNING ? 20 : 150;
+		int asleep = !busy && screen_asleep();
+		int ms = busy ? 3
+			 : W.st == S_CONNECTED ? (asleep ? 150 : 25)
+			 : W.st >= S_CONNECTING ? 25
+			 : W.st == S_SCANNING ? 20
+			 : (asleep ? 500 : 150);
 		int np = 0, tap_idx = -1, pmk_idx = -1, i;
 
 		p[np].fd = W.lsock;
