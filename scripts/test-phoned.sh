@@ -249,6 +249,22 @@ run_guard_tests() {
     sim2_on; rc=$?
     check "sim2_on: aborts when mocord dead" "1 0" "$rc $(cat "$SLEEPS")"
 
+    # data_check: successful downlink ping resets quiet AND quiet_at
+    ping() { return 0; }
+    netstat_of() { echo 100; }
+    at() {
+        case $1 in
+        "!get:$NETIF") echo "! [0x81e70bec] = 0x1020304" ;;
+        'AT+CGATT?') echo '+CGATT: 1' ;;
+        'AT+CGREG?') echo '+CGREG: 2,1' ;;
+        'AT+CGACT?') echo '+CGACT: 1,1' ;;
+        esac
+    }
+    quiet=6; quiet_at=100; now=500; tx=20; tx0=10
+    data_check
+    check "data_check: ping ok clears lostwhy" "" "$lostwhy"
+    check "data_check: ping ok resets quiet and quiet_at" "0 500" "$quiet $quiet_at"
+
     return "$fails"
 }
 run_guard_tests; fails=$?

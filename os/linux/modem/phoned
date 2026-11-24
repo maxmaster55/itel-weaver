@@ -545,7 +545,7 @@ data_check() {
     # app's 19 DNS queries): only a failed ping proves the link is dead
     if [ $quiet -ge 6 ] && [ $((tx - tx0)) -ge 5 ]; then
         if ping -c 1 -W 8 -I mdm0 8.8.8.8 >/dev/null 2>&1 || ping -c 1 -W 8 -I mdm0 1.1.1.1 >/dev/null 2>&1; then
-            quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+            quiet=0; quiet_at=${now:-$(cut -d. -f1 /proc/uptime)}; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
         else
             lostwhy="no downlink for $((quiet * 10)) s ($((tx - tx0)) packets sent, ping failed)"; return
         fi

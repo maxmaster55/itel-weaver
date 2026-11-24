@@ -49,10 +49,10 @@ Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
 ### 3. Offline Build & Test Results
 - `scripts/test-mocord-at.sh`: PASS
-- `scripts/test-phoned.sh` (55 checks) & `scripts/test-usbmode.sh`: PASS
+- `scripts/test-phoned.sh` (57 checks, including `quiet_at` reset on downlink recovery ping) & `scripts/test-usbmode.sh`: PASS
 - `cd os/linux/tui && RUSTFLAGS="-Clinker-features=-lld" cargo test`: **258 passed, 0 failed** (including `answer_falls_back_to_mocord_bang_answer_on_cme_error_100`, `refresh_falls_back_to_cereg_on_lte`, `wake_fd_signals_on_urc_and_call_change`, `modem_conf_roundtrip_and_sanitizes_shell_chars`, and `malformed_udh_returns_none_without_panicking`)
 - `scripts/wtui-size.sh --check`: PASS (`1,753,020 B <= 2,050,000 B` PC core gate; ARM `wtui` `2,252,392 B`)
-- `W=1` compile check on `ums9117-{irqfwd,lcd,pmic,gsmdsp,wcn,keypad}.o`: **0 warnings**
+- `W=1` compile check across all 12 `drivers/itel/*.c` drivers: **0 warnings, 0 errors**
 - `nix develop .#kernel -c python3 src/re/ata_answer_emu.py`: **3/3 PASS** (Unicorn check on real `user.bin` `0x886A70FC` + `kernel.bin` `0x8174CCF0`/`0x8174CE42`: reproduces baseline `+CME ERROR: 100`, proves `h_mn_can_connect` routes `ATA` -> `MNCALL_ConnectCall` -> MN req `8196` + `0xA161` + `0x88BE0F14` + `LAYER1_VOICE_ON`, and verifies direct `!answer` fallback)
 - `nix develop .#linux -c scripts/build-mocord.sh`: PASS (`mocord` sha256 `5656805c5c459d06...`, `hooks.txt` sha256 `80f9de21a9052a33...`, 41 hooks; `qemu-arm` `txinit txtest` smoke test PASS)
 - `nix develop .#linux -c scripts/build-linux.sh`: PASS (`user-linux.bin` sha256 `9f8bb691d38e4de165a93c19085fa89033a40bf0c083f360ec5035641b9a56b8`, free space `0x15729c`; rebuilt card `wtui-apps` at `/mnt/data/agent-scratch/linux/card/.weaveros/bin/wtui-apps`)
