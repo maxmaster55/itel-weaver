@@ -991,6 +991,26 @@ static int resolv_is_ours(void)
 	return strstr(b, RESOLV_MARK) != NULL;
 }
 
+static int is_ipv4(const char *s)
+{
+	struct in_addr a;
+
+	return s && *s && inet_pton(AF_INET, s, &a) == 1;
+}
+
+static int is_mask(const char *s)
+{
+	char *e;
+	unsigned long v;
+
+	if (!s || !*s)
+		return 0;
+	if (is_ipv4(s))
+		return 1;
+	v = strtoul(s, &e, 10);
+	return *e == 0 && v <= 32;
+}
+
 /* default route through wlan0, name servers from DHCP; the mobile ones are kept */
 static void route_wifi(const char *gw, const char *dns)
 {
@@ -999,7 +1019,7 @@ static void route_wifi(const char *gw, const char *dns)
 
 	if (!resolv_is_ours())
 		sh("cp " RESOLV " " RESOLV_MOBILE " 2>/dev/null");
-	if (gw && *gw)
+	if (is_ipv4(gw))
 		sh("/bin/busybox ip route replace default via %s dev " IFNAME, gw);
 	if (!dns)
 		return;
@@ -1009,7 +1029,8 @@ static void route_wifi(const char *gw, const char *dns)
 	fprintf(f, RESOLV_MARK "\n");
 	snprintf(d, sizeof(d), "%s", dns);
 	for (t = strtok_r(d, " ", &sv); t; t = strtok_r(NULL, " ", &sv))
-		fprintf(f, "nameserver %s\n", t);
+		if (is_ipv4(t))
+			fprintf(f, "nameserver %s\n", t);
 	fprintf(f, "nameserver 1.1.1.1\noptions timeout:2 attempts:2\n");
 	fclose(f);
 	rename(RESOLV ".wcnd", RESOLV);
@@ -1110,13 +1131,13 @@ static int dhcp_script(const char *what)
 	}
 	if (strcmp(what, "bound") && strcmp(what, "renew"))
 		return 0;
-	if (!ip)
+	if (!is_ipv4(ip))
 		return 1;
 	if (!strcmp(what, "bound"))
 		sh("/bin/busybox ip addr flush dev " IFNAME);
-	sh("/bin/busybox ip addr replace %s/%s dev " IFNAME, ip, mask ? mask : "24");
-	if (router)
-		sscanf(router, "%19s", gw);
+	sh("/bin/busybox ip addr replace %s/%s dev " IFNAME, ip, is_mask(mask) ? mask : "24");
+	if (router && sscanf(router, "%19s", gw) == 1 && !is_ipv4(gw))
+		gw[0] = 0;
 	route_wifi(gw, dns ? dns : "");
 	snprintf(line, sizeof(line), "dhcp %s %s\n", ip, gw[0] ? gw : "-");
 	s = send_line(line);
@@ -1130,7 +1151,7 @@ static int dhcp_script(const char *what)
 static int tap_open(void)
 {
 	struct ifreq ifr;
-	int f = open("/dev/net/tun", O_RDWR | O_NONBLOCK), s, off = 0;
+	int f = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC), s, off = 0;
 
 	if (f < 0)
 		return -errno;
@@ -1782,7 +1803,7 @@ static int daemon_main(void)
 		return 1;
 	}
 	unlink(SOCK_PATH);
-	W.lsock = socket(AF_UNIX, SOCK_STREAM, 0);
+	W.lsock = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	strcpy(a.sun_path, SOCK_PATH);
 	if (W.lsock < 0 || bind(W.lsock, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(W.lsock, 4) < 0) {
 		L("socket: %s", strerror(errno));
@@ -1960,7 +1981,7 @@ int main(int argc, char **argv)
 		}
 		if (access("/sdcard/.weaveros/wcn/wcn-cal.bin", R_OK) == 0)
 			cal_path = "/sdcard/.weaveros/wcn/wcn-cal.bin";
-		fd = open("/dev/wcn", O_RDWR);
+		fd = open("/dev/wcn", O_RDWR | O_CLOEXEC);
 		if (fd < 0) {
 			L("/dev/wcn: %s", strerror(errno));
 			return 1;
