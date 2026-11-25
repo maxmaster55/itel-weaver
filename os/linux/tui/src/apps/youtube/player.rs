@@ -19,8 +19,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const OFFLINE_DIR: &str = "/sdcard/YouTube";
+/// A stream paused this long is stopped, so the app process can exit (a
+/// paused session would otherwise keep it in the background forever).
+const PAUSE_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// With a legacy relay (no end marker) a close this near the known duration
+/// is taken as the end of the track; earlier, it is a cut and is resumed.
+const END_SLACK_S: u64 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PlayMode {
@@ -84,6 +91,8 @@ struct Session {
     host: bool,
     active: bool,
     paused: bool,
+    /// when `paused` was set (background() ends a long pause)
+    paused_at: Option<Instant>,
     buffering: bool,
     ended: bool,
     error: Option<String>,
@@ -105,6 +114,7 @@ impl Default for Session {
             host: false,
             active: false,
             paused: false,
+            paused_at: None,
             buffering: false,
             ended: false,
             error: None,
@@ -157,6 +167,10 @@ pub fn take_frame(last_seq: u32) -> Option<(u32, VideoFrame)> {
 /// Background hook for `apps::card::YOUTUBE`: keeps process alive while either
 /// live YouTube streaming OR offline downloaded MP3 playback (`crate::media`) is active!
 pub fn background(cx: &mut crate::app::Cx, shown: bool) -> Option<crate::apps::card::Bg> {
+    let stale = lock().as_ref().is_some_and(|s| s.active && s.paused && s.paused_at.is_some_and(|t| t.elapsed() >= PAUSE_LIMIT));
+    if stale {
+        stop();
+    }
     let st = status();
     if st.active {
         let on = !st.paused;
@@ -184,6 +198,7 @@ pub fn start(relay: String, video_id: String, title: String, dur_s: u32, mode: P
         s.host = host;
         s.active = true;
         s.paused = false;
+        s.paused_at = None;
         s.buffering = true;
         s.ended = false;
         s.error = None;
@@ -206,12 +221,21 @@ pub fn start(relay: String, video_id: String, title: String, dur_s: u32, mode: P
             if s.gen == gen {
                 s.buffering = false;
                 match res {
-                    Ok(()) => {
+                    Ok(Fin::Ended) => {
                         if !s.paused && !cancel.load(Ordering::Relaxed) {
                             s.active = false;
                             s.ended = true;
                         }
                     }
+                    // paused, not ended: the Watch screen must not autoplay
+                    // the next video during a call; Play resumes at POS_MS
+                    Ok(Fin::Call) => {
+                        if !cancel.load(Ordering::Relaxed) && !s.paused {
+                            s.paused = true;
+                            s.paused_at = Some(Instant::now());
+                        }
+                    }
+                    Ok(Fin::Cancelled) => {}
                     Err(e) => {
                         if !cancel.load(Ordering::Relaxed) {
                             s.error = Some(e);
@@ -234,6 +258,7 @@ pub fn toggle_pause() {
         }
         if !s.paused {
             s.paused = true;
+            s.paused_at = Some(Instant::now());
             s.buffering = false;
             s.cancel.store(true, Ordering::Relaxed);
             None
@@ -271,6 +296,7 @@ pub fn stop() {
         s.gen = s.gen.wrapping_add(1);
         s.active = false;
         s.paused = false;
+        s.paused_at = None;
         s.buffering = false;
         s.ended = false;
         s.frame = None;
@@ -364,15 +390,71 @@ impl Mp3Pcm {
     }
 }
 
-fn run_audio_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32, host: bool, cancel: &AtomicBool) -> Result<(), String> {
+/// How a stream thread finished without an error.
+enum Fin {
+    /// the track played to its end
+    Ended,
+    /// stop, pause, seek or a newer start: the caller already set the state
+    Cancelled,
+    /// a phone call took the audio: pause (never `ended`)
+    Call,
+}
+
+/// Why the stream thread should stop now, if it should.
+fn interrupted(cancel: &AtomicBool) -> Option<Fin> {
+    if cancel.load(Ordering::Relaxed) {
+        Some(Fin::Cancelled)
+    } else if crate::audio::CALL_GATE.on() {
+        Some(Fin::Call)
+    } else {
+        None
+    }
+}
+
+/// Did a relay response that ended without an error finish the track?
+/// `marker`: the stream's own end packet (WYT1 `Eof`) was seen.
+fn reached_end(gen: u32, end: net::StreamEnd, marker: bool) -> bool {
+    match end {
+        net::StreamEnd::Framed => true,
+        net::StreamEnd::Stopped => marker,
+        // a relay without chunking: a close is the end or a dropped tunnel;
+        // trust it only near the known duration (unknown: as before, the end)
+        net::StreamEnd::Unframed => {
+            let dur = lock().as_ref().filter(|s| s.gen == gen).map_or(0, |s| s.dur_s as u64);
+            marker || dur == 0 || POS_MS.load(Ordering::Relaxed) / 1000 + END_SLACK_S >= dur
+        }
+    }
+}
+
+/// A failed or cut relay stream: wait, then resume where playback is. Err
+/// (with `why`) after three tries in a row that did not advance playback.
+fn resume_after(gen: u32, cur_start: &mut u32, fails: &mut u32, why: String) -> Result<(), String> {
+    let pos = (POS_MS.load(Ordering::Relaxed) / 1000) as u32;
+    if pos > *cur_start {
+        *fails = 0;
+    }
+    *fails += 1;
+    if *fails >= 3 {
+        return Err(why);
+    }
+    *cur_start = pos;
+    if let Some(s) = lock().as_mut() {
+        if s.gen == gen {
+            s.buffering = true;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(1200));
+    Ok(())
+}
+
+fn run_audio_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32, host: bool, cancel: &AtomicBool) -> Result<Fin, String> {
     if relay.is_empty() {
         return Err("No yt-relay configured".into());
     }
-    let mut cur_start = start_s;
-    let mut last_err = String::new();
-    for attempt in 0..3 {
-        if cancel.load(Ordering::Relaxed) || crate::audio::CALL_GATE.on() {
-            return Ok(());
+    let (mut cur_start, mut fails) = (start_s, 0);
+    loop {
+        if let Some(f) = interrupted(cancel) {
+            return Ok(f);
         }
         let url = format!("{}/audio?id={}&q={}&start={cur_start}", relay.trim_end_matches('/'), net::url_encode(id), quality);
         let mut player = Mp3Pcm::new(cur_start, host);
@@ -410,6 +492,10 @@ fn run_audio_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
             }
             true
         });
+        // a call stops the sink (and fails `feed`): a pause, not an end or error
+        if let Some(f) = interrupted(cancel) {
+            return Ok(f);
+        }
         if !err_body.is_empty() {
             let s = String::from_utf8_lossy(&err_body);
             if let Some(msg) = net::json_str(&s, "error") {
@@ -419,28 +505,13 @@ fn run_audio_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
         if let Some(e) = err {
             return Err(e);
         }
-        match res {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                last_err = e.msg;
-                // Only retry on transient network drops after we connected or on attempt 0
-                if attempt < 2 {
-                    cur_start = (POS_MS.load(Ordering::Relaxed) / 1000) as u32;
-                    if let Some(s) = lock().as_mut() {
-                        if s.gen == gen {
-                            s.buffering = true;
-                        }
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(1200));
-                    continue;
-                }
-            }
-        }
+        let why = match res {
+            Ok((_, end)) if reached_end(gen, end, false) => return Ok(Fin::Ended),
+            Ok(_) => "The stream was cut".to_string(),
+            Err(e) => e.msg,
+        };
+        resume_after(gen, &mut cur_start, &mut fails, why)?;
     }
-    Err(last_err)
 }
 
 /// WYT1 packet demuxer state (tested directly in unit tests!).
@@ -507,15 +578,14 @@ impl WytDemux {
     }
 }
 
-fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32, host: bool, cancel: &AtomicBool) -> Result<(), String> {
+fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32, host: bool, cancel: &AtomicBool) -> Result<Fin, String> {
     if relay.is_empty() {
         return Err("No yt-relay configured".into());
     }
-    let mut cur_start = start_s;
-    let mut last_err = String::new();
-    for attempt in 0..3 {
-        if cancel.load(Ordering::Relaxed) || crate::audio::CALL_GATE.on() {
-            return Ok(());
+    let (mut cur_start, mut fails) = (start_s, 0);
+    loop {
+        if let Some(f) = interrupted(cancel) {
+            return Ok(f);
         }
         let url = format!("{}/video?id={}&q={}&start={cur_start}", relay.trim_end_matches('/'), net::url_encode(id), quality);
         let mut demux = WytDemux::new();
@@ -523,6 +593,7 @@ fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
         let mut err: Option<String> = None;
         let mut err_body = Vec::new();
         let mut cleared_buf = false;
+        let mut eof = false;
         let mut last_dec = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
         let res = net::stream_get(&url, &[], Some(cancel), &mut |head, chunk| {
@@ -546,7 +617,10 @@ fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
             loop {
                 match demux.next_packet() {
                     Ok(None) => break,
-                    Ok(Some(WytPacket::Eof)) => return false,
+                    Ok(Some(WytPacket::Eof)) => {
+                        eof = true;
+                        return false;
+                    }
                     Ok(Some(WytPacket::Audio { data, .. })) => {
                         if !cleared_buf {
                             cleared_buf = true;
@@ -600,6 +674,9 @@ fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
             }
             true
         });
+        if let Some(f) = interrupted(cancel) {
+            return Ok(f);
+        }
         if !err_body.is_empty() {
             let s = String::from_utf8_lossy(&err_body);
             if let Some(msg) = net::json_str(&s, "error") {
@@ -609,27 +686,13 @@ fn run_video_stream(gen: u32, relay: &str, id: &str, quality: &str, start_s: u32
         if let Some(e) = err {
             return Err(e);
         }
-        match res {
-            Ok(_) => return Ok(()),
-            Err(e) => {
-                if cancel.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                last_err = e.msg;
-                if attempt < 2 {
-                    cur_start = (POS_MS.load(Ordering::Relaxed) / 1000) as u32;
-                    if let Some(s) = lock().as_mut() {
-                        if s.gen == gen {
-                            s.buffering = true;
-                        }
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(1200));
-                    continue;
-                }
-            }
-        }
+        let why = match res {
+            Ok((_, end)) if reached_end(gen, end, eof) => return Ok(Fin::Ended),
+            Ok(_) => "The stream was cut".to_string(),
+            Err(e) => e.msg,
+        };
+        resume_after(gen, &mut cur_start, &mut fails, why)?;
     }
-    Err(last_err)
 }
 
 // ---------------------------------------------------------------- offline download
@@ -710,9 +773,17 @@ pub fn start_download(relay: String, id: String, title: String, quality: String,
                 true
             });
             drop(file);
-            if c2.load(Ordering::Relaxed) || err.is_some() || res.is_err() || written < 1024 {
+            // only the relay's end marker (chunked) proves the MP3 is whole: an
+            // unframed close may be a dropped tunnel, and is never kept
+            let whole = matches!(res, Ok((_, net::StreamEnd::Framed)));
+            if c2.load(Ordering::Relaxed) || err.is_some() || !whole || written < 1024 {
                 let _ = fs::remove_file(&tmp_path);
-                return Err(err.or_else(|| res.err().map(|e| e.msg)).unwrap_or_else(|| "Download incomplete".into()));
+                let why = match res {
+                    Ok((_, net::StreamEnd::Unframed)) => "Download incomplete (no end marker: update yt-relay)".to_string(),
+                    Ok(_) => "Download incomplete".to_string(),
+                    Err(e) => e.msg,
+                };
+                return Err(err.unwrap_or(why));
             }
             fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
             Ok(final_path)

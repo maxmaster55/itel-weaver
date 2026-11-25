@@ -13,6 +13,13 @@ use std::sync::atomic::AtomicBool;
 pub const DEFAULT_RELAY: &str = "http://127.0.0.1:8790";
 const INNERTUBE_SEARCH: &str = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false";
 const INNERTUBE_NEXT: &str = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
+/// Cap for direct InnerTube replies. They are parsed into a `serde_json::Value`
+/// (about 2-4x the text) on a phone with ~6 MB free, so keep this small; a reply
+/// that hits it is reported as an error rather than parsed half-way. (The
+/// nested renderer tree is searched recursively, so typed structs would not
+/// shrink the parse; the lower cap is what bounds memory.)
+const INNERTUBE_CAP: usize = 384 * 1024;
+const TOO_BIG: &str = "YouTube reply too large for this phone (use the relay)";
 const INNERTUBE_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,6 +195,21 @@ pub fn details(relay: &str, id: &str, cancel: Option<&AtomicBool>) -> Result<(Vi
     Ok((d, false))
 }
 
+/// Only one details fetch may hold memory at a time: hopping through related
+/// videos spawns one per screen, and each can buffer/parse hundreds of KB.
+static DETAILS_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `details()` for a background job: waits for any earlier details fetch to
+/// finish (cancelled ones stop within ~1 s), and skips the work if cancelled
+/// while waiting.
+pub fn details_serialized(relay: &str, id: &str, cancel: &AtomicBool) -> Result<(VideoDetails, bool), String> {
+    let _g = DETAILS_GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    details(relay, id, Some(cancel))
+}
+
 /// Direct YouTube InnerTube `/youtubei/v1/search`.
 pub fn search_direct(query: &str, cancel: Option<&AtomicBool>) -> Result<Vec<VideoItem>, String> {
     let payload = format!(
@@ -200,9 +222,12 @@ pub fn search_direct(query: &str, cancel: Option<&AtomicBool>) -> Result<Vec<Vid
         ("Origin", "https://www.youtube.com".into()),
         ("Referer", "https://www.youtube.com/".into()),
     ];
-    let resp = net::fetch_url("POST", INNERTUBE_SEARCH, &hdrs, payload.as_bytes(), 1536 * 1024, cancel)?;
+    let resp = net::fetch_url("POST", INNERTUBE_SEARCH, &hdrs, payload.as_bytes(), INNERTUBE_CAP, cancel)?;
     if resp.code >= 400 {
         return Err(format!("YouTube HTTP {}", resp.code));
+    }
+    if resp.truncated {
+        return Err(TOO_BIG.into());
     }
     let v: Value = serde_json::from_slice(&resp.body).map_err(|e| format!("bad YouTube JSON: {e}"))?;
     let mut out = Vec::new();
@@ -222,9 +247,12 @@ pub fn details_direct(id: &str, cancel: Option<&AtomicBool>) -> Result<VideoDeta
         ("Origin", "https://www.youtube.com".into()),
         ("Referer", format!("https://www.youtube.com/watch?v={id}")),
     ];
-    let resp = net::fetch_url("POST", INNERTUBE_NEXT, &hdrs, payload.as_bytes(), 1536 * 1024, cancel)?;
+    let resp = net::fetch_url("POST", INNERTUBE_NEXT, &hdrs, payload.as_bytes(), INNERTUBE_CAP, cancel)?;
     if resp.code >= 400 {
         return Err(format!("YouTube HTTP {}", resp.code));
+    }
+    if resp.truncated {
+        return Err(TOO_BIG.into());
     }
     let v: Value = serde_json::from_slice(&resp.body).map_err(|e| format!("bad YouTube JSON: {e}"))?;
     Ok(parse_innertube_next(id, &v))
@@ -252,6 +280,12 @@ fn text_of(v: &Value) -> String {
     String::new()
 }
 
+/// A YouTube video id: exactly 11 chars of `[A-Za-z0-9_-]`. Ids from the network
+/// end up in file names (`.{id}.mp3.part`), so nothing else may pass.
+pub fn valid_id(id: &str) -> bool {
+    id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Parse duration strings like "4:12" or "1:02:33" into seconds.
 pub fn parse_duration_s(s: &str) -> u32 {
     let mut total = 0u32;
@@ -266,7 +300,7 @@ pub fn parse_duration_s(s: &str) -> u32 {
 
 fn parse_renderer(obj: &Value) -> Option<VideoItem> {
     let id = obj.get("videoId")?.as_str()?.to_string();
-    if id.len() != 11 {
+    if !valid_id(&id) {
         return None;
     }
     let title = obj.get("title").map(text_of).unwrap_or_default();
@@ -372,7 +406,7 @@ fn parse_relay_list(bytes: &[u8]) -> Result<Vec<VideoItem>, String> {
     let arr = v.get("items").and_then(Value::as_array).ok_or("no items")?;
     let mut out = Vec::new();
     for x in arr {
-        let Some(id) = x.get("id").and_then(Value::as_str) else { continue };
+        let Some(id) = x.get("id").and_then(Value::as_str).filter(|i| valid_id(i)) else { continue };
         let title = x.get("title").and_then(Value::as_str).unwrap_or("").to_string();
         if title.is_empty() {
             continue;
@@ -409,7 +443,7 @@ fn parse_relay_details(id: &str, bytes: &[u8]) -> Result<VideoDetails, String> {
     }
     if let Some(arr) = v.get("related").and_then(Value::as_array) {
         for x in arr {
-            if let (Some(rid), Some(title)) = (x.get("id").and_then(Value::as_str), x.get("title").and_then(Value::as_str)) {
+            if let (Some(rid), Some(title)) = (x.get("id").and_then(Value::as_str).filter(|i| valid_id(i)), x.get("title").and_then(Value::as_str)) {
                 let dur = x.get("duration").and_then(Value::as_str).unwrap_or("").to_string();
                 d.related.push(VideoItem {
                     id: rid.into(),
@@ -465,6 +499,28 @@ mod tests {
         assert_eq!(out[0].channel, "Rick Astley");
         assert_eq!(out[0].duration_s, 213);
         assert_eq!(parse_duration_s("1:02:05"), 3725);
+    }
+
+    #[test]
+    fn id_validation() {
+        assert!(valid_id("dQw4w9WgXcQ"));
+        assert!(valid_id("a-_B1234567"));
+        assert!(!valid_id("short"));
+        assert!(!valid_id("dQw4w9WgXcQ1"));
+        assert!(!valid_id("../../etc/pa"));
+        assert!(!valid_id("dQw4w9WgXc\u{e9}"));
+        assert!(!valid_id("dQw4w9 gXcQ"));
+    }
+
+    #[test]
+    fn relay_parsers_drop_bad_ids() {
+        let j = br#"{"items":[{"id":"../../x/y/zz","title":"Bad"},{"id":"abcDEF12345","title":"Ok"}]}"#;
+        let v = parse_relay_list(j).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].id, "abcDEF12345");
+        let j = br#"{"title":"T","related":[{"id":"a/b","title":"Bad"},{"id":"abcDEF12345","title":"Ok"}]}"#;
+        let d = parse_relay_details("dQw4w9WgXcQ", j).unwrap();
+        assert_eq!(d.related.len(), 1);
     }
 
     #[test]

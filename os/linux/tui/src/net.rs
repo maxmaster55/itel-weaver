@@ -143,7 +143,7 @@ fn tls_stream(u: &Url, tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::Cli
 fn request_head(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) -> String {
     let host = if u.port == if u.tls { 443 } else { 80 } { u.host.clone() } else { format!("{}:{}", u.host, u.port) };
     let has_ua = headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent"));
-    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n", u.path);
+    let mut req = format!("{method} {} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n", encode_target(&u.path));
     if !has_ua {
         req += "User-Agent: WeaverOS-phone/1\r\n";
     }
@@ -155,6 +155,24 @@ fn request_head(method: &str, u: &Url, headers: &[(&str, String)], body: &[u8]) 
     }
     req += "\r\n";
     req
+}
+
+/// Percent-encode what may not go raw into a request line: bytes outside
+/// 0x21..=0x7E (space, controls, CR/LF from an HTML attribute, non-ASCII
+/// UTF-8) and a `%` that does not start an escape. An existing `%XX` is
+/// kept, so encoding twice changes nothing.
+fn encode_target(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    for (i, &c) in b.iter().enumerate() {
+        let escape = c == b'%' && b.len() > i + 2 && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit();
+        if (0x21..=0x7e).contains(&c) && (c != b'%' || escape) {
+            out.push(c as char);
+        } else {
+            out.push_str(&format!("%{c:02X}"));
+        }
+    }
+    out
 }
 
 /// `resolve`, remembered for ten minutes. When a lookup fails (a lost UDP
@@ -588,7 +606,16 @@ pub struct HttpResp {
 /// Resolve a relative/root-relative/protocol-relative `href` against `base`
 /// (RFC 3986 path normalization).
 pub fn resolve_url(base: &str, href: &str) -> String {
-    let href = href.trim();
+    // as browsers do: tabs and newlines inside an attribute are dropped
+    let href = href.replace(['\t', '\n', '\r'], "");
+    let r = join_url(base, href.trim());
+    // the path, query and fragment encoded (`encode_target`), the host as is
+    let at = r.find("://").map_or(0, |i| i + 3);
+    let at = r[at..].find(['/', '?', '#']).map_or(r.len(), |i| at + i);
+    format!("{}{}", &r[..at], encode_target(&r[at..]))
+}
+
+fn join_url(base: &str, href: &str) -> String {
     if href.is_empty() {
         return base.split('#').next().unwrap_or(base).to_string();
     }
@@ -692,8 +719,42 @@ fn parse_full_head(head: &str) -> Result<FullHead, String> {
     Ok(fh)
 }
 
-fn exchange_cancel<S: Read + Write>(s: &mut S, req: &[u8], body: &[u8], max_bytes: usize, cancel: Option<&AtomicBool>) -> Result<(FullHead, Vec<u8>, bool), String> {
-    s.write_all(req).and_then(|_| s.write_all(body)).and_then(|_| s.flush()).map_err(|e| e.to_string())?;
+/// A plain or TLS connection whose TCP socket can be reached (to change its
+/// read timeout once the request is out).
+trait Conn: Read + Write {
+    fn tcp(&self) -> &TcpStream;
+}
+
+impl Conn for TcpStream {
+    fn tcp(&self) -> &TcpStream {
+        self
+    }
+}
+
+impl Conn for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
+    fn tcp(&self) -> &TcpStream {
+        &self.sock
+    }
+}
+
+/// Socket read timeout once a cancellable request is sent: how often the
+/// read loop looks at `cancel`.
+const CANCEL_TICK: Duration = Duration::from_secs(1);
+
+/// Send the request, then switch to the short CANCEL_TICK read timeout. The
+/// first write drives the whole TLS handshake (rustls finishes it before any
+/// application data), and a read timeout inside the handshake fails it, so
+/// until the request is out the socket keeps `connect`'s long timeouts: on
+/// EDGE the ServerHello alone often takes more than a second.
+fn send_req<S: Conn>(s: &mut S, req: &[u8], body: &[u8]) -> std::io::Result<()> {
+    s.write_all(req)?;
+    s.write_all(body)?;
+    s.flush()?;
+    s.tcp().set_read_timeout(Some(CANCEL_TICK))
+}
+
+fn exchange_cancel<S: Conn>(s: &mut S, req: &[u8], body: &[u8], max_bytes: usize, cancel: Option<&AtomicBool>) -> Result<(FullHead, Vec<u8>, bool), String> {
+    send_req(s, req, body).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 4096];
     let mut raw: Vec<u8> = Vec::new();
     let mut head: Option<FullHead> = None;
@@ -767,6 +828,14 @@ fn exchange_cancel<S: Read + Write>(s: &mut S, req: &[u8], body: &[u8], max_byte
                     out.truncate(l);
                 }
             }
+            // closed before the framing's end (short of Content-Length, no
+            // last chunk): a cut, not the whole body
+            if !complete && (fh.chunked || fh.len.is_some()) {
+                if out.is_empty() {
+                    return Err("connection closed mid-response".into());
+                }
+                truncated = true;
+            }
             break;
         }
     }
@@ -804,7 +873,7 @@ pub fn fetch_url(method: &str, url: &str, headers: &[(&str, String)], body: &[u8
         }
         let u = parse(&cur_url)?;
         let tcp = connect(&u)?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(1)));
+        // the read timeout drops to CANCEL_TICK once the request is sent (send_req)
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
         let hrefs: Vec<(&str, String)> = hdrs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         let req = request_head(&cur_method, &u, &hrefs, &cur_body);
@@ -836,9 +905,23 @@ pub fn fetch_url(method: &str, url: &str, headers: &[(&str, String)], body: &[u8
     Err("too many redirects".into())
 }
 
+/// How a `stream_get` that did not fail ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StreamEnd {
+    /// The framing said the body is whole (the last chunk, or Content-Length).
+    Framed,
+    /// The server closed a body with neither Content-Length nor chunking: its
+    /// end, or a dropped link; the two cannot be told apart.
+    Unframed,
+    /// The sink returned false, or `cancel` was set.
+    Stopped,
+}
+
 /// Streaming GET that follows up to 5 redirects and checks `cancel` frequently
-/// (for YouTube live audio/video streams and offline downloads).
-pub fn stream_get(url: &str, headers: &[(&str, String)], cancel: Option<&AtomicBool>, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<Head, StreamErr> {
+/// (for YouTube live audio/video streams and offline downloads). A chunked
+/// body cut before its last chunk, or one short of its Content-Length, is an
+/// Err; only `StreamEnd::Framed` proves the whole body arrived.
+pub fn stream_get(url: &str, headers: &[(&str, String)], cancel: Option<&AtomicBool>, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<(Head, StreamEnd), StreamErr> {
     let early = |msg: String| StreamErr { msg, head: None, got: 0 };
     let mut cur = url.to_string();
     let mut hdrs: Vec<(&str, String)> = headers.to_vec();
@@ -847,8 +930,8 @@ pub fn stream_get(url: &str, headers: &[(&str, String)], cancel: Option<&AtomicB
             return Err(early("Cancelled".into()));
         }
         let u = parse(&cur).map_err(early)?;
+        // the read timeout drops to CANCEL_TICK once the request is sent (send_req)
         let tcp = connect(&u).map_err(early)?;
-        let _ = tcp.set_read_timeout(Some(Duration::from_secs(2)));
         let req = request_head("GET", &u, &hdrs, &[]);
         // Read response head first so redirects can be followed transparently
         let res = if u.tls {
@@ -859,7 +942,7 @@ pub fn stream_get(url: &str, headers: &[(&str, String)], cancel: Option<&AtomicB
             stream_get_io(&mut s, req.as_bytes(), cancel, sink)
         };
         match res {
-            Ok(StreamStep::Done(h)) => return Ok(h),
+            Ok(StreamStep::Done(h, end)) => return Ok((h, end)),
             Ok(StreamStep::Redirect(loc)) => {
                 let next = resolve_url(&cur, &loc);
                 if parse(&next).ok().map(|nu| nu.host) != Some(u.host) {
@@ -874,13 +957,13 @@ pub fn stream_get(url: &str, headers: &[(&str, String)], cancel: Option<&AtomicB
 }
 
 enum StreamStep {
-    Done(Head),
+    Done(Head, StreamEnd),
     Redirect(String),
 }
 
-fn stream_get_io<S: Read + Write>(s: &mut S, req: &[u8], cancel: Option<&AtomicBool>, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<StreamStep, StreamErr> {
+fn stream_get_io<S: Conn>(s: &mut S, req: &[u8], cancel: Option<&AtomicBool>, sink: &mut dyn FnMut(&Head, &[u8]) -> bool) -> Result<StreamStep, StreamErr> {
     let fail = |msg: String, h: &Option<Head>, got: usize| StreamErr { msg, head: h.clone(), got };
-    s.write_all(req).and_then(|_| s.flush()).map_err(|e| fail(e.to_string(), &None, 0))?;
+    send_req(s, req, &[]).map_err(|e| fail(e.to_string(), &None, 0))?;
     let mut buf = [0u8; 4096];
     let mut raw = Vec::new();
     let mut fh: Option<FullHead> = None;
@@ -890,7 +973,7 @@ fn stream_get_io<S: Read + Write>(s: &mut S, req: &[u8], cancel: Option<&AtomicB
     loop {
         if cancelled(cancel) {
             return match head_pub {
-                Some(h) => Ok(StreamStep::Done(h)),
+                Some(h) => Ok(StreamStep::Done(h, StreamEnd::Stopped)),
                 None => Err(fail("Cancelled".into(), &None, 0)),
             };
         }
@@ -903,7 +986,7 @@ fn stream_get_io<S: Read + Write>(s: &mut S, req: &[u8], cancel: Option<&AtomicB
                 }
                 if let Some(h) = &head_pub {
                     if !sink(h, &[]) {
-                        return Ok(StreamStep::Done(h.clone()));
+                        return Ok(StreamStep::Done(h.clone(), StreamEnd::Stopped));
                     }
                 }
                 continue;
@@ -946,15 +1029,15 @@ fn stream_get_io<S: Read + Write>(s: &mut S, req: &[u8], cancel: Option<&AtomicB
         if !out.is_empty() {
             got += out.len();
             if !sink(h, &out) {
-                return Ok(StreamStep::Done(h.clone()));
+                return Ok(StreamStep::Done(h.clone(), StreamEnd::Stopped));
             }
         }
         let complete = if f.chunked { dc.done() } else { f.len.is_some_and(|l| got >= l) };
         if complete {
-            return Ok(StreamStep::Done(h.clone()));
+            return Ok(StreamStep::Done(h.clone(), StreamEnd::Framed));
         }
         if n == 0 {
-            return if f.chunked || f.len.is_some() { Err(fail("connection closed mid-response".into(), &head_pub, got)) } else { Ok(StreamStep::Done(h.clone())) };
+            return if f.chunked || f.len.is_some() { Err(fail("connection closed mid-response".into(), &head_pub, got)) } else { Ok(StreamStep::Done(h.clone(), StreamEnd::Unframed)) };
         }
     }
 }
@@ -1134,6 +1217,180 @@ mod tests {
         assert_eq!(url_encode("hello world & café"), "hello+world+%26+caf%C3%A9");
         let u = parse("https://example.com?q=1#frag").unwrap();
         assert_eq!((u.host.as_str(), u.path.as_str()), ("example.com", "/?q=1"));
+    }
+
+    #[test]
+    fn request_target_is_percent_encoded_once() {
+        assert_eq!(encode_target("/a b/é?q=x y&r=%41%zz%"), "/a%20b/%C3%A9?q=x%20y&r=%41%25zz%25");
+        assert_eq!(encode_target("/x\r\nHost: evil"), "/x%0D%0AHost:%20evil");
+        // idempotent: an escape is never escaped again
+        let once = encode_target("/a b/%2F%/é");
+        assert_eq!(encode_target(&once), once);
+        let u = Url { tls: false, host: "h".into(), port: 80, path: "/s?q=a b\r\nX: y".into() };
+        let head = request_head("GET", &u, &[], &[]);
+        assert!(head.starts_with("GET /s?q=a%20b%0D%0AX:%20y HTTP/1.1\r\nHost: h\r\n"), "{head}");
+        // resolve_url: attribute newlines dropped, the rest encoded, host kept
+        assert_eq!(resolve_url("https://a.com/x/y", "my\n file.html?q=a b#f g"), "https://a.com/x/my%20file.html?q=a%20b#f%20g");
+        assert_eq!(resolve_url("https://a.com/", "https://b.com/ü?%41"), "https://b.com/%C3%BC?%41");
+        assert_eq!(resolve_url("https://a.com/p%20q/", "r"), "https://a.com/p%20q/r");
+    }
+
+    // ---- against a local server
+
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    /// Serve one connection on 127.0.0.1 with `f`; returns the port.
+    fn serve(f: impl FnOnce(TcpStream) + Send + 'static) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((s, _)) = l.accept() {
+                f(s)
+            }
+        });
+        port
+    }
+
+    /// Read the request head.
+    fn read_req(s: &mut TcpStream) {
+        let mut req = Vec::new();
+        let mut b = [0u8; 1];
+        while !req.ends_with(b"\r\n\r\n") && s.read(&mut b).unwrap_or(0) == 1 {
+            req.push(b[0]);
+        }
+    }
+
+    /// A response served in pieces, then a close.
+    fn reply(pieces: &'static [&'static [u8]]) -> u16 {
+        serve(move |mut s| {
+            read_req(&mut s);
+            for p in pieces {
+                let _ = s.write_all(p);
+            }
+        })
+    }
+
+    /// What rustls does on the first write: send a hello and block reading
+    /// the server's before any application data goes out.
+    struct Handshake(TcpStream, bool);
+    impl Read for Handshake {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(b)
+        }
+    }
+    impl Write for Handshake {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if !self.1 {
+                self.0.write_all(b"H")?;
+                self.0.read_exact(&mut [0u8])?;
+                self.1 = true;
+            }
+            self.0.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+    impl Conn for Handshake {
+        fn tcp(&self) -> &TcpStream {
+            &self.0
+        }
+    }
+
+    /// A server whose "ServerHello" takes 1.5 s (EDGE), then answers `resp`.
+    fn slow_hello(resp: &'static [u8]) -> Handshake {
+        let port = serve(move |mut s| {
+            let _ = s.read_exact(&mut [0u8]);
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = s.write_all(b"S");
+            read_req(&mut s);
+            let _ = s.write_all(resp);
+        });
+        let u = parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+        Handshake(connect(&u).unwrap(), false)
+    }
+
+    #[test]
+    fn slow_handshake_outlasts_the_cancel_tick() {
+        const OK: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let mut s = slow_hello(OK);
+        let (fh, body, truncated) = exchange_cancel(&mut s, b"GET / HTTP/1.1\r\n\r\n", b"", 1 << 20, None).unwrap();
+        assert_eq!((fh.code, body.as_slice(), truncated), (200, &b"ok"[..], false));
+        // once the request is out, reads tick (cancel is polled)
+        assert_eq!(s.0.read_timeout().unwrap(), Some(CANCEL_TICK));
+        let mut s = slow_hello(OK);
+        let (h, end) = match stream_get_io(&mut s, b"GET / HTTP/1.1\r\n\r\n", None, &mut |_, _| true) {
+            Ok(StreamStep::Done(h, end)) => (h, end),
+            _ => panic!("stream_get_io"),
+        };
+        assert_eq!((h.code, end), (200, StreamEnd::Framed));
+    }
+
+    #[test]
+    fn cancel_is_seen_soon_after_the_request() {
+        for streamed in [false, true] {
+            // a server that takes the request and never answers
+            let port = serve(|mut s| {
+                read_req(&mut s);
+                std::thread::sleep(Duration::from_secs(8));
+            });
+            let cancel = Arc::new(AtomicBool::new(false));
+            let c2 = cancel.clone();
+            let at = Arc::new(OnceLock::new());
+            let at2 = at.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = at2.set(Instant::now());
+                c2.store(true, Ordering::Relaxed);
+            });
+            let url = format!("http://127.0.0.1:{port}/");
+            let err = if streamed { stream_get(&url, &[], Some(&cancel), &mut |_, _| true).unwrap_err().msg } else { fetch_url("GET", &url, &[], &[], 1 << 20, Some(&cancel)).unwrap_err() };
+            let waited = at.get().expect("cancel set").elapsed();
+            assert_eq!(err, "Cancelled");
+            assert!(waited < Duration::from_millis(1600), "cancel took {waited:?}");
+        }
+    }
+
+    #[test]
+    fn short_bodies_are_not_whole() {
+        // short of Content-Length, then closed: trimmed, not complete
+        let port = reply(&[b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", b"hello"]);
+        let r = fetch_url("GET", &format!("http://127.0.0.1:{port}/"), &[], &[], 1 << 20, None).unwrap();
+        assert_eq!((r.body.as_slice(), r.truncated), (&b"hello"[..], true));
+        // nothing of the body at all: an error
+        let port = reply(&[b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n"]);
+        assert!(fetch_url("GET", &format!("http://127.0.0.1:{port}/"), &[], &[], 1 << 20, None).is_err());
+        // a chunked body without its last chunk
+        let port = reply(&[b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"]);
+        let r = fetch_url("GET", &format!("http://127.0.0.1:{port}/"), &[], &[], 1 << 20, None).unwrap();
+        assert!(r.truncated);
+        // whole bodies are not
+        let port = reply(&[b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"]);
+        assert!(!fetch_url("GET", &format!("http://127.0.0.1:{port}/"), &[], &[], 1 << 20, None).unwrap().truncated);
+        let port = reply(&[b"HTTP/1.1 200 OK\r\n\r\nhello"]);
+        assert!(!fetch_url("GET", &format!("http://127.0.0.1:{port}/"), &[], &[], 1 << 20, None).unwrap().truncated);
+    }
+
+    #[test]
+    fn stream_get_says_how_it_ended() {
+        let get = |pieces: &'static [&'static [u8]]| {
+            let port = reply(pieces);
+            let mut got = Vec::new();
+            let r = stream_get(&format!("http://127.0.0.1:{port}/"), &[], None, &mut |_, d| {
+                got.extend_from_slice(d);
+                true
+            });
+            (r.map(|(_, end)| end).map_err(|e| e.got), got)
+        };
+        // the relay's chunked stream with its end marker
+        let (r, got) = get(&[b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", b"0\r\n\r\n"]);
+        assert_eq!((r, got.as_slice()), (Ok(StreamEnd::Framed), &b"hello"[..]));
+        // cut before the last chunk (a dropped tunnel): an error
+        assert_eq!(get(&[b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"]).0, Err(5));
+        assert_eq!(get(&[b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhello"]).0, Err(5));
+        // a legacy relay (no framing): the caller must judge the close
+        assert_eq!(get(&[b"HTTP/1.1 200 OK\r\n\r\nhello"]).0, Ok(StreamEnd::Unframed));
     }
 
     /// Real network: DNS (our resolver) and a verified TLS handshake.

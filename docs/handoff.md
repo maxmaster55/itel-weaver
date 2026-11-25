@@ -23,6 +23,23 @@ Checked against the code, the relay and the phone, not against the notes below.
   3. The stager waits for the phone's tunnel, sends only what differs (image delta when the phone's installed copy is a known base, resumable 128 KB chunks), and writes `pending.conf`. It never flashes or reboots.
   - It needs the phone's devlink token in `~/ota/devlink.token` on the relay (mode 600) and, on the phone, Settings > Developer: "Agent: files" and "Agent: Linux shell" on. **The token is not on the PC or the relay** (agy passed it on a command line), so the stager waits for it.
 
+### Stability fixes (review of `7ee9290`, `08dd1ce`, `146e18b` by a second model, then fixed)
+- **Core/apps wire format** (`ipc.rs`): `146e18b` appended `keep_awake` to `Chrome` without a protocol bump, so mixed core and apps builds failed every app launch. The byte is now optional both ways (PROTO stays 2). Still true: new apps on a core older than this fix are closed while they ask to stay awake (YouTube video).
+- **HTTPS on EDGE** (`net.rs`): the 1 s cancel tick was set before the TLS handshake, so a ServerHello slower than 1 s failed the request. Now set after the request is written. Short bodies report `truncated`; request targets are percent-encoded.
+- **Streams** (`net.rs`, `youtube/player.rs`, `scripts/yt-relay.py`): the relay sends chunked audio/video, and a stream counts as ended only when the framing says so; a dropped tunnel resumes instead of jumping to the next video or saving a cut MP3. A call pauses playback. A stream paused 10 minutes stops. **The new `yt-relay.py` must be deployed on dubai-vm and max-l5**; until then downloads fail with "no end marker: update yt-relay".
+- **Menus** (Browser, YouTube): a menu whose item count changed while open panicked the app. Fixed.
+- **Browser**: downloads stream to `.part` and are renamed only when complete, never overwrite; no HTTPS to HTTP fallback after a TLS or certificate error; inline images capped at 1 MB in total and hidden tabs freed; block cap on every element; parse and layout off the UI thread; tab-close index; cookie `Domain=` needs a dot.
+- **YouTube**: InnerTube replies capped at 384 KB (a bigger one is an error: use the relay), one details fetch at a time with cancel; video ids validated before they reach a file name.
+- **Battery**: Browser, Weather and YouTube audio no longer redraw every frame; the torch no longer keeps the screen on and unlocked.
+- **Weather**: cached prayer times carry their date and show as old when it is not today.
+- **phoned**: the LTE fallback counts only LTE asserts (not the GSM `0x1c20`), forgets ones older than 30 minutes, and holds across `phoned restart` (`/tmp/phoned.lte-off`, cleared by toggling 4G or a reboot).
+- Not done from the review: YouTube thumbnails and Weather still pass a truncated body to their decoders (they fail cleanly); `net::stream()` used by Claude still sets its timeout before the handshake.
+
+### Gates and build
+- `cargo test --features apps`: 284 unit (3 ignored) + 14 integration pass; core-only 146 pass; clippy correctness/suspicious clean; `scripts/test-otactl.sh`, `scripts/test-phoned.sh`, `scripts/test-ota-relay.py` pass; size gate ok (core 1,791,096 B).
+- ARM build: `user-linux.bin` `b2071807c1e1d4e7db3491cdd598de448114a42f08526a85766733ae4717d68a`, `wtui-apps` `e84141ef90ba87287fa0599aad60f2509875be45b117c420b92e094e769bf840`. **Not on the phone; none of this has run on the phone.**
+- Not pushed from this session at first: no GitHub key or valid `gh` token here.
+
 ## Previous handoff — 2026-11-25 (Weather & Prayer App + Browser Downloads/Spring Scroll + YouTube Autoplay/Keep-Awake + OTA Staging)
 
 ### 0c. Weather & Prayer App, Browser/YouTube/OTA Smoothness & Staged OTA v4 (2026-11-25)

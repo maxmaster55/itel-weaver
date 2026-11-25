@@ -24,7 +24,7 @@ use player::{DownloadJob, PlayMode, VideoFrame};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -125,6 +125,51 @@ fn start_search(relay: String, query: String) -> SearchJob {
     SearchJob { rx, cancel }
 }
 
+/// A finished-or-lost worker: `Err` when its channel closed without a result
+/// (the thread failed to spawn or panicked), so callers stop waiting.
+fn poll<T>(rx: &Receiver<T>) -> Option<Result<T, String>> {
+    match rx.try_recv() {
+        Ok(v) => Some(Ok(v)),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err("worker stopped".into())),
+    }
+}
+
+/// Keep a menu's `List` in step with the items that are shown now. The item
+/// set can change while the menu is open (playback ends: "full"/"stop" vanish;
+/// "now"/"stop" shift the rest), so `last` remembers the tags the user last
+/// saw and `sel` follows the same tag to its new place (or is clamped).
+fn resync_menu(l: &mut List, last: &mut Vec<&'static str>, now: &[&'static str]) {
+    if last.as_slice() == now {
+        return;
+    }
+    let cur = last.get(l.sel).copied();
+    l.n = now.len();
+    l.sel = cur.and_then(|t| now.iter().position(|x| *x == t)).unwrap_or(l.sel).min(l.n.saturating_sub(1));
+    *last = now.to_vec();
+}
+
+struct DetailsJob {
+    rx: Receiver<Result<(VideoDetails, bool), String>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for DetailsJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn start_details(relay: String, id: String) -> DetailsJob {
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c2 = cancel.clone();
+    let _ = std::thread::Builder::new().name("yt-info".into()).stack_size(512 * 1024).spawn(move || {
+        let _ = tx.send(api::details_serialized(&relay, &id, &c2));
+    });
+    DetailsJob { rx, cancel }
+}
+
 struct Thumb {
     w: u32,
     h: u32,
@@ -181,7 +226,7 @@ enum HomeModal {
     Search(Field),
     RelayEdit(Field),
     Topics(List),
-    Menu(List),
+    Menu(List, Vec<&'static str>),
 }
 
 pub struct YouTube {
@@ -209,7 +254,7 @@ pub struct YouTube {
 
 impl YouTube {
     pub fn new(arg: &str) -> Self {
-        let initial_vid = if arg.len() == 11 && arg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        let initial_vid = if api::valid_id(arg) {
             Some(arg.to_string())
         } else {
             super::browser::http::extract_youtube_id(arg)
@@ -319,6 +364,20 @@ impl YouTube {
         }
         v
     }
+
+    fn menu_tags(&self) -> Vec<&'static str> {
+        self.menu_items().iter().map(|x| x.0).collect()
+    }
+
+    /// Re-sync an open menu with the current items (see `resync_menu`).
+    fn sync_menu(&mut self) {
+        if matches!(self.modal, HomeModal::Menu(..)) {
+            let now = self.menu_tags();
+            if let HomeModal::Menu(l, last) = &mut self.modal {
+                resync_menu(l, last, &now);
+            }
+        }
+    }
 }
 
 impl Screen for YouTube {
@@ -330,7 +389,7 @@ impl Screen for YouTube {
         match &self.modal {
             HomeModal::Search(f) => ("Go".into(), f.tap.label().into(), if f.s.is_empty() { "Cancel".into() } else { "Del".into() }),
             HomeModal::RelayEdit(f) => ("Save".into(), f.tap.label().into(), if f.s.is_empty() { "Cancel".into() } else { "Del".into() }),
-            HomeModal::Topics(_) | HomeModal::Menu(_) => (String::new(), "Select".into(), "Back".into()),
+            HomeModal::Topics(_) | HomeModal::Menu(..) => (String::new(), "Select".into(), "Back".into()),
             HomeModal::None => {
                 let mid = match self.tab {
                     TabKind::Feed => if self.items.is_empty() { "Search".into() } else { "Watch".into() },
@@ -358,6 +417,7 @@ impl Screen for YouTube {
     }
 
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        self.sync_menu();
         match &mut self.modal {
             HomeModal::Search(f) => {
                 match e {
@@ -416,7 +476,7 @@ impl Screen for YouTube {
                 }
                 return Nav::Stay;
             }
-            HomeModal::Menu(l) => {
+            HomeModal::Menu(l, _) => {
                 if let Some(k) = arrow(e) {
                     l.key(k);
                     return Nav::Stay;
@@ -510,8 +570,9 @@ impl Screen for YouTube {
             }
             Ev::Press(Key::SoftL) => {
                 let mut l = List::new();
-                l.n = self.menu_items().len();
-                self.modal = HomeModal::Menu(l);
+                let tags = self.menu_tags();
+                l.n = tags.len();
+                self.modal = HomeModal::Menu(l, tags);
             }
             Ev::Press(Key::Hash) => {
                 self.modal = HomeModal::Search(Field::new(Mode::Lower, 120));
@@ -557,7 +618,7 @@ impl Screen for YouTube {
     fn advance(&mut self, dt: f64) -> bool {
         let mut mv = self.list.advance(dt);
         match &mut self.modal {
-            HomeModal::Topics(l) | HomeModal::Menu(l) => mv |= l.advance(dt),
+            HomeModal::Topics(l) | HomeModal::Menu(l, _) => mv |= l.advance(dt),
             _ => {}
         }
         if self.search_job.is_some() {
@@ -571,17 +632,19 @@ impl Screen for YouTube {
             let it = VideoItem { id: vid.clone(), title: format!("Video {vid}"), channel: String::new(), duration: String::new(), duration_s: 0, views: String::new(), published: String::new() };
             return self.open_watch(it);
         }
+        self.sync_menu();
         if let Some(rx) = &self.relay_check {
-            if let Ok((ok, media_ok)) = rx.try_recv() {
+            if let Some(res) = poll(rx) {
+                let (ok, media_ok) = res.unwrap_or((false, false));
                 self.relay_ok = ok;
                 self.relay_media = media_ok;
                 self.relay_check = None;
             }
         }
         if let Some(job) = &self.search_job {
-            if let Ok(res) = job.rx.try_recv() {
+            if let Some(res) = poll(&job.rx) {
                 self.search_job = None;
-                match res {
+                match res.and_then(|r| r) {
                     Ok((items, used_relay)) => {
                         if used_relay {
                             self.relay_ok = true;
@@ -598,6 +661,7 @@ impl Screen for YouTube {
             }
         }
         if let Some(job) = &self.thumb_job {
+            // a closed channel just means the thumbnails are done (or lost)
             while let Ok((id, th)) = job.rx.try_recv() {
                 if self.thumbs.len() >= MAX_THUMBS {
                     if let Some(k) = self.thumbs.keys().next().cloned() {
@@ -613,6 +677,7 @@ impl Screen for YouTube {
 
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
+        self.sync_menu();
         // Top tab strip
         let tabs = [(TabKind::Feed, "Feed"), (TabKind::Saved, "Saved"), (TabKind::Offline, "Offline")];
         let tw_each = (W - 2 * GUTTER - 8) / 3;
@@ -722,7 +787,7 @@ impl Screen for YouTube {
 
         // Modals
         if !matches!(self.modal, HomeModal::None) {
-            let menu_items = if matches!(self.modal, HomeModal::Menu(_)) { self.menu_items() } else { Vec::new() };
+            let menu_items = if matches!(self.modal, HomeModal::Menu(..)) { self.menu_items() } else { Vec::new() };
             let topic_entries = if matches!(self.modal, HomeModal::Topics(_)) { self.topic_entries() } else { Vec::new() };
             ui::scrim(g, t);
             match &mut self.modal {
@@ -753,16 +818,18 @@ impl Screen for YouTube {
                     ui::raised(g, t, 14, 24, W - 28, BODY_H - 48);
                     g.tx(&M11, 24, 42, "Topics & Recent", t.dim);
                     l.draw(g, t, 18, 48, W - 36, BODY_H - 78, ROW + 8, |g, i, y, sel| {
-                        let (ref lbl, _, is_recent) = topic_entries[i];
+                        let Some((lbl, _, is_recent)) = topic_entries.get(i) else { return };
+                        let is_recent = *is_recent;
                         let txt = if is_recent { format!("↺ {lbl}") } else { lbl.clone() };
                         g.tx_fit(&M11, 26, y + 14, &txt, W - 56, if sel { t.accent } else if is_recent { t.ink } else { mix(t.ink, t.dim, 220) });
                     });
                 }
-                HomeModal::Menu(l) => {
+                HomeModal::Menu(l, _) => {
                     ui::raised(g, t, 12, 24, W - 24, BODY_H - 48);
                     g.tx(&M11, 22, 42, "YouTube menu", t.dim);
                     l.draw(g, t, 16, 48, W - 32, BODY_H - 78, ROW + 8, |g, i, y, sel| {
-                        g.tx_fit(&M11, 24, y + 14, &menu_items[i].1, W - 52, if sel { t.accent } else { t.ink });
+                        let Some(item) = menu_items.get(i) else { return };
+                        g.tx_fit(&M11, 24, y + 14, &item.1, W - 52, if sel { t.accent } else { t.ink });
                     });
                 }
             }
@@ -774,7 +841,7 @@ impl Screen for YouTube {
 
 enum WatchModal {
     None,
-    Menu(List),
+    Menu(List, Vec<&'static str>),
     Desc { lines: Vec<String>, top: usize },
     Related(List),
 }
@@ -782,7 +849,7 @@ enum WatchModal {
 struct Watch {
     item: VideoItem,
     details: Option<VideoDetails>,
-    details_rx: Option<Receiver<Result<(VideoDetails, bool), String>>>,
+    details_job: Option<DetailsJob>,
     conf: Conf,
     relay_ok: bool,
     relay_media: bool,
@@ -806,7 +873,7 @@ impl Watch {
         Watch {
             item,
             details: None,
-            details_rx: None,
+            details_job: None,
             conf,
             relay_ok,
             relay_media,
@@ -872,6 +939,20 @@ impl Watch {
         }
         v
     }
+
+    fn menu_tags(&self) -> Vec<&'static str> {
+        self.menu_items().iter().map(|x| x.0).collect()
+    }
+
+    /// Re-sync an open menu with the current items (see `resync_menu`).
+    fn sync_menu(&mut self) {
+        if matches!(self.modal, WatchModal::Menu(..)) {
+            let now = self.menu_tags();
+            if let WatchModal::Menu(l, last) = &mut self.modal {
+                resync_menu(l, last, &now);
+            }
+        }
+    }
 }
 
 impl Screen for Watch {
@@ -890,7 +971,7 @@ impl Screen for Watch {
 
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
         match &self.modal {
-            WatchModal::Menu(_) | WatchModal::Related(_) => (String::new(), "Select".into(), "Back".into()),
+            WatchModal::Menu(..) | WatchModal::Related(_) => (String::new(), "Select".into(), "Back".into()),
             WatchModal::Desc { .. } => (String::new(), String::new(), "Back".into()),
             WatchModal::None => {
                 let mid = if self.is_this_playing() {
@@ -910,14 +991,8 @@ impl Screen for Watch {
 
     fn enter(&mut self, cx: &mut Cx) {
         self.saved = load_saved(cx).iter().any(|v| v.id == self.item.id);
-        if self.details.is_none() && self.details_rx.is_none() {
-            let relay = self.conf.relay.clone();
-            let id = self.item.id.clone();
-            let (tx, rx) = channel();
-            let _ = std::thread::Builder::new().name("yt-info".into()).stack_size(512 * 1024).spawn(move || {
-                let _ = tx.send(api::details(&relay, &id, None));
-            });
-            self.details_rx = Some(rx);
+        if self.details.is_none() && self.details_job.is_none() {
+            self.details_job = Some(start_details(self.conf.relay.clone(), self.item.id.clone()));
         }
         if self.poster.is_none() && self.poster_job.is_none() {
             self.poster_job = Some(start_thumbs(self.conf.relay.clone(), self.relay_ok, vec![self.item.id.clone()], W as u32, STAGE_H as u32));
@@ -925,6 +1000,7 @@ impl Screen for Watch {
     }
 
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
+        self.sync_menu();
         self.hud_until = Instant::now() + std::time::Duration::from_secs(4);
         match &mut self.modal {
             WatchModal::Desc { lines, top } => {
@@ -956,7 +1032,7 @@ impl Screen for Watch {
                 }
                 return Nav::Stay;
             }
-            WatchModal::Menu(l) => {
+            WatchModal::Menu(l, _) => {
                 if let Some(k) = arrow(e) {
                     l.key(k);
                     return Nav::Stay;
@@ -1042,8 +1118,9 @@ impl Screen for Watch {
         match e {
             Ev::Press(Key::SoftL) => {
                 let mut l = List::new();
-                l.n = self.menu_items().len();
-                self.modal = WatchModal::Menu(l);
+                let tags = self.menu_tags();
+                l.n = tags.len();
+                self.modal = WatchModal::Menu(l, tags);
             }
             Ev::Press(Key::SoftR) => {
                 if self.fullscreen {
@@ -1122,10 +1199,15 @@ impl Screen for Watch {
     fn advance(&mut self, dt: f64) -> bool {
         let mut mv = false;
         match &mut self.modal {
-            WatchModal::Menu(l) | WatchModal::Related(l) => mv |= l.advance(dt),
+            WatchModal::Menu(l, _) | WatchModal::Related(l) => mv |= l.advance(dt),
             _ => {}
         }
-        if self.is_this_playing() || self.dl_job.is_some() {
+        // Only video needs frames at the stream's rate. Audio playback and
+        // downloads only change a time/KB counter, which the loop's idle
+        // redraw (4x a second, with the tick) already refreshes; a full
+        // redraw + IPC copy every frame would compete with MP3 decode on one core.
+        let st = player::status();
+        if st.active && !st.paused && st.mode == PlayMode::Video && st.video_id == self.item.id {
             mv = true;
         }
         mv
@@ -1135,10 +1217,11 @@ impl Screen for Watch {
         if let Some(mode) = self.pending_autoplay.take() {
             self.start_play(mode, cx);
         }
-        if let Some(rx) = &self.details_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.details_rx = None;
-                if let Ok((d, used_relay)) = res {
+        self.sync_menu();
+        if let Some(job) = &self.details_job {
+            if let Some(res) = poll(&job.rx) {
+                self.details_job = None;
+                if let Ok((d, used_relay)) = res.and_then(|r| r) {
                     if used_relay {
                         self.relay_ok = true;
                     }
@@ -1156,9 +1239,13 @@ impl Screen for Watch {
             }
         }
         if let Some(job) = &self.poster_job {
-            if let Ok((_, th)) = job.rx.try_recv() {
-                self.poster = Some(th);
-                self.poster_job = None;
+            match poll(&job.rx) {
+                Some(Ok((_, th))) => {
+                    self.poster = Some(th);
+                    self.poster_job = None;
+                }
+                Some(Err(_)) => self.poster_job = None,
+                None => {}
             }
         }
         if let Some((seq, fr)) = player::take_frame(self.last_frame_seq) {
@@ -1166,9 +1253,9 @@ impl Screen for Watch {
             self.cur_frame = Some(fr);
         }
         if let Some(dl) = &self.dl_job {
-            if let Ok(res) = dl.done.try_recv() {
+            if let Some(res) = poll(&dl.done) {
                 self.dl_job = None;
-                match res {
+                match res.and_then(|r| r) {
                     Ok(path) => {
                         cx.say("Saved to /sdcard/YouTube");
                         player::stop();
@@ -1195,6 +1282,7 @@ impl Screen for Watch {
 
     fn draw(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
+        self.sync_menu();
         let st = player::status();
         let playing_this = st.active && st.video_id == self.item.id;
 
@@ -1309,15 +1397,16 @@ impl Screen for Watch {
 
         // Modals
         if !matches!(self.modal, WatchModal::None) {
-            let menu_items = if matches!(self.modal, WatchModal::Menu(_)) { self.menu_items() } else { Vec::new() };
+            let menu_items = if matches!(self.modal, WatchModal::Menu(..)) { self.menu_items() } else { Vec::new() };
             ui::scrim(g, t);
             match &mut self.modal {
                 WatchModal::None => {}
-                WatchModal::Menu(l) => {
+                WatchModal::Menu(l, _) => {
                     ui::raised(g, t, 10, 14, W - 20, BODY_H - 28);
                     g.tx(&M11, 20, 32, "Video options", t.dim);
                     l.draw(g, t, 14, 38, W - 28, BODY_H - 58, ROW + 8, |g, i, y, sel| {
-                        g.tx_fit(&M11, 22, y + 14, &menu_items[i].1, W - 48, if sel { t.accent } else { t.ink });
+                        let Some(item) = menu_items.get(i) else { return };
+                        g.tx_fit(&M11, 22, y + 14, &item.1, W - 48, if sel { t.accent } else { t.ink });
                     });
                 }
                 WatchModal::Desc { lines, top } => {
@@ -1333,8 +1422,9 @@ impl Screen for Watch {
                     ui::raised(g, t, 8, 12, W - 16, BODY_H - 24);
                     g.tx(&M11, 18, 30, "Up Next", t.accent);
                     l.draw(g, t, 12, 36, W - 24, BODY_H - 56, 30, |g, i, y, sel| {
-                        g.tx_fit_dir(&M11, 18, y + 12, &rel[i].title, W - 40, if sel { t.accent } else { t.ink });
-                        g.tx_fit(&R11, 18, y + 25, &format!("{} · {}", rel[i].channel, rel[i].duration), W - 40, t.dim);
+                        let Some(r) = rel.get(i) else { return };
+                        g.tx_fit_dir(&M11, 18, y + 12, &r.title, W - 40, if sel { t.accent } else { t.ink });
+                        g.tx_fit(&R11, 18, y + 25, &format!("{} · {}", r.channel, r.duration), W - 40, t.dim);
                     });
                 }
             }
@@ -1370,5 +1460,50 @@ fn blit_scaled_center(g: &mut Canvas, fr: &VideoFrame, bx: i32, by: i32, bw: i32
             row[x as usize] = src_row[sx];
         }
         g.blit(ox, oy + y, dw, 1, &row, dw as usize);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(n: usize, sel: usize) -> List {
+        let mut l = List::new();
+        l.n = n;
+        l.sel = sel;
+        l
+    }
+
+    #[test]
+    fn menu_shrinks_without_dangling_index() {
+        let mut last = vec!["a", "b", "c", "full", "stop"];
+        let mut l = list(5, 4); // "stop" selected
+        resync_menu(&mut l, &mut last, &["a", "b", "c"]);
+        assert_eq!((l.n, l.sel), (3, 2));
+        assert_eq!(last, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn menu_selection_follows_its_item() {
+        let mut last = vec!["search", "topics"];
+        let mut l = list(2, 1); // "topics"
+        resync_menu(&mut l, &mut last, &["now", "search", "topics", "stop"]);
+        assert_eq!((l.n, l.sel), (4, 2));
+        // unchanged set: nothing moves
+        resync_menu(&mut l, &mut last, &["now", "search", "topics", "stop"]);
+        assert_eq!(l.sel, 2);
+        // the selected item vanished: clamped
+        resync_menu(&mut l, &mut last, &["search"]);
+        assert_eq!((l.n, l.sel), (1, 0));
+    }
+
+    #[test]
+    fn poll_maps_disconnect_to_error() {
+        let (tx, rx) = channel::<u8>();
+        assert!(poll(&rx).is_none());
+        tx.send(7).unwrap();
+        assert_eq!(poll(&rx), Some(Ok(7)));
+        drop(tx);
+        assert!(matches!(poll(&rx), Some(Err(_))));
     }
 }

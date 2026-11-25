@@ -219,8 +219,16 @@ impl Wr {
         };
         self.u8(k).u8(key_code(key))
     }
+    /// `keep_awake` came after PROTO 2 shipped and the core and wtui-apps
+    /// are updated separately, so it is an optional trailing byte: written
+    /// only when set, so a cleared one is the old wire format and an old
+    /// core (strict decoder) still takes it. See `Rd::chrome`.
     fn chrome(&mut self, c: &Chrome) -> &mut Self {
-        self.str(&c.title).str(&c.keys.0).str(&c.keys.1).str(&c.keys.2).bool(c.bare).bool(c.keep_awake)
+        self.str(&c.title).str(&c.keys.0).str(&c.keys.1).str(&c.keys.2).bool(c.bare);
+        if c.keep_awake {
+            self.bool(true);
+        }
+        self
     }
     fn status(&mut self, s: &Status) -> &mut Self {
         self.bool(s.up).opt_u8(s.csq).str(&s.oper).opt_u8(s.act).opt_u8(s.creg).opt_u8(s.cgreg).opt_bool(s.cgatt).opt_bool(s.sim).str(&s.apn)
@@ -482,8 +490,13 @@ impl<'a> Rd<'a> {
             _ => return Err(Error::Bad("key event")),
         })
     }
-    fn chrome(&mut self) -> R<Chrome> {
-        Ok(Chrome { title: self.str()?, keys: (self.str()?, self.str()?, self.str()?), bare: self.bool()?, keep_awake: self.bool()? })
+    /// A `Chrome` followed by `after` more bytes in the message. The
+    /// `keep_awake` byte is there only if more than `after` bytes are left
+    /// (an old wtui-apps, or the flag cleared: see `Wr::chrome`).
+    fn chrome(&mut self, after: usize) -> R<Chrome> {
+        let (title, keys, bare) = (self.str()?, (self.str()?, self.str()?, self.str()?), self.bool()?);
+        let keep_awake = if self.b.len() - self.at > after { self.bool()? } else { false };
+        Ok(Chrome { title, keys, bare, keep_awake })
     }
     fn status(&mut self) -> R<Status> {
         Ok(Status {
@@ -727,9 +740,9 @@ impl FromApp {
     pub fn decode(frame: &[u8]) -> Result<FromApp, Error> {
         let (tag, mut r) = body(frame)?;
         let m = match tag {
-            0x81 => FromApp::Ready { chrome: r.chrome()?, kind: r.u8()? },
+            0x81 => FromApp::Ready { chrome: r.chrome(1)?, kind: r.u8()? },
             0x82 => FromApp::Frame { y0: r.u16()?, y1: r.u16()?, more: r.bool()? },
-            0x83 => FromApp::Chrome(r.chrome()?),
+            0x83 => FromApp::Chrome(r.chrome(0)?),
             0x84 => FromApp::Modem(r.req()?),
             0x85 => FromApp::Toast(r.str()?),
             0x86 => FromApp::Notify { kind: NKind::from(r.u8()? as char), title: r.str()?, body: r.str()?, arg: r.str()? },
@@ -934,6 +947,37 @@ mod tests {
         let shot = ToApp::DevAnswer { id: 8, body: vec![0xa5; FB_BYTES] };
         assert!(shot.encode().len() <= MAX_MSG + 4);
         assert_eq!(ToApp::decode(&shot.encode()), Ok(shot));
+    }
+
+    /// The keep-awake byte is optional both ways: the fielded core and
+    /// wtui-apps from before it (no byte) and from 146e18b (always a byte)
+    /// all interoperate with this build.
+    #[test]
+    fn chrome_keep_awake_byte_is_optional() {
+        let c = Chrome { title: "T".into(), keys: ("a".into(), "b".into(), "c".into()), bare: true, keep_awake: false };
+        // the PROTO 2 shape, as an old core's strict decoder expects it
+        let old = |tag: u8, tail: &[u8]| {
+            let mut w = Wr::new(tag);
+            w.str("T").str("a").str("b").str("c").bool(true);
+            for b in tail {
+                w.u8(*b);
+            }
+            w.done()
+        };
+        // a cleared flag is sent in exactly the old shape
+        assert_eq!(FromApp::Chrome(c.clone()).encode(), old(0x83, &[]));
+        assert_eq!(FromApp::Ready { chrome: c.clone(), kind: 4 }.encode(), old(0x81, &[4]));
+        // old senders decode: without the byte, and with it written as 0 or 1
+        assert_eq!(FromApp::decode(&old(0x83, &[])), Ok(FromApp::Chrome(c.clone())));
+        assert_eq!(FromApp::decode(&old(0x83, &[0])), Ok(FromApp::Chrome(c.clone())));
+        let on = Chrome { keep_awake: true, ..c.clone() };
+        assert_eq!(FromApp::decode(&old(0x83, &[1])), Ok(FromApp::Chrome(on.clone())));
+        assert_eq!(FromApp::decode(&old(0x81, &[4])), Ok(FromApp::Ready { chrome: c.clone(), kind: 4 }));
+        assert_eq!(FromApp::decode(&old(0x81, &[0, 4])), Ok(FromApp::Ready { chrome: c, kind: 4 }));
+        assert_eq!(FromApp::decode(&old(0x81, &[1, 4])), Ok(FromApp::Ready { chrome: on, kind: 4 }));
+        // still strict about anything else
+        assert!(FromApp::decode(&old(0x83, &[1, 0])).is_err());
+        assert!(FromApp::decode(&old(0x83, &[2])).is_err());
     }
 
     #[test]

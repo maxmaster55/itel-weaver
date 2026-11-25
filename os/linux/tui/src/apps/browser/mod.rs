@@ -29,7 +29,8 @@ use layout::{FocusAction, InlineImg, LayoutDoc};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::io::Write;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -37,7 +38,13 @@ const MAX_TABS: usize = 4;
 const MAX_INLINE_IMAGES: usize = 8;
 const MAX_HISTORY: usize = 40;
 const TOP_BAR_H: i32 = 22;
-const MAX_DL_BYTES: usize = 4 * 1024 * 1024;
+/// Downloads are streamed to the card, so this bounds card space, not RAM.
+const MAX_DL_BYTES: usize = 64 * 1024 * 1024;
+/// Decoded inline-image pixels held by the whole browser (all tabs).
+const MAX_IMG_TOTAL: usize = 1024 * 1024;
+/// A card write is cut into pieces this big with a short pause between them,
+/// so a burst never keeps the card (and the modem's page faults) waiting.
+const DL_PIECE: usize = 8 * 1024;
 
 const DEFAULT_MARKS: &[(&str, &str)] = &[
     ("DuckDuckGo Lite", "https://lite.duckduckgo.com/lite/"),
@@ -118,10 +125,12 @@ fn push_history(cx: &Cx, hist: &mut Vec<Bookmark>, title: &str, url: &str) {
 // ---------------------------------------------------------------- async jobs
 
 enum PageResult {
-    Html { final_url: String, code: u16, content_type: String, raw_html: String, bytes: usize, truncated: bool },
-    PlainText { final_url: String, code: u16, content_type: String, text: String, bytes: usize },
+    // parse + layout already done on the worker thread; the UI only swaps them in
+    Html { final_url: String, code: u16, content_type: String, raw_html: String, doc: Document, laid: LayoutDoc, bytes: usize, truncated: bool },
+    PlainText { final_url: String, code: u16, content_type: String, doc: Document, laid: LayoutDoc, bytes: usize },
     DirectImage { final_url: String, kind: Kind, bytes: Vec<u8> },
     Downloaded { name: String, kb: usize },
+    DownloadFailed(String),
     Err(String),
 }
 
@@ -136,45 +145,157 @@ impl Drop for PageJob {
     }
 }
 
-fn save_download_unique(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut cand = dir.join(name);
-    let mut final_name = name.to_string();
-    if cand.exists() {
-        let (stem, ext) = match name.rsplit_once('.') {
-            Some((s, e)) => (s, format!(".{e}")),
-            None => (name, String::new()),
-        };
-        for n in 1..=99 {
-            let try_name = format!("{stem}_{n}{ext}");
-            let p = dir.join(&try_name);
-            if !p.exists() {
-                cand = p;
-                final_name = try_name;
-                break;
-            }
-        }
-    }
-    std::fs::write(&cand, bytes).map_err(|e| e.to_string())?;
-    Ok(final_name)
+/// A download being written: bytes go to `<name>.part` and only `finish`
+/// renames it into place, so a cut connection, a full card or a cancel never
+/// leaves a half file under the real name (Drop removes the .part).
+struct PartFile {
+    file: Option<std::fs::File>,
+    part: PathBuf,
+    dir: PathBuf,
+    name: String,
+    written: usize,
 }
 
-fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<String>, jar: CookieJar, dl_dir: PathBuf) -> PageJob {
+impl PartFile {
+    fn create(dir: &std::path::Path, name: &str) -> Result<PartFile, String> {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let taken = |n: &str| dir.join(n).exists() || dir.join(format!("{n}.part")).exists();
+        let name = http::unique_name(name, taken).ok_or("too many files with this name")?;
+        let part = dir.join(format!("{name}.part"));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&part).map_err(|e| e.to_string())?;
+        Ok(PartFile { file: Some(file), part, dir: dir.to_path_buf(), name, written: 0 })
+    }
+
+    fn write(&mut self, chunk: &[u8]) -> Result<(), String> {
+        let f = self.file.as_mut().ok_or("closed")?;
+        let pieces = chunk.chunks(DL_PIECE).count();
+        for (i, p) in chunk.chunks(DL_PIECE).enumerate() {
+            f.write_all(p).map_err(|e| e.to_string())?;
+            if pieces > 1 && i + 1 < pieces {
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+        }
+        self.written += chunk.len();
+        Ok(())
+    }
+
+    /// Sync and rename; returns the final name. Never replaces an existing file
+    /// (one may have appeared since `create`; then the next free name is used).
+    fn finish(mut self) -> Result<String, String> {
+        let f = self.file.take().ok_or("closed")?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        drop(f);
+        let name = http::unique_name(&self.name, |n| self.dir.join(n).exists()).ok_or("too many files with this name")?;
+        std::fs::rename(&self.part, self.dir.join(&name)).map_err(|e| e.to_string())?;
+        Ok(name)
+    }
+}
+
+impl Drop for PartFile {
+    fn drop(&mut self) {
+        if self.file.take().is_some() {
+            let _ = std::fs::remove_file(&self.part);
+        }
+    }
+}
+
+/// Save an already-buffered (complete) body.
+fn save_download_bytes(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let mut pf = PartFile::create(dir, name)?;
+    pf.write(bytes)?;
+    pf.finish()
+}
+
+/// Stream `url` to the card in chunks. Ok only when the body ended cleanly.
+fn stream_download(url: &str, jar: &CookieJar, dir: &std::path::Path, name: &str, cancel: &AtomicBool) -> Result<(String, usize), String> {
+    let mut pf = PartFile::create(dir, name)?;
+    let mut hdrs: Vec<(&str, String)> = vec![("User-Agent", http::BROWSER_UA.into())];
+    if let Some(c) = jar.header_for(url) {
+        hdrs.push(("Cookie", c));
+    }
+    let mut err: Option<String> = None;
+    let res = crate::net::stream_get(url, &hdrs, Some(cancel), &mut |head, chunk| {
+        if cancel.load(Ordering::Relaxed) {
+            err = Some("Cancelled".into());
+            return false;
+        }
+        if !(200..300).contains(&head.code) {
+            err = Some(format!("HTTP {}", head.code));
+            return false;
+        }
+        if chunk.is_empty() {
+            return true;
+        }
+        if pf.written + chunk.len() > MAX_DL_BYTES {
+            err = Some("File too large".into());
+            return false;
+        }
+        match pf.write(chunk) {
+            Ok(()) => true,
+            Err(e) => {
+                err = Some(e);
+                false
+            }
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
+    }
+    res.map_err(|e| e.msg)?;
+    if pf.written == 0 {
+        return Err("Empty file".into());
+    }
+    let n = pf.written;
+    Ok((pf.finish()?, n))
+}
+
+/// Outcome of polling a worker channel. A worker that died (spawn failure,
+/// panic) drops its sender; that must read as an error, not as "still loading".
+enum Poll<T> {
+    Ready(T),
+    Pending,
+    Gone,
+}
+
+fn poll<T>(rx: &Receiver<T>) -> Poll<T> {
+    match rx.try_recv() {
+        Ok(v) => Poll::Ready(v),
+        Err(TryRecvError::Empty) => Poll::Pending,
+        Err(TryRecvError::Disconnected) => Poll::Gone,
+    }
+}
+
+/// Everything a page load needs besides the URL.
+struct LoadOpts {
+    post_body: Option<Vec<u8>>,
+    referer: Option<String>,
+    jar: CookieJar,
+    dl_dir: PathBuf,
+    reader: bool,
+    show_images: bool,
+    /// The user typed a bare domain (no scheme): only then may https fall back to http.
+    bare: bool,
+}
+
+fn start_page_job(url: String, o: LoadOpts) -> PageJob {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
-    let _ = std::thread::Builder::new().name("web-fetch".into()).stack_size(512 * 1024).spawn(move || {
+    let LoadOpts { post_body, referer, jar, dl_dir, reader, show_images, bare } = o;
+    let spawned = std::thread::Builder::new().name("web-fetch".into()).stack_size(512 * 1024).spawn(move || {
         let (method, body, ct) = match &post_body {
             Some(b) => ("POST", b.as_slice(), Some("application/x-www-form-urlencoded")),
             None => ("GET", &[][..], None),
         };
-        let max_bytes = if http::is_downloadable(&url, "") { MAX_DL_BYTES } else { MAX_PAGE_BYTES };
-        let mut res = http::fetch_page(method, &url, body, ct, referer.as_deref(), &jar, max_bytes, Some(&c2));
-        // If HTTPS failed on connect for a plain GET, try HTTP fallback when user didn't hit cancel
-        if res.is_err() && !c2.load(Ordering::Relaxed) && method == "GET" {
-            if let Some(rest) = url.strip_prefix("https://") {
-                if let Ok(r2) = http::fetch_page("GET", &format!("http://{rest}"), &[], None, referer.as_deref(), &jar, max_bytes, Some(&c2)) {
-                    res = Ok(r2);
+        let mut res = http::fetch_page(method, &url, body, ct, referer.as_deref(), &jar, MAX_PAGE_BYTES, Some(&c2));
+        // Plain-http retry only for a bare typed domain and only when we could not
+        // connect; a TLS/certificate error must never be downgraded silently.
+        if let (Err(e), true, true) = (&res, bare && method == "GET", !c2.load(Ordering::Relaxed)) {
+            if http::is_connect_failure(e) {
+                if let Some(rest) = url.strip_prefix("https://") {
+                    if let Ok(r2) = http::fetch_page("GET", &format!("http://{rest}"), &[], None, referer.as_deref(), &jar, MAX_PAGE_BYTES, Some(&c2)) {
+                        res = Ok(r2);
+                    }
                 }
             }
         }
@@ -185,11 +306,20 @@ fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<Strin
                 if ct_low.starts_with("image/") || matches!(kind, Kind::Png | Kind::Jpeg | Kind::Gif | Kind::Bmp) {
                     PageResult::DirectImage { final_url: resp.final_url, kind, bytes: resp.body }
                 } else if resp.code < 400 && http::is_downloadable(&resp.final_url, &resp.content_type) {
+                    // decided from the response's Content-Type too, not just the URL
                     let name = http::download_name(&resp.final_url, &resp.content_type);
-                    let kb = (resp.body.len() + 1023) / 1024;
-                    match save_download_unique(&dl_dir, &name, &resp.body) {
-                        Ok(saved) => PageResult::Downloaded { name: saved, kb },
-                        Err(e) => PageResult::Err(format!("Download failed: {e}")),
+                    let saved = if !resp.truncated {
+                        let n = resp.body.len();
+                        save_download_bytes(&dl_dir, &name, &resp.body).map(|s| (s, n))
+                    } else if method == "GET" {
+                        // the page-sized read stopped short: fetch the whole file as a stream
+                        stream_download(&resp.final_url, &jar, &dl_dir, &name, &c2)
+                    } else {
+                        Err("response too large".into())
+                    };
+                    match saved {
+                        Ok((saved, n)) => PageResult::Downloaded { name: saved, kb: (n + 1023) / 1024 },
+                        Err(e) => PageResult::DownloadFailed(e),
                     }
                 } else {
                     let bytes = resp.body.len();
@@ -198,9 +328,15 @@ fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<Strin
                         || ct_low.contains("xhtml")
                         || (ct_low.is_empty() && (text.contains("<html") || text.contains("<body") || text.contains("</p>") || text.contains("</a>")));
                     if looks_html {
-                        PageResult::Html { final_url: resp.final_url, code: resp.code, content_type: resp.content_type, raw_html: text, bytes, truncated: resp.truncated }
+                        let doc = html::parse(&text, &resp.final_url, reader);
+                        let laid = layout::layout(&doc, &HashMap::new(), show_images);
+                        PageResult::Html { final_url: resp.final_url, code: resp.code, content_type: resp.content_type, raw_html: text, doc, laid, bytes, truncated: resp.truncated }
                     } else {
-                        PageResult::PlainText { final_url: resp.final_url, code: resp.code, content_type: resp.content_type, text, bytes }
+                        let title = http::host_of(&resp.final_url).to_string();
+                        let mut doc = Document { title, base_url: resp.final_url.clone(), ..Default::default() };
+                        doc.blocks.push(html::Block::Code { text });
+                        let laid = layout::layout(&doc, &HashMap::new(), show_images);
+                        PageResult::PlainText { final_url: resp.final_url, code: resp.code, content_type: resp.content_type, doc, laid, bytes }
                     }
                 }
             }
@@ -208,6 +344,8 @@ fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<Strin
         };
         let _ = tx.send(msg);
     });
+    // on spawn failure the closure (and its sender) is dropped, which `poll` reports as Gone
+    drop(spawned);
     PageJob { rx, cancel }
 }
 
@@ -241,13 +379,56 @@ fn start_img_job(urls: Vec<String>, referer: String, jar: CookieJar) -> ImgJob {
             }
             if let Ok(pic) = decode(kind, None, Some(&resp.body)) {
                 let (w, h, px) = fit_copy(&pic, layout::CONTENT_W as u32, 160);
-                if tx.send((url, InlineImg { w, h, px, raw: resp.body, kind })).is_err() {
+                if tx.send((url, InlineImg { w, h, px, kind })).is_err() {
                     break;
                 }
             }
         }
     });
     ImgJob { rx, cancel }
+}
+
+struct ZoomJob {
+    rx: Receiver<Result<(Kind, Vec<u8>), String>>,
+    name: String,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ZoomJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+fn start_zoom_job(url: String, referer: String, jar: CookieJar) -> ZoomJob {
+    let (tx, rx) = channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c2 = cancel.clone();
+    let name = url.rsplit('/').next().unwrap_or("image").split('?').next().unwrap_or("image").to_string();
+    let _ = std::thread::Builder::new().name("web-zoom".into()).stack_size(512 * 1024).spawn(move || {
+        let r = http::fetch_page("GET", &url, &[], None, Some(&referer), &jar, MAX_IMG_BYTES, Some(&c2)).and_then(|resp| {
+            let kind = sniff(&resp.final_url, &resp.body);
+            if resp.code >= 400 || resp.truncated || !matches!(kind, Kind::Png | Kind::Jpeg | Kind::Gif | Kind::Bmp) {
+                Err("Image unavailable".to_string())
+            } else {
+                Ok((kind, resp.body))
+            }
+        });
+        let _ = tx.send(r);
+    });
+    ZoomJob { rx, name, cancel }
+}
+
+/// Keep a list's length and selection in step with the rows it is about to draw.
+fn fit_list(l: &mut List, n: usize) {
+    l.n = n;
+    l.sel = l.sel.min(n.saturating_sub(1));
+}
+
+/// Index of the current tab after tab `closed` was removed (`len` tabs remain).
+fn cur_after_close(cur: usize, closed: usize, len: usize) -> usize {
+    let cur = if closed < cur { cur - 1 } else { cur };
+    cur.min(len.saturating_sub(1))
 }
 
 // ---------------------------------------------------------------- Tab state
@@ -274,6 +455,9 @@ struct Tab {
     img_requested: HashSet<String>,
     img_job: Option<ImgJob>,
     reader_mode: bool,
+    /// Doc/images were freed while another tab was shown; reload on return.
+    evicted: bool,
+    restore_scroll: Option<i32>,
 }
 
 impl Tab {
@@ -302,6 +486,8 @@ impl Tab {
             img_requested: HashSet::new(),
             img_job: None,
             reader_mode: false,
+            evicted: false,
+            restore_scroll: None,
         }
     }
 
@@ -321,7 +507,7 @@ impl Tab {
         self.scroll_anim.snap(self.scroll_y as f64);
     }
 
-    fn load(&mut self, url: String, post_body: Option<Vec<u8>>, push_back: bool, jar: &CookieJar, dl_dir: PathBuf) {
+    fn load(&mut self, url: String, post_body: Option<Vec<u8>>, push_back: bool, jar: &CookieJar, dl_dir: PathBuf, show_images: bool, bare: bool) {
         if push_back && !self.url.is_empty() && self.url != url {
             self.back.push(self.url.clone());
             if self.back.len() > 30 {
@@ -334,17 +520,48 @@ impl Tab {
         self.title = http::host_of(&url).to_string();
         self.err = None;
         self.raw_html = None;
+        self.evicted = false;
+        self.restore_scroll = None;
         self.images.clear();
         self.img_requested.clear();
         self.img_job = None;
         self.snap_scroll(0);
         self.focus = None;
         self.started = Instant::now();
-        self.loading = Some(start_page_job(url, post_body, referer, jar.clone(), dl_dir));
+        let opts = LoadOpts { post_body, referer, jar: jar.clone(), dl_dir, reader: self.reader_mode, show_images, bare };
+        self.loading = Some(start_page_job(url, opts));
     }
 
     fn relayout(&mut self, show_images: bool) {
         self.laid = layout::layout(&self.doc, &self.images, show_images);
+        self.settle_after_layout();
+    }
+
+    /// Swap in a document laid out on the worker thread.
+    fn adopt(&mut self, doc: Document, laid: LayoutDoc) {
+        self.doc = doc;
+        self.laid = laid;
+        self.settle_after_layout();
+    }
+
+    /// Free what a hidden tab holds (page, layout, images, source); it reloads
+    /// when shown again. A tab that is loading keeps its job.
+    fn evict(&mut self) {
+        if self.loading.is_some() || self.url.is_empty() || self.evicted {
+            return;
+        }
+        self.restore_scroll = Some(self.scroll_y);
+        self.raw_html = None;
+        self.images = HashMap::new();
+        self.img_requested = HashSet::new();
+        self.img_job = None;
+        self.doc = Document::default();
+        self.laid = layout::layout(&self.doc, &HashMap::new(), false);
+        self.focus = None;
+        self.evicted = true;
+    }
+
+    fn settle_after_layout(&mut self) {
         let max_s = (self.laid.total_h - view_h()).max(0);
         self.scroll_y = self.scroll_y.clamp(0, max_s);
         self.scroll_anim.snap(self.scroll_y as f64);
@@ -442,6 +659,10 @@ pub struct Browser {
     pending_img_screen: Option<Box<dyn Screen>>,
     initial_url: Option<String>,
     dl_dir: PathBuf,
+    /// Next navigation comes from a bare typed domain (allows the http fallback).
+    bare_next: bool,
+    /// Fetch of the full image for the zoom view (inline images keep only pixels).
+    zoom: Option<ZoomJob>,
 }
 
 impl Browser {
@@ -466,6 +687,8 @@ impl Browser {
             pending_img_screen: None,
             initial_url: url,
             dl_dir: PathBuf::from("/sdcard/Downloads"),
+            bare_next: false,
+            zoom: None,
         }
     }
 
@@ -474,6 +697,48 @@ impl Browser {
     }
     fn tab_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.cur]
+    }
+
+    /// A download is not a page: put the tab back on the page it came from.
+    fn leave_download_url(&mut self) {
+        if let Some(prev) = self.tab_mut().back.pop() {
+            self.tab_mut().url = prev;
+        } else {
+            self.tab_mut().url.clear();
+        }
+    }
+
+    /// Show tab `i`: free the pages of the others and reload this one if its
+    /// page was freed (keeping its scroll position).
+    fn select_tab(&mut self, i: usize) {
+        self.cur = i.min(self.tabs.len() - 1);
+        let cur = self.cur;
+        for (j, t) in self.tabs.iter_mut().enumerate() {
+            if j != cur {
+                t.evict();
+            }
+        }
+        if self.tabs[cur].evicted {
+            let (jar, dl_dir, show_images) = (self.jar.clone(), self.dl_dir.clone(), self.show_images);
+            let t = &mut self.tabs[cur];
+            let (url, scroll) = (t.url.clone(), t.restore_scroll);
+            t.load(url, None, false, &jar, dl_dir, show_images, false);
+            t.restore_scroll = scroll;
+        }
+    }
+
+    fn close_tab(&mut self, i: usize) {
+        if i >= self.tabs.len() || self.tabs.len() < 2 {
+            return;
+        }
+        self.tabs.remove(i);
+        let new_cur = cur_after_close(self.cur, i, self.tabs.len());
+        if i == self.cur {
+            self.select_tab(new_cur);
+        } else {
+            self.cur = new_cur;
+        }
+        self.sync_home_list();
     }
 
     fn sync_home_list(&mut self) {
@@ -500,7 +765,9 @@ impl Browser {
         let dl_dir = self.dl_dir.clone();
         self.find_query.clear();
         self.find_hits.clear();
-        self.tab_mut().load(url, post_body, push_back, &jar, dl_dir);
+        let bare = std::mem::take(&mut self.bare_next) && post_body.is_none();
+        let show_images = self.show_images;
+        self.tab_mut().load(url, post_body, push_back, &jar, dl_dir, show_images, bare);
     }
 
     fn menu_items(&self) -> Vec<(&'static str, String)> {
@@ -594,9 +861,11 @@ impl Browser {
                 }
             }
             FocusAction::Image { src, link } => {
-                if let Some(img) = self.tab().images.get(&src).cloned() {
-                    let name = src.rsplit('/').next().unwrap_or("image").split('?').next().unwrap_or("image");
-                    return Nav::Push(Box::new(ImageView::new(name, img.kind, img.raw.len() as u64, None, Some(img.raw))));
+                if self.tab().images.contains_key(&src) {
+                    // only decoded pixels are kept; fetch the full image for the zoom view
+                    let (referer, jar) = (self.tab().url.clone(), self.jar.clone());
+                    self.zoom = Some(start_zoom_job(src, referer, jar));
+                    cx.say("Loading image...");
                 } else if let Some(href) = link {
                     self.navigate_current(href, None, true);
                 } else {
@@ -668,6 +937,8 @@ impl Browser {
                         self.modal = Modal::None;
                         if !raw.is_empty() {
                             let url = http::smart_url(&raw);
+                            // typed without a scheme but turned into https: may fall back to http
+                            self.bare_next = !raw.starts_with("http://") && !raw.starts_with("https://") && url.starts_with("https://");
                             self.navigate_current(url, None, true);
                         }
                     }
@@ -786,24 +1057,20 @@ impl Browser {
                     Ev::Press(Key::SoftL) => {
                         // Close selected tab (if > 1)
                         let sel = l.sel;
-                        if sel < self.tabs.len() && self.tabs.len() > 1 {
-                            self.tabs.remove(sel);
-                            if self.cur >= self.tabs.len() {
-                                self.cur = self.tabs.len() - 1;
-                            }
-                            l.n = self.tabs.len() + usize::from(self.tabs.len() < MAX_TABS);
-                            l.sel = l.sel.min(l.n.saturating_sub(1));
-                            self.sync_home_list();
+                        self.close_tab(sel);
+                        let n = self.tabs.len() + usize::from(self.tabs.len() < MAX_TABS);
+                        if let Modal::Tabs(l) = &mut self.modal {
+                            fit_list(l, n);
                         }
                     }
                     Ev::Press(Key::Ok) => {
                         let sel = l.sel;
                         self.modal = Modal::None;
                         if sel < self.tabs.len() {
-                            self.cur = sel;
+                            self.select_tab(sel);
                         } else if self.tabs.len() < MAX_TABS {
                             self.tabs.push(Tab::new());
-                            self.cur = self.tabs.len() - 1;
+                            self.select_tab(self.tabs.len() - 1);
                         }
                         self.sync_home_list();
                     }
@@ -1083,10 +1350,10 @@ impl Screen for Browser {
                         }
                         HomeTab::Tabs => {
                             if self.home_list.sel < self.tabs.len() {
-                                self.cur = self.home_list.sel;
+                                self.select_tab(self.home_list.sel);
                             } else if self.tabs.len() < MAX_TABS {
                                 self.tabs.push(Tab::new());
-                                self.cur = self.tabs.len() - 1;
+                                self.select_tab(self.tabs.len() - 1);
                                 self.open_address("");
                             }
                         }
@@ -1177,9 +1444,8 @@ impl Screen for Browser {
             Modal::Menu(l) | Modal::Links(l) | Modal::Tabs(l) | Modal::Bookmarks(l) | Modal::History(l) => moving |= l.advance(dt),
             _ => {}
         }
-        if self.tab().loading.is_some() {
-            moving = true;
-        }
+        // A load does not count as motion: the loop still draws every tick (4 Hz),
+        // which is plenty for the progress sweep and keeps the CPU/IPC idle.
         moving
     }
 
@@ -1190,13 +1456,15 @@ impl Screen for Browser {
         let show_imgs = self.show_images;
         let jar = self.jar.clone();
         // Poll active tab's page fetch
-        let page_done = self.tab().loading.as_ref().and_then(|j| j.rx.try_recv().ok());
+        let page_done = match self.tab().loading.as_ref().map(|j| poll(&j.rx)) {
+            Some(Poll::Ready(r)) => Some(r),
+            Some(Poll::Gone) => Some(PageResult::Err("Page loader stopped unexpectedly".into())),
+            _ => None,
+        };
         if let Some(res) = page_done {
             self.tab_mut().loading = None;
             match res {
-                PageResult::Html { final_url, code, content_type, raw_html, bytes, truncated } => {
-                    let reader = self.tab().reader_mode;
-                    let doc = html::parse(&raw_html, &final_url, reader);
+                PageResult::Html { final_url, code, content_type, raw_html, doc, laid, bytes, truncated } => {
                     let title = if doc.title.is_empty() { http::host_of(&final_url).to_string() } else { doc.title.clone() };
                     push_history(cx, &mut self.history, &title, &final_url);
                     {
@@ -1208,28 +1476,29 @@ impl Screen for Browser {
                         t.bytes = bytes;
                         t.truncated = truncated;
                         t.raw_html = Some(raw_html);
-                        t.doc = doc;
-                        t.relayout(show_imgs);
+                        t.adopt(doc, laid);
+                        if let Some(y) = t.restore_scroll.take() {
+                            t.snap_scroll(y);
+                        }
                         t.focus = t.first_visible_focus();
                         if show_imgs {
                             t.queue_images(&jar);
                         }
                     }
                 }
-                PageResult::PlainText { final_url, code, content_type, text, bytes } => {
-                    let title = http::host_of(&final_url).to_string();
-                    push_history(cx, &mut self.history, &title, &final_url);
-                    let mut doc = Document { title: title.clone(), base_url: final_url.clone(), ..Default::default() };
-                    doc.blocks.push(html::Block::Code { text });
+                PageResult::PlainText { final_url, code, content_type, doc, laid, bytes } => {
+                    push_history(cx, &mut self.history, &doc.title, &final_url);
                     let t = self.tab_mut();
                     t.url = final_url;
-                    t.title = title;
+                    t.title = doc.title.clone();
                     t.code = code;
                     t.content_type = content_type;
                     t.bytes = bytes;
                     t.truncated = false;
-                    t.doc = doc;
-                    t.relayout(show_imgs);
+                    t.adopt(doc, laid);
+                    if let Some(y) = t.restore_scroll.take() {
+                        t.snap_scroll(y);
+                    }
                 }
                 PageResult::DirectImage { final_url, kind, bytes } => {
                     let name = final_url.rsplit('/').next().unwrap_or("image").split('?').next().unwrap_or("image").to_string();
@@ -1243,28 +1512,64 @@ impl Screen for Browser {
                     self.pending_img_screen = Some(Box::new(ImageView::new(&name, kind, sz, None, Some(bytes))));
                 }
                 PageResult::Downloaded { name, kb } => {
-                    if let Some(prev) = self.tab_mut().back.pop() {
-                        self.tab_mut().url = prev;
-                    } else {
-                        self.tab_mut().url.clear();
-                    }
+                    self.leave_download_url();
                     cx.say(format!("Saved {name} ({kb} KB)"));
+                }
+                PageResult::DownloadFailed(e) => {
+                    self.leave_download_url();
+                    cx.say(format!("Download failed: {e}"));
                 }
                 PageResult::Err(e) => {
                     self.tab_mut().err = Some(e);
                 }
             }
         }
-        // Poll inline image loader
-        let mut new_imgs = Vec::new();
-        if let Some(job) = &self.tab().img_job {
-            while let Ok(item) = job.rx.try_recv() {
-                new_imgs.push(item);
+        // Full image for the zoom view
+        let zoom = match self.zoom.as_ref().map(|z| (poll(&z.rx), z.name.clone())) {
+            Some((Poll::Ready(r), name)) => Some((r, name)),
+            Some((Poll::Gone, name)) => Some((Err("Image loader stopped".into()), name)),
+            _ => None,
+        };
+        if let Some((r, name)) = zoom {
+            self.zoom = None;
+            match r {
+                Ok((kind, bytes)) => {
+                    let sz = bytes.len() as u64;
+                    self.pending_img_screen = Some(Box::new(ImageView::new(&name, kind, sz, None, Some(bytes))));
+                }
+                Err(e) => cx.say(e),
             }
         }
+        // Poll inline image loader
+        let mut new_imgs = Vec::new();
+        let mut img_done = false;
+        if let Some(job) = &self.tab().img_job {
+            loop {
+                match poll(&job.rx) {
+                    Poll::Ready(item) => new_imgs.push(item),
+                    Poll::Pending => break,
+                    // the worker finished (or died): nothing more will come
+                    Poll::Gone => {
+                        img_done = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if img_done {
+            self.tab_mut().img_job = None;
+        }
         if !new_imgs.is_empty() {
-            let t = self.tab_mut();
+            let mut total: usize = self.tabs.iter().flat_map(|t| t.images.values()).map(|i| i.px.len() * 2).sum();
+            let t = &mut self.tabs[self.cur];
             for (url, img) in new_imgs {
+                let sz = img.px.len() * 2;
+                if total + sz > MAX_IMG_TOTAL {
+                    // over the budget: stop fetching more for this page
+                    t.img_job = None;
+                    break;
+                }
+                total += sz;
                 t.images.insert(url, img);
             }
             t.relayout(show_imgs);
@@ -1286,6 +1591,7 @@ impl Screen for Browser {
 impl Browser {
     fn draw_home(&mut self, g: &mut Canvas, cx: &Cx) {
         let t = &cx.t;
+        self.sync_home_list();
         // Tab pills: Bookmarks | History | Tabs
         let tabs = [(HomeTab::Bookmarks, "Marks"), (HomeTab::History, "History"), (HomeTab::Tabs, "Tabs")];
         let tw_each = (W - 2 * GUTTER - 8) / 3;
@@ -1314,7 +1620,7 @@ impl Browser {
                         g.icon(CX0, y + 7, &ICON_SEARCH, if sel { t.accent } else { t.dim });
                         g.tx_fit(&M11, CX0 + 20, y + 18, "Search or enter URL...", W - 44, if sel { t.ink } else { t.dim });
                     } else {
-                        let m = &marks[i - 1];
+                        let Some(m) = marks.get(i - 1) else { return };
                         g.icon(CX0, y + 7, &ICON_GLOBE, if sel { t.accent } else { t.dim });
                         g.tx_fit(&M11, CX0 + 20, y + 13, &m.title, W - 44, t.ink);
                         g.tx_fit(&R11, CX0 + 20, y + 24, http::host_of(&m.url), W - 44, t.dim);
@@ -1327,7 +1633,7 @@ impl Browser {
                 } else {
                     let hist = &self.history;
                     self.home_list.draw(g, t, GUTTER, list_y, W - 2 * GUTTER, list_h, 28, |g, i, y, sel| {
-                        let h = &hist[i];
+                        let Some(h) = hist.get(i) else { return };
                         g.icon(CX0, y + 7, &ICON_HISTORY, if sel { t.accent } else { t.dim });
                         g.tx_fit(&M11, CX0 + 20, y + 13, &h.title, W - 44, t.ink);
                         g.tx_fit(&R11, CX0 + 20, y + 24, http::host_of(&h.url), W - 44, t.dim);
@@ -1341,8 +1647,9 @@ impl Browser {
                 self.home_list.draw(g, t, GUTTER, list_y, W - 2 * GUTTER, list_h, 28, |g, i, y, sel| {
                     if i < ntabs {
                         g.icon(CX0, y + 7, &ICON_GLOBE, if i == cur { t.accent } else { t.dim });
-                        g.tx_fit(&M11, CX0 + 20, y + 13, &labels[i].0, W - 44, if sel || i == cur { t.ink } else { t.dim });
-                        g.tx_fit(&R11, CX0 + 20, y + 24, &labels[i].1, W - 44, t.dim);
+                        let Some(lb) = labels.get(i) else { return };
+                        g.tx_fit(&M11, CX0 + 20, y + 13, &lb.0, W - 44, if sel || i == cur { t.ink } else { t.dim });
+                        g.tx_fit(&R11, CX0 + 20, y + 24, &lb.1, W - 44, t.dim);
                     } else {
                         g.icon(CX0, y + 7, &ICON_PLUS, t.accent);
                         g.tx(&M11, CX0 + 20, y + 18, "New tab", t.accent);
@@ -1466,24 +1773,31 @@ impl Browser {
                 field.draw(g, t, 24, 79, 30, super::blink());
             }
             Modal::Menu(l) => {
+                // the item count changes when a load ends; never draw past the new end
+                fit_list(l, menu_items.len());
                 ui::raised(g, t, 10, 12, W - 20, BODY_H - 24);
                 g.tx(&M11, 20, 29, "Browser menu", t.dim);
                 l.draw(g, t, 14, 34, W - 28, BODY_H - 52, ROW + 8, |g, i, y, sel| {
-                    g.tx_fit(&M11, 22, y + 14, &menu_items[i].1, W - 48, if sel { t.accent } else { t.ink });
+                    if let Some(it) = menu_items.get(i) {
+                        g.tx_fit(&M11, 22, y + 14, &it.1, W - 48, if sel { t.accent } else { t.ink });
+                    }
                 });
             }
             Modal::Links(l) => {
                 let links = self.tabs[self.cur].doc.links.clone();
+                fit_list(l, links.len());
                 ui::raised(g, t, 6, 10, W - 12, BODY_H - 20);
                 g.tx(&M11, 16, 27, &format!("{} links", links.len()), t.dim);
                 l.draw(g, t, 10, 32, W - 20, BODY_H - 48, 28, |g, i, y, sel| {
-                    g.tx_fit(&M11, 16, y + 12, &links[i].0, W - 36, if sel { t.accent } else { t.ink });
-                    g.tx_fit(&R11, 16, y + 24, http::host_of(&links[i].1), W - 36, t.dim);
+                    let Some(lk) = links.get(i) else { return };
+                    g.tx_fit(&M11, 16, y + 12, &lk.0, W - 36, if sel { t.accent } else { t.ink });
+                    g.tx_fit(&R11, 16, y + 24, http::host_of(&lk.1), W - 36, t.dim);
                 });
             }
             Modal::Tabs(l) => {
                 let labels: Vec<(String, String)> = self.tabs.iter().map(|tb| (tb.title.clone(), if tb.url.is_empty() { "Start page".into() } else { http::host_of(&tb.url).into() })).collect();
                 let cur = self.cur;
+                fit_list(l, labels.len() + usize::from(labels.len() < MAX_TABS));
                 ui::raised(g, t, 10, 20, W - 20, BODY_H - 40);
                 g.tx(&M11, 20, 37, &format!("Tabs ({}/{MAX_TABS})", labels.len()), t.dim);
                 l.draw(g, t, 14, 42, W - 28, BODY_H - 68, 28, |g, i, y, _| {
@@ -1498,20 +1812,24 @@ impl Browser {
             }
             Modal::Bookmarks(l) => {
                 let marks = self.marks.clone();
+                fit_list(l, marks.len());
                 ui::raised(g, t, 8, 12, W - 16, BODY_H - 24);
                 g.tx(&M11, 18, 29, "Bookmarks", t.dim);
                 l.draw(g, t, 12, 34, W - 24, BODY_H - 52, 28, |g, i, y, sel| {
-                    g.tx_fit(&M11, 18, y + 12, &marks[i].title, W - 40, if sel { t.accent } else { t.ink });
-                    g.tx_fit(&R11, 18, y + 24, http::host_of(&marks[i].url), W - 40, t.dim);
+                    let Some(m) = marks.get(i) else { return };
+                    g.tx_fit(&M11, 18, y + 12, &m.title, W - 40, if sel { t.accent } else { t.ink });
+                    g.tx_fit(&R11, 18, y + 24, http::host_of(&m.url), W - 40, t.dim);
                 });
             }
             Modal::History(l) => {
                 let hist = self.history.clone();
+                fit_list(l, hist.len());
                 ui::raised(g, t, 8, 12, W - 16, BODY_H - 24);
                 g.tx(&M11, 18, 29, "History", t.dim);
                 l.draw(g, t, 12, 34, W - 24, BODY_H - 52, 28, |g, i, y, sel| {
-                    g.tx_fit(&M11, 18, y + 12, &hist[i].title, W - 40, if sel { t.accent } else { t.ink });
-                    g.tx_fit(&R11, 18, y + 24, http::host_of(&hist[i].url), W - 40, t.dim);
+                    let Some(h) = hist.get(i) else { return };
+                    g.tx_fit(&M11, 18, y + 12, &h.title, W - 40, if sel { t.accent } else { t.ink });
+                    g.tx_fit(&R11, 18, y + 24, http::host_of(&h.url), W - 40, t.dim);
                 });
             }
             Modal::Info => {
@@ -1536,5 +1854,54 @@ impl Browser {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_list_clamps_n_and_sel() {
+        let mut l = List::new();
+        l.n = 11;
+        l.sel = 9;
+        fit_list(&mut l, 4);
+        assert_eq!((l.n, l.sel), (4, 3));
+        fit_list(&mut l, 0);
+        assert_eq!((l.n, l.sel), (0, 0));
+    }
+
+    #[test]
+    fn closing_a_tab_keeps_cur_on_the_same_tab() {
+        assert_eq!(cur_after_close(2, 0, 3), 1); // closed before cur: shift down
+        assert_eq!(cur_after_close(1, 2, 3), 1); // closed after cur: unchanged
+        assert_eq!(cur_after_close(2, 2, 2), 1); // closed cur at the end: clamp
+        assert_eq!(cur_after_close(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn dead_worker_is_an_error_not_loading() {
+        let (tx, rx) = channel::<u8>();
+        assert!(matches!(poll(&rx), Poll::Pending));
+        tx.send(1).unwrap();
+        assert!(matches!(poll(&rx), Poll::Ready(1)));
+        drop(tx);
+        assert!(matches!(poll(&rx), Poll::Gone));
+    }
+
+    #[test]
+    fn part_file_is_removed_unless_finished_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("wtui-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut a = PartFile::create(&dir, "f.bin").unwrap();
+        a.write(b"abc").unwrap();
+        assert!(dir.join("f.bin.part").exists());
+        drop(a); // failed/cancelled
+        assert!(!dir.join("f.bin.part").exists() && !dir.join("f.bin").exists());
+        assert_eq!(save_download_bytes(&dir, "f.bin", b"one").unwrap(), "f.bin");
+        assert_eq!(save_download_bytes(&dir, "f.bin", b"two").unwrap(), "f_1.bin");
+        assert_eq!(std::fs::read(dir.join("f.bin")).unwrap(), b"one");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

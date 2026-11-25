@@ -10,13 +10,13 @@ use crate::gfx::{assets::*, mix, rtl, tw, Canvas, Face, W};
 use crate::theme::Theme;
 use std::collections::HashMap;
 
-/// Decoded inline image ready to blit onto the canvas (RGB565).
+/// Decoded inline image ready to blit onto the canvas (RGB565). The compressed
+/// bytes are not kept; zooming refetches them.
 #[derive(Clone)]
 pub struct InlineImg {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u16>,
-    pub raw: Vec<u8>,
     pub kind: crate::apps::fview::sniff::Kind,
 }
 

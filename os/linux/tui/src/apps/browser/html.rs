@@ -62,6 +62,19 @@ pub struct Document {
     pub images: Vec<(String, String)>, // (resolved src, alt)
 }
 
+/// Most blocks one page may produce (bounds layout time and RAM).
+pub const MAX_BLOCKS: usize = 2000;
+
+/// The only way blocks are added, so no tag type can bypass the cap.
+/// Returns false when the block was dropped.
+fn push_block(doc: &mut Document, b: Block) -> bool {
+    if doc.blocks.len() >= MAX_BLOCKS {
+        return false;
+    }
+    doc.blocks.push(b);
+    true
+}
+
 /// Decode a single HTML entity (without `&` and `;`), preserving full Unicode (including Arabic!).
 pub fn decode_entity(e: &str) -> Option<char> {
     Some(match e {
@@ -291,7 +304,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
     let mut block_link: Option<String> = None;
 
     let flush_buf = |doc: &mut Document, buf: &mut String, heading: Option<u8>, in_pre: bool, in_quote: bool, in_li: bool, pending_bullet: &mut Option<String>, block_link: &mut Option<String>| {
-        if doc.blocks.len() > 2000 {
+        if doc.blocks.len() >= MAX_BLOCKS {
             buf.clear();
             return;
         }
@@ -306,16 +319,16 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
         }
         let lnk = block_link.take();
         if let Some(lvl) = heading {
-            doc.blocks.push(Block::Heading { level: lvl, text, link: lnk });
+            push_block(doc, Block::Heading { level: lvl, text, link: lnk });
         } else if in_pre {
-            doc.blocks.push(Block::Code { text });
+            push_block(doc, Block::Code { text });
         } else if in_quote {
-            doc.blocks.push(Block::Quote { text });
+            push_block(doc, Block::Quote { text });
         } else if in_li || pending_bullet.is_some() {
             let bullet = pending_bullet.take().unwrap_or_else(|| "•".into());
-            doc.blocks.push(Block::ListItem { bullet, text, link: lnk });
+            push_block(doc, Block::ListItem { bullet, text, link: lnk });
         } else {
-            doc.blocks.push(Block::Paragraph { text });
+            push_block(doc, Block::Paragraph { text });
         }
     };
 
@@ -419,7 +432,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                 }
                 "hr" if !closing => {
                     flush_buf(&mut doc, &mut buf, heading, in_pre, in_quote, in_li, &mut pending_bullet, &mut block_link);
-                    doc.blocks.push(Block::Rule);
+                    push_block(&mut doc, Block::Rule);
                 }
                 "br" => {
                     if in_pre {
@@ -464,8 +477,8 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                             }
                             if block_link.as_deref() == Some(href.as_str()) {
                                 buf.push_str(&label);
-                            } else if doc.blocks.len() < 2000 {
-                                doc.blocks.push(Block::Link { text: label, href });
+                            } else {
+                                push_block(&mut doc, Block::Link { text: label, href });
                             }
                         }
                     }
@@ -485,7 +498,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                             if doc.images.len() < 40 {
                                 doc.images.push((resolved.clone(), alt.clone()));
                             }
-                            doc.blocks.push(Block::Image { src: resolved, alt: alt.clone(), link: cur_link.clone() });
+                            push_block(&mut doc, Block::Image { src: resolved, alt: alt.clone(), link: cur_link.clone() });
                         } else if !alt.is_empty() && cur_link.is_some() {
                             cur_link_text.push_str(&alt);
                         }
@@ -522,21 +535,21 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                             let label = if !val.is_empty() { val.clone() } else if !ph.is_empty() { ph } else { "Submit".into() };
                             let ci = doc.controls.len();
                             doc.controls.push(FormControl { form_idx: fidx, name: cname, value: val, kind: ControlKind::Submit { label } });
-                            doc.blocks.push(Block::Control(ci));
+                            push_block(&mut doc, Block::Control(ci));
                         }
                         "checkbox" => {
                             flush_buf(&mut doc, &mut buf, heading, in_pre, in_quote, in_li, &mut pending_bullet, &mut block_link);
                             let ci = doc.controls.len();
                             let v = if val.is_empty() { "on".into() } else { val };
                             doc.controls.push(FormControl { form_idx: fidx, name: cname, value: v, kind: ControlKind::Checkbox { checked: has_attr(raw_tag, "checked") } });
-                            doc.blocks.push(Block::Control(ci));
+                            push_block(&mut doc, Block::Control(ci));
                         }
                         "radio" => {
                             flush_buf(&mut doc, &mut buf, heading, in_pre, in_quote, in_li, &mut pending_bullet, &mut block_link);
                             let ci = doc.controls.len();
                             let v = if val.is_empty() { "on".into() } else { val };
                             doc.controls.push(FormControl { form_idx: fidx, name: cname, value: v.clone(), kind: ControlKind::Radio { checked: has_attr(raw_tag, "checked"), value: v } });
-                            doc.blocks.push(Block::Control(ci));
+                            push_block(&mut doc, Block::Control(ci));
                         }
                         "reset" | "file" => {}
                         _ => {
@@ -544,7 +557,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                             let ci = doc.controls.len();
                             let placeholder = if !ph.is_empty() { ph } else if !cname.is_empty() { cname.clone() } else { "Enter text".into() };
                             doc.controls.push(FormControl { form_idx: fidx, name: cname, value: val, kind: ControlKind::Text { password: ty == "password", placeholder } });
-                            doc.blocks.push(Block::Control(ci));
+                            push_block(&mut doc, Block::Control(ci));
                         }
                     }
                 }
@@ -555,7 +568,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                     let ph = attr(raw_tag, "placeholder").unwrap_or_else(|| if cname.is_empty() { "Text".into() } else { cname.clone() });
                     let ci = doc.controls.len();
                     doc.controls.push(FormControl { form_idx: fidx, name: cname, value: String::new(), kind: ControlKind::Textarea { placeholder: ph } });
-                    doc.blocks.push(Block::Control(ci));
+                    push_block(&mut doc, Block::Control(ci));
                     in_textarea = Some(ci);
                 }
                 "textarea" if closing => {
@@ -567,7 +580,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                     let cname = attr(raw_tag, "name").unwrap_or_default();
                     let ci = doc.controls.len();
                     doc.controls.push(FormControl { form_idx: fidx, name: cname, value: String::new(), kind: ControlKind::Select { options: Vec::new(), selected: 0 } });
-                    doc.blocks.push(Block::Control(ci));
+                    push_block(&mut doc, Block::Control(ci));
                     in_select = Some(ci);
                 }
                 "select" if closing => {
@@ -605,7 +618,7 @@ pub fn parse(html: &str, page_url: &str, reader_mode: bool) -> Document {
                         let label = if label.is_empty() { "Submit".into() } else { label };
                         let ci = doc.controls.len();
                         doc.controls.push(FormControl { form_idx: fidx, name: cname, value: val, kind: ControlKind::Submit { label } });
-                        doc.blocks.push(Block::Control(ci));
+                        push_block(&mut doc, Block::Control(ci));
                     }
                 }
                 _ => {}
@@ -796,5 +809,12 @@ mod tests {
         let doc = parse(&html, "https://example.com/", true);
         assert!(!doc.links.iter().any(|(l, _)| l == "Menu"));
         assert!(doc.blocks.iter().any(|b| matches!(b, Block::Heading { text, .. } if text == "Story")));
+    }
+
+    #[test]
+    fn block_cap_holds_for_every_block_kind() {
+        let page = format!("<body>{}{}{}</body>", "<hr>".repeat(5000), "<img src=\"/a.png\">".repeat(5000), "<form><input type=\"submit\"></form>".repeat(3000));
+        let doc = parse(&page, "https://site.test/", false);
+        assert!(doc.blocks.len() <= MAX_BLOCKS, "{}", doc.blocks.len());
     }
 }

@@ -67,7 +67,8 @@ impl CookieJar {
                     match k.as_str() {
                         "domain" => {
                             let d = v.trim_start_matches('.').to_ascii_lowercase();
-                            if !d.is_empty() && domain_matches(&req_host, &d) {
+                            // a dot-less value ("com") would be sent to every site under it
+                            if cookie_domain_ok(&d) && domain_matches(&req_host, &d) {
                                 domain = d;
                             }
                         }
@@ -137,6 +138,12 @@ fn default_cookie_path(req_path: &str) -> String {
     }
 }
 
+/// A cookie `Domain=` (leading dot already stripped) must name at least two
+/// labels, so `com`, `` and `.` never scope a cookie to a whole TLD.
+fn cookie_domain_ok(d: &str) -> bool {
+    !d.starts_with('.') && !d.ends_with('.') && d.contains('.')
+}
+
 fn domain_matches(host: &str, domain: &str) -> bool {
     let h = host.to_ascii_lowercase();
     let d = domain.to_ascii_lowercase();
@@ -176,6 +183,18 @@ pub fn smart_url(input: &str) -> String {
         }
     }
     format!("{SEARCH_URL}{}", net::url_encode(s))
+}
+
+/// True when `err` (from `net`) is a connect/DNS failure, the only case where
+/// a bare typed domain may retry over plain http. TLS and certificate errors
+/// never qualify: falling back there would silently defeat the verification.
+pub fn is_connect_failure(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    const TLS: [&str; 7] = ["cert", "tls", "alert", "handshake", "peer", "invalid", "issuer"];
+    if TLS.iter().any(|t| e.contains(t)) {
+        return false;
+    }
+    ["no dns answer", "connection refused", "unreachable", "timed out", "no route"].iter().any(|t| e.contains(t))
 }
 
 /// Backwards-compatible alias for fixing bare URLs.
@@ -295,18 +314,49 @@ pub fn is_downloadable(url: &str, content_type: &str) -> bool {
         .any(|ext| path.ends_with(ext))
 }
 
+/// Longest file name (bytes) we create; FAT allows 255 UTF-16 units, keep room
+/// for `_NN` and `.part`.
+const MAX_NAME_BYTES: usize = 96;
+
+/// Make `raw` a safe single path component: no separators or control/FAT-reserved
+/// characters, no leading dots or spaces, at most `MAX_NAME_BYTES` bytes cut on a
+/// char boundary (UTF-8 kept). Empty when nothing usable is left.
+pub fn sanitize_name(raw: &str) -> String {
+    let mapped: String = raw
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let trimmed = mapped.trim_start_matches(['.', ' ']).trim_end_matches(['.', ' ']);
+    let mut out = String::new();
+    for c in trimmed.chars() {
+        if out.len() + c.len_utf8() > MAX_NAME_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// First of `name`, `stem_1.ext` .. `stem_99.ext` for which `taken` is false;
+/// None when all are taken (the caller fails rather than overwrite).
+pub fn unique_name(name: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
+    if !taken(name) {
+        return Some(name.to_string());
+    }
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    (1..=99).map(|n| format!("{stem}_{n}{ext}")).find(|c| !taken(c))
+}
+
 /// Safe filename derived from a download URL and Content-Type.
 pub fn download_name(url: &str, content_type: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or("");
-    let raw = path.rsplit('/').next().unwrap_or("").trim();
-    let safe: String = raw
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-        .take(48)
-        .collect();
-    let safe = safe.trim_matches('.');
+    let raw = percent_decode(path.rsplit('/').next().unwrap_or("").trim());
+    let safe = sanitize_name(&raw);
     if !safe.is_empty() && safe.contains('.') {
-        return safe.to_string();
+        return safe;
     }
     let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let ext = match ct.as_str() {
@@ -319,8 +369,26 @@ pub fn download_name(url: &str, content_type: &str) -> String {
         "application/wasm" => "wasm",
         _ => "bin",
     };
-    let stem = if safe.is_empty() { "download" } else { safe };
-    format!("{stem}.{ext}")
+    let stem = if safe.is_empty() { "download" } else { safe.as_str() };
+    sanitize_name(&format!("{stem}.{ext}"))
+}
+
+/// `%XX` escapes to bytes (invalid UTF-8 replaced), so a UTF-8 name survives.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |x: u8| (x as char).to_digit(16);
+        if b[i] == b'%' && i + 2 < b.len() && hex(b[i + 1]).is_some() && hex(b[i + 2]).is_some() {
+            out.push((hex(b[i + 1]).unwrap() * 16 + hex(b[i + 2]).unwrap()) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -381,7 +449,41 @@ mod tests {
         assert!(is_downloadable("https://example.com/app.wasm", ""));
         assert!(!is_downloadable("https://example.com/index.html", "text/html; charset=utf-8"));
         assert!(!is_downloadable("https://example.com/pic.jpg", "image/jpeg"));
-        assert_eq!(download_name("https://example.com/a/b/my track.mp3?x=1", "audio/mpeg"), "my_track.mp3");
+        assert_eq!(download_name("https://example.com/a/b/my track.mp3?x=1", "audio/mpeg"), "my track.mp3");
         assert_eq!(download_name("https://example.com/dl?id=9", "application/pdf"), "dl.pdf");
+    }
+
+    #[test]
+    fn cookie_domain_needs_a_dot() {
+        let jar = CookieJar::new();
+        jar.store("https://a.example.com/", &["x=1; Domain=com".into(), "y=1; Domain=.".into(), "z=1; Domain=..com".into()]);
+        // all rejected: they fall back to host-only cookies for a.example.com
+        assert!(jar.header_for("https://other.com/").is_none());
+        assert!(jar.header_for("https://b.example.com/").is_none());
+        assert!(cookie_domain_ok("example.com") && !cookie_domain_ok("com") && !cookie_domain_ok(""));
+    }
+
+    #[test]
+    fn http_fallback_only_for_connect_failures() {
+        assert!(is_connect_failure("example.com: no DNS answer"));
+        assert!(is_connect_failure("example.com: Connection refused (os error 111)"));
+        assert!(!is_connect_failure("invalid peer certificate: UnknownIssuer"));
+        assert!(!is_connect_failure("received fatal alert: HandshakeFailure"));
+        assert!(!is_connect_failure("Cancelled"));
+    }
+
+    #[test]
+    fn names_are_sanitised_and_unique() {
+        assert_eq!(sanitize_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(sanitize_name(".hidden"), "hidden");
+        assert_eq!(sanitize_name("a/b\\c.txt"), "a_b_c.txt");
+        assert_eq!(sanitize_name("..."), "");
+        let long = "é".repeat(200);
+        let s = sanitize_name(&long);
+        assert!(s.len() <= 96 && s.chars().all(|c| c == 'é'));
+        assert_eq!(download_name("https://x.org/caf%C3%A9.pdf", ""), "café.pdf");
+        assert_eq!(unique_name("a.txt", |_| false).as_deref(), Some("a.txt"));
+        assert_eq!(unique_name("a.txt", |n| n == "a.txt" || n == "a_1.txt").as_deref(), Some("a_2.txt"));
+        assert_eq!(unique_name("a.txt", |_| true), None);
     }
 }

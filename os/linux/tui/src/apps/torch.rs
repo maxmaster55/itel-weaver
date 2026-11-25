@@ -33,8 +33,10 @@ impl Screen for Torch {
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
         (String::new(), if self.on { "Off".into() } else { "On".into() }, "Back".into())
     }
+    // The LED stays lit with the screen off, so the torch must not hold the
+    // screen on (or the keys unlocked): pocket presses and battery.
     fn keeps_awake(&self) -> bool {
-        self.on
+        false
     }
     fn enter(&mut self, _cx: &mut Cx) {
         self.on = std::fs::read_to_string(LED).map(|s| s.trim() != "0").unwrap_or(false);

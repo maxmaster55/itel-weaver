@@ -357,26 +357,60 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    # Streamed bodies (/audio, /video) are sent chunked: the last, empty chunk
+    # is written only when the stream really ended, so the phone can tell
+    # the end of a track from a dropped tunnel (both close the connection).
+    def start_chunked(self, ctype, code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    def write_chunk(self, data):
+        if data:  # an empty chunk would end the body
+            self.wfile.write(b"%x\r\n" % len(data) + data + b"\r\n")
+            self.wfile.flush()
+
+    def end_chunked(self):
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
     def proxy_upstream(self):
         """Stream response directly from --upstream residential relay."""
         target = f"{UPSTREAM_URL}{self.path}"
         req = urllib.request.Request(target, headers={"User-Agent": "WeaverOS-yt-relay/1"})
+        sent = False  # a response has begun: never fall back onto it
         try:
             with urllib.request.urlopen(req, timeout=45) as resp:
-                self.send_response(resp.status)
                 ct = resp.headers.get("Content-Type", "application/octet-stream")
-                self.send_header("Content-Type", ct)
                 cl = resp.headers.get("Content-Length")
-                if cl:
-                    self.send_header("Content-Length", cl)
-                self.send_header("Connection", "close")
-                self.end_headers()
+                # an upstream that frames its body (chunked: http.client raises
+                # IncompleteRead on a cut) is passed on chunked, with the end
+                # marker only after a clean end; an unframed (old) upstream
+                # stays unframed, so its cut is not dressed up as an end
+                chunked = bool(resp.chunked) and not cl
+                sent = True
+                if chunked:
+                    self.start_chunked(ct, resp.status)
+                else:
+                    self.send_response(resp.status)
+                    self.send_header("Content-Type", ct)
+                    if cl:
+                        self.send_header("Content-Length", cl)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
                 while True:
                     chunk = resp.read(2048)
                     if not chunk:
                         break
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
+                    if chunked:
+                        self.write_chunk(chunk)
+                    else:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                if chunked:
+                    self.end_chunked()
             return True
         except urllib.error.HTTPError as e:
             body = e.read()
@@ -390,6 +424,11 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return True
         except Exception as e:
+            if sent:
+                # cut mid-body: close without the end marker (the phone resumes)
+                sys.stderr.write(f"[yt-relay] upstream cut ({e})\n")
+                self.close_connection = True
+                return True
             sys.stderr.write(f"[yt-relay] upstream failed ({e}), falling back locally\n")
             return False
 
@@ -486,19 +525,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not first:
                     self.send_json(502, {"error": "Audio transcode produced no data"})
                     return
-                self.send_response(200)
-                self.send_header("Content-Type", "audio/mpeg")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(first)
-                self.wfile.flush()
+                self.start_chunked("audio/mpeg")
+                self.write_chunk(first)
                 while True:
                     chunk = proc.stdout.read(2048)
                     if not chunk:
                         break
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, socket.timeout):
+                    self.write_chunk(chunk)
+                # ffmpeg failing mid-stream (upstream URL expired, network)
+                # also ends its output: only a clean exit is the track's end
+                if proc.wait(timeout=10) == 0:
+                    self.end_chunked()
+            except (BrokenPipeError, ConnectionResetError, socket.timeout, subprocess.TimeoutExpired):
                 pass
             finally:
                 kill_proc_tree(proc)
@@ -596,12 +634,8 @@ class Handler(BaseHTTPRequestHandler):
                 if next_a is None and next_v is None:
                     self.send_json(502, {"error": "Video transcode produced no data"})
                     return
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(struct.pack("<4sHHHHI", b"WYT1", vw, vh, fps_x10, 22050, dur_s))
-                self.wfile.flush()
+                self.start_chunked("application/octet-stream")
+                self.write_chunk(struct.pack("<4sHHHHI", b"WYT1", vw, vh, fps_x10, 22050, dur_s))
                 # PTS-ordered merge: always emit whichever stream has the earlier PTS!
                 while next_a is not None or next_v is not None:
                     if next_v is None or (next_a is not None and next_a[1] <= next_v[1]):
@@ -611,12 +645,12 @@ class Handler(BaseHTTPRequestHandler):
                         kind, pts, payload = next_v
                         next_v = vq.get(timeout=25)
                     hdr = struct.pack("<BII", kind, pts & 0xFFFFFFFF, len(payload))
-                    self.wfile.write(hdr)
-                    self.wfile.write(payload)
-                    self.wfile.flush()
-                self.wfile.write(struct.pack("<BII", 3, 0, 0))
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, socket.timeout, queue.Empty):
+                    self.write_chunk(hdr + payload)
+                # both encoders must have finished cleanly for this to be the end
+                if aproc.wait(timeout=10) == 0 and vproc.wait(timeout=10) == 0:
+                    self.write_chunk(struct.pack("<BII", 3, 0, 0))
+                    self.end_chunked()
+            except (BrokenPipeError, ConnectionResetError, socket.timeout, queue.Empty, subprocess.TimeoutExpired):
                 pass
             finally:
                 stop_ev.set()

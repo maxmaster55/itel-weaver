@@ -105,12 +105,29 @@ struct Cache {
     weather: Option<WeatherData>,
     prayers: Option<PrayerTimes>,
     updated_hm: String,
+    /// Local date (`yyyymmdd`) the prayer times were fetched for; 0 = unknown
+    /// (old cache files), which counts as stale.
+    #[serde(default)]
+    prayers_ymd: u32,
 }
 
 impl Default for Cache {
     fn default() -> Self {
-        Cache { city: default_city(), weather: None, prayers: None, updated_hm: String::new() }
+        Cache { city: default_city(), weather: None, prayers: None, updated_hm: String::new(), prayers_ymd: 0 }
     }
+}
+
+/// Today's local date as `yyyymmdd`.
+fn today_ymd() -> u32 {
+    let t = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    (tm.tm_year as u32 + 1900) * 10000 + (tm.tm_mon as u32 + 1) * 100 + tm.tm_mday as u32
+}
+
+/// Cached prayer times are only good for the day they were fetched for.
+fn prayers_stale(fetched_ymd: u32, today: u32) -> bool {
+    fetched_ymd != today
 }
 
 fn load_cache(cx: &Cx) -> Cache {
@@ -150,8 +167,9 @@ pub fn wmo_label(code: u8) -> &'static str {
 
 fn clean_hhmm(s: &str) -> String {
     let t = s.split_whitespace().next().unwrap_or(s).trim();
-    if t.len() >= 5 && t.as_bytes()[2] == b':' {
-        t[..5].to_string()
+    // `get` (not `[..5]`): a multi-byte char inside the first 5 bytes must not panic
+    if let (Some(h5), true) = (t.get(..5), t.as_bytes().get(2) == Some(&b':')) {
+        h5.to_string()
     } else {
         t.to_string()
     }
@@ -492,6 +510,7 @@ impl Screen for Weather {
                                 self.cache.city = city;
                                 self.cache.weather = None;
                                 self.cache.prayers = None;
+                                self.cache.prayers_ymd = 0;
                                 save_cache(cx, &self.cache);
                                 self.modal = Modal::None;
                                 self.refresh();
@@ -530,15 +549,14 @@ impl Screen for Weather {
         if let Modal::Cities { list, .. } = &mut self.modal {
             mv |= list.advance(dt);
         }
-        if self.fetch.is_some() || self.geo.is_some() {
-            mv = true;
-        }
+        // The "Sync..." dots and "Searching" text change at the 4 Hz idle
+        // redraw; no need to pin the loop at frame rate while waiting on 2G.
         mv
     }
 
     fn tick(&mut self, cx: &mut Cx) -> Nav {
         if let Some(job) = &self.fetch {
-            if let Ok(out) = job.rx.try_recv() {
+            if let Some(out) = poll_job(&job.rx, |e| FetchOutcome { weather: Err(e.clone()), prayers: Err(e) }) {
                 self.fetch = None;
                 let mut any_ok = false;
                 let mut first_err: Option<String> = None;
@@ -552,6 +570,7 @@ impl Screen for Weather {
                 match out.prayers {
                     Ok(p) => {
                         self.cache.prayers = Some(p);
+                        self.cache.prayers_ymd = today_ymd();
                         any_ok = true;
                     }
                     Err(e) => {
@@ -571,7 +590,7 @@ impl Screen for Weather {
             }
         }
         if let Some(job) = &self.geo {
-            if let Ok(res) = job.rx.try_recv() {
+            if let Some(res) = poll_job(&job.rx, Err) {
                 self.geo = None;
                 match res {
                     Ok(cities) => {
@@ -721,7 +740,10 @@ impl Weather {
         };
 
         let (hh, mm, _) = crate::local_hm();
-        let next = next_prayer(pt, hh, mm);
+        // Yesterday's times: no countdown (it would count to a time that has
+        // passed), until a refresh succeeds.
+        let stale = prayers_stale(self.cache.prayers_ymd, today_ymd());
+        let next = if stale { None } else { next_prayer(pt, hh, mm) };
 
         // Next-prayer countdown highlight banner
         let by = 44;
@@ -730,6 +752,9 @@ impl Weather {
         if let Some((_, name, time, mins)) = &next {
             g.tx(&M11, GUTTER + 10, by + 15, &format!("Next: {name} at {time}"), t.accent);
             g.tx(&R11, GUTTER + 10, by + 29, &format!("In {}  ·  {}", format_countdown(*mins), pt.date_label), t.dim);
+        } else if stale {
+            g.tx(&M11, GUTTER + 10, by + 15, "Old times (not today)", t.danger);
+            g.tx(&R11, GUTTER + 10, by + 29, &format!("{}  ·  OK refresh", pt.date_label), t.dim);
         } else {
             g.tx(&M11, GUTTER + 10, by + 22, &pt.date_label, t.ink);
         }
@@ -751,9 +776,43 @@ impl Weather {
     }
 }
 
+/// Poll a job channel; a closed one (thread failed to spawn or panicked)
+/// becomes an error result built by `lost` instead of an endless spinner.
+fn poll_job<T>(rx: &std::sync::mpsc::Receiver<T>, lost: impl FnOnce(String) -> T) -> Option<T> {
+    use std::sync::mpsc::TryRecvError;
+    match rx.try_recv() {
+        Ok(v) => Some(v),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(lost("fetch stopped unexpectedly".into())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_hhmm_is_panic_free() {
+        assert_eq!(clean_hhmm("05:12 (EET)"), "05:12");
+        assert_eq!(clean_hhmm("5:12"), "5:12");
+        assert_eq!(clean_hhmm("ab:\u{20ac}"), "ab:\u{20ac}"); // a 3-byte char straddles byte 5
+        assert_eq!(clean_hhmm("a:"), "a:");
+    }
+
+    #[test]
+    fn cached_prayers_stale_unless_today() {
+        assert!(!prayers_stale(20261125, 20261125));
+        assert!(prayers_stale(20261124, 20261125));
+        assert!(prayers_stale(0, 20261125));
+    }
+
+    #[test]
+    fn closed_channel_becomes_error() {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<u8, String>>();
+        assert!(poll_job(&rx, Err).is_none());
+        drop(tx);
+        assert!(matches!(poll_job(&rx, Err), Some(Err(_))));
+    }
 
     #[test]
     fn parses_open_meteo_and_aladhan_json() {
