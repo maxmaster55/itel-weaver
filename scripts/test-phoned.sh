@@ -276,4 +276,14 @@ run_guard_tests() {
 }
 run_guard_tests; fails=$?
 
+# lte_failed: only LTE asserts count, two within 30 min switch to GSM for this boot
+LTE_OFF=$(mktemp -u); LTE=1; lte_fails=0; lte_fail_at=0
+lte_failed "mocord stopped: !! dsp assert 0x1c20 dspintisr.c" 100; check "lte_failed: GSM DSP assert is not an LTE failure" "1 1" "$? $LTE"
+lte_failed "mocord stopped: !! assert nam.c:0x37fb" 100; check "lte_failed: first LTE assert keeps LTE" "1 1" "$? $LTE"
+lte_failed "mocord stopped: !! assert LTE_ADX" 3000; check "lte_failed: a second one 30 min later starts over" "1 1" "$? $LTE"
+lte_failed "mocord stopped: !! mar_pal_mimoon" 3100; check "lte_failed: two close together fall back" "0 0" "$? $LTE"
+check "lte_failed: the fallback is remembered" yes "$([ -f "$LTE_OFF" ] && echo yes || echo no)"
+lte_failed "mocord stopped: !! assert nam.c" 3200; check "lte_failed: nothing to do in GSM mode" 1 $?
+rm -f "$LTE_OFF"; LTE=0
+
 [ $fails = 0 ] && echo "all passed" || { echo "$fails failed"; exit 1; }

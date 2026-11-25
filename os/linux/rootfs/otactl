@@ -1,0 +1,287 @@
+#!/bin/sh
+# otactl: install a staged WeaverOS update, and undo it if the new system does
+# not stay up. Everything that writes the phone's own UserImg from the phone
+# goes through here (the System update screen, automatic updates, rollback).
+#
+#   otactl install    install $OTA/pending.conf (staged by scripts/ota-relay.py):
+#                     verify every file, write UserImg, swap the card programs,
+#                     start a trial, reboot. Prints "STEP text" lines, then
+#                     "DONE reboot|modem|apps" or "FAIL text".
+#                     Exit 0 done, 1 refused with nothing changed, 3 the image
+#                     write stopped half way (keep the phone on, run it again).
+#   otactl boot       init, once the card is mounted: counts the boots of a
+#                     trial; the 4th boot without a confirm rolls back
+#   otactl crash      getty-loop, when the interface died right after starting:
+#                     the 3rd time in a trial rolls back
+#   otactl confirm    getty-loop, when the interface has stayed up: ends the trial
+#   otactl rollback [WHY]   put the previous image and card programs back
+#
+# Only UserImg is ever written (wota has no other target), and only with a
+# sha256 that the staged manifest names. A write that stops half way is
+# finished by `wota write ... repair`: Linux runs from RAM, so the phone keeps
+# working until then, but it must not be powered off.
+#
+# Files in $OTA (/sdcard/.weaveros/ota):
+#   pending.conf     staged update: id, title, notes, image + sha256,
+#                    apps_stage/phoned_stage/mocord_stage + *_sha256
+#   user-linux.bin   copy of the image that is installed
+#   prev/            what the last update replaced (rollback source)
+#   trial.conf       an update that booted but is not confirmed yet
+#   installed.conf   id and sha256 of the last installed update
+#   bad-ids          updates that were rolled back: never offered again
+#   history.log      one line per install, confirm and rollback
+#
+# OTACTL_* override the paths and commands for scripts/test-otactl.sh.
+OTA=${OTACTL_OTA:-/sdcard/.weaveros/ota}
+CARD=${OTACTL_CARD:-/sdcard/.weaveros}
+ALLOW=${OTACTL_ALLOW:-/sys/module/ums9117_nand/parameters/allow_write}
+WOTA=${OTACTL_WOTA:-wota}
+RUN=${OTACTL_RUN:-/run}
+BOOT_LIMIT=3
+CRASH_LIMIT=3
+WLOG=$RUN/otactl-wota.log
+TRIAL=$OTA/trial.conf
+
+step() { echo "STEP $*"; }
+note() { echo "$(date '+%F %T') $*" >>"$OTA/history.log"; }
+
+# first value of KEY in a key=value FILE; the text is never evaluated
+conf_get() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -n 1 | tr -d '\r'; }
+
+ok_sha() {
+    [ ${#1} = 64 ] || return 1
+    case $1 in *[!0-9a-f]*) return 1 ;; esac
+}
+ok_id() {
+    [ -n "$1" ] || return 1
+    case $1 in *[!A-Za-z0-9._-]*) return 1 ;; esac
+}
+# a staged file: inside $OTA, no "..", no characters a shell could act on
+ok_path() {
+    case $1 in "$OTA"/*) ;; *) return 1 ;; esac
+    case $1 in *..*|*[!A-Za-z0-9/._-]*) return 1 ;; esac
+}
+sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+allow_off() { [ -e "$ALLOW" ] && echo 0 >"$ALLOW" 2>/dev/null; }
+
+# Write IMAGE (sha256 SHA) to UserImg. 0 written and compared; 1 refused
+# before anything was erased; 3 stopped after an erase.
+flash() {
+    echo 1 >"$ALLOW" 2>/dev/null || { echo "cannot enable writes" >"$WLOG"; return 1; }
+    $WOTA write "$1" "$2" >"$WLOG" 2>&1
+    rc=$?
+    n=0
+    # `wota write` rewrites only the blocks that differ and ends with a
+    # compare of the whole partition, so a repeat picks up where it stopped
+    while [ $rc != 0 ] && grep -q ': erase' "$WLOG" && [ $n -lt 2 ]; do
+        n=$((n + 1))
+        $WOTA write "$1" "$2" repair >>"$WLOG" 2>&1
+        rc=$?
+    done
+    allow_off
+    [ $rc = 0 ] && return 0
+    grep -q ': erase' "$WLOG" && return 3
+    return 1
+}
+
+# the card programs an update can replace: name, then its path under $CARD
+BINS="wtui-apps:bin/wtui-apps phoned:mocord/phoned mocord:mocord/mocord"
+bin_path() {
+    for b in $BINS; do
+        [ "${b%%:*}" = "$1" ] && { echo "$CARD/${b#*:}"; return 0; }
+    done
+    return 1
+}
+# replace DST with SRC so that a power cut leaves the old or the new file
+swap_in() {
+    cp -f "$1" "$2.new" && chmod +x "$2.new" && sync && mv -f "$2.new" "$2"
+}
+
+reboot_now() {
+    if [ -n "${OTACTL_REBOOT:-}" ]; then
+        $OTACTL_REBOOT
+        return
+    fi
+    (sh "$CARD/mocord/phoned" stop >/dev/null 2>&1
+     sync
+     sleep 1
+     reboot -f) >/dev/null 2>&1 &
+}
+
+install() {
+    P=$OTA/pending.conf
+    fail() { code=$1; shift; echo "FAIL $*"; exit "$code"; }
+    [ -f "$P" ] || fail 1 "no update is staged"
+    id=$(conf_get "$P" id)
+    title=$(conf_get "$P" title)
+    image=$(conf_get "$P" image)
+    sha=$(conf_get "$P" sha256)
+    ok_id "$id" || fail 1 "the update has no valid id"
+    grep -qxF "$id" "$OTA/bad-ids" 2>/dev/null &&
+        fail 1 "this update was rolled back on this phone"
+
+    step "Checking the files"
+    if [ -n "$image" ]; then
+        ok_path "$image" && ok_sha "$sha" || fail 1 "bad image entry in the update"
+        [ "$(sha_of "$image")" = "$sha" ] || fail 1 "the system image is damaged: it will be sent again"
+    fi
+    bins=""
+    for b in $BINS; do
+        name=${b%%:*}
+        key=${name#wtui-}
+        f=$(conf_get "$P" "${key}_stage")
+        [ -n "$f" ] || continue
+        s=$(conf_get "$P" "${key}_sha256")
+        ok_path "$f" && ok_sha "$s" || fail 1 "bad $name entry in the update"
+        [ "$(sha_of "$f")" = "$s" ] || fail 1 "$name is damaged: it will be sent again"
+        bins="$bins $name"
+    done
+    [ -n "$image$bins" ] || fail 1 "the update is empty"
+    mkdir -p "$OTA/prev" || fail 1 "cannot write the card"
+
+    prev_image=""
+    prev_sha=""
+    if [ -n "$image" ]; then
+        # the image that is installed now becomes the rollback copy: a rename,
+        # not an 18 MB card copy (heavy card writes stall the modem)
+        if [ -f "$OTA/user-linux.bin" ]; then
+            mv -f "$OTA/user-linux.bin" "$OTA/prev/user-linux-prev.bin" || fail 1 "cannot write the card"
+            prev_image=$OTA/prev/user-linux-prev.bin
+            prev_sha=$(sha_of "$prev_image")
+        fi
+        step "Writing the system"
+        flash "$image" "$sha"
+        rc=$?
+        if [ $rc != 0 ]; then
+            [ -n "$prev_image" ] && mv -f "$prev_image" "$OTA/user-linux.bin"
+            why=$(grep -v '^ *$' "$WLOG" 2>/dev/null | tail -n 1)
+            note "install $id failed ($rc): $why"
+            [ $rc = 3 ] && fail 3 "the write stopped half way: $why"
+            fail 1 "$why"
+        fi
+    fi
+
+    done_bins=""
+    for name in $bins; do
+        step "Updating $name"
+        dst=$(bin_path "$name")
+        f=$(conf_get "$P" "${name#wtui-}_stage")
+        cp -f "$dst" "$OTA/prev/$name.prev" 2>/dev/null
+        if ! swap_in "$f" "$dst"; then
+            # the image is in and matches; the card is the problem. The trial
+            # still starts, so a system that cannot run with the old programs
+            # is rolled back.
+            note "install $id: could not replace $name"
+            continue
+        fi
+        rm -f "$f"
+        done_bins="$done_bins $name"
+    done
+
+    if [ -n "$image" ]; then
+        mv -f "$image" "$OTA/user-linux.bin"
+        {
+            echo "id=$id"
+            echo "prev_image=$prev_image"
+            echo "prev_sha=$prev_sha"
+            echo "bins=${done_bins# }"
+            echo "boots=0"
+        } >"$TRIAL.new" && mv -f "$TRIAL.new" "$TRIAL"
+    fi
+    {
+        echo "id=$id"
+        echo "sha256=$sha"
+        echo "time=$(date '+%F %T')"
+    } >"$OTA/installed.conf.new" && mv -f "$OTA/installed.conf.new" "$OTA/installed.conf"
+    rm -f "$P"
+    note "installed $id $title"
+    sync
+    if [ -n "$image" ]; then
+        echo "DONE reboot"
+        reboot_now
+    else
+        case " $done_bins " in
+        *" phoned "*|*" mocord "*)
+            echo "DONE modem"
+            [ -n "${OTACTL_REBOOT:-}" ] || (sh "$CARD/mocord/phoned" restart >/dev/null 2>&1 &)
+            ;;
+        *) echo "DONE apps" ;;
+        esac
+    fi
+}
+
+rollback() {
+    why=${1:-asked}
+    [ -f "$TRIAL" ] || { echo "no trial to roll back"; return 1; }
+    id=$(conf_get "$TRIAL" id)
+    prev_image=$(conf_get "$TRIAL" prev_image)
+    prev_sha=$(conf_get "$TRIAL" prev_sha)
+    # never offered again, whatever happens next
+    grep -qxF "$id" "$OTA/bad-ids" 2>/dev/null || echo "$id" >>"$OTA/bad-ids"
+    for name in $(conf_get "$TRIAL" bins); do
+        dst=$(bin_path "$name") || continue
+        [ -f "$OTA/prev/$name.prev" ] && swap_in "$OTA/prev/$name.prev" "$dst"
+    done
+    if ok_path "$prev_image" && ok_sha "$prev_sha" && [ "$(sha_of "$prev_image")" = "$prev_sha" ]; then
+        flash "$prev_image" "$prev_sha"
+        rc=$?
+        if [ $rc != 0 ]; then
+            # the trial stays: the next boot tries again
+            note "rollback of $id ($why): image write failed ($rc)"
+            return 1
+        fi
+        mv -f "$prev_image" "$OTA/user-linux.bin"
+        note "rolled back $id ($why)"
+    else
+        note "rolled back $id ($why): programs only, no previous image on the card"
+    fi
+    rm -f "$OTA/installed.conf"
+    mv -f "$TRIAL" "$OTA/trial.rolledback"
+    sync
+    reboot_now
+}
+
+boot() {
+    [ -f "$TRIAL" ] || return 0
+    n=$(conf_get "$TRIAL" boots)
+    case $n in ''|*[!0-9]*) n=0 ;; esac
+    n=$((n + 1))
+    if [ $n -gt $BOOT_LIMIT ]; then
+        rollback "not confirmed after $BOOT_LIMIT boots"
+        return
+    fi
+    { grep -v '^boots=' "$TRIAL"; echo "boots=$n"; } >"$TRIAL.new" && mv -f "$TRIAL.new" "$TRIAL"
+}
+
+crash() {
+    [ -f "$TRIAL" ] || return 0
+    c=$(cat "$RUN/otactl-crashes" 2>/dev/null)
+    case $c in ''|*[!0-9]*) c=0 ;; esac
+    c=$((c + 1))
+    echo $c >"$RUN/otactl-crashes"
+    [ $c -ge $CRASH_LIMIT ] && rollback "the interface died $c times at start"
+    return 0
+}
+
+confirm() {
+    [ -f "$TRIAL" ] || return 0
+    id=$(conf_get "$TRIAL" id)
+    rm -f "$TRIAL" "$RUN/otactl-crashes"
+    note "confirmed $id"
+    sync
+}
+
+trap allow_off EXIT
+trap 'exit 130' INT TERM
+case ${1:-} in
+install) install ;;
+boot) boot ;;
+crash) crash ;;
+confirm) confirm ;;
+rollback) rollback "${2:-asked}" ;;
+*)
+    echo "usage: otactl install | boot | crash | confirm | rollback [WHY]" >&2
+    exit 2
+    ;;
+esac

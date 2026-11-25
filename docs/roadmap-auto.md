@@ -2,9 +2,10 @@
 
 Autonomous improvement cycles pick the highest-value item below, implement it,
 run the full test/clippy/size/ARM-build gates, commit & push with `docs/handoff.md`,
-and stage the verified update onto `/sdcard/.weaveros/ota/pending.conf` so the
-phone displays **"Update ready — Update now / Later"** (never force-rebooting
-without the owner's tap on the phone!).
+and publish the update (`scripts/ota-publish.py`, `scripts/ota-push-relay.sh`). The
+relay stages it on the phone, which shows **"Update ready: Update now / Later"**, or
+installs it at night on the charger when Settings > Auto update is on (trial boot
+and rollback: `os/linux/rootfs/otactl`).
 
 ## Completed
 - [x] Full HTTPS/gzip/cookies/forms/inline-images/tabs/RTL **Browser** (`7ee9290`)

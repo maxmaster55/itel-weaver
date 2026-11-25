@@ -471,6 +471,10 @@ fn main() {
     let mut last_hs = Instant::now();
     let mut last_ota = Instant::now();
     let mut ota_prompted = String::new();
+    // an update the core is installing by itself (apps::ota::auto_ok), and the
+    // one it tried last: a failed one waits for the next start of the interface
+    let mut ota_job: Option<(String, std::sync::mpsc::Receiver<apps::ota::Step>)> = None;
+    let mut ota_auto_tried = String::new();
     let mut animating = true;
     let debug = std::env::var_os("WTUI_DEBUG").is_some();
     let mut swallow: Option<Key> = None;
@@ -761,15 +765,61 @@ fn main() {
                     cx.say("Roaming: mobile data off");
                 }
             }
-            if last_ota.elapsed() >= Duration::from_secs(15) {
+            // Staged system updates: every 15 s awake (the prompt), every
+            // 5 min asleep (an automatic install).
+            if last_ota.elapsed() >= Duration::from_secs(if cx.asleep { 300 } else { 15 }) {
                 last_ota = Instant::now();
-                if !cx.asleep && !cx.locked && cx.calls.is_empty() && cx.clock.ringing == 0 && sh.top().kind() == Kind::Home {
+                if !host {
+                    if let Some(id) = apps::ota::take_rolled_back() {
+                        cx.notifs.post(notif::NKind::Info, "Update rolled back", format!("{id} did not start properly. The previous system is back."), "");
+                    }
+                }
+                let quiet = cx.calls.is_empty() && cx.clock.ringing == 0;
+                if ota_job.is_some() {
+                } else if !cx.asleep && !cx.locked && quiet && sh.top().kind() == Kind::Home {
                     if let Some(pkg) = apps::ota::pending_unseen(&cx.data, host) {
                         if pkg.id != ota_prompted {
                             ota_prompted = pkg.id.clone();
                             cx.notifs.post(notif::NKind::Info, "System update ready", pkg.title.clone(), apps::notifs::OTA_TAG);
                             sh.apply(Nav::Push(Box::new(apps::ota::OtaScreen::prompt(pkg))), &mut cx);
                         }
+                    }
+                } else if matches!(sh.top().kind(), Kind::Home | Kind::Lock) && apps::ota::auto_ok(&cx, cx.last_key.elapsed().as_secs()) {
+                    if let Some(pkg) = apps::ota::load_pending(&cx.data, host).filter(|p| p.id != ota_auto_tried) {
+                        ota_auto_tried = pkg.id.clone();
+                        ota_job = Some((pkg.title.clone(), apps::ota::start_install(pkg, cx.data.clone(), host)));
+                    }
+                }
+            }
+            // An automatic install: woken in the middle, the owner gets its
+            // screen (which takes over the channel); else its end is an alert.
+            if let Some((title, rx)) = ota_job.take() {
+                use std::sync::mpsc::TryRecvError;
+                if !cx.asleep {
+                    sh.apply(Nav::Push(Box::new(apps::ota::OtaScreen::running(rx))), &mut cx);
+                } else {
+                    let mut end = None;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(apps::ota::Step::Progress(_)) => {}
+                            Ok(apps::ota::Step::Done(_)) => end = Some(("System updated", title.clone())),
+                            Ok(apps::ota::Step::Fail(why, half)) => {
+                                let keep_on = if half { " Keep the phone on and open Settings > System update." } else { "" };
+                                end = Some(("Update failed", format!("{why}.{keep_on}")));
+                            }
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                end.get_or_insert(("Update failed", "the installer stopped".into()));
+                                break;
+                            }
+                        }
+                        if end.is_some() {
+                            break;
+                        }
+                    }
+                    match end {
+                        Some((head, body)) => cx.notifs.post(notif::NKind::Info, head, body, apps::notifs::OTA_TAG),
+                        None => ota_job = Some((title, rx)),
                     }
                 }
             }

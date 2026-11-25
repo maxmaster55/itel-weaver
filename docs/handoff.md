@@ -2,7 +2,28 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-25 (Weather & Prayer App + Browser Downloads/Spring Scroll + YouTube Autoplay/Keep-Awake + OTA Staging)
+## Latest handoff — 2026-11-25, later (Claude: checked agy's state, automatic OTA with rollback, stability fixes)
+
+Checked against the code, the relay and the phone, not against the notes below.
+
+### What was actually true
+- **The phone is offline** (no tunnel on dubai-vm, no USB) and has been since agy's v3 (`08dd1ce`) flash and `reboot -f` at about 04:49 UTC. Which image it runs, and why it has not come back, is **unknown**. First thing when it is reachable: `/tmp/phoned.log`, `/sdcard/.weaveros/log/phoned.log`, `wota verify /sdcard/.weaveros/ota/user-linux.bin`, and `LTE=` in `modem.conf` (agy left `LTE=1` staged on 2026-11-24, and LTE fails after a warm reboot).
+- **Nothing was "armed" on dubai-vm.** `~/.local/bin/ota-auto-stage.py` died at start with a Python SyntaxError (`/tmp/ota-auto-stage.log`). The v4 bundle (`146e18b`, `e9107110...`) was built but never staged.
+- Tests at `146e18b` did pass (261 unit + 3 ignored, 14 integration).
+- `146e18b` changed the core-to-apps `Chrome` message without a protocol bump: an old core with the new `wtui-apps` (or the reverse) fails every app launch. See "Stability fixes".
+
+### Automatic OTA (new)
+- **`os/linux/rootfs/otactl`** (in the image as `/bin/otactl`, tests `scripts/test-otactl.sh`, also run under busybox ash): the one place that installs an update on the phone.
+  - `install`: checks every sha256, writes UserImg first (`wota write`, and `wota write ... repair` by itself if a write stops half way), then swaps the card programs, starts a trial, reboots. Exit 3 = half written, keep the phone on and run it again.
+  - Trial: `otactl boot` (init) counts boots, `otactl confirm` (getty-loop, interface up 2 minutes) ends it. A 4th unconfirmed boot, or the interface dying 3 times within 30 s of starting, rolls back to the previous image and card programs, lists the id in `ota/bad-ids` and reboots. It cannot help when the new kernel does not reach init: that still needs the USB hold-key reflash.
+- **`wtui`** (`apps/ota.rs`, `bin/wtui.rs`): the screen runs `otactl install` and shows its steps; a half-written flash shows "Do NOT power off" with Retry (it used to say "Nothing broken"). New setting **Settings > Auto update** (`auto_update`, on by default): a staged update installs by itself when the phone is asleep, untouched for 10 minutes, between 01:00 and 05:00, and on the charger with 30% (or holding 60%). A rolled-back update posts an alert and is never offered again.
+- **PC and relay** (`scripts/otalib.py`, `ota-publish.py`, `ota-relay.py`, `ota-relay-sup.sh`, `ota-push-relay.sh`, tests `scripts/test-ota-relay.py`; `ota-stage-edge.py` is gone):
+  1. `scripts/ota-publish.py --id ID --title T --notes "a;b" --image user-linux.bin --base PREV.bin --apps wtui-apps [--phoned ..] [--mocord ..] --out DIR`
+  2. `scripts/ota-push-relay.sh DIR` copies it to `~/ota/bundles/` on dubai-vm and starts the stager there.
+  3. The stager waits for the phone's tunnel, sends only what differs (image delta when the phone's installed copy is a known base, resumable 128 KB chunks), and writes `pending.conf`. It never flashes or reboots.
+  - It needs the phone's devlink token in `~/ota/devlink.token` on the relay (mode 600) and, on the phone, Settings > Developer: "Agent: files" and "Agent: Linux shell" on. **The token is not on the PC or the relay** (agy passed it on a command line), so the stager waits for it.
+
+## Previous handoff — 2026-11-25 (Weather & Prayer App + Browser Downloads/Spring Scroll + YouTube Autoplay/Keep-Awake + OTA Staging)
 
 ### 0c. Weather & Prayer App, Browser/YouTube/OTA Smoothness & Staged OTA v4 (2026-11-25)
 - **Live Phone OTA State (`2026-11-25 07:23 EET`):**

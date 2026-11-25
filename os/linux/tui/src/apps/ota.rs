@@ -1,18 +1,17 @@
-//! On-phone OTA Update prompt & safe installer ("Update now / Later").
+//! System updates on the phone: the "Update now / Later" prompt, the Settings
+//! page, and updates that install by themselves at night.
 //!
-//! An update staged by the PC / autonomous agent writes a manifest to
-//! `/sdcard/.weaveros/ota/pending.conf` (or `<data>/ota_pending.conf` on host).
-//! `wtui` checks it periodically when awake on Home (never during a call, lock,
-//! or alarm) and shows a Rune modal with "What's new", battery safety check,
-//! and clear **Update now** / **Later** actions.
+//! `scripts/ota-relay.py` stages an update on the card and writes its manifest
+//! to `/sdcard/.weaveros/ota/pending.conf` (`<data>/ota_pending.conf` on a PC).
+//! The core looks for it: awake on Home it shows the prompt; asleep on the
+//! charger at night it installs without asking when Settings > Auto update is
+//! on ([`auto_ok`]).
 //!
-//! Safety invariants:
-//! - NEVER touches BOOT0, BOOT1, KernelImg, or NV. Only `/dev/userimg` via
-//!   `wota write` + `wota verify`, and card binaries under `/sdcard/.weaveros/`.
-//! - Always verifies SHA-256 before installing and restores
-//!   `/sys/module/ums9117_nand/parameters/allow_write` to `0` on every exit path.
-//! - Refuses to install during an active call or below 15% battery (unplugged).
-//! - Keeps rollback copies in `/sdcard/.weaveros/ota/prev/`.
+//! The install itself is `/bin/otactl install` (os/linux/rootfs/otactl): it
+//! checks every sha256, writes only UserImg (finishing a half-written flash by
+//! itself), swaps the card programs and starts a trial. A new system that does
+//! not stay up is rolled back by `otactl` at boot; such an update is listed in
+//! `bad-ids` and never offered again.
 
 use crate::app::{Cx, Kind, Nav, Screen};
 use crate::gfx::{assets::*, Canvas, W};
@@ -116,10 +115,50 @@ fn snooze_path(data: &Path) -> PathBuf {
     data.join("ota_snoozed.txt")
 }
 
-/// Read the staged update manifest, if any.
+fn bad_ids_path(data: &Path, host: bool) -> PathBuf {
+    if host {
+        data.join("ota_bad_ids")
+    } else {
+        PathBuf::from(OTA_DIR).join("bad-ids")
+    }
+}
+
+/// The staged update, if any. One that was rolled back on this phone
+/// (`bad-ids`, written by otactl) is not an update any more.
 pub fn load_pending(data: &Path, host: bool) -> Option<Pending> {
     let text = std::fs::read_to_string(pending_path(data, host)).ok()?;
-    Pending::parse(&text)
+    let pkg = Pending::parse(&text)?;
+    let bad = std::fs::read_to_string(bad_ids_path(data, host)).unwrap_or_default();
+    (!bad.lines().any(|l| l.trim() == pkg.id)).then_some(pkg)
+}
+
+/// The update otactl rolled back since the last look, once: its id. The
+/// marker is removed, so the owner is told one time.
+pub fn take_rolled_back() -> Option<String> {
+    let marker = Path::new(OTA_DIR).join("trial.rolledback");
+    let text = std::fs::read_to_string(&marker).ok()?;
+    let _ = std::fs::remove_file(&marker);
+    let id = crate::conf::pairs(&text).find(|(k, _)| *k == "id").map(|(_, v)| v.trim().to_string());
+    Some(id.unwrap_or_default())
+}
+
+/// Whether a staged update may install by itself now: Auto update is on, the
+/// phone is asleep and has not been touched for ten minutes, nothing is
+/// ringing, it is night (01:00 to 05:00), and the battery is on the charger
+/// with 30% or holds 60%.
+pub fn auto_ok(cx: &Cx, idle_s: u64) -> bool {
+    let (hour, _, _) = crate::local_hm();
+    cx.prefs.auto_update
+        && cx.asleep
+        && idle_s >= 600
+        && cx.calls.is_empty()
+        && cx.clock.ringing == 0
+        && (1..5).contains(&hour)
+        && match cx.batt {
+            (Some(p), true) => p >= 30,
+            (Some(p), false) => p >= 60,
+            (None, _) => false,
+        }
 }
 
 /// Returns `Some(pkg)` only if there is a staged update whose `id` has not been
@@ -158,171 +197,93 @@ pub fn recent_history(data: &Path, host: bool) -> Vec<String> {
         .collect()
 }
 
-// ---------------------------------------------------------------- installer worker
+// ---------------------------------------------------------------- installer
 
-#[derive(Clone, Debug)]
-enum Step {
+/// The installer in the image (os/linux/rootfs/otactl).
+const OTACTL: &str = "/bin/otactl";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
     Progress(String),
     Done(String),
-    Fail(String),
+    /// What went wrong, and whether the system image is half written (the
+    /// phone must stay on until a retry finishes it).
+    Fail(String, bool),
 }
 
-fn valid_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn safe_path(p: &str) -> bool {
-    !p.is_empty()
-        && p.starts_with('/')
-        && !p.contains("..")
-        && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
-}
-
-fn run_sh(cmd: &str) -> Result<String, String> {
-    let out = std::process::Command::new("/bin/sh").args(["-c", cmd]).output().map_err(|e| e.to_string())?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    if out.status.success() {
-        Ok(stdout)
-    } else {
-        let msg = stderr.lines().chain(stdout.lines()).rev().find(|l| !l.trim().is_empty()).unwrap_or("command failed");
-        Err(msg.trim().to_string())
+/// One line of otactl's output.
+fn step_of(line: &str) -> Option<Step> {
+    let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+    match kind {
+        "STEP" => Some(Step::Progress(format!("{rest}..."))),
+        "DONE" => Some(Step::Done(
+            match rest {
+                "reboot" => "Restarting...",
+                "modem" => "Installed. Modem restarting",
+                _ => "Update installed",
+            }
+            .into(),
+        )),
+        "FAIL" => Some(Step::Fail(rest.into(), false)),
+        _ => None,
     }
 }
 
-fn check_sha_file(path: &str, want: &str) -> Result<(), String> {
-    if want.is_empty() {
-        return Ok(());
+fn install(pkg: &Pending, data: &Path, host: bool, tx: &std::sync::mpsc::Sender<Step>) -> Step {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    if host {
+        let _ = tx.send(Step::Progress("Checking the files (PC test)...".into()));
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let _ = std::fs::remove_file(pending_path(data, true));
+        let _ = std::fs::write(history_path(data, true), format!("{} {}\n", pkg.id, pkg.title));
+        return Step::Done(if pkg.needs_reboot() { "Installed (PC test: no restart)" } else { "Update installed" }.into());
     }
-    if !valid_hex64(want) || !safe_path(path) {
-        return Err("Invalid update manifest checksum or path".into());
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(OTACTL);
+    cmd.arg("install").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // niced: the sha256 and the flash are minutes of CPU the modem must not
+    // wait for (busybox here has no `nice` applet)
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::nice(10);
+            Ok(())
+        });
     }
-    let out = run_sh(&format!("sha256sum '{path}'"))?;
-    let got = out.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
-    if got != want {
-        return Err(format!("Checksum mismatch on {path}"));
-    }
-    Ok(())
-}
-
-fn start_install(pkg: Pending, data: PathBuf, host: bool) -> Receiver<Step> {
-    let (tx, rx) = channel();
-    let _ = std::thread::Builder::new().name("ota-apply".into()).stack_size(256 * 1024).spawn(move || {
-        let res = (|| -> Result<String, String> {
-            if host {
-                let _ = tx.send(Step::Progress("Verifying package (host test)...".into()));
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                let _ = std::fs::remove_file(pending_path(&data, true));
-                let _ = std::fs::write(history_path(&data, true), format!("{} {}\n", pkg.id, pkg.title));
-                return Ok(if pkg.needs_reboot() { "Installed (host test — reboot skipped)".into() } else { "Update installed!".into() });
-            }
-
-            // 1. Verify every staged artifact before touching anything live
-            let _ = tx.send(Step::Progress("Verifying SHA-256 checksums...".into()));
-            if !pkg.apps_stage.is_empty() {
-                if !safe_path(&pkg.apps_stage) {
-                    return Err("Unsafe apps_stage path".into());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return Step::Fail(format!("cannot start the installer: {e}"), false),
+    };
+    let (mut done, mut why) = (None, None);
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            match step_of(&line) {
+                Some(Step::Fail(m, _)) => why = Some(m),
+                Some(d @ Step::Done(_)) => done = Some(d),
+                Some(p) => {
+                    let _ = tx.send(p);
                 }
-                check_sha_file(&pkg.apps_stage, &pkg.apps_sha256)?;
-            }
-            if !pkg.phoned_stage.is_empty() {
-                if !safe_path(&pkg.phoned_stage) {
-                    return Err("Unsafe phoned_stage path".into());
-                }
-                check_sha_file(&pkg.phoned_stage, &pkg.phoned_sha256)?;
-            }
-            if !pkg.mocord_stage.is_empty() {
-                if !safe_path(&pkg.mocord_stage) {
-                    return Err("Unsafe mocord_stage path".into());
-                }
-                check_sha_file(&pkg.mocord_stage, &pkg.mocord_sha256)?;
-            }
-            if pkg.needs_reboot() {
-                if !safe_path(&pkg.image) || !valid_hex64(&pkg.sha256) {
-                    return Err("Invalid UserImg path or sha256".into());
-                }
-                check_sha_file(&pkg.image, &pkg.sha256)?;
-            }
-
-            let _ = run_sh("mkdir -p /sdcard/.weaveros/ota/prev");
-
-            // 2. Install card apps binary if staged
-            if !pkg.apps_stage.is_empty() {
-                let _ = tx.send(Step::Progress("Updating apps (wtui-apps)...".into()));
-                run_sh(&format!(
-                    "cp -f /sdcard/.weaveros/bin/wtui-apps /sdcard/.weaveros/ota/prev/wtui-apps.prev 2>/dev/null || true; \
-                     cp -f '{}' /sdcard/.weaveros/bin/wtui-apps.new && chmod +x /sdcard/.weaveros/bin/wtui-apps.new && \
-                     mv -f /sdcard/.weaveros/bin/wtui-apps.new /sdcard/.weaveros/bin/wtui-apps && rm -f '{}'",
-                    pkg.apps_stage, pkg.apps_stage
-                ))?;
-            }
-
-            // 3. Install phoned / mocord if staged
-            if !pkg.phoned_stage.is_empty() {
-                let _ = tx.send(Step::Progress("Updating modem manager (phoned)...".into()));
-                run_sh(&format!(
-                    "cp -f /sdcard/.weaveros/mocord/phoned /sdcard/.weaveros/ota/prev/phoned.prev 2>/dev/null || true; \
-                     cp -f '{}' /sdcard/.weaveros/mocord/phoned.new && chmod +x /sdcard/.weaveros/mocord/phoned.new && \
-                     mv -f /sdcard/.weaveros/mocord/phoned.new /sdcard/.weaveros/mocord/phoned && rm -f '{}'",
-                    pkg.phoned_stage, pkg.phoned_stage
-                ))?;
-            }
-            if !pkg.mocord_stage.is_empty() {
-                let _ = tx.send(Step::Progress("Updating modem engine (mocord)...".into()));
-                run_sh(&format!(
-                    "cp -f /sdcard/.weaveros/mocord/mocord /sdcard/.weaveros/ota/prev/mocord.prev 2>/dev/null || true; \
-                     cp -f '{}' /sdcard/.weaveros/mocord/mocord.new && chmod +x /sdcard/.weaveros/mocord/mocord.new && \
-                     mv -f /sdcard/.weaveros/mocord/mocord.new /sdcard/.weaveros/mocord/mocord && rm -f '{}'",
-                    pkg.mocord_stage, pkg.mocord_stage
-                ))?;
-            }
-
-            // 4. Flash ONLY /dev/userimg if an OS image is staged
-            if pkg.needs_reboot() {
-                let _ = tx.send(Step::Progress("Flashing UserImg (/dev/userimg)...".into()));
-                let flash_cmd = format!(
-                    "ALLOW=/sys/module/ums9117_nand/parameters/allow_write; \
-                     trap 'echo 0 > \"$ALLOW\" 2>/dev/null || true' EXIT; \
-                     echo 1 > \"$ALLOW\" && \
-                     wota write '{}' '{}' && \
-                     wota verify '{}'",
-                    pkg.image, pkg.sha256, pkg.image
-                );
-                run_sh(&flash_cmd)?;
-                let _ = tx.send(Step::Progress("Saving rollback copy...".into()));
-                let _ = run_sh(&format!(
-                    "cp -f /sdcard/.weaveros/ota/user-linux.bin /sdcard/.weaveros/ota/prev/user-linux-prev.bin 2>/dev/null || true; \
-                     mv -f '{}' /sdcard/.weaveros/ota/user-linux.bin",
-                    pkg.image
-                ));
-            }
-
-            // 5. Clear pending manifest & append history
-            let _ = std::fs::remove_file(pending_path(&data, false));
-            let _ = std::fs::remove_file(snooze_path(&data));
-            let _ = run_sh(&format!(
-                "echo \"$(date '+%F %T') {} {}\" >> '{}'; sync",
-                pkg.id.replace('"', ""),
-                pkg.title.replace('"', ""),
-                history_path(&data, false).display()
-            ));
-
-            if pkg.needs_reboot() {
-                let _ = tx.send(Step::Progress("Rebooting into new WeaverOS...".into()));
-                let _ = run_sh("(/sdcard/.weaveros/mocord/phoned stop >/dev/null 2>&1 || true; sync; sleep 1; reboot -f) >/dev/null 2>&1 &");
-                Ok("Rebooting...".into())
-            } else {
-                Ok("Update installed!".into())
-            }
-        })();
-        match res {
-            Ok(msg) => {
-                let _ = tx.send(Step::Done(msg));
-            }
-            Err(e) => {
-                let _ = tx.send(Step::Fail(e));
+                None => {}
             }
         }
+    }
+    let code = child.wait().ok().and_then(|s| s.code());
+    match (code, done) {
+        (Some(0), Some(d)) => d,
+        _ => Step::Fail(why.unwrap_or_else(|| "the installer stopped".into()), code == Some(3)),
+    }
+}
+
+/// Install the staged update on its own thread; the steps come back on the
+/// channel, ending with `Done` or `Fail`.
+pub fn start_install(pkg: Pending, data: PathBuf, host: bool) -> Receiver<Step> {
+    let (tx, rx) = channel();
+    let _ = std::thread::Builder::new().name("ota-apply".into()).stack_size(256 * 1024).spawn(move || {
+        let end = install(&pkg, &data, host, &tx);
+        if matches!(end, Step::Done(_)) {
+            let _ = std::fs::remove_file(snooze_path(&data));
+        }
+        let _ = tx.send(end);
     });
     rx
 }
@@ -333,7 +294,8 @@ enum Phase {
     Prompt,
     Installing(String),
     Done(String),
-    Failed(String),
+    /// the message, and whether the system image is half written
+    Failed(String, bool),
 }
 
 pub struct OtaScreen {
@@ -349,6 +311,11 @@ pub struct OtaScreen {
 impl OtaScreen {
     pub fn prompt(pkg: Pending) -> Self {
         OtaScreen { pkg: Some(pkg), history: Vec::new(), sel: 0, phase: Phase::Prompt, rx: None, from_settings: false, started: std::time::Instant::now() }
+    }
+    /// An install the core started by itself (automatic update), shown when
+    /// the owner wakes the phone while it runs.
+    pub fn running(rx: Receiver<Step>) -> Self {
+        OtaScreen { pkg: None, history: Vec::new(), sel: 0, phase: Phase::Installing("Installing update...".into()), rx: Some(rx), from_settings: true, started: std::time::Instant::now() }
     }
     pub fn settings(cx: &Cx) -> Self {
         let pkg = load_pending(&cx.data, cx.host);
@@ -382,7 +349,7 @@ impl OtaScreen {
 
 impl Screen for OtaScreen {
     fn title(&self) -> String {
-        if self.pkg.is_some() { "System update".into() } else { "System update".into() }
+        "System update".into()
     }
     fn kind(&self) -> Kind {
         Kind::Normal
@@ -403,13 +370,21 @@ impl Screen for OtaScreen {
                 }
             }
             Phase::Installing(_) => (String::new(), String::new(), String::new()),
-            Phase::Done(_) | Phase::Failed(_) => (String::new(), "OK".into(), "Back".into()),
+            Phase::Failed(_, true) => (String::new(), "Retry".into(), String::new()),
+            Phase::Done(_) | Phase::Failed(..) => (String::new(), "OK".into(), "Back".into()),
         }
     }
     fn key(&mut self, e: Ev, cx: &mut Cx) -> Nav {
         match &self.phase {
             Phase::Installing(_) => return Nav::Stay,
-            Phase::Done(_) | Phase::Failed(_) => {
+            // half written: the only way on is to finish the write
+            Phase::Failed(_, true) => {
+                if matches!(e, Ev::Press(Key::Ok)) {
+                    self.begin_update(cx);
+                }
+                return Nav::Stay;
+            }
+            Phase::Done(_) | Phase::Failed(..) => {
                 if matches!(e, Ev::Press(Key::Ok | Key::SoftR)) {
                     return Nav::Pop;
                 }
@@ -446,17 +421,26 @@ impl Screen for OtaScreen {
             cx.last_key = std::time::Instant::now();
         }
         if let Some(rx) = &self.rx {
-            while let Ok(step) = rx.try_recv() {
-                match step {
-                    Step::Progress(s) => self.phase = Phase::Installing(s),
-                    Step::Done(s) => {
+            use std::sync::mpsc::TryRecvError;
+            loop {
+                match rx.try_recv() {
+                    Ok(Step::Progress(s)) => self.phase = Phase::Installing(s),
+                    Ok(Step::Done(s)) => {
                         self.phase = Phase::Done(s);
                         self.pkg = None;
                         self.rx = None;
                         break;
                     }
-                    Step::Fail(e) => {
-                        self.phase = Phase::Failed(e);
+                    Ok(Step::Fail(e, half)) => {
+                        self.phase = Phase::Failed(e, half);
+                        self.rx = None;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    // the install thread could not start or died: never leave
+                    // the screen in "Installing" with its keys off
+                    Err(TryRecvError::Disconnected) => {
+                        self.phase = Phase::Failed("the installer stopped".into(), false);
                         self.rx = None;
                         break;
                     }
@@ -485,7 +469,7 @@ impl Screen for OtaScreen {
                 let ox = if pos <= span { pos } else { cycle - pos };
                 g.rr(bx + ox, by, pill_w, 6, 3, t.accent, 255);
                 g.tx_center(&R11, W / 2, 132, "Do not remove the battery", t.warn);
-                g.tx_center(&R11, W / 2, 150, "Only /dev/userimg & apps touched", t.dim);
+                g.tx_center(&R11, W / 2, 150, "Keep the phone on", t.dim);
                 return;
             }
             Phase::Done(msg) => {
@@ -494,13 +478,18 @@ impl Screen for OtaScreen {
                 g.tx_center(&R11, W / 2, 114, "Press OK to continue", t.dim);
                 return;
             }
-            Phase::Failed(err) => {
+            Phase::Failed(err, half) => {
                 ui::panel(g, t, GUTTER, 20, W - 2 * GUTTER, 160, "Update failed");
-                g.tx(&M13, 16, 48, "Nothing broken — previous OS kept", t.warn);
+                let (head, foot) = if *half {
+                    ("Do NOT power off the phone", "Press OK to finish the write")
+                } else {
+                    ("Nothing was changed", "Try again in Settings > System update")
+                };
+                g.tx(&M13, 16, 48, head, t.warn);
                 for (i, line) in wrap_simple(err, 32).iter().take(5).enumerate() {
                     g.tx(&R11, 16, 72 + i as i32 * 14, line, t.danger);
                 }
-                g.tx(&R11, 16, 158, "Try again in Settings > System update", t.dim);
+                g.tx(&R11, 16, 158, foot, t.dim);
                 return;
             }
             Phase::Prompt => {}
@@ -509,7 +498,8 @@ impl Screen for OtaScreen {
         let Some(pkg) = &self.pkg else {
             ui::panel(g, t, GUTTER, 10, W - 2 * GUTTER, BODY_H - 18, "WeaverOS");
             g.tx_center(&SB13, W / 2, 46, "Your phone is up to date", t.ok);
-            g.tx_center(&R11, W / 2, 66, "New updates appear here automatically", t.dim);
+            let auto = if cx.prefs.auto_update { "Updates install at night on the charger" } else { "New updates appear here" };
+            g.tx_center(&R11, W / 2, 66, auto, t.dim);
             if !self.history.is_empty() {
                 g.tx(&M11, 16, 98, "Recent updates", t.dim);
                 for (i, h) in self.history.iter().take(5).enumerate() {
@@ -600,6 +590,21 @@ mod tests {
         // A newer update ID shows the prompt again automatically
         std::fs::write(pending_path(&dir, true), manifest.replace("20261124-v2", "20261125-v3")).unwrap();
         assert_eq!(pending_unseen(&dir, true).unwrap().id, "20261125-v3");
+
+        // An update that was rolled back on this phone is never offered again
+        std::fs::write(bad_ids_path(&dir, true), "20261101-old\n20261125-v3\n").unwrap();
+        assert!(load_pending(&dir, true).is_none());
+        assert!(pending_unseen(&dir, true).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_the_installer_lines() {
+        assert_eq!(step_of("STEP Writing the system"), Some(Step::Progress("Writing the system...".into())));
+        assert_eq!(step_of("DONE reboot"), Some(Step::Done("Restarting...".into())));
+        assert_eq!(step_of("DONE apps"), Some(Step::Done("Update installed".into())));
+        assert_eq!(step_of("FAIL the system image is damaged"), Some(Step::Fail("the system image is damaged".into(), false)));
+        assert_eq!(step_of("  [1/20] block 5: erase"), None);
+        assert_eq!(step_of(""), None);
     }
 }

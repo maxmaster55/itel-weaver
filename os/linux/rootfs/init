@@ -60,6 +60,9 @@ echo 150 > /proc/sys/vm/swappiness
 # busybox swapon has no -p: each later swapon gets a lower priority, so zram
 # (on first) is used before the card file
 [ -f /sdcard/.weaveros/swap ] && swapon /sdcard/.weaveros/swap 2>/dev/kmsg
+# An update on trial (/bin/otactl): count this boot; an update that never got
+# confirmed is rolled back here, before the modem and the interface start.
+otactl boot >/dev/kmsg 2>&1
 # USB device port (ums9117-musb, gadget from /bin/usbmode: it always boots
 # in "net"; the Settings app switches to files/keyboard/mouse/charge)
 usbmode net >/dev/kmsg 2>&1

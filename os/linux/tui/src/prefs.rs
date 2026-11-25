@@ -106,7 +106,7 @@ fields!(
     theme, brightness, keylight, timeout_s, keylock, calm, batt_pct, silent, vib_ring, vib_keys, vib_alarm, call_vol,
     ring_tone, ring_vol, msg_tone, auto_time, tz_min, clock24, datefmt, airplane, data, roaming, call_wait, caller_id,
     any_key, redial, lock_pin, saver, auto_saver, usb, dev_comms, dev_files, dev_shell, dev_run, devlink, sim1_name,
-    sim2_name, sim2, sim_call, sim_sms, sim_data,
+    sim2_name, sim2, sim_call, sim_sms, sim_data, auto_update,
 );
 
 /// Set `key` from its text; unknown keys and bad values are ignored.

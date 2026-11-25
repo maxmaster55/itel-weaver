@@ -142,6 +142,7 @@ list="$out/initramfs.list"
     done)
     echo "file /init $root/os/linux/rootfs/init 0755 0 0"
     echo "file /bin/getty-loop $root/os/linux/rootfs/getty-loop 0755 0 0"
+    echo "file /bin/otactl $root/os/linux/rootfs/otactl 0755 0 0"
     echo "file /bin/info $root/os/linux/rootfs/info 0755 0 0"
     echo "file /bin/net $root/os/linux/rootfs/net 0755 0 0"
     echo "file /etc/net.conf $root/os/linux/rootfs/net.conf 0644 0 0"

@@ -117,6 +117,8 @@ pub struct Prefs {
     pub airplane: bool,
     pub data: bool,
     pub roaming: bool,
+    /// install a staged system update without asking (apps::ota::auto_ok)
+    pub auto_update: bool,
     pub call_wait: bool,
     pub caller_id: u8, // 0 network 1 show 2 hide
     pub any_key: bool,
@@ -169,6 +171,7 @@ impl Default for Prefs {
             airplane: false,
             data: true,
             roaming: false,
+            auto_update: true,
             call_wait: true,
             caller_id: 0,
             any_key: false,

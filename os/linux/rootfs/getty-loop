@@ -32,17 +32,28 @@ while true; do
         # /sdcard/.weaveros/bin/wtui-apps. One malloc arena: glibc otherwise
         # gives each thread its own (the apps inherit it too).
         # Only rotate /tmp/wtui.log here; phoned owns /tmp/phoned.log and /tmp/mocord.log.
+        # The same once-a-minute loop ends an update's trial (/bin/otactl)
+        # when the interface has stayed up for two minutes.
         (trap 'kill "$sp" 2>/dev/null; exit 0' TERM INT
+         up=0
          while true; do
             sleep 60 &
             sp=$!
             wait "$sp" 2>/dev/null || break
             rotlog /tmp/wtui.log 262144
+            up=$((up + 1))
+            [ $up = 2 ] && otactl confirm >/dev/kmsg 2>&1
          done) &
         logwatch=$!
+        t0=$(cut -d. -f1 /proc/uptime)
         MALLOC_ARENA_MAX=1 /bin/wtui --tty "$CONSOLE_TTY" --data "$d" 2>>/tmp/wtui.log
+        rc=$?
         kill "$logwatch" 2>/dev/null
         wait "$logwatch" 2>/dev/null
+        # died within 30 s of starting (a panic, a kill): three of those in an
+        # update's trial roll the update back
+        [ $rc != 0 ] && [ $(( $(cut -d. -f1 /proc/uptime) - t0 )) -lt 30 ] &&
+            otactl crash >/dev/kmsg 2>&1
         sync
         sleep 1
         continue

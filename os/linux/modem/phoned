@@ -38,6 +38,11 @@ PATH=$M:$PATH
 APN=internet.vodafone.net DATA=1 AUDIO=1 SIM2=1 DATASIM=1 LTE=0
 STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
 [ -f "$CONF" ] && . "$CONF"
+# LTE gave up since boot (lte_failed below): stay on GSM until the owner
+# switches 4G again (that rewrites modem.conf, which is then the newer file)
+# or the phone restarts (/tmp is in RAM).
+LTE_OFF=${PHONED_LTE_OFF:-/tmp/phoned.lte-off}
+[ "$LTE" = 1 ] && [ -f "$LTE_OFF" ] && [ "$LTE_OFF" -nt "$CONF" ] && LTE=0
 
 # Bound tmpfs logs (/tmp is 6M in init). Copy+truncate keeps O_APPEND fds
 # writing from offset 0 without leaving unlinked files open.
@@ -739,19 +744,27 @@ run() {
         say "$why"; plog "$why"
         tail -c 262144 /tmp/mocord.log > /tmp/mocord.last.log 2>/dev/null
         fails=$((fails + 1)); state "restarting ($fails)"
-        if [ "$LTE" = 1 ]; then
-            case $why in *nam.c*|*LTE_ADX*|*mar_pal_mimoon*|*dsp*assert*)
-                lte_fails=$(( ${lte_fails:-0} + 1 ))
-                if [ "$lte_fails" -ge 2 ]; then
-                    LTE=0
-                    say "LTE failed ($lte_fails asserts; needs full power-off/on): falling back to GSM/EDGE"
-                    plog "LTE failed ($lte_fails asserts; needs full power-off/on): falling back to GSM/EDGE"
-                fi
-                ;;
-            esac
+        if lte_failed "$why" "$(cut -d. -f1 /proc/uptime)"; then
+            say "LTE failed twice (needs a full power-off/on): falling back to GSM/EDGE"
+            plog "LTE failed twice (needs a full power-off/on): falling back to GSM/EDGE"
         fi
         sleep 3
     done
+}
+
+# One mocord stop (WHY, at uptime NOW) in LTE mode. Two LTE-stack asserts
+# within 30 minutes switch this boot to GSM (LTE=0, kept in $LTE_OFF across
+# `phoned restart`) and return 0. The GSM DSP's own deadline assert
+# ("dsp assert 0x1c20", a stalled mocord) is not an LTE failure.
+lte_failed() {
+    [ "$LTE" = 1 ] || return 1
+    case $1 in *nam.c*|*LTE_ADX*|*mar_pal_mimoon*) ;; *) return 1 ;; esac
+    [ $(($2 - ${lte_fail_at:-0})) -gt 1800 ] && lte_fails=0
+    lte_fails=$((${lte_fails:-0} + 1))
+    lte_fail_at=$2
+    [ "$lte_fails" -ge 2 ] || return 1
+    LTE=0
+    : >"$LTE_OFF"
 }
 
 # host tests load the functions only (scripts/test-phoned.sh)
