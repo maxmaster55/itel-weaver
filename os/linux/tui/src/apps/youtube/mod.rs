@@ -75,6 +75,33 @@ fn save_saved(cx: &Cx, items: &[VideoItem]) {
     let _ = crate::cardq::put(cx.path("youtube_saved.txt"), s, crate::cardq::When::Now);
 }
 
+fn load_searches(cx: &Cx) -> Vec<String> {
+    super::read_state_file(&cx.path("youtube_searches.txt"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .take(8)
+        .map(String::from)
+        .collect()
+}
+
+fn push_search(cx: &Cx, recent: &mut Vec<String>, q: &str) {
+    let q = q.trim();
+    if q.is_empty() {
+        return;
+    }
+    recent.retain(|x| !x.eq_ignore_ascii_case(q));
+    recent.insert(0, q.to_string());
+    recent.truncate(8);
+    let mut s = String::new();
+    for x in recent.iter() {
+        s.push_str(&x.replace(['\n', '\r'], " "));
+        s.push('\n');
+    }
+    let _ = crate::cardq::put(cx.path("youtube_searches.txt"), s, crate::cardq::When::Now);
+}
+
 // ---------------------------------------------------------------- async jobs
 
 struct SearchJob {
@@ -165,6 +192,7 @@ pub struct YouTube {
     items: Vec<VideoItem>,
     saved: Vec<VideoItem>,
     offline: Vec<PathBuf>,
+    recent_searches: Vec<String>,
     list: List,
     search_job: Option<SearchJob>,
     started: Instant,
@@ -194,6 +222,7 @@ impl YouTube {
             items: Vec::new(),
             saved: Vec::new(),
             offline: Vec::new(),
+            recent_searches: Vec::new(),
             list: List::new(),
             search_job: None,
             started: Instant::now(),
@@ -265,11 +294,23 @@ impl YouTube {
         Nav::Push(Box::new(Watch::new(item, self.conf.clone(), self.relay_ok, self.relay_media)))
     }
 
+    fn topic_entries(&self) -> Vec<(String, String, bool)> {
+        let mut out = Vec::new();
+        for q in &self.recent_searches {
+            out.push((q.clone(), q.clone(), true));
+        }
+        for (lbl, q) in TOPICS {
+            out.push(((*lbl).into(), (*q).into(), false));
+        }
+        out
+    }
+
     fn menu_items(&self) -> Vec<(&'static str, String)> {
         let mut v = vec![
             ("search", "Search YouTube".into()),
-            ("topics", "Browse topics".into()),
+            ("topics", if self.recent_searches.is_empty() { "Browse topics".into() } else { "Topics & Recent".into() }),
             ("quality", format!("Quality: {}", self.conf.quality.label())),
+            ("autoplay", format!("Autoplay: {}", if self.conf.autoplay { "ON" } else { "OFF" })),
             ("relay", format!("Relay: {}", if self.relay_ok { "Connected" } else { "Configure" })),
         ];
         if player::status().active {
@@ -305,6 +346,7 @@ impl Screen for YouTube {
         self.conf = Conf::load(&cx.data);
         self.saved = load_saved(cx);
         self.offline = player::list_offline(cx.host, &cx.data);
+        self.recent_searches = load_searches(cx);
         self.sync_list();
         if self.relay_check.is_none() && !self.relay_ok {
             self.check_relay_async();
@@ -323,6 +365,7 @@ impl Screen for YouTube {
                         let q = f.s.trim().to_string();
                         self.modal = HomeModal::None;
                         if !q.is_empty() {
+                            push_search(cx, &mut self.recent_searches, &q);
                             self.run_search(q.clone(), q);
                         }
                     }
@@ -359,11 +402,15 @@ impl Screen for YouTube {
                 match e {
                     Ev::Press(Key::SoftR) => self.modal = HomeModal::None,
                     Ev::Press(Key::Ok) => {
-                        let idx = l.sel.min(TOPICS.len() - 1);
-                        self.topic_idx = idx;
+                        let idx = l.sel;
                         self.modal = HomeModal::None;
-                        let (lbl, q) = TOPICS[idx];
-                        self.run_search(lbl.into(), q.into());
+                        let entries = self.topic_entries();
+                        if let Some((lbl, q, is_recent)) = entries.get(idx).cloned() {
+                            if !is_recent {
+                                self.topic_idx = idx.saturating_sub(self.recent_searches.len()).min(TOPICS.len() - 1);
+                            }
+                            self.run_search(lbl, q);
+                        }
                     }
                     _ => {}
                 }
@@ -402,8 +449,8 @@ impl Screen for YouTube {
                             }
                             "topics" => {
                                 let mut tl = List::new();
-                                tl.n = TOPICS.len();
-                                tl.sel = self.topic_idx;
+                                tl.n = self.topic_entries().len();
+                                tl.sel = 0;
                                 self.modal = HomeModal::Topics(tl);
                             }
                             "quality" => {
@@ -414,6 +461,11 @@ impl Screen for YouTube {
                                 };
                                 self.conf.save(&cx.data);
                                 cx.say(format!("Quality: {}", self.conf.quality.label()));
+                            }
+                            "autoplay" => {
+                                self.conf.autoplay = !self.conf.autoplay;
+                                self.conf.save(&cx.data);
+                                cx.say(if self.conf.autoplay { "Autoplay ON" } else { "Autoplay OFF" });
                             }
                             "relay" => {
                                 let mut f = Field { s: self.conf.relay.clone(), tap: MultiTap::new(Mode::Lower, true), max: 160 };
@@ -671,6 +723,7 @@ impl Screen for YouTube {
         // Modals
         if !matches!(self.modal, HomeModal::None) {
             let menu_items = if matches!(self.modal, HomeModal::Menu(_)) { self.menu_items() } else { Vec::new() };
+            let topic_entries = if matches!(self.modal, HomeModal::Topics(_)) { self.topic_entries() } else { Vec::new() };
             ui::scrim(g, t);
             match &mut self.modal {
                 HomeModal::None => {}
@@ -698,9 +751,11 @@ impl Screen for YouTube {
                 }
                 HomeModal::Topics(l) => {
                     ui::raised(g, t, 14, 24, W - 28, BODY_H - 48);
-                    g.tx(&M11, 24, 42, "Browse topics", t.dim);
+                    g.tx(&M11, 24, 42, "Topics & Recent", t.dim);
                     l.draw(g, t, 18, 48, W - 36, BODY_H - 78, ROW + 8, |g, i, y, sel| {
-                        g.tx(&M11, 26, y + 14, TOPICS[i].0, if sel { t.accent } else { t.ink });
+                        let (ref lbl, _, is_recent) = topic_entries[i];
+                        let txt = if is_recent { format!("↺ {lbl}") } else { lbl.clone() };
+                        g.tx_fit(&M11, 26, y + 14, &txt, W - 56, if sel { t.accent } else if is_recent { t.ink } else { mix(t.ink, t.dim, 220) });
                     });
                 }
                 HomeModal::Menu(l) => {
@@ -741,6 +796,9 @@ struct Watch {
     dl_job: Option<DownloadJob>,
     modal: WatchModal,
     hud_until: Instant,
+    last_mode: PlayMode,
+    pending_autoplay: Option<PlayMode>,
+    autoplayed: bool,
 }
 
 impl Watch {
@@ -762,7 +820,17 @@ impl Watch {
             dl_job: None,
             modal: WatchModal::None,
             hud_until: Instant::now() + std::time::Duration::from_secs(4),
+            last_mode: PlayMode::Video,
+            pending_autoplay: None,
+            autoplayed: false,
         }
+    }
+
+    fn new_autoplay(item: VideoItem, conf: Conf, relay_ok: bool, relay_media: bool, mode: PlayMode) -> Self {
+        let mut w = Self::new(item, conf, relay_ok, relay_media);
+        w.last_mode = mode;
+        w.pending_autoplay = Some(mode);
+        w
     }
 
     fn is_this_playing(&self) -> bool {
@@ -777,6 +845,8 @@ impl Watch {
         }
         // Cancel pending poster download so EDGE bandwidth goes 100% to media streaming
         self.poster_job = None;
+        self.last_mode = mode;
+        self.autoplayed = false;
         cx.snd.stop();
         let q = self.conf.quality.effective(cx.host).to_string();
         let dur_s = self.details.as_ref().map_or(self.item.duration_s, |d| d.duration_s.max(self.item.duration_s));
@@ -791,6 +861,7 @@ impl Watch {
             ("audio", "Play Audio (low data)".into()),
             ("dl", if self.dl_job.is_some() { "Cancel download".into() } else { "Download offline MP3".into() }),
             ("quality", format!("Quality: {}", self.conf.quality.label())),
+            ("autoplay", format!("Autoplay: {}", if self.conf.autoplay { "ON" } else { "OFF" })),
             ("desc", "Description".into()),
             ("related", format!("Related ({})", self.details.as_ref().map_or(0, |d| d.related.len()))),
             ("save", if self.saved { "Remove from Saved".into() } else { "Save video".into() }),
@@ -810,6 +881,11 @@ impl Screen for Watch {
         } else {
             self.details.as_ref().filter(|d| !d.title.is_empty()).map_or(self.item.title.clone(), |d| d.title.clone())
         }
+    }
+
+    fn keeps_awake(&self) -> bool {
+        let st = player::status();
+        st.active && !st.paused && st.mode == PlayMode::Video && st.video_id == self.item.id
     }
 
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
@@ -914,6 +990,11 @@ impl Screen for Watch {
                                 };
                                 self.conf.save(&cx.data);
                                 cx.say(format!("Quality: {}", self.conf.quality.label()));
+                            }
+                            "autoplay" => {
+                                self.conf.autoplay = !self.conf.autoplay;
+                                self.conf.save(&cx.data);
+                                cx.say(if self.conf.autoplay { "Autoplay ON" } else { "Autoplay OFF" });
                             }
                             "desc" => {
                                 let txt = self.details.as_ref().map(|d| d.description.as_str()).filter(|s| !s.is_empty()).unwrap_or("No description available.");
@@ -1051,6 +1132,9 @@ impl Screen for Watch {
     }
 
     fn tick(&mut self, cx: &mut Cx) -> Nav {
+        if let Some(mode) = self.pending_autoplay.take() {
+            self.start_play(mode, cx);
+        }
         if let Some(rx) = &self.details_rx {
             if let Ok(res) = rx.try_recv() {
                 self.details_rx = None;
@@ -1092,6 +1176,17 @@ impl Screen for Watch {
                         media::play_list(vec![path], 0, cx.host);
                     }
                     Err(e) => cx.say(format!("Download failed: {e}")),
+                }
+            }
+        }
+        // Autoplay next related video when current stream finishes cleanly
+        if self.conf.autoplay && !self.autoplayed {
+            let st = player::status();
+            if !st.active && st.ended && st.video_id == self.item.id {
+                if let Some(next) = self.details.as_ref().and_then(|d| d.related.first()).cloned() {
+                    self.autoplayed = true;
+                    cx.say(format!("Up next: {}", next.title));
+                    return Nav::Replace(Box::new(Watch::new_autoplay(next, self.conf.clone(), self.relay_ok, self.relay_media, self.last_mode)));
                 }
             }
         }

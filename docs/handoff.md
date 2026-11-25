@@ -2,7 +2,32 @@
 
 Latest state first. Older entries are in [history.md](history.md#handoff-log).
 
-## Latest handoff — 2026-11-24 (Self-Improving On-Phone OTA "Update now / Later" + Resilient YouTube Relay + Safe 4G/LTE Fallback)
+## Latest handoff — 2026-11-25 (Weather & Prayer App + Browser Downloads/Spring Scroll + YouTube Autoplay/Keep-Awake + OTA Staging)
+
+### 0c. Weather & Prayer App, Browser/YouTube/OTA Smoothness & Staged OTA v4 (2026-11-25)
+- **Live Phone OTA State (`2026-11-25 07:23 EET`):**
+  - Build `7ee9290` (**Full Browser + YouTube app**, `user-linux.bin` `56e0eb8f...`, `wtui-apps` `33e1c4d2...`) was flashed & verified live on the phone yesterday, and `yt-relay.py` on `dubai-vm` -> `max-l5` (`100.125.99.73:8790`) is live with **zero cookies**.
+  - Build `08dd1ce` (**"Update now / Later" OTA system + YouTube auto-reconnect + safe 4G/LTE fallback**, `user-linux.bin` `6ea85f24...`, `wtui-apps` `4b576d79...`, `phoned` `3ef15375...`, `mocord` `e69011fc...`) finished 100% upload + SHA-256 verification into `/sdcard/.weaveros/ota/` overnight (`22:40 UTC`) and its bootstrap flash ran when the phone reconnected on charger at `06:49 EET` (`battery=7% charging=True`); cleared stale pre-reboot SSH session on `dubai-vm` `127.0.0.1:4760` and armed `ota-stage-edge.py` on `dubai-vm` for `20261125-v4` once mobile data reconnects.
+- **Cross-Process `Screen::keeps_awake` + OTA & Alerts Polish (`src/{app,ipc,apphost,launcher}.rs`, `src/bin/wtui.rs`, `src/apps/{ota,notifs,torch}.rs`):**
+  - Plumbed `Screen::keeps_awake(&self) -> bool` through `ipc::Chrome` -> `RemoteScreen` -> `bin/wtui.rs` timeout check so card apps can prevent screen sleep cleanly without waking an already-locked phone.
+  - Enabled `keeps_awake` for **OTA `Phase::Installing`** (plus animated indeterminate progress bar), **YouTube live Video** (Audio-only still allows screen sleep for battery!), and **Torch** while the LED is ON.
+  - Wired `notifs::OTA_TAG` (`"ota"`) in `bin/wtui.rs` + `apps/notifs.rs` so tapping `"System update ready"` in Alerts opens `OtaScreen::settings(cx)` directly (and pressing Call ignores `"ota"`).
+- **Browser Smoothness & Download Manager (`os/linux/tui/src/apps/browser/{mod,http}.rs`):**
+  - Smooth spring scrolling (`motion::Anim` with `tok::SETTLE`, automatically respecting `ui::calm()` / Battery Saver).
+  - Background **Download Manager**: detects downloadable files (`.mp3`, `.wav`, `.ogg`, `.pdf`, `.zip`, `.wasm`, `.epub`, `application/octet-stream`, etc.), saves with unique safe filenames to `/sdcard/Downloads/` off the UI thread, and shows a `"Saved <name> (<kb> KB)"` toast.
+  - Focused-link destination preview strip (`→ host/path`) at the bottom of the page + helpful hint on near-empty JS-only pages.
+- **YouTube Autoplay & Search History (`os/linux/tui/src/apps/youtube/{mod,api,player}.rs`):**
+  - Added `autoplay` setting (`youtube.conf`, default `ON`, toggleable in Menu) that auto-advances to the top "Up Next" related video when playback finishes cleanly (`Status::ended`).
+  - Persisted last 8 YouTube search queries in `<data>/youtube_searches.txt` (`cardq`), accessible directly at the top of **Topics & Recent**.
+- **New Built-In App: Weather & Prayer Times (`os/linux/tui/src/apps/weather.rs`, `card::WEATHER`, `registry.rs`):**
+  - Registered `WEATHER` (`"weather"`, `"Weather"`, `ICON_SUN`, Section `Tools`, T9 `932`).
+  - Fetches live weather + 4-day forecast from Open-Meteo and daily Islamic prayer times from Aladhan (method 5 Egyptian General Authority of Survey default for Egypt, auto-selected by country) over verified HTTPS on a cancelable worker thread.
+  - Offline JSON cache (`<data>/weather_cache.json` via `cardq`), live next-prayer highlight + countdown (`"Next: Asr at 14:35 · In 2h 20m"`), 9 city presets (Cairo, Giza, Alexandria, Mansoura, Dubai, Riyadh, Mecca, London, New York) + worldwide Open-Meteo city search.
+- **Verification & Build Artifacts:**
+  - `cargo test`: **264 unit + 14 integration (`cardcall` + `launch`, including Browser + YouTube + Weather) PASS**; core-only tests **PASS**; `clippy`: **0 errors**; `scripts/wtui-size.sh --check`: **PASS** (`1,790,020 B <= 2,050,000 B`, `0` wast/wat symbols).
+  - ARM `build-linux.sh`: **PASS**:
+    - `user-linux.bin`: `sha256 e9107110404905f47fa23fd6a71317ec50a292c99a9dffd5b3a14ad69f686180` (`free 0x15547c`)
+    - `wtui-apps`: `sha256 4f3cb60a336f9e2b0767895d4302413073535486e492668c6af79c920d366480` (`5,734,764 B`)
 
 ### 0b. On-Phone "Update now / Later" OTA System, Resilient YouTube Relay & Safe LTE Fallback (2026-11-24)
 - **Live Browser + YouTube build (`7ee9290`, `56e0eb8f...`, `wtui-apps` `33e1c4d2...`) OTA-flashed & verified live on phone over Vodafone EDGE:**

@@ -767,16 +767,18 @@ fn main() {
                     if let Some(pkg) = apps::ota::pending_unseen(&cx.data, host) {
                         if pkg.id != ota_prompted {
                             ota_prompted = pkg.id.clone();
-                            cx.notifs.post(notif::NKind::Info, "System update ready", pkg.title.clone(), "");
+                            cx.notifs.post(notif::NKind::Info, "System update ready", pkg.title.clone(), apps::notifs::OTA_TAG);
                             sh.apply(Nav::Push(Box::new(apps::ota::OtaScreen::prompt(pkg))), &mut cx);
                         }
                     }
                 }
             }
-            // screen off after the timeout (not in a call or while ringing).
+            // screen off after the timeout (not in a call, ringing, or while
+            // the top screen explicitly keeps awake such as video/OTA/torch).
             // On the lock screen enter real sleep after 8 s (panel SLPIN + CPU
             // 512 MHz + modem backoff); with Battery Saver on, cap at 15 s.
             let busy = !cx.calls.is_empty() || cx.clock.ringing != 0;
+            let keep_awake = sh.top().keeps_awake();
             let base_tmo = cx.prefs.timeout_s as u64;
             let tmo = if sh.top().kind() == Kind::Lock {
                 if base_tmo == 0 { 8 } else { base_tmo.min(8) }
@@ -787,7 +789,7 @@ fn main() {
             };
             if busy && cx.asleep {
                 wake(&mut cx, &mut lcd);
-            } else if !busy && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {
+            } else if !busy && !keep_awake && !cx.asleep && tmo > 0 && cx.last_key.elapsed().as_secs() >= tmo {
                 cx.asleep = true;
                 cx.modem.set_asleep(true);
                 // a sync point: the screen going off is when a card write is cheap

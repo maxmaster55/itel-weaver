@@ -426,7 +426,7 @@ impl Proc {
             sock: mine,
             fb,
             m: Machine::new(Instant::now()),
-            chrome: Chrome { title: info.name.into(), keys: Default::default(), bare: false },
+            chrome: Chrome { title: info.name.into(), keys: Default::default(), bare: false, keep_awake: false },
             body: Vec::new(),
             framed: false,
             reaped: false,
@@ -1189,6 +1189,9 @@ impl Screen for RemoteScreen {
     }
     fn bare(&self) -> bool {
         self.p.borrow().chrome.bare
+    }
+    fn keeps_awake(&self) -> bool {
+        self.p.borrow().chrome.keep_awake
     }
     fn proc_id(&self) -> Option<i32> {
         Some(self.p.borrow().pid)

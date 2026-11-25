@@ -343,16 +343,17 @@ pub struct OtaScreen {
     phase: Phase,
     rx: Option<Receiver<Step>>,
     from_settings: bool,
+    started: std::time::Instant,
 }
 
 impl OtaScreen {
     pub fn prompt(pkg: Pending) -> Self {
-        OtaScreen { pkg: Some(pkg), history: Vec::new(), sel: 0, phase: Phase::Prompt, rx: None, from_settings: false }
+        OtaScreen { pkg: Some(pkg), history: Vec::new(), sel: 0, phase: Phase::Prompt, rx: None, from_settings: false, started: std::time::Instant::now() }
     }
     pub fn settings(cx: &Cx) -> Self {
         let pkg = load_pending(&cx.data, cx.host);
         let history = recent_history(&cx.data, cx.host);
-        OtaScreen { pkg, history, sel: 0, phase: Phase::Prompt, rx: None, from_settings: true }
+        OtaScreen { pkg, history, sel: 0, phase: Phase::Prompt, rx: None, from_settings: true, started: std::time::Instant::now() }
     }
 
     fn begin_update(&mut self, cx: &mut Cx) {
@@ -365,6 +366,7 @@ impl OtaScreen {
             cx.say(format!("Battery too low (< {MIN_BATT_PCT}%): plug in charger"));
             return;
         }
+        self.started = std::time::Instant::now();
         self.phase = Phase::Installing("Starting update...".into());
         self.rx = Some(start_install(pkg, cx.data.clone(), cx.host));
     }
@@ -384,6 +386,12 @@ impl Screen for OtaScreen {
     }
     fn kind(&self) -> Kind {
         Kind::Normal
+    }
+    fn keeps_awake(&self) -> bool {
+        matches!(self.phase, Phase::Installing(_))
+    }
+    fn advance(&mut self, _dt: f64) -> bool {
+        matches!(self.phase, Phase::Installing(_))
     }
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
         match &self.phase {
@@ -433,7 +441,10 @@ impl Screen for OtaScreen {
         }
         Nav::Stay
     }
-    fn tick(&mut self, _cx: &mut Cx) -> Nav {
+    fn tick(&mut self, cx: &mut Cx) -> Nav {
+        if matches!(self.phase, Phase::Installing(_)) {
+            cx.last_key = std::time::Instant::now();
+        }
         if let Some(rx) = &self.rx {
             while let Ok(step) = rx.try_recv() {
                 match step {
@@ -458,11 +469,23 @@ impl Screen for OtaScreen {
         let t = &cx.t;
         match &self.phase {
             Phase::Installing(msg) => {
-                ui::panel(g, t, GUTTER, 20, W - 2 * GUTTER, 150, "Installing update");
+                ui::panel(g, t, GUTTER, 20, W - 2 * GUTTER, 156, "Installing update");
                 g.icon((W - 20) / 2, 46, &ICON20_BOLT, t.accent);
-                g.tx_center(&M13, W / 2, 92, msg, t.ink);
-                g.tx_center(&R11, W / 2, 120, "Do not remove the battery", t.warn);
-                g.tx_center(&R11, W / 2, 138, "Only /dev/userimg & apps touched", t.dim);
+                g.tx_center(&M13, W / 2, 90, msg, t.ink);
+                // Animated indeterminate progress bar
+                let bx = 24;
+                let bw = W - 48;
+                let by = 104;
+                g.rr(bx, by, bw, 6, 3, t.ground, 255);
+                let pill_w = 54;
+                let ms = self.started.elapsed().as_millis() as i32;
+                let span = (bw - pill_w).max(1);
+                let cycle = span * 2;
+                let pos = (ms / 9) % cycle;
+                let ox = if pos <= span { pos } else { cycle - pos };
+                g.rr(bx + ox, by, pill_w, 6, 3, t.accent, 255);
+                g.tx_center(&R11, W / 2, 132, "Do not remove the battery", t.warn);
+                g.tx_center(&R11, W / 2, 150, "Only /dev/userimg & apps touched", t.dim);
                 return;
             }
             Phase::Done(msg) => {

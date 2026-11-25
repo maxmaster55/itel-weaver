@@ -20,6 +20,7 @@ card! {
     CALENDAR "calendar" "Calendar" ICON_CALENDAR;
     NOTES "notes" "Notes" ICON_NOTES;
     UNITS "units" "Converter" ICON_RULER;
+    WEATHER "weather" "Weather" ICON_SUN;
     WORLDCLOCK "worldclock" "World clock" ICON_WORLD;
     GAMES "games" "Games" ICON_GAME;
     TORCH "torch" "Torch" ICON_TORCH;
@@ -84,6 +85,7 @@ pub fn make(id: &str, arg: &str, cx: &mut crate::app::Cx) -> Option<(Box<dyn cra
         "calendar" => (Box::new(calendar::Calendar::new()), None),
         "notes" => (Box::new(notes::Notes::new()), None),
         "units" => (Box::new(units::Units::new()), None),
+        "weather" => (Box::new(weather::Weather::new()), None),
         "worldclock" => (Box::new(worldclock::WorldClock::new()), None),
         "games" => (Box::new(games::Games::new()), None),
         "torch" => (Box::new(torch::Torch::new()), None),

@@ -66,12 +66,14 @@ pub enum DevReq {
 }
 
 /// What the core shows around an app's body: the status-bar title, the
-/// soft keys, and whether the key bar is hidden (`Screen::bare`).
+/// soft keys, whether the key bar is hidden (`Screen::bare`), and whether
+/// the screen should stay awake (`Screen::keeps_awake`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Chrome {
     pub title: String,
     pub keys: (String, String, String),
     pub bare: bool,
+    pub keep_awake: bool,
 }
 
 /// The core's modem snapshot, battery and clock (alarm, timer, stopwatch),
@@ -218,7 +220,7 @@ impl Wr {
         self.u8(k).u8(key_code(key))
     }
     fn chrome(&mut self, c: &Chrome) -> &mut Self {
-        self.str(&c.title).str(&c.keys.0).str(&c.keys.1).str(&c.keys.2).bool(c.bare)
+        self.str(&c.title).str(&c.keys.0).str(&c.keys.1).str(&c.keys.2).bool(c.bare).bool(c.keep_awake)
     }
     fn status(&mut self, s: &Status) -> &mut Self {
         self.bool(s.up).opt_u8(s.csq).str(&s.oper).opt_u8(s.act).opt_u8(s.creg).opt_u8(s.cgreg).opt_bool(s.cgatt).opt_bool(s.sim).str(&s.apn)
@@ -481,7 +483,7 @@ impl<'a> Rd<'a> {
         })
     }
     fn chrome(&mut self) -> R<Chrome> {
-        Ok(Chrome { title: self.str()?, keys: (self.str()?, self.str()?, self.str()?), bare: self.bool()? })
+        Ok(Chrome { title: self.str()?, keys: (self.str()?, self.str()?, self.str()?), bare: self.bool()?, keep_awake: self.bool()? })
     }
     fn status(&mut self) -> R<Status> {
         Ok(Status {
@@ -868,11 +870,11 @@ mod tests {
         ]
     }
     fn from_app() -> Vec<FromApp> {
-        let chrome = Chrome { title: "Calculator".into(), keys: ("Clear".into(), "=".into(), "Back".into()), bare: false };
+        let chrome = Chrome { title: "Calculator".into(), keys: ("Clear".into(), "=".into(), "Back".into()), bare: false, keep_awake: false };
         vec![
             FromApp::Ready { chrome: chrome.clone(), kind: kind_code(crate::app::Kind::Term) },
             FromApp::Frame { y0: 20, y1: 294, more: true },
-            FromApp::Chrome(Chrome { bare: true, ..chrome }),
+            FromApp::Chrome(Chrome { bare: true, keep_awake: true, ..chrome }),
             FromApp::Modem(Req::Raw(4, "AT+CSQ".into(), 3000)),
             FromApp::Modem(Req::RawOn(1, 5, "AT+COPS?".into(), 9000)),
             FromApp::Modem(Req::SimBook),

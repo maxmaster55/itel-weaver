@@ -107,6 +107,7 @@ static BUILTIN: &[Def] = &[
     app(&card::CALENDAR, "events month date", Tools),
     app(&card::NOTES, "memo write", Tools),
     app(&card::CLOCK, "timer stopwatch wake", Tools),
+    app(&card::WEATHER, "forecast prayer rain temp", Tools),
     app(&card::WORLDCLOCK, "time zones cities", Tools),
     app(&card::UNITS, "units length weight temperature", Tools),
     app(&card::TORCH, "flashlight light lamp", Tools),

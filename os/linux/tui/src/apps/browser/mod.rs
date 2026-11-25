@@ -20,12 +20,14 @@ use super::{arrow, Field};
 use crate::app::{Cx, Nav, Screen};
 use crate::gfx::{assets::*, Canvas, W};
 use crate::input::{Ev, Key};
+use crate::motion::{tok, Anim};
 use crate::t9::{Mode, MultiTap};
 use crate::ui::{self, List, BODY_H, CX0, GUTTER, ROW};
 use html::{ControlKind, Document};
 use http::{CookieJar, MAX_IMG_BYTES, MAX_PAGE_BYTES};
 use layout::{FocusAction, InlineImg, LayoutDoc};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -35,6 +37,7 @@ const MAX_TABS: usize = 4;
 const MAX_INLINE_IMAGES: usize = 8;
 const MAX_HISTORY: usize = 40;
 const TOP_BAR_H: i32 = 22;
+const MAX_DL_BYTES: usize = 4 * 1024 * 1024;
 
 const DEFAULT_MARKS: &[(&str, &str)] = &[
     ("DuckDuckGo Lite", "https://lite.duckduckgo.com/lite/"),
@@ -118,6 +121,7 @@ enum PageResult {
     Html { final_url: String, code: u16, content_type: String, raw_html: String, bytes: usize, truncated: bool },
     PlainText { final_url: String, code: u16, content_type: String, text: String, bytes: usize },
     DirectImage { final_url: String, kind: Kind, bytes: Vec<u8> },
+    Downloaded { name: String, kb: usize },
     Err(String),
 }
 
@@ -132,7 +136,30 @@ impl Drop for PageJob {
     }
 }
 
-fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<String>, jar: CookieJar) -> PageJob {
+fn save_download_unique(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut cand = dir.join(name);
+    let mut final_name = name.to_string();
+    if cand.exists() {
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) => (s, format!(".{e}")),
+            None => (name, String::new()),
+        };
+        for n in 1..=99 {
+            let try_name = format!("{stem}_{n}{ext}");
+            let p = dir.join(&try_name);
+            if !p.exists() {
+                cand = p;
+                final_name = try_name;
+                break;
+            }
+        }
+    }
+    std::fs::write(&cand, bytes).map_err(|e| e.to_string())?;
+    Ok(final_name)
+}
+
+fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<String>, jar: CookieJar, dl_dir: PathBuf) -> PageJob {
     let (tx, rx) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let c2 = cancel.clone();
@@ -141,11 +168,12 @@ fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<Strin
             Some(b) => ("POST", b.as_slice(), Some("application/x-www-form-urlencoded")),
             None => ("GET", &[][..], None),
         };
-        let mut res = http::fetch_page(method, &url, body, ct, referer.as_deref(), &jar, MAX_PAGE_BYTES, Some(&c2));
+        let max_bytes = if http::is_downloadable(&url, "") { MAX_DL_BYTES } else { MAX_PAGE_BYTES };
+        let mut res = http::fetch_page(method, &url, body, ct, referer.as_deref(), &jar, max_bytes, Some(&c2));
         // If HTTPS failed on connect for a plain GET, try HTTP fallback when user didn't hit cancel
         if res.is_err() && !c2.load(Ordering::Relaxed) && method == "GET" {
             if let Some(rest) = url.strip_prefix("https://") {
-                if let Ok(r2) = http::fetch_page("GET", &format!("http://{rest}"), &[], None, referer.as_deref(), &jar, MAX_PAGE_BYTES, Some(&c2)) {
+                if let Ok(r2) = http::fetch_page("GET", &format!("http://{rest}"), &[], None, referer.as_deref(), &jar, max_bytes, Some(&c2)) {
                     res = Ok(r2);
                 }
             }
@@ -156,6 +184,13 @@ fn start_page_job(url: String, post_body: Option<Vec<u8>>, referer: Option<Strin
                 let kind = sniff(&resp.final_url, &resp.body);
                 if ct_low.starts_with("image/") || matches!(kind, Kind::Png | Kind::Jpeg | Kind::Gif | Kind::Bmp) {
                     PageResult::DirectImage { final_url: resp.final_url, kind, bytes: resp.body }
+                } else if resp.code < 400 && http::is_downloadable(&resp.final_url, &resp.content_type) {
+                    let name = http::download_name(&resp.final_url, &resp.content_type);
+                    let kb = (resp.body.len() + 1023) / 1024;
+                    match save_download_unique(&dl_dir, &name, &resp.body) {
+                        Ok(saved) => PageResult::Downloaded { name: saved, kb },
+                        Err(e) => PageResult::Err(format!("Download failed: {e}")),
+                    }
                 } else {
                     let bytes = resp.body.len();
                     let text = html::decode_bytes(&resp.body);
@@ -228,6 +263,7 @@ struct Tab {
     doc: Document,
     laid: LayoutDoc,
     scroll_y: i32,
+    scroll_anim: Anim,
     focus: Option<usize>,
     back: Vec<String>,
     forward: Vec<String>,
@@ -255,6 +291,7 @@ impl Tab {
             doc,
             laid,
             scroll_y: 0,
+            scroll_anim: Anim::px(0.0, tok::SETTLE),
             focus: None,
             back: Vec::new(),
             forward: Vec::new(),
@@ -272,7 +309,19 @@ impl Tab {
         self.url.is_empty() && self.loading.is_none() && self.err.is_none()
     }
 
-    fn load(&mut self, url: String, post_body: Option<Vec<u8>>, push_back: bool, jar: &CookieJar) {
+    fn set_scroll(&mut self, y: i32) {
+        let max_s = (self.laid.total_h - view_h()).max(0);
+        self.scroll_y = y.clamp(0, max_s);
+        self.scroll_anim.set_target(self.scroll_y as f64);
+    }
+
+    fn snap_scroll(&mut self, y: i32) {
+        let max_s = (self.laid.total_h - view_h()).max(0);
+        self.scroll_y = y.clamp(0, max_s);
+        self.scroll_anim.snap(self.scroll_y as f64);
+    }
+
+    fn load(&mut self, url: String, post_body: Option<Vec<u8>>, push_back: bool, jar: &CookieJar, dl_dir: PathBuf) {
         if push_back && !self.url.is_empty() && self.url != url {
             self.back.push(self.url.clone());
             if self.back.len() > 30 {
@@ -288,16 +337,17 @@ impl Tab {
         self.images.clear();
         self.img_requested.clear();
         self.img_job = None;
-        self.scroll_y = 0;
+        self.snap_scroll(0);
         self.focus = None;
         self.started = Instant::now();
-        self.loading = Some(start_page_job(url, post_body, referer, jar.clone()));
+        self.loading = Some(start_page_job(url, post_body, referer, jar.clone(), dl_dir));
     }
 
     fn relayout(&mut self, show_images: bool) {
         self.laid = layout::layout(&self.doc, &self.images, show_images);
         let max_s = (self.laid.total_h - view_h()).max(0);
         self.scroll_y = self.scroll_y.clamp(0, max_s);
+        self.scroll_anim.snap(self.scroll_y as f64);
         if let Some(f) = self.focus {
             if f >= self.laid.focusables.len() {
                 self.focus = self.laid.focusables.len().checked_sub(1);
@@ -309,7 +359,7 @@ impl Tab {
         if let Some(raw) = &self.raw_html {
             self.doc = html::parse(raw, &self.url, self.reader_mode);
             self.title = if self.doc.title.is_empty() { http::host_of(&self.url).to_string() } else { self.doc.title.clone() };
-            self.scroll_y = 0;
+            self.snap_scroll(0);
             self.focus = self.first_visible_focus();
             self.relayout(show_images);
         }
@@ -325,13 +375,13 @@ impl Tab {
         let Some(fi) = self.focus else { return };
         let Some(item) = self.laid.focusables.get(fi) else { return };
         let vh = view_h();
-        if item.y0 < self.scroll_y + 8 {
-            self.scroll_y = (item.y0 - 12).max(0);
-        } else if item.y1 > self.scroll_y + vh - 8 {
-            self.scroll_y = (item.y1 - vh + 16).max(0);
+        let mut target = self.scroll_y;
+        if item.y0 < target + 8 {
+            target = (item.y0 - 12).max(0);
+        } else if item.y1 > target + vh - 20 {
+            target = (item.y1 - vh + 24).max(0);
         }
-        let max_s = (self.laid.total_h - vh).max(0);
-        self.scroll_y = self.scroll_y.clamp(0, max_s);
+        self.set_scroll(target);
     }
 
     fn queue_images(&mut self, jar: &CookieJar) {
@@ -391,6 +441,7 @@ pub struct Browser {
     find_idx: usize,
     pending_img_screen: Option<Box<dyn Screen>>,
     initial_url: Option<String>,
+    dl_dir: PathBuf,
 }
 
 impl Browser {
@@ -414,6 +465,7 @@ impl Browser {
             find_idx: 0,
             pending_img_screen: None,
             initial_url: url,
+            dl_dir: PathBuf::from("/sdcard/Downloads"),
         }
     }
 
@@ -445,9 +497,10 @@ impl Browser {
 
     fn navigate_current(&mut self, url: String, post_body: Option<Vec<u8>>, push_back: bool) {
         let jar = self.jar.clone();
+        let dl_dir = self.dl_dir.clone();
         self.find_query.clear();
         self.find_hits.clear();
-        self.tab_mut().load(url, post_body, push_back, &jar);
+        self.tab_mut().load(url, post_body, push_back, &jar, dl_dir);
     }
 
     fn menu_items(&self) -> Vec<(&'static str, String)> {
@@ -575,7 +628,8 @@ impl Browser {
                 t.ensure_focus_visible();
                 return;
             }
-            t.scroll_y = (t.scroll_y + 42).min(max_s);
+            let next_y = (t.scroll_y + 42).min(max_s);
+            t.set_scroll(next_y);
             if t.focus.is_some_and(|i| t.laid.focusables[i].y1 < t.scroll_y) {
                 t.focus = t.first_visible_focus();
             }
@@ -587,7 +641,8 @@ impl Browser {
                 t.ensure_focus_visible();
                 return;
             }
-            t.scroll_y = (t.scroll_y - 42).max(0);
+            let next_y = (t.scroll_y - 42).max(0);
+            t.set_scroll(next_y);
             if t.focus.is_some_and(|i| t.laid.focusables[i].y0 > t.scroll_y + vh) {
                 t.focus = t.first_visible_focus();
             }
@@ -598,8 +653,8 @@ impl Browser {
         let vh = view_h();
         let step = (vh - 28).max(40);
         let t = self.tab_mut();
-        let max_s = (t.laid.total_h - vh).max(0);
-        t.scroll_y = (t.scroll_y + dir * step).clamp(0, max_s);
+        let target = t.scroll_y + dir * step;
+        t.set_scroll(target);
         t.focus = t.first_visible_focus();
     }
 
@@ -672,7 +727,7 @@ impl Browser {
                         self.find_hits = layout::find_matches(&self.tab().laid, &q);
                         self.find_idx = 0;
                         if let Some(&y) = self.find_hits.first() {
-                            self.tab_mut().scroll_y = (y - 12).max(0);
+                            self.tab_mut().set_scroll((y - 12).max(0));
                             cx.say(format!("{} match(es)", self.find_hits.len()));
                         } else if !q.is_empty() {
                             cx.say("No matches");
@@ -965,6 +1020,7 @@ impl Screen for Browser {
     }
 
     fn enter(&mut self, cx: &mut Cx) {
+        self.dl_dir = if cx.host { cx.data.join("downloads") } else { PathBuf::from("/sdcard/Downloads") };
         if self.marks.is_empty() {
             self.marks = load_bookmarks(cx);
         }
@@ -1053,19 +1109,20 @@ impl Screen for Browser {
             Ev::Press(Key::Left) | Ev::Repeat(Key::Left) | Ev::Press(Key::Digit(4)) => self.page_scroll(-1),
             Ev::Press(Key::Digit(1)) => {
                 let t = self.tab_mut();
-                t.scroll_y = 0;
+                t.set_scroll(0);
                 t.focus = t.first_visible_focus();
             }
             Ev::Press(Key::Digit(7)) => {
                 let vh = view_h();
                 let t = self.tab_mut();
-                t.scroll_y = (t.laid.total_h - vh).max(0);
+                let bot = (t.laid.total_h - vh).max(0);
+                t.set_scroll(bot);
                 t.focus = t.first_visible_focus();
             }
             Ev::Press(Key::Digit(3)) if !self.find_hits.is_empty() => {
                 self.find_idx = (self.find_idx + 1) % self.find_hits.len();
                 let y = self.find_hits[self.find_idx];
-                self.tab_mut().scroll_y = (y - 12).max(0);
+                self.tab_mut().set_scroll((y - 12).max(0));
             }
             Ev::Press(Key::Digit(0)) => {
                 return self.run_menu_action("images", cx);
@@ -1115,6 +1172,7 @@ impl Screen for Browser {
 
     fn advance(&mut self, dt: f64) -> bool {
         let mut moving = self.home_list.advance(dt);
+        moving |= self.tab_mut().scroll_anim.advance(dt);
         match &mut self.modal {
             Modal::Menu(l) | Modal::Links(l) | Modal::Tabs(l) | Modal::Bookmarks(l) | Modal::History(l) => moving |= l.advance(dt),
             _ => {}
@@ -1183,6 +1241,14 @@ impl Screen for Browser {
                         self.tab_mut().url.clear();
                     }
                     self.pending_img_screen = Some(Box::new(ImageView::new(&name, kind, sz, None, Some(bytes))));
+                }
+                PageResult::Downloaded { name, kb } => {
+                    if let Some(prev) = self.tab_mut().back.pop() {
+                        self.tab_mut().url = prev;
+                    } else {
+                        self.tab_mut().url.clear();
+                    }
+                    cx.say(format!("Saved {name} ({kb} KB)"));
                 }
                 PageResult::Err(e) => {
                     self.tab_mut().err = Some(e);
@@ -1325,7 +1391,25 @@ impl Browser {
         }
 
         let hl = if self.find_query.is_empty() { None } else { Some(self.find_query.as_str()) };
-        layout::draw(g, t, &tab.doc, &tab.laid, &tab.images, TOP_BAR_H, view_h(), tab.scroll_y, tab.focus, hl);
+        let vis_scroll = tab.scroll_anim.value().round() as i32;
+        layout::draw(g, t, &tab.doc, &tab.laid, &tab.images, TOP_BAR_H, view_h(), vis_scroll, tab.focus, hl);
+
+        // Helpful hint for near-empty JS-only pages
+        if tab.doc.blocks.len() <= 2 && tab.laid.total_h < 84 && tab.raw_html.as_deref().is_some_and(|h| h.contains("<script")) {
+            let hy = (TOP_BAR_H + tab.laid.total_h + 18).min(BODY_H - 44);
+            g.tx_center(&R11, W / 2, hy, "This site may rely on JavaScript.", t.dim);
+            g.tx_center(&R11, W / 2, hy + 14, "Try Reader mode or a lite site.", t.dim);
+        }
+
+        // Focused link URL preview strip at bottom of page
+        if let Some(fi) = tab.focus {
+            if let Some(FocusAction::Link(href)) = tab.laid.focusables.get(fi).map(|f| &f.action) {
+                let preview = format!("→ {}", http::link_preview(href));
+                g.fill_a(0, BODY_H - 14, W, 14, t.bar, 235);
+                g.hline(0, BODY_H - 14, W, t.edge);
+                g.tx_fit(&R11, 6, BODY_H - 3, &preview, W - 12, t.dim);
+            }
+        }
     }
 
     fn draw_modal(&mut self, g: &mut Canvas, t: &crate::theme::Theme) {

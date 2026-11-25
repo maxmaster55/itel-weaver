@@ -88,7 +88,7 @@ struct Host {
 }
 
 fn chrome(s: &dyn Screen, cx: &Cx) -> Chrome {
-    Chrome { title: s.title(), keys: s.keys(cx), bare: s.bare() }
+    Chrome { title: s.title(), keys: s.keys(cx), bare: s.bare(), keep_awake: s.keeps_awake() }
 }
 
 impl Host {

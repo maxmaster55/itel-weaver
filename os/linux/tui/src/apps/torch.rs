@@ -33,6 +33,9 @@ impl Screen for Torch {
     fn keys(&self, _cx: &Cx) -> (String, String, String) {
         (String::new(), if self.on { "Off".into() } else { "On".into() }, "Back".into())
     }
+    fn keeps_awake(&self) -> bool {
+        self.on
+    }
     fn enter(&mut self, _cx: &mut Cx) {
         self.on = std::fs::read_to_string(LED).map(|s| s.trim() != "0").unwrap_or(false);
         self.glow.snap(if self.on { 1.0 } else { 0.0 });

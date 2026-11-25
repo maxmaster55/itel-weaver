@@ -49,6 +49,7 @@ pub struct Status {
     pub dur_s: u32,
     pub kb_recv: u64,
     pub frames: u32,
+    pub ended: bool,
     pub error: Option<String>,
 }
 
@@ -66,6 +67,7 @@ impl Default for Status {
             dur_s: 0,
             kb_recv: 0,
             frames: 0,
+            ended: false,
             error: None,
         }
     }
@@ -83,6 +85,7 @@ struct Session {
     active: bool,
     paused: bool,
     buffering: bool,
+    ended: bool,
     error: Option<String>,
     cancel: Arc<AtomicBool>,
     frame: Option<VideoFrame>,
@@ -103,6 +106,7 @@ impl Default for Session {
             active: false,
             paused: false,
             buffering: false,
+            ended: false,
             error: None,
             cancel: Arc::new(AtomicBool::new(false)),
             frame: None,
@@ -135,6 +139,7 @@ pub fn status() -> Status {
         dur_s: s.dur_s,
         kb_recv: BYTES_RECV.load(Ordering::Relaxed) / 1024,
         frames: FRAMES_DEC.load(Ordering::Relaxed),
+        ended: s.ended,
         error: s.error.clone(),
     }
 }
@@ -180,6 +185,7 @@ pub fn start(relay: String, video_id: String, title: String, dur_s: u32, mode: P
         s.active = true;
         s.paused = false;
         s.buffering = true;
+        s.ended = false;
         s.error = None;
         s.frame = None;
         s.frame_seq = s.frame_seq.wrapping_add(1);
@@ -203,6 +209,7 @@ pub fn start(relay: String, video_id: String, title: String, dur_s: u32, mode: P
                     Ok(()) => {
                         if !s.paused && !cancel.load(Ordering::Relaxed) {
                             s.active = false;
+                            s.ended = true;
                         }
                     }
                     Err(e) => {
@@ -265,6 +272,7 @@ pub fn stop() {
         s.active = false;
         s.paused = false;
         s.buffering = false;
+        s.ended = false;
         s.frame = None;
     }
 }

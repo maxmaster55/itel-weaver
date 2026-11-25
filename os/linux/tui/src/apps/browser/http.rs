@@ -261,6 +261,68 @@ pub fn host_of(url: &str) -> &str {
     r.split(['/', '?']).next().unwrap_or(r)
 }
 
+/// Compact host + path preview for focused links (fits 240 px footer bar).
+pub fn link_preview(url: &str) -> String {
+    let r = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).unwrap_or(url);
+    let r = r.strip_prefix("www.").unwrap_or(r);
+    r.trim_end_matches('/').to_string()
+}
+
+/// True if this response should be saved to `/sdcard/Downloads/` rather than
+/// displayed as a web page.
+pub fn is_downloadable(url: &str, content_type: &str) -> bool {
+    let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if matches!(
+        ct.as_str(),
+        "application/octet-stream"
+            | "application/pdf"
+            | "application/zip"
+            | "application/x-zip-compressed"
+            | "application/gzip"
+            | "application/wasm"
+            | "application/epub+zip"
+    ) || ct.starts_with("audio/")
+        || ct.starts_with("video/")
+    {
+        return true;
+    }
+    if ct.contains("html") || ct.starts_with("text/") || ct.starts_with("image/") || ct.contains("json") || ct.contains("xml") {
+        return false;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    [".mp3", ".wav", ".ogg", ".flac", ".m4a", ".zip", ".gz", ".tar", ".pdf", ".epub", ".wasm", ".bin"]
+        .iter()
+        .any(|ext| path.ends_with(ext))
+}
+
+/// Safe filename derived from a download URL and Content-Type.
+pub fn download_name(url: &str, content_type: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let raw = path.rsplit('/').next().unwrap_or("").trim();
+    let safe: String = raw
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(48)
+        .collect();
+    let safe = safe.trim_matches('.');
+    if !safe.is_empty() && safe.contains('.') {
+        return safe.to_string();
+    }
+    let ct = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let ext = match ct.as_str() {
+        "audio/mpeg" => "mp3",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/ogg" => "ogg",
+        "application/pdf" => "pdf",
+        "application/zip" | "application/x-zip-compressed" => "zip",
+        "application/epub+zip" => "epub",
+        "application/wasm" => "wasm",
+        _ => "bin",
+    };
+    let stem = if safe.is_empty() { "download" } else { safe };
+    format!("{stem}.{ext}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,5 +372,16 @@ mod tests {
         assert_eq!(extract_youtube_id("https://youtu.be/dQw4w9WgXcQ?t=10").as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(extract_youtube_id("https://m.youtube.com/shorts/dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(extract_youtube_id("https://example.com/watch?v=dQw4w9WgXcQ"), None);
+    }
+
+    #[test]
+    fn downloadable_detection_and_safe_names() {
+        assert!(is_downloadable("https://example.com/song.mp3", "audio/mpeg"));
+        assert!(is_downloadable("https://example.com/file?id=1", "application/pdf"));
+        assert!(is_downloadable("https://example.com/app.wasm", ""));
+        assert!(!is_downloadable("https://example.com/index.html", "text/html; charset=utf-8"));
+        assert!(!is_downloadable("https://example.com/pic.jpg", "image/jpeg"));
+        assert_eq!(download_name("https://example.com/a/b/my track.mp3?x=1", "audio/mpeg"), "my_track.mp3");
+        assert_eq!(download_name("https://example.com/dl?id=9", "application/pdf"), "dl.pdf");
     }
 }

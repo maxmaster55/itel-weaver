@@ -539,5 +539,14 @@ fn browser_and_youtube_open_render_and_close_cleanly() {
     // Switch tabs (Right -> Saved, Right -> Offline) and exit cleanly
     core.press("rr]");
     wait(Duration::from_secs(5), || Core::state(ypid).is_none().then_some(())).unwrap_or_else(|| panic!("YouTube closed; log:\n{}", core.log()));
+
+    // Open Weather & Prayer app via drawer T9 search, switch to Prayer tab, exit cleanly
+    core.press("e");
+    std::thread::sleep(Duration::from_millis(200));
+    core.drawer_open("Weather");
+    let wpid = wait(Duration::from_secs(5), || core.apps().first().copied()).expect("wtui-apps weather started");
+    std::thread::sleep(Duration::from_millis(400));
+    core.press("r]");
+    wait(Duration::from_secs(5), || Core::state(wpid).is_none().then_some(())).unwrap_or_else(|| panic!("Weather closed; log:\n{}", core.log()));
     assert!(!core.log().contains("ended:"), "{}", core.log());
 }

@@ -66,11 +66,12 @@ impl Quality {
 pub struct Conf {
     pub relay: String,
     pub quality: Quality,
+    pub autoplay: bool,
 }
 
 impl Default for Conf {
     fn default() -> Self {
-        Conf { relay: DEFAULT_RELAY.into(), quality: Quality::Auto }
+        Conf { relay: DEFAULT_RELAY.into(), quality: Quality::Auto, autoplay: true }
     }
 }
 
@@ -82,13 +83,19 @@ impl Conf {
             match k {
                 "relay" => c.relay = v.trim().trim_end_matches('/').to_string(),
                 "quality" => c.quality = Quality::parse(&v),
+                "autoplay" => c.autoplay = matches!(v.trim(), "1" | "true" | "on" | "yes"),
                 _ => {}
             }
         }
         c
     }
     pub fn save(&self, data: &Path) {
-        let s = format!("relay={}\nquality={}\n", self.relay.trim().trim_end_matches('/'), self.quality.as_str());
+        let s = format!(
+            "relay={}\nquality={}\nautoplay={}\n",
+            self.relay.trim().trim_end_matches('/'),
+            self.quality.as_str(),
+            if self.autoplay { "true" } else { "false" }
+        );
         let _ = crate::cardq::put(data.join("youtube.conf"), s, crate::cardq::When::Now);
     }
 }

@@ -21,6 +21,9 @@ pub struct Alerts;
 /// conversation id (the Claude app posts it; OK opens that chat).
 pub const CLAUDE_PREFIX: &str = "claude:";
 
+/// What a System update notification carries in `Notif::num`: OK opens OTA.
+pub const OTA_TAG: &str = "ota";
+
 pub fn screen() -> ViewScreen {
     ViewScreen::new(Alerts)
 }
@@ -97,7 +100,7 @@ impl View for Alerts {
                 cx.notifs.remove(i);
                 Some(Nav::Stay)
             }
-            (Ev::Press(Key::Call), Some((_, n))) if !n.num.is_empty() && n.num != "?" && !n.num.starts_with(CLAUDE_PREFIX) => {
+            (Ev::Press(Key::Call), Some((_, n))) if !n.num.is_empty() && n.num != "?" && n.num != OTA_TAG && !n.num.starts_with(CLAUDE_PREFIX) => {
                 cx.notifs.mark_all_read();
                 Some(Nav::Push(Box::new(super::call::CallScreen::new(Some(n.num)))))
             }
@@ -107,6 +110,9 @@ impl View for Alerts {
     fn on(&mut self, a: Act, _vx: &mut Vx, cx: &mut Cx) -> Nav {
         let Some(n) = cx.notifs.list.get(act_arg(a) as usize).cloned() else { return Nav::Stay };
         cx.notifs.mark_all_read();
+        if n.num == OTA_TAG {
+            return Nav::Push(Box::new(super::ota::OtaScreen::settings(cx)));
+        }
         if let Some(conv) = n.num.strip_prefix(CLAUDE_PREFIX) {
             return crate::launcher::open_with(cx, &super::card::CLAUDE, conv);
         }

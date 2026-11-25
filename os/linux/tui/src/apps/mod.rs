@@ -94,6 +94,8 @@ pub mod torch;
 #[cfg(feature = "apps")]
 pub mod units;
 #[cfg(feature = "apps")]
+pub mod weather;
+#[cfg(feature = "apps")]
 pub mod worldclock;
 
 /// The modem service's control script (phoned data on|off, sim2 on, restart).

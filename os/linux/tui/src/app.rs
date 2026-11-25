@@ -74,6 +74,11 @@ pub trait Screen {
     fn bare(&self) -> bool {
         false
     }
+    /// Prevent automatic screen timeout sleep while active (e.g. video playback,
+    /// OTA installation, active flashlight).
+    fn keeps_awake(&self) -> bool {
+        false
+    }
     /// Comes in by rising and fading in over the screen under it, instead
     /// of sliding in from the side (the app drawer over Home, design 3.5).
     fn rises(&self) -> bool {
