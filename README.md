@@ -8,7 +8,17 @@ as a Linux process on `/dev/fb0`.
 This repository is the build, the two phone-specific Linux drivers (LCD +
 keypad), and the notes from getting it onto the device.
 
-[Linux build](#linux-on-the-phone) · [What works](#what-works) · [Hosted shell](#hosted-weaveros-stock-radio) · [Layout](#layout) · [Device writes](#device-writes)
+<p align="center">
+  <img src="docs/images/hero.jpg" width="280" alt="Linux 6.12 booting with Tux on an itel IT9220">
+</p>
+
+<p align="center">
+  <img src="docs/images/boot.gif" width="240" alt="Boot: itel logo, then Tux and dmesg">
+  &nbsp;
+  <img src="docs/images/home.jpg" width="240" alt="WeaverOS home screen on the keypad phone">
+</p>
+
+[48 s demo (mp4)](docs/images/demo.mp4) · [Linux build](#linux-on-the-phone) · [What works](#what-works) · [Hosted shell](#hosted-weaveros-stock-radio) · [Layout](#layout) · [Device writes](#device-writes)
 
 ## Linux on the phone
 
