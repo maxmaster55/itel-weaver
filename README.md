@@ -13,17 +13,17 @@ keypad), and the notes from getting it onto the device.
 </p>
 
 <p align="center">
-  <img src="docs/images/ui/boot.gif" width="160" alt="WeaverOS boot">
-  <img src="docs/images/ui/home.gif" width="160" alt="WeaverOS home">
-  <img src="docs/images/ui/apps.gif" width="160" alt="WeaverOS app list">
-  <img src="docs/images/ui/lock.gif" width="160" alt="WeaverOS lock screen">
+  <img src="docs/images/ui/home.gif" width="160" alt="WeaverOS home (Rune)">
+  <img src="docs/images/ui/drawer.gif" width="160" alt="WeaverOS app drawer">
+  <img src="docs/images/ui/list.gif" width="160" alt="WeaverOS app list">
+  <img src="docs/images/ui/search.gif" width="160" alt="WeaverOS T9 search">
 </p>
 <p align="center">
-  <img src="docs/images/ui/clock.gif" width="160" alt="WeaverOS clock">
-  <img src="docs/images/ui/settings.gif" width="160" alt="WeaverOS settings">
+  <img src="docs/images/ui/options.gif" width="160" alt="WeaverOS options">
+  <img src="docs/images/ui/theme.gif" width="160" alt="WeaverOS dark and light">
 </p>
 
-[Full sim tour (gif)](docs/images/ui/session.gif) · [48 s phone demo (mp4)](docs/images/demo.mp4) · [Linux build](#linux-on-the-phone) · [What works](#what-works) · [Hosted shell](#hosted-weaveros-stock-radio) · [Layout](#layout) · [Device writes](#device-writes)
+[Rune tour (gif)](docs/images/ui/tour.gif) · [48 s phone demo (mp4)](docs/images/demo.mp4) · [Linux build](#linux-on-the-phone) · [What works](#what-works) · [Hosted shell](#hosted-weaveros-stock-radio) · [Layout](#layout) · [Device writes](#device-writes)
 
 ## Linux on the phone
 
