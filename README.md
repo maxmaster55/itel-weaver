@@ -13,9 +13,7 @@ keypad), and the notes from getting it onto the device.
 </p>
 
 <p align="center">
-  <img src="docs/images/boot.gif" width="240" alt="Boot: itel logo, then Tux and dmesg">
-  &nbsp;
-  <img src="docs/images/home.jpg" width="240" alt="WeaverOS home screen on the keypad phone">
+  <img src="docs/images/weaver.gif" width="280" alt="WeaverOS on the itel IT9220: home screen, then ASCII Cube">
 </p>
 
 [48 s demo (mp4)](docs/images/demo.mp4) · [Linux build](#linux-on-the-phone) · [What works](#what-works) · [Hosted shell](#hosted-weaveros-stock-radio) · [Layout](#layout) · [Device writes](#device-writes)
