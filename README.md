@@ -1,28 +1,83 @@
-# WeaverOS for itel IT9220
+# Linux 6.12 on a 64 MB itel feature phone
 
-WeaverOS is a keypad-first phone interface for the itel IT9220, built around
-a shared Rust shell and a native host on the phone's stock MOCOR kernel.
-The device has an Unisoc UMS9117 Cortex-A7, 64 MB RAM and a 240×320 LCD.
+WeaverOS is a keypad-first phone interface for the **itel IT9220** (Unisoc
+UMS9117 Cortex-A7, 64 MB RAM, 240×320 LCD). The same shell runs in three
+places: a desktop simulator, a native host on the stock MOCOR kernel, and
+as a Linux process on `/dev/fb0`.
 
-## Current status
+This repository is the build, the two phone-specific Linux drivers (LCD +
+keypad), and the notes from getting it onto the device.
 
-The owner has confirmed that the hosted shell boots, draws and navigates on
-the real phone, including the screen-wake/key-ownership build `edc9189b`.
-Calls, SMS and other stock services are still being integrated and verified.
-Implemented bindings or passing emulator tests do not establish working
-modem, audio or storage features. See the [latest handoff](docs/18-handoff.md)
-and [Phase 2 continuation](docs/23-phase2-continuation.md).
+[Linux build](#linux-on-the-phone) · [What works](#what-works) · [Hosted shell](#hosted-weaveros-stock-radio) · [Layout](#layout) · [Device writes](#device-writes)
 
-The hosted image preserves the stock kernel and radio. Earlier boot loops
-were traced to strict alignment checking: both our code and Rust's standard
-library must be built with strict alignment. The [investigation](docs/22-hosted-reboot-findings.md)
-records device results and repeatable offline checks.
+## Linux on the phone
+
+Linux 6.12 boots on the real IT9220. Keys work. The WeaverOS UI works. A
+busybox shell with T9 typing works. Confirmed on device, 2026-11-13
+([docs/41](docs/41-linux-missing.md)).
+
+```mermaid
+flowchart TD
+  stock["stock BOOT0 / BOOT1 / KernelImg<br/>untouched"] --> launcher["UserImg launcher"]
+  launcher --> loader["os/linux/loader<br/>watchdogs off, panel, DTB"]
+  loader --> zimage["zImage 6.12 at 0x81008000"]
+  zimage --> drivers["GICv2 · sprd timer<br/>ums9117-lcd · ums9117-keypad"]
+  drivers --> busybox["busybox /init"]
+  busybox --> ui["/bin/weaveros on /dev/fb0"]
+  ui --> term["Power → Terminal<br/>t9keys + shell on tty1"]
+```
+
+There was no mainline port of this chip. The AP is a single Cortex-A7 with
+an MMU (normal ARMv7 Linux, not uClinux). The interrupt controller is a
+plain ARM GICv2. The system timer is the Unisoc block mainline already
+drives (`timer-sprd.c`). LCD and keypad are small drivers ported from
+WeaverOS. Hardware facts and the boot chain: [docs/40-linux.md](docs/40-linux.md).
+
+Build:
+
+```sh
+scripts/build-linux.sh
+```
+
+## What works
+
+| | Linux 6.12 | Hosted on stock MOCOR |
+| --- | --- | --- |
+| Boot, LCD, keypad | yes | yes |
+| WeaverOS UI | yes (`/bin/weaveros`) | yes |
+| Shell / T9 | yes | n/a |
+| Calls, SMS, mobile data | **no** — Linux replaces the modem stack | still being wired |
+| Sound, Wi-Fi, RTC, SD | not yet | stock |
+| RAM left for userspace | ~22 MB | stock |
+
+Missing Linux work, with where to start: [docs/41-linux-missing.md](docs/41-linux-missing.md).
+`gui=0` on the kernel command line skips the UI and drops to the console.
+
+## Hosted WeaverOS (stock radio)
+
+The hosted shell also boots, draws and navigates on the real phone
+(screen-wake/key-ownership build `edc9189b`). It keeps the stock kernel and
+radio. Calls, SMS and other stock services are still being integrated.
+Passing emulator tests do not mean the modem, audio or storage work.
+Handoff: [docs/18](docs/18-handoff.md), [docs/23](docs/23-phase2-continuation.md).
+
+Earlier boot loops were strict-alignment bugs: our code and Rust's standard
+library must be built with strict alignment
+([docs/22](docs/22-hosted-reboot-findings.md)).
+
+```sh
+scripts/build-weaveros-host.sh
+```
+
+Offline build. Pinned flake Rust + `-Zbuild-std=core,alloc`. Do not
+substitute prebuilt ARM standard libraries. Needs the phone's own backed-up
+UserImg (path in the handoff). Stock firmware, dumps and generated images
+stay local and are **not** in this repository.
 
 ## Development
 
 Read [AGENTS.md](AGENTS.md) for setup, repository rules and RAM testing.
-Use the pinned `nix develop .#kernel` toolchain; large scratch belongs under
-`/mnt/data/agent-scratch`.
+Use the pinned `nix develop .#kernel` toolchain.
 
 Shared UI tests (host rustup):
 
@@ -31,42 +86,29 @@ cd os
 RUSTFLAGS="-Clinker-features=-lld" cargo test -p wp-living -p wp-shell
 ```
 
-Build the hosted image from the repository root:
-
-```sh
-scripts/build-weaveros-host.sh
-```
-
-This is an offline build. It uses the pinned flake Rust toolchain and
-`-Zbuild-std=core,alloc`; do not substitute prebuilt ARM standard libraries.
-It requires the phone's own backed-up UserImg at the path documented in the
-handoff. Stock firmware, phone dumps and generated UserImg images are local
-inputs/artifacts and are not included in this repository.
-
 ## Layout
 
 | Path | Purpose |
 | --- | --- |
+| `os/linux` | Linux 6.12, LCD/keypad drivers, loader, busybox rootfs, `/bin/weaveros` |
 | `os/living`, `os/shell` | Framebuffer, text, motion and shared phone UI |
-| `os/userimg` | Native MOCOR host and service integration |
+| `os/userimg` | Native MOCOR host and the UserImg launcher |
 | `os/phone`, `os/ramtest` | Separate RAM-mode experiments |
 | `os/sim` | Desktop UI and media test harness |
 | `os/vendor` | Vendored libraries and their provenance |
-| `src/re`, `scripts` | Firmware analysis, checked image building and device tools |
+| `src/re`, `scripts` | Firmware analysis, image building and device tools |
 | `docs` | Device facts, evidence, recovery and handoffs |
 
 ## Device writes
 
-Never write BOOT0, BOOT1 or KernelImg. The supported firmware experiment is
-UserImg-only, based on the phone's own backup. The owner runs
-`scripts/userimg-write.sh IMAGE` only after approving the exact image/hash;
-it verifies the write by readback. See [UserImg recovery](docs/14-userimg-recovery.md)
-for the recovery evidence and procedure.
+> [!WARNING]
+> Never write BOOT0, BOOT1 or KernelImg. The supported firmware experiment
+> is UserImg-only, from the phone's own backup. `scripts/userimg-write.sh IMAGE`
+> runs only after the owner approves the exact image/hash; it verifies the
+> write by readback. Recovery: [docs/14](docs/14-userimg-recovery.md).
 
-Holding `*` while reconnecting enters the stock download listener; the
-scripts handle the transition to download mode. RAM-mode experiments are
-separate from hosted UserImg and cannot supply the stock modem services.
+Holding `*` while reconnecting enters the stock download listener. RAM-mode
+experiments cannot supply the stock modem services.
 
 Older reverse-engineering notes and `src/kernel` are historical research,
-not instructions to replace the stock kernel. Current handoff and recovery
-instructions take precedence over those earlier plans.
+not instructions to replace the stock kernel.
