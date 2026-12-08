@@ -191,6 +191,8 @@ pub struct Shell {
     held: Option<(Key, u32, u32, bool)>,
     pending_zero: bool,
     zero_released: bool,
+    /// App mode: one screen on its own (see `open_only`), no lock screen.
+    app_only: bool,
 }
 
 /// Hold this long for a long press; arrows then repeat at `REPEAT_MS`.
@@ -244,7 +246,22 @@ impl Shell {
             held: None,
             pending_zero: false,
             zero_released: false,
+            app_only: false,
         }
+    }
+
+    /// App mode, for a host that runs one screen by itself (the Linux
+    /// terminal interface starts one wapp this way): no boot animation and no
+    /// lock screen. The screen is over when `depth()` is back to 1.
+    pub fn open_only(&mut self, s: Box<dyn Screen>) {
+        self.boot = None;
+        self.app_only = true;
+        self.stack.push(s);
+    }
+
+    /// Screens on the stack (1 = only Home).
+    pub fn depth(&self) -> usize {
+        self.stack.len()
     }
 
     pub fn is_asleep(&self) -> bool {
@@ -543,7 +560,7 @@ impl Shell {
             p.apply_prefs(&self.sys.prefs);
             p.set_brightness(self.sys.brightness());
             self.last_input_ms = now;
-            if self.sys.prefs.phone_lock {
+            if self.sys.prefs.phone_lock && !self.app_only {
                 self.stack.push(Box::new(screens::lock::Lock::new()));
             }
         }

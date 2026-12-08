@@ -2,10 +2,10 @@
  * (KernelImg + UserImg from dump/backup-20261106-093440, kernel dated
  * 2024-08-15). Every value here is specific to this exact pair of images.
  * The stock PAC Itel_IT9220_UMS9117_LS2404_EG_20240919 is a DIFFERENT build:
- * its UserImg and parts of its kernel sit at other addresses (docs/24).
+ * its UserImg and parts of its kernel sit at other addresses (docs/history.md).
  *
- * Function addresses carry the Thumb bit. Where each was proven: docs/15,
- * docs/17, docs/21, docs/22 and the comments in host.c / glue.c.
+ * Function addresses carry the Thumb bit. Where each was proven: docs/history.md,
+ * docs/modem.md, docs/device.md, docs/history.md and the comments in host.c / glue.c.
  * Included only through fw.h. */
 #ifndef WOS_FW_MAP_H
 #define WOS_FW_MAP_H
@@ -49,7 +49,7 @@
 #define FW_ADI_WRITE            0x8102f9e3u
 #define FW_ADI_BL_REG           0x40608480u /* backlight enable, bit 12 */
 #define FW_ADI_BL_BIT           0x1000u
-#define FW_ADI_CHGR_STATUS      0x40608e14u /* SC2720 charger status (docs/30) */
+#define FW_ADI_CHGR_STATUS      0x40608e14u /* SC2720 charger status (docs/device.md) */
 #define FW_ADI_CHGR_PRESENT     0x8u        /* bit 3: charger / USB cable present */
 #define FW_BL_SET_BRIGHTNESS    0x8105ae79u /* (percent) */
 
@@ -58,7 +58,7 @@
 #define FW_STOCK_MMI_UPDATE     0x882ce7fbu /* screen update, run first each pass */
 #define FW_STOCK_GUILCD_FLUSH   0x882baa15u /* GUILCD core, gated by lcd_gate */
 #define FW_STOCK_LAYER_BLEND    0x88af6ba5u /* ui_layer.c blend+flush wrapper (5 args),
-                                               gated by layer_gate (docs/24) */
+                                               gated by layer_gate (docs/history.md) */
 #define FW_STOCK_LCD_WAKE       0x88b2f3e9u /* exit sleep + backlight + timer */
 #define FW_STOCK_LCD_KEEP_AWAKE 0x88b2f06du /* re-arm the idle timer */
 #define FW_STOCK_LCD_IS_ON      0x88b2ee91u /* 1 on/dim, 0 asleep */
@@ -68,28 +68,50 @@
 #define FW_MMI_HANG_UP_CALL     0x880e5507u
 #define FW_MMI_ANSWER_CALL      0x880e6191u
 #define FW_MMI_SET_CALL_VOLUME  0x8804bb3fu
+/* docs/calls-and-sms.md: read against the stock call app (ccapp.c, context 0x81cec214,
+ * 0x370 bytes per call, current call index at +5, state at +0x4b4).
+ * MAKE_CALL is (dual_sys, number, len, 0, 0, sim_type, 0, 0) -> 0 sent to
+ * the modem, 1 stock showed an error instead (src/re/calls_emu.py);
+ * every stock dialer passes dual_sys 2 and sim_type 4 ("pick the SIM"), an
+ * explicit SIM is dual_sys = sim_type = 0 or 1 (0x880e7680).
+ * HANG_UP_CALL(cause) -> 0 when the release was queued (0x880e184a). */
+#define FW_CC_CALL_STATE        0x880e24bbu /* () -> state of the current call: 0 none, 2 outgoing,
+                                               3 active, 4 incoming, 5 held, 6 waiting. Leaf, reads only */
+#define FW_CC_SEND_DTMF         0x880e4fadu /* (2 = the call's SIM, ascii key, 1 = start and stop) -> 0 ok;
+                                               stock's DTMF-string sender 0x880e5a1c calls it this way */
+#define FW_CC_SWITCH_AUDIO      0x8804b979u /* (0, device: 0 earpiece, 2 loudspeaker) -> nonzero ok; what
+                                               the in-call H-Free softkey does (0x880a6bf0) */
+#define FW_CC_STATE_OUTGOING    2u
+#define FW_CC_STATE_ACTIVE      3u
+#define FW_CC_STATE_INCOMING    4u
+#define FW_CC_DEV_EARPIECE      0u
+#define FW_CC_DEV_SPEAKER       2u
+#define FW_CC_SIM_AUTO          2u          /* dual_sys for "stock picks", with sim_type 4 */
+#define FW_CC_SIM_TYPE_AUTO     4u
 #define FW_MMI_ENABLE_MUTE      0x8804c055u
 #define FW_ARMVB_DOWNLINK_MUTE  0x8867faefu
 #define FW_FM_OPEN              0x8838be84u
 #define FW_FM_MANUAL_SEEK       0x8838be94u
 #define FW_FM_PLAY_STOP         0x8838b6ccu
 #define FW_FM_CLOSE             0x8838be8cu
-/* docs/17 listed 0x8868252e / 0x886820f2 for the two below: those are the
+/* docs/modem.md listed 0x8868252e / 0x886820f2 for the two below: those are the
  * trace calls INSIDE the functions, not their entries (checked against the
  * backup with fw_map_check.py, 2026-11-09). Calling them jumped mid-function. */
 #define FW_ARMVB_FM_SET_VOLUME  0x88682519u /* takes (r0, r1): prototype unverified */
 #define FW_ARMVB_FM_SET_MUTE    0x886820cbu /* (is_mute); string names it */
 
-/* ---- UserImg: stock phone-app state getters (docs/31) ---------------
+/* ---- UserImg: stock phone-app state getters (docs/calls-and-sms.md) ---------------
  * The stock status bar (0x882EC5E4) calls the first three. All take
  * dual_sys (0 = SIM1) and only read state the stock phone app keeps. */
 #define FW_PHONE_SIGNAL_BARS    0x882ed71bu /* (sim) -> 0..5 */
 #define FW_PHONE_PLMN_STATUS    0x883850cdu /* (sim) -> 1,2,3 = in service */
 #define FW_PHONE_SIM_STATUS     0x88385729u /* (sim) -> 0 ready, 7 absent, 8 not yet */
 #define FW_PHONE_PS_READY       0x88389861u /* (sim) -> 0/1, radio powered */
+#define FW_PHONE_SIM_OK         0x883892a5u /* (sim) -> 1 when the SIM can be used: status 0, initialised,
+                                               not in flight mode. The stock dialer's own test (docs/calls-and-sms.md) */
 #define FW_PHONE_NETWORK_NAME   0x883004fdu /* (sim, {u16 *buf; u16 len} *, 0): UCS2, len in chars */
 
-/* ---- SMS (docs/11, docs/31): the path stock ATC +CMGS uses ----------
+/* ---- SMS (docs/modem.md, docs/calls-and-sms.md): the path stock ATC +CMGS uses ----------
  * Veneers are ARM (`ldr pc,[pc,#-4]`): call them with bit 0 clear. */
 #define FW_SMS_GET_SMSC         0x880d9aa4u /* veneer: (sim, addr180 *out) -> 0 if set */
 #define FW_SMS_SEND_PDU         0x8838a9f4u /* veneer: (sim, smsc_enc *, tpdu256 *, more) -> 0 queued */
@@ -99,7 +121,7 @@
 #define FW_SIM_PIN_RESPONSE     0x88604c08u /* veneer: (sim, op 0 verify / 4 unblock, pin_num,
                                                MN_BLOCK *pin, MN_BLOCK *new_or_NULL) */
 
-/* ---- Power, battery, clock (docs/31) -------------------------------- */
+/* ---- Power, battery, clock (docs/calls-and-sms.md) -------------------------------- */
 #define FW_PHONE_PS_OFF         0x88389ab7u /* (sim): MMIAPIPHONE_PoweroffPSorSim */
 #define FW_PHONE_SAVE_OFF_TIME  0x88362ca9u /* (): NV "last power-off time" */
 #define FW_MMI_PRE_SHUTDOWN     0x88b2ff99u /* (): mmi_default.c, stock runs it first */
@@ -113,7 +135,7 @@
 #define FW_TM_SET_DATE          0x88604cb8u /* veneer: (date by value: r0, r1) -> 0 ok */
 #define FW_TM_SET_TIME          0x88604cc0u /* veneer: (time by value: r0) -> 0 ok */
 
-/* ---- Mobile data and HTTP(S) (docs/35, not device-verified) ----------
+/* ---- Mobile data and HTTP(S) (docs/connectivity.md, not device-verified) ----------
  * The stock PDP manager and the DAPS HTTP client (http2, does https itself).
  * Templates in this image: the sales client 0x882f0f3e / 0x882f1f6e (PDP,
  * POST) and the TF upgrade client 0x8835fc20 (GET). All run in T_P_APP. */
@@ -156,12 +178,12 @@
 
 /* ---- PMIC drivers reached over ADI: vibration motor, keypad light ----
  * Hardware registers (SC2720), from the stock kernel's analog_phy.c
- * (0x80f46f50 keypad light, 0x80f46f98 vibrator; docs/36). */
+ * (0x80f46f50 keypad light, 0x80f46f98 vibrator; docs/device.md). */
 #define FW_ANA_KPLED_CTRL       0x40608df8u /* [15:12] current step, bit 11 power down */
 #define FW_ANA_KPLED_PD         0x0800u
 #define FW_ANA_VIBR_CTRL        0x40608e00u /* [2:0] level, bits 8 and 9 power down */
 #define FW_ANA_VIBR_PD          0x0300u
-#define FW_ANA_FLASH_CTRL        0x40608df4u /* bit 15 enable, [3:0] current (stock uses 7); docs/10 */
+#define FW_ANA_FLASH_CTRL        0x40608df4u /* bit 15 enable, [3:0] current (stock uses 7); docs/device.md */
 #define FW_ANA_FLASH_ENABLE      0x8000u
 
 /* ---- Signals and keys ---------------------------------------------- */
@@ -191,7 +213,7 @@
 #define FW_SFS_MODE_WRITE_NEW     0x12u
 #define FW_SFS_MODE_WRITE_ALWAYS  0x22u
 
-/* Stock audio service (mmisrvaud in the UserImg), docs/39. Call on the UI
+/* Stock audio service (mmisrvaud in the UserImg), docs/history.md. Call on the UI
  * task only. The request block is 0x14 bytes (+0 u16 priority, +0x10 notify
  * fn), the type block 0xe8 bytes (+0 type, +0xca u16 route, +0xcc volume,
  * +0xe0 u16 = 1). Record file type 4: +4 format, +8 source, +0x14 name

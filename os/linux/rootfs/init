@@ -1,17 +1,116 @@
 #!/bin/sh
 # WeaverOS Linux userland for the itel IT9220 (busybox, all in the initramfs).
-export PATH=/sbin:/bin:/usr/sbin:/usr/bin
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/sdcard/.weaveros/tools/bin
+# interactive shells (telnet, Terminal) read the card tools file: PATH, CA bundle, applet aliases
+export ENV=/sdcard/.weaveros/tools/env
 export HOME=/root TERM=linux
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts /tmp /run
 mount -t devpts devpts /dev/pts
-mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /run
+mount -t tmpfs -o size=6M,mode=1777 tmpfs /tmp
+mount -t tmpfs -o size=2M,mode=0755 tmpfs /run
 hostname it9220
+# microSD (ums9117-mmc, docs/linux.md): the card answers a moment after boot.
+# Mount it over the RAM seed in /sdcard; without a card the seed stays.
+# A card with a partition table shows mmcblk0 first and mmcblk0p1 a moment
+# later, so wait for p1 until the deadline; the whole disk is only tried
+# when no partition came (a card formatted without a table) or p1 fails.
+sdmount() {
+    # No "flush" option: it writes every close() back at once, a card write
+    # that can land in a call (dsp assert 0x1c20). Power cuts are covered by
+    # wtui's cardq (fsync of each file it writes, temp + rename) and a sync
+    # at call end, screen off and power off.
+    mount -t vfat -o noatime,utf8,shortname=mixed "$1" /sdcard 2>/dev/null ||
+        mount -t exfat -o noatime "$1" /sdcard 2>/dev/null
+}
+i=0
+while [ $i -lt 25 ] && [ ! -b /dev/mmcblk0p1 ]; do
+    sleep 0.2
+    i=$((i + 1))
+done
+status="sdcard: no card"
+for d in /dev/mmcblk0p1 /dev/mmcblk0; do
+    [ -b "$d" ] || continue
+    if sdmount "$d"; then
+        status="sdcard: $d mounted"
+        break
+    fi
+    status="sdcard: $d has no FAT or exFAT volume"
+done
+echo "$status" >/run/sdcard
+cat /run/sdcard >/dev/kmsg 2>/dev/null
+# Swap file on the card, if the owner made one (docs/modem.md: mocord's copy of
+# stock's memory pools is bigger than the free RAM):
+#   dd if=/dev/zero of=/sdcard/.weaveros/swap bs=1M count=64; mkswap /sdcard/.weaveros/swap
+# Compressed swap in RAM first: stock's pools and thread stacks swapped to the
+# card made layer 1 miss the GSM DSP's 4.6 ms deadline when a cold page was
+# read back (dsp assert dspintisr.c:0x24b); zram reads back in microseconds.
+# The card file stays as overflow at a lower priority.
+if [ -e /sys/block/zram0 ]; then
+    echo lzo-rle > /sys/block/zram0/comp_algorithm 2>/dev/null
+    echo 32M > /sys/block/zram0/disksize && mkswap /dev/zram0 >/dev/null &&
+        swapon /dev/zram0 2>/dev/kmsg
+fi
+# zram swap is cheap to read back: no read-ahead, and prefer swapping cold
+# anonymous memory (stock's pools) over dropping code from the page cache
+echo 0 > /proc/sys/vm/page-cluster
+echo 150 > /proc/sys/vm/swappiness
+# busybox swapon has no -p: each later swapon gets a lower priority, so zram
+# (on first) is used before the card file
+[ -f /sdcard/.weaveros/swap ] && swapon /sdcard/.weaveros/swap 2>/dev/kmsg
+# An update on trial (/bin/otactl): count this boot; an update that never got
+# confirmed is rolled back here, before the modem and the interface start.
+otactl boot >/dev/kmsg 2>&1
+# USB device port (ums9117-musb, gadget from /bin/usbmode: it always boots
+# in "net"; the Settings app switches to files/keyboard/mouse/charge)
+usbmode net >/dev/kmsg 2>&1
+# The serial function gives a shell for the PC on
+# the serial function, and the network link usb0 with telnet. PC side:
+# a terminal on /dev/ttyACM0; or give the new interface 192.168.7.1/24 and
+# `telnet 192.168.7.2`. No password: only the USB cable reaches it.
+if [ -c /dev/ttyGS0 ]; then
+    (while true; do
+        setsid sh -c 'exec /bin/sh -l </dev/ttyGS0 >/dev/ttyGS0 2>&1'
+        sleep 1
+    done) &
+fi
+# `net up` (settings in /etc/net.conf, or net.conf in /sdcard/.weaveros)
+# also sets the default route through the PC and the name servers: the
+# phone is online once the PC runs scripts/usb-share-internet.sh.
+if [ -d /sys/class/net/usb0 ]; then
+    net up >/dev/kmsg 2>&1
+    # Telnet (no password) listens on the USB link's address only, never on
+    # mobile data or the remote tunnel.
+    usbip=$(ip -4 addr show usb0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -1)
+    telnetd -l /bin/sh -b "${usbip:-192.168.7.2}"
+    # GSM DSP / memory remote control for bring-up: `nc 192.168.7.2 4729`
+    # from the PC (src: rootfs/src/gsmdspd.c). It opens nothing until asked.
+    gsmdspd &
+fi
+# Remote link without the cable (os/linux/modem/remote-link.sh on the card):
+# starts only when the owner configured a relay in remote/link.conf.
+if [ -f /sdcard/.weaveros/remote/link.conf ]; then
+    sh /sdcard/.weaveros/remote/remote-link.sh start >/dev/kmsg 2>&1
+fi
+# The modem service (os/linux/modem/phoned): stock's modem stack under
+# mocord, calls, SMS, data and battery charging. It lives on the card with
+# the stock images it runs; `phoned status` shows how far it got.
+if [ -f /sdcard/.weaveros/mocord/phoned ]; then
+    sh /sdcard/.weaveros/mocord/phoned start >/dev/kmsg 2>&1
+fi
 # getty-loop starts the WeaverOS interface, and the text shell from its
 # Power page (each grabs the keypad while it runs; t9keys types for the
 # shell). tty=ttyAMA0 on the kernel command line moves the shell (QEMU).
 export CONSOLE_TTY=/dev/${tty:-tty1}
-exec /bin/getty-loop
+/bin/getty-loop &
+gp=$!
+# Keep PID 1 dedicated to reaping orphaned children while getty-loop/wtui run.
+# Wait specifically on $gp (bare `wait` blocks on long-lived background jobs like
+# gsmdspd/ttyGS0 and would never respawn getty-loop).
+while true; do
+    wait "$gp"
+    kill -0 "$gp" 2>/dev/null || { /bin/getty-loop & gp=$!; }
+    sleep 1
+done

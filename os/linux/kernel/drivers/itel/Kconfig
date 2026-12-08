@@ -9,3 +9,91 @@ config ITEL_UMS9117
 	help
 	  LCD framebuffer (ST7789 over the UMS9117 LCDC + SPI1) and keypad
 	  for the itel IT9220 feature phone (WeaverOS project, os/linux).
+
+config ITEL_UMS9117_MMC
+	tristate "itel IT9220 microSD host (SDIO0)"
+	depends on ITEL_UMS9117 && MMC
+	default MMC
+	help
+	  The UMS9117's Spreadtrum R11 SDHCI on SDIO0, driven like the
+	  bare-metal WeaverOS build (fpdoom sdio.c): its own clock, pin and
+	  SD power set-up, polled, SDMA through a bounce buffer.
+
+config ITEL_UMS9117_WCN
+	tristate "itel IT9220 Marlin2 Wi-Fi/BT/FM chip bring-up (SDIO1)"
+	depends on ITEL_UMS9117_MMC && FW_LOADER
+	default ITEL_UMS9117_MMC
+	help
+	  The Unisoc Marlin2 chip behind SDIO1 (docs/connectivity.md, docs/connectivity.md): finds the
+	  chip, reads its id, loads the phone's own firmware (itel/wcn.bin,
+	  optional) and starts it, and gives root user space /dev/wcn: raw
+	  CMD52/CMD53 access, the chip's interrupt line, power and reset. The
+	  protocol (calibration, packets, Wi-Fi, Bluetooth, FM) is user space
+	  (wcnctl). No network interface yet.
+
+config ITEL_UMS9117_PMIC
+	tristate "itel IT9220 PMIC: RTC, battery, LEDs, power off"
+	depends on ITEL_UMS9117 && RTC_CLASS && POWER_SUPPLY && LEDS_CLASS && INPUT
+	default y
+	help
+	  The SC2720 PMIC over the ADI bus, as the bare-metal WeaverOS build
+	  drives it: RTC (local time), battery voltage and charger, flashlight,
+	  keypad light and vibration motor as LEDs, power off and restart,
+	  headset jack and its button (an input device with SW_HEADPHONE_INSERT
+	  and KEY_MEDIA, polled from the PMIC EIC).
+
+config ITEL_UMS9117_MUSB
+	tristate "itel IT9220 USB device port (MUSB glue)"
+	depends on ITEL_UMS9117 && USB_MUSB_HDRC && USB_MUSB_GADGET
+	default USB_MUSB_HDRC
+	help
+	  Glue for the Mentor MUSB core of the UMS9117: clock, reset, PHY
+	  and its PMIC supply switched on as the stock kernel does on
+	  plug-in. Device mode only, PIO. With a gadget driver (g_cdc) the
+	  PC gets a serial console and a network link over the USB cable.
+
+config ITEL_UMS9117_AUDIO
+	tristate "itel IT9220 loudspeaker (ALSA PCM)"
+	depends on ITEL_UMS9117 && SND
+	select SND_PCM
+	default SND
+	help
+	  Playback on the phone's loudspeaker: the UMS9117 VBC fed by the AP
+	  DMA, the codec's digital part and the SC2720 codec over the ADI bus,
+	  with the register sequence of the stock firmware
+	  (docs/linux.md). S16_LE mono, 8000 to 48000 Hz.
+
+config ITEL_UMS9117_GSMDSP
+	tristate "itel IT9220 GSM DSP (/dev/gsmdsp)"
+	depends on ITEL_UMS9117
+	default y
+	help
+	  The UMS9117's GSM signal processor (CEVA TeakLite-4): firmware
+	  load, start with the stock register sequence, the layer-1 frame
+	  instruction and response queues and the mailbox interrupt, for a
+	  GSM stack in user space (docs/gsm-dsp.md). It touches nothing
+	  until a program opens /dev/gsmdsp and asks.
+
+config ITEL_UMS9117_NAND
+	tristate "itel IT9220 SPI NAND: UserImg read (/dev/userimg) for OTA"
+	depends on ITEL_UMS9117 && HAS_DMA
+	default y
+	help
+	  /dev/userimg reads the phone's own UserImg partition (SPI NAND
+	  blocks 0x160..0x1eb, 0x1180000 bytes) as the stock firmware does:
+	  the stock FDL2 register sequences, 12-bit BCH, the stock bad-block
+	  map (docs/boot-flash-recovery.md). Read only. Probe touches nothing; the
+	  first open reads the chip id and the stock format record.
+
+config ITEL_UMS9117_NAND_WRITE
+	bool "Allow UserImg program/erase (OTA) - DANGEROUS"
+	depends on ITEL_UMS9117_NAND
+	default n
+	help
+	  Adds the program and erase ioctls of /dev/userimg. They work only
+	  while the parameter ums9117_nand.allow_write is 1, and only for
+	  blocks 0x160..0x1eb: every other block (BOOT0/BOOT1, KernelImg with
+	  the hold-key recovery, NV with the IMEI and calibration, the DSP
+	  images, the file system) is refused before the controller is
+	  touched. Leave this off until `wota verify` has matched the
+	  flashed image byte for byte on the phone.

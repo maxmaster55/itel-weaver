@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only map of the phone's stock UserImg (docs/27, Phase 1).
+"""Read-only map of the phone's stock UserImg (docs/boot-flash-recovery.md, Phase 1).
 
 Usage:
   userimg_map.py USER_BIN callers ADDR...   BL/BLX sites and pc-relative refs to ADDR

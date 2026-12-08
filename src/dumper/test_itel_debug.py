@@ -257,6 +257,24 @@ class TestDebugLink(unittest.TestCase):
         lk2.enumerate()
         self.assertIn("build sim", self.run_tool(lk2, "info"))
 
+    def test_ahb_clock_gated_unplug(self):
+        lk = self.link()
+        self.assertEqual(LIB.sim_bad_access(), 0)
+        # Stock sub_80f40e82 -> sub_80f4f082(0) clears AHB_EB bit 4 (0x10) on unplug.
+        # Any MUSB register read/write while usb_clk == 0 increments sim_bad_access().
+        LIB.sim_set_clocked(0)
+        for _ in range(200):
+            LIB.sim_tick(10)
+        self.assertEqual(LIB.sim_bad_access(), 0, "must not touch MUSB registers when AHB_EB bit 4 is clear")
+        self.assertEqual(LIB.sim_state(), 0)
+        # Re-plug: stock sets AHB_EB bit 4 again.
+        LIB.sim_set_clocked(1)
+        lk2 = SimLinkKeep(LIB)
+        lk2.enumerate()
+        out = self.run_tool(lk2, "log")
+        self.assertIn("usb: ahb clock gated (unplugged)", out)
+        self.assertEqual(LIB.sim_bad_access(), 0)
+
     def test_answer_multiple_of_packet_size(self):
         lk = self.link()
         ph = dbg.Phone(lk)

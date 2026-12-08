@@ -1,0 +1,13 @@
+[package]
+name = "weaver-rt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Bounded background WebAssembly module preparation"
+
+[dependencies]
+# no `wat` feature (the default): the text format (wast, wat, wasm_encoder) is ~0.5 MB and wtui only loads binary .wasm
+wasmi = { version = "0.47", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+wat = "1.262.0"

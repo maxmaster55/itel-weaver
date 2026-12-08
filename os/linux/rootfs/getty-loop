@@ -1,14 +1,76 @@
 #!/bin/sh
-# The WeaverOS interface on the LCD; its Power page (hold red) has Terminal,
-# which ends it and starts the text shell here. `exit` in the shell goes
-# back to the interface. Without a screen (QEMU, tty=ttyAMA0) or with
-# gui=0 on the kernel command line, only the shell runs.
+# The interface on the LCD. Default: wtui, the terminal interface (calls,
+# messages, data, a shell) talking to the modem on 127.0.0.1:4750 (mocord
+# serve). ui=gui on the kernel command line runs the older WeaverOS GUI,
+# whose Power page (hold red) has Terminal; `exit` in that shell goes back.
+# Without a screen (QEMU, tty=ttyAMA0) or with gui=0, only the shell runs.
 gui=${gui:-1}
+ui=${ui:-wtui}
 [ -e /dev/fb0 ] && [ "$CONSOLE_TTY" = /dev/tty1 ] || gui=0
+export TZ=${TZ:-EET-2}
+trap '' HUP
+
+# Bound tmpfs logs (init mounts /tmp at 6M). Copy+truncate keeps O_APPEND fds
+# writing from offset 0 without leaving unlinked files open.
+rotlog() {
+    f=$1 max=${2:-262144}
+    [ "$(wc -c < "$f" 2>/dev/null || echo 0)" -gt "$max" ] || return 0
+    cp -f "$f" "$f.1" 2>/dev/null
+    : > "$f"
+}
+
 while true; do
-    if [ "$gui" = 1 ]; then
+    if [ "$gui" = 1 ] && [ "$ui" = wtui ]; then
+        # touch /tmp/wtui.off; killall wtui  -> frees the screen and mocord's
+        # single AT client slot for PC-side tests; rm it to bring wtui back
+        while [ -e /tmp/wtui.off ]; do sleep 2; done
         dmesg -n 1
-        /bin/weaveros --tty "$CONSOLE_TTY" 2>>/tmp/weaveros.log
+        rotlog /tmp/wtui.log 262144
+        d=/tmp
+        [ ! -e /run/usbmode.next ] && grep -q " /sdcard " /proc/mounts && d=/sdcard/.weaveros
+        # /bin/wtui is the core, in RAM (initramfs); its card apps are
+        # /sdcard/.weaveros/bin/wtui-apps. One malloc arena: glibc otherwise
+        # gives each thread its own (the apps inherit it too).
+        # Only rotate /tmp/wtui.log here; phoned owns /tmp/phoned.log and /tmp/mocord.log.
+        # The same once-a-minute loop ends an update's trial (/bin/otactl)
+        # when the interface has stayed up for two minutes.
+        (trap 'kill "$sp" 2>/dev/null; exit 0' TERM INT
+         up=0
+         while true; do
+            sleep 60 &
+            sp=$!
+            wait "$sp" 2>/dev/null || break
+            rotlog /tmp/wtui.log 262144
+            up=$((up + 1))
+            [ $up = 2 ] && otactl confirm >/dev/kmsg 2>&1
+         done) &
+        logwatch=$!
+        t0=$(cut -d. -f1 /proc/uptime)
+        MALLOC_ARENA_MAX=1 /bin/wtui --tty "$CONSOLE_TTY" --data "$d" 2>>/tmp/wtui.log
+        rc=$?
+        kill "$logwatch" 2>/dev/null
+        wait "$logwatch" 2>/dev/null
+        # died within 30 s of starting (a panic, a kill): three of those in an
+        # update's trial roll the update back
+        [ $rc != 0 ] && [ $(( $(cut -d. -f1 /proc/uptime) - t0 )) -lt 30 ] &&
+            otactl crash >/dev/kmsg 2>&1
+        sync
+        sleep 1
+        continue
+    fi
+    # ui=gui: the old interface, if an image still carries /bin/weaveros
+    if [ "$gui" = 1 ] && [ -x /bin/weaveros ]; then
+        dmesg -n 1
+        rotlog /tmp/weaveros.log 262144
+        # settings and contacts live on the card when it is mounted, at
+        # the same path as the bare-metal build (os/phone), else in RAM
+        if [ ! -e /run/usbmode.next ] && grep -q " /sdcard " /proc/mounts; then
+            set -- --prefs /sdcard/.weaveros/prefs.txt --contacts /sdcard/.weaveros/contacts.vcf
+        else
+            set --
+        fi
+        /bin/weaveros --tty "$CONSOLE_TTY" "$@" 2>>/tmp/weaveros.log
+        sync
         dmesg -n 7
     fi
     # t9keys turns the keypad into typing for the shell only

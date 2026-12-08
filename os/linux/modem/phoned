@@ -1,0 +1,815 @@
+#!/bin/sh
+# phoned: the modem service of the itel IT9220 under Linux.
+#
+# Runs stock MOCOR's modem stack in mocord (see README.md here) and keeps it
+# up, so the rest of Linux sees an ordinary modem:
+#   - AT commands:  `atc 'AT+CSQ'` (or TCP 127.0.0.1:4750, up to 4 clients)
+#   - calls/SMS:    standard AT (ATD/ATA/ATH, AT+CMGS ...), audio is handled
+#                   by stock (earpiece + main mic) during a call
+#   - mobile data:  network interface mdm0 with address, default route and DNS
+#   - battery:      charging (stock charge manager: CC/CV 4.2 V, temperature cut-off)
+#
+#   phoned start | stop | restart | status | data on | data off | data reconnect | log
+#   phoned sim2 [on]   SIM 2 state (off, absent, pin, ready ...); "on" starts it now
+#   phoned run         (foreground supervisor; what init starts)
+#
+# Settings: /sdcard/.weaveros/modem.conf (shell syntax), for example
+#   APN=internet.vodafone.net
+#   DATA=1           bring mobile data up after registration (0 = no)
+#   AUDIO=1          stock audio init (needed for call audio)
+#   SIM2=1           start SIM 2 too (dual standby; nothing happens without a card)
+#   DATASIM=1        SIM that carries mobile data (1 or 2; 2 only when SIM 2 is ready)
+#   LTE=0            LTE+GSM mode (1 = load ltedsp49.bin, AT+SPTESTMODEM=21,254, !ltelock)
+#   ATTACH_SIMWAIT=0 s more to wait for the SIM file reads before the first attach (try 90)
+#   ATTACH_TRIES=1   first-attach attempts after registration, 20 s apart (try 3)
+# Everything lives on the card: $M (mocord's directory: code/user/NV images,
+# hooks.txt, the mocord and atc binaries) and the GSM DSP firmware $FW.
+D=/sdcard/.weaveros
+M=$D/mocord
+FW=$D/gsmdsp-3m.bin
+LTEFW=$D/ltedsp49.bin
+CONF=$D/modem.conf
+STATE=/tmp/phoned.state		# what the service is doing, one word + detail
+PIDF=/tmp/phoned.pid
+LOG=/tmp/phoned.log
+RESOLV=${PHONED_RESOLV:-/etc/resolv.conf}
+RESOLV_MOBILE=${PHONED_RESOLV_MOBILE:-/run/resolv.mobile}
+PATH=$M:$PATH
+APN=internet.vodafone.net DATA=1 AUDIO=1 SIM2=1 DATASIM=1 LTE=0
+STKPROFILE=FFFFFFFF7F0F00DFFF03FF1FE2
+[ -f "$CONF" ] && . "$CONF"
+# LTE gave up since boot (lte_failed below): stay on GSM until the owner
+# switches 4G again (that rewrites modem.conf, which is then the newer file)
+# or the phone restarts (/tmp is in RAM).
+LTE_OFF=${PHONED_LTE_OFF:-/tmp/phoned.lte-off}
+[ "$LTE" = 1 ] && [ -f "$LTE_OFF" ] && [ "$LTE_OFF" -nt "$CONF" ] && LTE=0
+
+# Bound tmpfs logs (/tmp is 6M in init). Copy+truncate keeps O_APPEND fds
+# writing from offset 0 without leaving unlinked files open.
+rotlog() {
+    f=$1 max=${2:-262144}
+    [ "$(wc -c < "$f" 2>/dev/null || echo 0)" -gt "$max" ] || return 0
+    cp -f "$f" "$f.1" 2>/dev/null
+    : > "$f"
+}
+say() { rotlog "$LOG" 262144; echo "$(date +%T) $*" >> "$LOG"; }
+# Across boots (/tmp is lost on every reboot): service starts and mocord stops /
+# stock asserts, so they can be counted over time. Rotated at 256 KB.
+PLOG=/sdcard/.weaveros/log/phoned.log
+plog() {
+    mkdir -p "${PLOG%/*}" 2>/dev/null || return 0
+    [ "$(wc -c < "$PLOG" 2>/dev/null || echo 0)" -gt 262144 ] && mv -f "$PLOG" "$PLOG.1"
+    echo "$(date '+%F %T') up $(cut -d' ' -f1 /proc/uptime)s $*" >> "$PLOG"
+}
+state() { echo "$*" > "$STATE"; say "state: $*"; }
+# restart steps on the card, synced: after a GSM DSP assert some restarts end in a
+# freeze-watchdog reset (docs/lte.md); the last marker before the next boot names the step
+mark() { [ "${RESTARTS:-0}" -gt 0 ] && { plog "restart $RESTARTS: $*"; sync; }; return 0; }
+at() { atc -q -t "${T:-10}" "$@" 2>/dev/null; }
+# SIM 2 (docs/modem.md): mocord sends a client's commands to the SIM it
+# chose with !sim:N (0 = SIM 1, 1 = SIM 2); a new connection starts on SIM 1
+# (an older mocord answers "! bad command" and would send them to SIM 1: refused)
+at2() {
+    o=$(atc -q -t "${T:-10}" '!sim:1' "$@" 2>/dev/null)
+    case $o in *'! sim: 1'*) echo "$o" | grep -v '^! sim:' ;; *) return 1 ;; esac
+}
+SIM2STATE=/tmp/phoned.sim2	# off | absent | pin | puk | ready | searching ...
+# A stock word, decimal; nothing if mocord did not answer. mocord prints it
+# with %#x, so a zero word comes back as "0", not "0x0": parsing only "0x..."
+# took every zero for no answer (the watcher's "mocord not answering for
+# 3 min" ~266 s after a boot whose data attempt failed: NETIF stayed 0).
+word() {
+    v=$(at "!get:$1" | sed -n 's/^! \[0x[0-9a-f]*\] = \([0-9a-fx]*\)[[:space:]]*$/\1/p')
+    [ -n "$v" ] && echo $((v))
+}
+val() { v=$(word "$1"); echo "${v:-0}"; }	# the same, 0 if unreadable
+netstat_of() { cat /sys/class/net/mdm0/statistics/${1}_packets 2>/dev/null || echo 0; }
+hex() { printf '0x%x' "$1"; }
+ip4() { v=$1; echo "$(( v & 255 )).$(( v >> 8 & 255 )).$(( v >> 16 & 255 )).$(( v >> 24 & 255 ))"; }
+
+# stock addresses (docs/handoff.md, research notes in agent-scratch)
+MNC_CTX=0x81C49948	# MNC context; +0x74 = "SIM start" flag for 0x80F19004
+MNC_CTX2=0x81C4994C	# the same for SIM 2 (dual_sys 1)
+APP_FLAGS=0x81C26A54	# byte 0x81C26A56 = "app present" (must be 0 for PS auth)
+NETIF=0x81E70BEC	# stock tcpip record of context 1 (SIM 1): address, DNS1, DNS2
+NETIF2=0x81E7836C	# the same for SIM 2 (NETIF + 30592)
+
+stop_mocord() {
+    pidof mocord >/dev/null 2>&1 || return 0
+    killall mocord 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pidof mocord >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    killall -9 mocord 2>/dev/null
+    for _ in 1 2 3 4; do
+        pidof mocord >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    return 1
+}
+
+start_mocord() {
+    grep -q zram0 /proc/swaps || { swapon /dev/zram0; swapon $D/swap; } 2>/dev/null
+    mark "stopping mocord"
+    stop_mocord
+    mark "loading GSM DSP firmware"
+    # DSP firmware into the image area (the driver resets the DSP on close;
+    # mocord starts it later)
+    printf 'open\nstop\nload %s\nclose\n' "$FW" | gsmdspd -i >> "$LOG" 2>&1
+    echo 10 > /sys/devices/platform/40600000.pmic/watchdog 2>/dev/null
+    audio="" park="park:T_P_APP park:T_KPDSVR park:T_CM park:T_DIAG"
+    # Register GPIO_PROD_SPEAKER_PA_EN_ID (31) -> 0x80eafd01 (0x812c3450 PMIC speaker PA)
+    # in stock's GPIO_PROD table (0x81ce5b58 + 31*16 = 0x81ce5d48); without GPIO_PROD_Init,
+    # 0x80eb5782(1) sees a NULL slot and never turns on ANA_CDC3 bit 6 (loudspeaker PA).
+    if [ "$AUDIO" = 1 ]; then
+        audio="call:0x80EA3602 call:0x88B738C5 set:0x81ce5d48:0x1f set:0x81ce5d4c:0x4 set:0x81ce5d50:0xffff0001 set:0x81ce5d54:0x80eafd01"
+    else
+        park="$park park:T_AUDIO"
+    fi
+    # Battery charging is stock's charge manager (CHGMNG, charge.c): ADC init
+    # 0x81042760 (efuse calibration; without it the battery NTC reads 0 V =
+    # 65 C and charging is blocked) during start-up, then CHGMNG_Init
+    # 0x80EA7DC0 from a stock thread (it waits on the tick counter): CC/CV to
+    # 4200 mV, 120 mA end current, temperature and OVP protection.
+    # mailbox HAL slots (i=0 GSM, i=2 LTE) and the idle timer that stock's full
+    # boot sets up (docs/modem.md); GSM-only mode at 3 s (LTE DSP is not up yet)
+    mbox="set:0x82665304:0x11D00 set:0x82665308:0x11D04 set:0x8266530C:0 set:0x82665310:0 set:0x82665324:0x11D08 set:0x82665328:0x11D0C set:0x8266532C:0 set:0x82665330:0 set:0x81C437EC:0x812D9D55 later:500:0x8121566C"
+    tun=""; [ "$DATA" = 1 ] && tun="tun:1"
+    # SD card: stock's user image (user.bin) is paged from the card, and in GSM search,
+    # registration and attach a mocord stall of 30 ms or more is a GSM DSP assert
+    # (dsp assert 0x1c20, docs/lte.md "GSM-only assert"). With no I/O scheduler a page fault
+    # waits behind every request already queued (64 KB = about 10 ms each at the card's
+    # 13 MHz; 128 KB readahead = two). Small requests and readahead keep that wait short;
+    # ionice -c1 puts mocord first once the kernel has a scheduler that honours it.
+    q=/sys/block/mmcblk0/queue
+    [ -w $q/max_sectors_kb ] && echo 16 > $q/max_sectors_kb
+    [ -w $q/read_ahead_kb ] && echo 32 > $q/read_ahead_kb
+    io=""; command -v ionice >/dev/null && io="ionice -c1 -n0"
+    lte_args="at:3000:AT+SPTESTMODEM=10,254"
+    lte_env=""
+    if [ "$LTE" = 1 ] && [ -f "$LTEFW" ]; then
+        lte_args="call:0x812DAF50:0 call:0x812DAF44:1 load:$LTEFW:0x80468000 call:0x80EAB256 prio:LGRANT+Task:11 secbounce adxwait"
+        lte_env="MOCORD_LTELOCK=1 MOCORD_SIMCOAL=1000 MOCORD_SECPOLL=1 MOCORD_LTEPOLL=1 MOCORD_PREFAULT=1 MOCORD_ADXDROP=${MOCORD_ADXDROP:-2}"
+    fi
+    : > /tmp/mocord.log
+    env MOCORD_LOCK=core MOCORD_TRACE=${MOCORD_TRACE:-none} MOCORD_TRACE_DIR=/tmp $lte_env \
+    setsid $io "$M/mocord" -d "$M" timeout:20 native:alloc native:sci_alloc native:free \
+        call:0x810105A4 txinit call:0x8151A9AA call:0x80EA2FCA $audio call:0x80F473F8 \
+        call:0x80feddd8 set:0x81c3d43c:2 call:0x815252C2 irqfwd call:0x80F33EF2 $mbox $park \
+        call:0x81042760 later:2000:0x80EA7DC0 \
+        $lte_args $tun serve:4750 txrun:0 \
+        >> /tmp/mocord.log 2>&1 < /dev/null &
+    mark "mocord launched"
+    for _ in $(seq 1 40); do
+        sleep 1
+        grep -q 'AT commands on TCP' /tmp/mocord.log && return 0
+        pidof mocord >/dev/null || break
+    done
+    return 1
+}
+
+sim_and_radio_on() {
+    # 0x81505E74(sim, 1, 1): sets per-SIM data-enabled flag [[0x81C49E5C + 4*sim]] + 4601 = 1
+    # and notifies SM/LLC, preventing cell indication from clobbering msg+28 to 0 (GPRS detach).
+    at '!call:0x81505E74:0:1:1' >/dev/null
+    p=0
+    for _ in 1 2 3 4 5; do p=$(val $MNC_CTX); [ "$p" != 0 ] && break; sleep 1; done
+    [ "$p" != 0 ] || return 1
+    at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:0:0' >/dev/null
+    sleep 5
+    if [ "$LTE" = 1 ] && [ -f "$LTEFW" ]; then
+        T=25 at 'AT+SPTESTMODEM=21,254' >/dev/null
+        at '!ltelock' >/dev/null
+    fi
+    at '!call:0x8150B3EE:0' >/dev/null		# protocol stack power-on
+}
+
+# SMS and SIM phonebook (docs/calls-and-sms.md): stock's MNSIM file-init
+# chain (EF SMS/SMSP/ADN ...) is started by the MMI at boot, which does not run
+# here. 0x8101CFEE(dual) is its entry: it posts step 19 to the MNSIM task, the
+# chain reads the SIM files and ends in 0x8101808E, which sets the status byte
+# at P+40357 to 2 (P = word at 0x81C3B3AC); mnsms then sends SMS ready to the
+# ATC. Only reads the SIM.
+SIMINIT=0x81C3B3AC
+sim_files_ready() { p=$(val $SIMINIT); [ "$p" != 0 ] && [ $(( $(val $((p + 40356))) >> 8 & 255 )) = 2 ]; }
+sim_files() {
+    sim_files_ready && return 0
+    at '!call:0x8101CFEE:0' >/dev/null
+    for _ in $(seq 1 15); do
+        pidof mocord >/dev/null || return 1
+        sleep 2
+        pidof mocord >/dev/null || return 1
+        sim_files_ready && return 0
+    done
+    return 1
+}
+
+registered() {
+    at 'AT+CREG?' | grep -q 'CREG: [0-9],[15]' && return 0
+    [ "$LTE" = 1 ] && at 'AT+CEREG?' | grep -q 'CEREG: [0-9],[15]'
+}
+
+# SIM 2, after SIM 1 is up (registered, data on). Stock's SIM driver for slot 2
+# (USIMDRV[1], vddsim1, interrupt line 13) powers the slot at 1.8 V then 3 V
+# and gives up after about 2 s when no card answers (seen 2026-11-18 with the
+# slot empty; SIM 1 kept working). Only with a card that answers does the
+# protocol stack of SIM 2 power on (network search on SIM 2, dual standby).
+sim2_on() {
+    [ "$SIM2" = 1 ] || { echo off > "$SIM2STATE"; return 0; }
+    p=$(val $MNC_CTX2)
+    [ "$p" != 0 ] || { echo "no stack" > "$SIM2STATE"; return 1; }
+    echo starting > "$SIM2STATE"
+    at "!set:$(hex $((p + 0x74))):1" '!call:0x80F19004:1:0' >/dev/null
+    # a card answers within seconds; with none, +CPIN? stays "SIM busy" (CME 14)
+    c=""
+    for _ in $(seq 1 8); do
+        pidof mocord >/dev/null || return 1
+        sleep 3
+        pidof mocord >/dev/null || return 1
+        c=$(at2 'AT+CPIN?')
+        case $c in *READY*|*'SIM P'*|*'ERROR: 10'*) break ;; esac
+    done
+    case $c in
+    *READY*) ;;
+    *'SIM PIN'*) echo pin > "$SIM2STATE"; say "SIM 2 needs its PIN"; return 0 ;;
+    *'SIM PUK'*) echo puk > "$SIM2STATE"; say "SIM 2 is PUK-locked"; return 0 ;;
+    *) echo absent > "$SIM2STATE"; say "SIM 2: no card answers (${c:-no answer})"; return 0 ;;
+    esac
+    at '!call:0x8150B3EE:1' >/dev/null		# SIM 2's protocol stack power-on
+    echo searching > "$SIM2STATE"; say "SIM 2 ready, searching"
+    for _ in $(seq 1 30); do
+        pidof mocord >/dev/null || return 1
+        sleep 3
+        pidof mocord >/dev/null || return 1
+        at2 'AT+CREG?' | grep -q 'CREG: [0-9],[15]' && break
+    done
+    at '!call:0x8101CFEE:1' >/dev/null		# SIM 2's SMS/phonebook file init
+    if at2 'AT+CREG?' | grep -q 'CREG: [0-9],[15]'; then
+        echo ready > "$SIM2STATE"; say "SIM 2 registered: $(at2 'AT+COPS?' | sed -n 's/.*"\(.*\)".*/\1/p')"
+    else
+        echo "ready, not registered" > "$SIM2STATE"; say "SIM 2 not registered yet"
+    fi
+}
+sim2_ready() { case $(cat "$SIM2STATE" 2>/dev/null) in ready*) return 0 ;; esac; return 1; }
+
+wifi_up() {
+    ip route show default 2>/dev/null | grep -q 'dev wlan0'
+}
+write_resolv() {
+    out=""
+    for ns in "$@"; do
+        case $ns in ''|0.0.0.0) continue ;; esac
+        case $out in *"nameserver $ns
+"*) continue ;; esac
+        out="${out}nameserver $ns
+"
+    done
+    [ -n "$out" ] || out="nameserver 8.8.8.8
+nameserver 1.1.1.1
+"
+    out="${out}options timeout:2 attempts:2
+"
+    printf '%s' "$out" > "$RESOLV_MOBILE" 2>/dev/null
+    if wifi_up || grep -q '^# wcnd wlan0' "$RESOLV" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s' "$out" > "$RESOLV.new" && mv -f "$RESOLV.new" "$RESOLV"
+}
+set_mdm_route() {
+    if wifi_up; then
+        say "keeping wlan0 default route (Wi-Fi up)"
+    else
+        ip route replace default dev mdm0
+    fi
+}
+
+# GPRS attach with the local gates forced open (scripts/phone-gprs-attach.sh
+# has the reasons for each). Only in LTE mode does registration already attach
+# EPS (+CGATT: 1); on GSM we must still run MNC SIM-init (AT+CPIN?) and the
+# local gates even if +CGATT? already reports 1.
+attach() {
+    if [ "$LTE" = 1 ] && at 'AT+CGATT?' | grep -q 'CGATT: 1'; then
+        return 0
+    fi
+    if ! at 'AT+CPIN?' | grep -q READY; then
+        # MNC's SIM-init handler with a zeroed message 4204, "app present" set
+        # only for the call: left set, every PS authentication fails
+        m=$(at '!call:0x81518B46:96:0:1:609' | sed -n 's/.*returned \([0-9a-fx]*\).*/\1/p')
+        case $m in 0x[0-9a-f]*|[0-9]*) m=$((m)) ;; *) return 1 ;; esac
+        [ "$m" != 0 ] || return 1
+        for o in $(seq 0 4 48); do at "!set:$(hex $((m + o))):0" >/dev/null; done
+        f=$(val $APP_FLAGS)
+        at "!set:$(hex $((m + 4))):$(hex $((4204 << 16)))" "!set:$(hex $((m + 8))):$(hex $((m + 32)))" \
+           "!set:$APP_FLAGS:$(hex $((f | 0x10000)))" "!call:0x80FACF3E:$m" >/dev/null
+        sleep 2
+        f=$(val $APP_FLAGS); at "!set:$APP_FLAGS:$(hex $((f & ~0x10000)))" >/dev/null
+    fi
+    p=$(val 0x81C3B374); w=$(val $((p + 12)))
+    g=$(val 0x81C49E40); x=$(val 0x81C3B4C8)
+    # an unanswered !get reads as 0: never !set at small offsets from 0
+    [ "$p" != 0 ] && [ "$g" != 0 ] && [ "$x" != 0 ] || return 1
+    f=$(val $((g + 2224)))
+    at "!set:$(hex $((p + 12))):$(hex $(( (w & ~0xff) | 1 )))" "!set:$(hex $((x + 164))):1" \
+       "!set:$(hex $((g + 2224))):$(hex $((f | 0x100)))" "!set:$(hex $((g + 2148))):1" \
+       "!set:$(hex $((g + 2164))):1" '!call:0x8150A118:0:0' >/dev/null
+    for _ in $(seq 1 15); do
+        pidof mocord >/dev/null || return 1
+        sleep 2
+        pidof mocord >/dev/null || return 1
+        at 'AT+CGATT?' | grep -q 'CGATT: 1' && return 0
+    done
+    return 1
+}
+
+data_up() {
+    [ "${#APN}" -le 63 ] || { say "data_up: APN too long (${#APN} > 63)"; return 1; }
+    a=$(val $NETIF)
+    if [ "$a" = 0 ]; then
+        m=$(at '!call:0x81518B46:64:0:1:609' | sed -n 's/.*returned \([0-9a-fx]*\).*/\1/p')
+        case $m in 0x[0-9a-f]*|[0-9]*) m=$((m)) ;; *) return 1 ;; esac
+        [ "$m" != 0 ] || return 1
+        # APN string, 4 bytes per word, little-endian, NUL-terminated
+        i=0; s="$APN"
+        while :; do
+            w=0
+            for k in 0 1 2 3; do
+                c=${s:$((i + k)):1}
+                [ -n "$c" ] && w=$(( w | $(printf '%d' "'$c") << (8 * k) ))
+            done
+            at "!set:$(hex $((m + i))):$(hex $w)" >/dev/null
+            i=$((i + 4)); [ $i -gt ${#s} ] && break
+        done
+        at "!call:0x815E01F8:0:$m:0" >/dev/null	# define + activate context 1
+        for _ in $(seq 1 15); do
+            pidof mocord >/dev/null || return 1
+            sleep 2
+            pidof mocord >/dev/null || return 1
+            a=$(val $NETIF); [ "$a" != 0 ] && break
+        done
+    fi
+    [ "$a" != 0 ] || return 1
+    d1=$(ip4 "$(val $((NETIF + 4)))"); d2=$(ip4 "$(val $((NETIF + 8)))")
+    ip link set mdm0 up mtu 1400
+    ip addr flush dev mdm0 2>/dev/null
+    ip addr add "$(ip4 "$a")/32" dev mdm0
+    set_mdm_route
+    write_resolv "$d1" "$d2"
+    kick_remote
+    say "data up: $(ip4 "$a") dns $d1 $d2"
+}
+
+# Kick remote-link's dbclient when mdm0 changes IP so it never stays bound to
+# a dead source IP spinning at 90% CPU.
+kick_remote() {
+    [ -f /tmp/remote-link.pid ] || return 0
+    rp=$(cat /tmp/remote-link.pid 2>/dev/null)
+    [ -n "$rp" ] && kill "$rp" 2>/dev/null || true
+}
+data_down() {
+    ip route del default dev mdm0 2>/dev/null
+    ip addr flush dev mdm0 2>/dev/null
+    at 'AT+CGATT=0' >/dev/null
+    at "!set:$NETIF:0" >/dev/null
+    kick_remote
+}
+
+# Mobile data on SIM 2 (DATASIM=2, only when SIM 2 is ready): standard AT on
+# SIM 2's channel, and mocord's mdm0 uplink moved to SIM 2 (!datasim:1).
+# Direct activation via 0x815E01F8(1, $m, 0) avoids AT+CGDCONT type mismatch on cid 1.
+# SIM 1 is detached first: one SIM carries packet data at a time (dual standby, one radio).
+data_up2() {
+    [ "${#APN}" -le 63 ] || { say "data_up2: APN too long (${#APN} > 63)"; return 1; }
+    at '!call:0x81505E74:0:0:0' >/dev/null
+    at '!call:0x81505E74:1:1:1' >/dev/null
+    at2 'AT+CGATT?' | grep -q 'CGATT: 1' || T=60 at2 'AT+CGATT=1' >/dev/null
+    at2 'AT+CGATT?' | grep -q 'CGATT: 1' || return 1
+    a=$(val $NETIF2)
+    if [ "$a" = 0 ]; then
+        m=$(at '!call:0x81518B46:64:0:1:609' | sed -n 's/.*returned \([0-9a-fx]*\).*/\1/p')
+        case $m in 0x[0-9a-f]*|[0-9]*) m=$((m)) ;; *) return 1 ;; esac
+        [ "$m" != 0 ] || return 1
+        i=0; s="$APN"
+        while :; do
+            w=0
+            for k in 0 1 2 3; do
+                c=${s:$((i + k)):1}
+                [ -n "$c" ] && w=$(( w | $(printf '%d' "'$c") << (8 * k) ))
+            done
+            at "!set:$(hex $((m + i))):$(hex $w)" >/dev/null
+            i=$((i + 4)); [ $i -gt ${#s} ] && break
+        done
+        at "!call:0x815E01F8:1:$m:0" >/dev/null	# define + activate context 1 on SIM 2
+        for _ in $(seq 1 15); do
+            pidof mocord >/dev/null || return 1
+            sleep 2
+            pidof mocord >/dev/null || return 1
+            a=$(val $NETIF2); [ "$a" != 0 ] && break
+        done
+    fi
+    [ "$a" != 0 ] || return 1
+    d1=$(ip4 "$(val $((NETIF2 + 4)))"); d2=$(ip4 "$(val $((NETIF2 + 8)))")
+    at '!datasim:1' >/dev/null
+    ip link set mdm0 up mtu 1400
+    ip addr flush dev mdm0 2>/dev/null
+    ip addr add "$(ip4 "$a")/32" dev mdm0
+    set_mdm_route
+    write_resolv "$d1" "$d2"
+    kick_remote
+    say "data up on SIM 2: $(ip4 "$a") dns $d1 $d2"
+}
+data_check2() {
+    lostwhy="?"
+    a=$(word $NETIF2) || return
+    [ "$a" = 0 ] && { lostwhy="SIM 2: no address"; return; }
+    g=$(at2 'AT+CGATT?') || return
+    case $g in *'CGATT: 0'*) lostwhy="SIM 2: GPRS detached"; return ;; *'CGATT: 1'*) ;; *) return ;; esac
+    r=$(at2 'AT+CGREG?') || return
+    case $r in *'CGREG: '*',1'*|*'CGREG: '*',5'*) ;; *'CGREG:'*) lostwhy="SIM 2: GPRS not registered"; return ;; *) return ;; esac
+    c=$(at2 'AT+CGACT?') || return
+    echo "$c" | grep -q '^+CGACT: *1,1' || { lostwhy="SIM 2: context 1 not active"; return; }
+    lostwhy=""
+}
+# First data after registration. On fresh mocords the first attach sometimes
+# fails ("data failed", image c49fc300 boot 2026-11-20 18:53 and 18:56), and the
+# cause is not known. Suspect (docs/handoff.md, 2026-11-21): the attach starts
+# while the SIM is still reading its files (sim_files gives up after 30 s), so
+# the PS authentication waits behind those reads and the network gives up.
+# The working attaches of 2026-11-14/15 ran long after boot, with the SIM idle.
+# Both remedies are opt-in. The failure line always says enough to tell the
+# cases apart: which step failed, the SIM-file state, CGREG, the GMM state, and
+# the time since the first try started.
+ATTACH_SIMWAIT=${ATTACH_SIMWAIT:-0}
+ATTACH_TRIES=${ATTACH_TRIES:-1}
+# a non-number from modem.conf would make the tests below fail with "bad number" (status 2): retry forever
+case $ATTACH_SIMWAIT in ''|*[!0-9]*) ATTACH_SIMWAIT=0 ;; esac
+case $ATTACH_TRIES in ''|*[!0-9]*|0) ATTACH_TRIES=1 ;; esac
+first_data() {
+    fd_t0=$(cut -d. -f1 /proc/uptime); fd_w=0
+    while [ $fd_w -lt "$ATTACH_SIMWAIT" ] && ! sim_files_ready; do
+        pidof mocord >/dev/null || return 1
+        sleep 5; fd_w=$((fd_w + 5))
+    done
+    [ "$ATTACH_SIMWAIT" -gt 0 ] && say "first attach after $fd_w s more for the SIM files ($(sim_files_ready && echo ready || echo still busy))"
+    fd_i=1
+    while :; do
+        if attach; then data_up && return 0; fd_why="no address"; else fd_why="attach failed"; fi
+        say "data failed (try $fd_i/$ATTACH_TRIES: $fd_why; SIM files $(sim_files_ready && echo ready || echo busy);" \
+            "$(at 'AT+CGREG?' | grep '^+CGREG' | tr -d '\r'); $(gmm_diag); $(( $(cut -d. -f1 /proc/uptime) - fd_t0 )) s)"
+        [ $fd_i -ge "$ATTACH_TRIES" ] && return 1
+        pidof mocord >/dev/null || return 1
+        fd_i=$((fd_i + 1)); sleep 20
+    done
+}
+# which SIM carries data now: 2 only when asked for and SIM 2 is ready
+data_sim() { [ "$DATASIM" = 2 ] && sim2_ready && echo 2 || echo 1; }
+# data on the chosen SIM; SIM 1 when SIM 2 fails
+data_on() {
+    if [ "$(data_sim)" = 2 ]; then
+        data_down; data_up2 && return 0
+        say "data on SIM 2 failed, back to SIM 1"
+    fi
+    # data back on SIM 1: SIM 2 detached, mdm0's uplink to SIM 1
+    if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then
+        at2 'AT+CGATT=0' >/dev/null; at '!datasim:0' >/dev/null
+    fi
+    at '!call:0x81505E74:1:0:0' >/dev/null
+    at '!call:0x81505E74:0:1:1' >/dev/null
+    attach && data_up
+}
+
+# ---- the data watcher (run) ----
+# Calls come first. A full modem restart leaves 20-90 s without a modem, and a
+# call arriving then is lost (the caller hears "unreachable"); on 2026-11-16
+# the old watcher restarted mocord 92 times in a day (70 between 18:00 and
+# 24:00 local, every 2 min for hours): each "GPRS detached" went straight to a
+# restart, and the fresh modem lost GPRS again a minute or two later (most
+# likely reselection between cells 8BF6 and 8C76, seen 2026-11-15; the old
+# check also took an unanswered AT+CGATT? for a detach). Now: re-attach and
+# re-activate the context first (seconds, no restart), restart only after data
+# has been gone for 10 min, at most RST_MAX times an hour with growing gaps,
+# and never while a call is ringing, being dialled or on, or when that is
+# unknown. Limits can be set in modem.conf.
+LOST_RESTART_AFTER=${LOST_RESTART_AFTER:-600}	# s of lost data (cheap fixes failing) before a restart may help
+RST_MAX=${RST_MAX:-3}	# modem restarts for data per rolling hour
+RST_GAP0=${RST_GAP0:-600}	# s between data restarts, doubled each time up to 3600
+OK_RESET=${OK_RESET:-1800}	# s of working data that forget earlier restarts
+# "GPRS detached" after a cell change (docs/handoff.md, 2026-11-20): stock's GMM
+# stays in its attached state, so attach() is a no-op and no reconnect can
+# work; only a fresh mocord attaches again. So when the reconnect fails for a
+# detach, restart at once instead of after LOST_RESTART_AFTER, still within
+# RST_MAX an hour, spread over the hour (RST_GAP_DETACH, not the growing gap).
+RST_GAP_DETACH=${RST_GAP_DETACH:-$((3600 / (RST_MAX > 0 ? RST_MAX : 1)))}	# s between restarts for a detach
+
+# stock state worth having in the log at a data loss (docs/handoff.md, 2026-11-20):
+# GMM main state (+2144 of [0x81C49E40]); the GSM PS-off flag byte +4291 of the
+# NAS context [[0x81C49E5C]] that PLMN's cell handler 0x81251022 obeys; and its
+# source, the NAS feature-flag byte [0x81C25D60]+17358 it is copied from
+gmm_diag() {
+    g=$(val 0x81C49E40); n=$(val 0x81C49E5C); [ "$n" != 0 ] && n=$(val $n); c=$(val 0x81C25D60)
+    st=-; pf=-; cf=-
+    [ "$g" != 0 ] && st=$(val $((g + 2144)))
+    [ "$n" != 0 ] && pf=$(( $(val $((n + 4288))) >> 24 & 255 ))
+    [ "$c" != 0 ] && cf=$(( $(val $((c + 17356))) >> 16 & 255 ))
+    echo "gmm state $st, PS-off flag $pf (config $cf)"
+}
+
+calls_now() {	# calls stock's MN holds (any state); nothing from an older mocord
+    at '!calls' | sed -n 's/^! calls: \([0-9]*\).*/\1/p'
+}
+# true only when stock says there is no call: MN's table and AT+CLCC agree.
+# No answer, or an older mocord without !calls and no CLCC answer, counts as a call.
+no_call() {
+    c=$(calls_now); [ -n "$c" ] && [ "$c" != 0 ] && return 1
+    l=$(at 'AT+CLCC') || return 1
+    ! echo "$l" | grep -q '^+CLCC'
+}
+
+# Why data is lost: sets lostwhy ("" = fine, "?" = the modem did not answer,
+# which is not counted as a loss: the AT channel can be busy for a while).
+data_check() {
+    lostwhy="?"
+    a=$(word $NETIF) || return
+    [ -n "$a" ] || return
+    # detached first: it decides the fix (an immediate restart), and with no
+    # address after a failed attach both are true
+    g=$(at 'AT+CGATT?') || return
+    case $g in
+    *'CGATT: 0'*) lostwhy="GPRS detached"; return ;;
+    *'CGATT: 1'*) ;;
+    *) return ;;
+    esac
+    [ "$a" = 0 ] && { lostwhy="no address"; return; }
+    r=$(at 'AT+CGREG?') || return
+    s=$(echo "$r" | sed -n 's/^+CGREG: [0-9],\([0-9]\).*/\1/p' | tail -1)
+    case $s in
+    1|5) ;;
+    '') return ;;
+    *)
+        if [ "$LTE" = 1 ]; then
+            er=$(at 'AT+CEREG?') || return
+            es=$(echo "$er" | sed -n 's/^+CEREG: [0-9],\([0-9]\).*/\1/p' | tail -1)
+            case $es in 1|5) s=$es ;; esac
+        fi
+        case $s in 1|5) ;; *) lostwhy="not GPRS-registered (CGREG stat $s)"; return ;; esac ;;
+    esac
+    # attached with an address but the context is down: after a detach and
+    # re-attach stock keeps the old address and +CGACT: 1,0 (seen 2026-11-18)
+    c=$(at 'AT+CGACT?') || return
+    echo "$c" | grep -q '^+CGACT: *1,1' || { lostwhy="context 1 not active"; return; }
+    # packets out and none in can be just unanswered DNS queries (2026-11-18: an
+    # app's 19 DNS queries): only a failed ping proves the link is dead
+    if [ $quiet -ge 6 ] && [ $((tx - tx0)) -ge 5 ]; then
+        if ping -c 1 -W 8 -I mdm0 8.8.8.8 >/dev/null 2>&1 || ping -c 1 -W 8 -I mdm0 1.1.1.1 >/dev/null 2>&1; then
+            quiet=0; quiet_at=${now:-$(cut -d. -f1 /proc/uptime)}; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+        else
+            lostwhy="no downlink for $((quiet * 10)) s ($((tx - tx0)) packets sent, ping failed)"; return
+        fi
+    fi
+    lostwhy=""
+}
+
+# The cheap fix: attach again if detached, close context 1 if stock still has
+# it open, drop the stale address so data_up activates it again, configure
+# mdm0. No modem restart.
+reconnect() {
+    if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then
+        at2 'AT+CGACT?' | grep -q '^+CGACT: *1,1' && T=30 at2 'AT+CGACT=0,1' >/dev/null 2>&1
+        at "!set:$NETIF2:0" >/dev/null
+        data_up2
+        return
+    fi
+    at 'AT+CGATT?' | grep -q 'CGATT: 1' || attach || return 1
+    at 'AT+CGACT?' | grep -q '^+CGACT: *1,1' && atc -q -t 30 'AT+CGACT=0,1' >/dev/null 2>&1
+    at "!set:$NETIF:0" >/dev/null
+    data_up
+}
+
+BL_FILE=${BL_FILE:-/sys/class/backlight/ums9117-bl/brightness}
+WATCH_S=${WATCH_S:-10}
+WATCH_SLEEP_S=${WATCH_SLEEP_S:-60}
+screen_asleep() {
+    [ -r "$BL_FILE" ] || return 1
+    read -r _bl < "$BL_FILE" 2>/dev/null || return 1
+    [ "$_bl" = 0 ]
+}
+
+# supervisor: start, bring the service to "ready", restart mocord if it dies
+run() {
+    echo $$ > "$PIDF"
+    fails=0; RESTARTS=0
+    rst_times=""	# uptimes of data restarts in the last hour
+    rst_streak=0	# data restarts since data last worked for OK_RESET s
+    last_rst=-100000
+    plog "phoned started"
+    while :; do
+        [ -e /tmp/phoned.started ] && RESTARTS=$((RESTARTS + 1))
+        touch /tmp/phoned.started
+        state starting
+        if ! start_mocord; then
+            fails=$((fails + 1)); state "failed: mocord did not start ($fails)"
+            sleep $(( fails < 6 ? fails * 5 : 60 )); continue
+        fi
+        sleep 2
+        # SIM Toolkit (docs/modem.md): the terminal profile must be set before the SIM is
+        # started; the SIM then fetches its menu and the ATC emits +SPUSATPROCMDIND
+        at "AT+SPUSATPROFILE=\"$STKPROFILE\"" >/dev/null
+        mark "SIM and radio on"
+        sim_and_radio_on
+        mark "searching"
+        state searching
+        n=0; until registered; do
+            sleep 3; n=$((n + 1))
+            pidof mocord >/dev/null || break
+            [ $n -gt 40 ] && break
+        done
+        if registered; then
+            fails=0
+            state "ready: $(at 'AT+COPS?' | sed -n 's/.*"\(.*\)".*/\1/p')"
+            sim_files && say "sim files read (SMS, phonebook ready)" || say "sim file init did not finish"
+            if [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ]; then
+                first_data && state "ready: data $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
+            fi
+            # SIM 2 only after SIM 1 has data: its start must not delay SIM 1
+            mark "SIM 2"
+            sim2_on
+            if [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ] && [ "$(data_sim)" = 2 ]; then
+                data_on && state "ready: data on SIM 2 $(ip -4 addr show mdm0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p')"
+            fi
+        fi
+        # watch: mocord alive, data still there (data_check). A loss is confirmed
+        # over two checks, then fixed cheaply (reconnect) with growing
+        # gaps; the modem restarts only as a last resort (see LOST_RESTART_AFTER).
+        # While the screen is blanked and data is healthy, back off from 10 s to
+        # 60 s so standby does not wake mocord and fork busybox every 10 s.
+        bad=0; quiet=0; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+        lost_at=0; tries=0; next_try=0; ok_since=$(cut -d. -f1 /proc/uptime)
+        quiet_at=$ok_since; mute_at=0; noans=0; held=""
+        while pidof mocord >/dev/null; do
+            if [ $bad = 0 ] && [ $lost_at = 0 ] && [ $mute_at = 0 ] && screen_asleep; then
+                sleep "$WATCH_SLEEP_S"
+            else
+                sleep "$WATCH_S"
+            fi
+            rotlog /tmp/mocord.log 524288
+            now=$(cut -d. -f1 /proc/uptime)
+            # mocord alive but not even answering live commands for 3 min: hung,
+            # no calls possible either, so restart it
+            if [ -z "$(word $NETIF)" ]; then
+                [ $mute_at = 0 ] && mute_at=$now
+                if [ $((now - mute_at)) -ge 180 ]; then
+                    say "mocord not answering for 3 min, restarting it"; plog "mocord not answering for 3 min, restarting it"
+                    stop_mocord; break
+                fi
+                continue
+            fi
+            mute_at=0
+            [ "$DATA" = 1 ] && [ ! -e /tmp/phoned.nodata ] || continue
+            registered || { bad=0; continue; }
+            # in a call GPRS is suspended (no downlink): don't judge data then
+            c=$(calls_now)
+            if [ -n "$c" ] && [ "$c" != 0 ]; then
+                bad=0; quiet=0; quiet_at=$now; rx0=$(netstat_of rx); tx0=$(netstat_of tx); continue
+            fi
+            rx=$(netstat_of rx); tx=$(netstat_of tx)
+            if [ "$rx" != "$rx0" ]; then rx0=$rx; tx0=$tx; quiet=0; quiet_at=$now; else quiet=$(( (now - quiet_at) / 10 )); fi
+            if [ "$(at '!datasim' | sed -n 's/^! datasim: //p')" = 1 ]; then data_check2; else data_check; fi
+            if [ "$lostwhy" = "?" ]; then
+                noans=$((noans + 1))
+                [ $noans = 6 ] && plog "data check: no AT answer for 60 s (channel busy?), not counted"
+                continue
+            fi
+            noans=0
+            if [ -z "$lostwhy" ]; then
+                if [ $lost_at != 0 ]; then
+                    plog "data back after $((now - lost_at)) s ($tries reconnects)"
+                    lost_at=0; tries=0; ok_since=$now
+                fi
+                bad=0; held=""
+                [ $rst_streak -gt 0 ] && [ $((now - ok_since)) -ge $OK_RESET ] && rst_streak=0
+                continue
+            fi
+            bad=$((bad + 1)); [ $bad -lt 2 ] && continue
+            if [ $lost_at = 0 ]; then
+                lost_at=$now; tries=0; next_try=$now
+                say "data lost: $lostwhy"; plog "data lost: $lostwhy; $(gmm_diag)"
+            fi
+            [ $now -lt $next_try ] && continue
+            # cheap fix first: gaps 0, 30 s, 1, 2, 5 min, then every 10 min. The
+            # gaps grow also after a reconnect that "worked" but the check still
+            # fails (lost_at stays until a check passes): every reconnect takes
+            # mdm0's address and route down and cuts every open connection, so
+            # repeating one every 30 s for a loss it does not fix (or a check
+            # that is wrong) is a data drop every 30 s
+            case $tries in 0) gap=30 ;; 1) gap=60 ;; 2) gap=120 ;; 3) gap=300 ;; *) gap=600 ;; esac
+            if no_call; then
+                tries=$((tries + 1))
+                if reconnect; then
+                    say "data: reconnected (try $tries)"; plog "data: reconnected without a restart (try $tries, lost: $lostwhy)"
+                    bad=0; quiet=0; quiet_at=$now; rx0=$(netstat_of rx); tx0=$(netstat_of tx)
+                    next_try=$((now + gap))
+                    continue
+                fi
+                say "data: reconnect $tries failed ($lostwhy)"; plog "data: reconnect $tries failed ($lostwhy)"
+            fi
+            next_try=$((now + gap))
+            # last resort: a full modem restart, within the budget and never in a call;
+            # at once for a detach (see RST_GAP_DETACH), else after LOST_RESTART_AFTER
+            case $lostwhy in *'GPRS detached') detached=1 ;; *) detached=0 ;; esac
+            [ $detached = 1 ] || [ $((now - lost_at)) -ge $LOST_RESTART_AFTER ] || continue
+            kept=""; for t in $rst_times; do [ $((now - t)) -lt 3600 ] && kept="$kept $t"; done; rst_times=$kept
+            n=$(echo $rst_times | wc -w)
+            if [ $detached = 1 ]; then g=$RST_GAP_DETACH; else
+                g=$RST_GAP0; k=0; while [ $k -lt $rst_streak ] && [ $g -lt 3600 ]; do g=$((g * 2)); k=$((k + 1)); done
+                [ $g -gt 3600 ] && g=3600
+            fi
+            if [ $n -ge $RST_MAX ] || [ $((now - last_rst)) -lt $g ]; then
+                [ "$held" = budget ] || plog "data: restart held back ($n in the last hour, gap ${g} s); data stays off"
+                held=budget; continue
+            fi
+            if ! no_call; then
+                [ "$held" = call ] || { say "data: in a call (or unknown), modem restart deferred"; plog "data: in a call (or unknown), modem restart deferred"; }
+                held=call; continue
+            fi
+            held=""
+            rst_times="$rst_times $now"; rst_streak=$((rst_streak + 1)); last_rst=$now
+            say "data: restarting the modem"; plog "data: restarting the modem (lost $((now - lost_at)) s: $lostwhy; $tries reconnects failed; restart $((n + 1)) this hour)"
+            # Clean GPRS detach before killing mocord so the carrier does not hold a stale
+            # PDP/GMM session (+SPERROR: 3,280 on next boot); safe here because no_call passed.
+            T=5 at 'AT+CGATT=0' >/dev/null 2>&1
+            sleep 1
+            stop_mocord
+        done
+        why="mocord stopped: $(grep -A1 '^!!' /tmp/mocord.log | head -2 | tr '\n' ' ')"
+        say "$why"; plog "$why"
+        tail -c 262144 /tmp/mocord.log > /tmp/mocord.last.log 2>/dev/null
+        fails=$((fails + 1)); state "restarting ($fails)"
+        if lte_failed "$why" "$(cut -d. -f1 /proc/uptime)"; then
+            say "LTE failed twice (needs a full power-off/on): falling back to GSM/EDGE"
+            plog "LTE failed twice (needs a full power-off/on): falling back to GSM/EDGE"
+        fi
+        sleep 3
+    done
+}
+
+# One mocord stop (WHY, at uptime NOW) in LTE mode. Two LTE-stack asserts
+# within 30 minutes switch this boot to GSM (LTE=0, kept in $LTE_OFF across
+# `phoned restart`) and return 0. The GSM DSP's own deadline assert
+# ("dsp assert 0x1c20", a stalled mocord) is not an LTE failure.
+lte_failed() {
+    [ "$LTE" = 1 ] || return 1
+    case $1 in *nam.c*|*LTE_ADX*|*mar_pal_mimoon*) ;; *) return 1 ;; esac
+    [ $(($2 - ${lte_fail_at:-0})) -gt 1800 ] && lte_fails=0
+    lte_fails=$((${lte_fails:-0} + 1))
+    lte_fail_at=$2
+    [ "$lte_fails" -ge 2 ] || return 1
+    LTE=0
+    : >"$LTE_OFF"
+}
+
+# host tests load the functions only (scripts/test-phoned.sh)
+[ "${PHONED_LIB:-}" = 1 ] && return 0
+
+case ${1:-} in
+run) run ;;
+start)
+    [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF")" 2>/dev/null && { echo "phoned is running"; exit 0; }
+    rotlog "$LOG" 262144
+    setsid "$0" run < /dev/null >> "$LOG" 2>&1 &
+    echo "phoned started (phoned status)" ;;
+stop)
+    [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null; rm -f "$PIDF"
+    stop_mocord
+    ip link set mdm0 down 2>/dev/null
+    echo stopped > "$STATE" ;;
+restart) "$0" stop; sleep 2; "$0" start ;;
+status)
+    echo "service: $(cat "$STATE" 2>/dev/null || echo stopped)"
+    if pidof mocord >/dev/null; then
+        if [ "$LTE" = 1 ]; then
+            at 'AT+CPIN?' 'AT+CREG?' 'AT+CEREG?' 'AT+COPS?' 'AT+CSQ' 'AT+CGATT?' | grep '^+'
+        else
+            at 'AT+CPIN?' 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' 'AT+CGATT?' | grep '^+'
+        fi
+        echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)"
+        sim2_ready && at2 'AT+CREG?' 'AT+COPS?' 'AT+CSQ' | grep '^+' | sed 's/^/  SIM 2 /'
+        ip -4 addr show mdm0 2>/dev/null | grep inet
+        gmm_diag
+    fi ;;
+data)
+    case ${2:-} in
+    on) rm -f /tmp/phoned.nodata; data_on && echo "data on (SIM $(data_sim))" ;;
+    reconnect) reconnect && echo "data reconnected" ;;	# what the watcher tries first
+    off) touch /tmp/phoned.nodata; data_down; echo "data off" ;;
+    *) echo "phoned data on|off|reconnect"; exit 2 ;;
+    esac ;;
+sim2)
+    case ${2:-} in
+    on) SIM2=1; sim2_on ;;
+    '') ;;
+    *) echo "phoned sim2 [on]"; exit 2 ;;
+    esac
+    echo "SIM 2: $(cat "$SIM2STATE" 2>/dev/null || echo unknown)" ;;
+log) tail -${2:-20} "$LOG" ;;
+*) sed -n 2,22p "$0"; exit 2 ;;
+esac

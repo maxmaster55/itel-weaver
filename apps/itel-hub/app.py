@@ -2,7 +2,7 @@
 
 Built for the itel IT9220's stock browser (and CloudMosa Cloud Phone): plain
 HTML forms, no JavaScript, no cookies, pages of a few kilobytes. The stock
-OS menu shortcut can be pointed here (see README.md and docs/33).
+OS menu shortcut can be pointed here (see README.md and docs/history.md).
 
 Environment variables:
   APP_PASSWORD       password to open the hub (required)

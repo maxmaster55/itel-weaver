@@ -1,4 +1,4 @@
-"""Unicorn harness for the docs/17 survey: run a stock User function with
+"""Unicorn harness for the docs/modem.md survey: run a stock User function with
 chosen arguments, stub every kernel call (User->kernel veneers return 0),
 and record calls. Used to map switch cases to trace strings (signal codes)
 without IDA. Read-only: nothing is written to any image."""

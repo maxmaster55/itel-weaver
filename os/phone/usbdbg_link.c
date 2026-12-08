@@ -1,4 +1,4 @@
-/* USB debug link in the WeaverOS-only build (os/usbdbg, docs/38).
+/* USB debug link in the WeaverOS-only build (os/usbdbg, docs/boot-flash-recovery.md).
  *
  * The stock kernel is gone, so nothing else owns the USB controller: the
  * main loop polls it (wos_dbg_service) on every spin. Only in STANDALONE

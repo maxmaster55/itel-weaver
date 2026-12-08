@@ -6,18 +6,22 @@
  * raw event register is read: bits 0-3 are presses, 4-7 releases, and the
  * matching byte of key_status holds the key's position (bits 6:4, 2:0).
  * The (transposed) position indexes the stock kernel's own keymap (u16[64] at KernelImg
- * file offset 0xaeb940, see docs/40-linux.md), translated to Linux keys.
+ * file offset 0xaeb940, see docs/linux.md), translated to Linux keys.
  *
  * The red key is the PMIC power button: EIC debounced data bit 1, read over
  * the ADI bus (0 = pressed), as fpdoom does.
  */
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/input.h>
 #include <linux/io.h>
-#include <linux/ktime.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
+
+#include "ums9117-adi.h"
 
 #define KPD_CTRL	0x00
 #define KPD_INT_EN	0x04
@@ -33,9 +37,10 @@
 static bool debug;
 module_param(debug, bool, 0644);
 
-#define ADI_PHYS	0x40600000u
 #define EIC_DATA	0x40608280u	/* EIC_DBNC_DATA, bit 1 = power key (0 = down) */
 #define EIC_DMSK	0x40608284u
+#define RED_BACKOFF_MIN_MS	500u
+#define RED_BACKOFF_MAX_MS	5000u
 
 /*
  * The stock keymap, in the stock table's own order: index = c * 8 + r.
@@ -73,54 +78,28 @@ static unsigned short stock_key(unsigned int pos)
 }
 #define KEY_ITEL_RED KEY_ESC
 
+#define KPD_POLL_ACTIVE_MS	20
+#define KPD_POLL_IDLE_MS	80
+#define KPD_POLL_DEEP_MS	160
+#define KPD_IDLE_AFTER_MS	5000
+#define KPD_DEEP_AFTER_MS	30000
+
 struct ukpd {
 	struct device *dev;
-	void __iomem *kpd, *apb, *adi;
+	void __iomem *kpd, *apb;
+	struct ums9117_adi adi;
 	struct input_dev *input;
+	struct delayed_work poll_work;
+	unsigned long last_activity;
 	bool red_down;
-	bool red_off;		/* the ADI never answered: stop asking */
+	bool red_backed_off;	/* ADI timed out repeatedly: poll slowly until it recovers */
 	unsigned int red_fails;
-	unsigned long adi_timeouts;
+	unsigned long red_retry_at;
 };
-
-static u32 adi_read(struct ukpd *k, u32 addr)
-{
-	int tries;
-	s32 a = 0;
-
-	for (tries = 0; tries < 5; tries++) {
-		ktime_t end = ktime_add_us(ktime_get(), 5000);
-
-		writel_relaxed(addr, k->adi + 0x28);
-		while ((a = readl_relaxed(k->adi + 0x2c)) < 0)
-			if (ktime_after(ktime_get(), end))
-				break;
-		if (a >= 0 && ((u32)a >> 16 & 0x7fff) == (addr >> 2 & 0x7fff))
-			return (u16)a;
-	}
-	k->adi_timeouts++;
-	return a < 0 ? 0xffff : (u16)a;
-}
-
-static void adi_write(struct ukpd *k, u32 addr, u32 val)
-{
-	ktime_t end = ktime_add_us(ktime_get(), 10000);
-
-	while (readl_relaxed(k->adi + 0x30) & 0x800)
-		if (ktime_after(ktime_get(), end)) {
-			k->adi_timeouts++;
-			break;
-		}
-	writel_relaxed(val, k->adi + (addr - ADI_PHYS));
-}
 
 static void adi_or(struct ukpd *k, u32 addr, u32 val)
 {
-	unsigned long before = k->adi_timeouts;
-	u32 v = adi_read(k, addr);
-
-	if (k->adi_timeouts == before)	/* never write back a failed read */
-		adi_write(k, addr, v | val);
+	ums9117_adi_update(&k->adi, addr, 0, val);
 }
 
 static void ukpd_hw_init(struct ukpd *k)
@@ -158,22 +137,25 @@ static void ukpd_hw_init(struct ukpd *k)
 
 	/* power key through the EIC (fpdoom eic_enable) */
 	adi_or(k, 0x406080c8, 0x10);
-	adi_write(k, 0x40608298, 0);
+	ums9117_adi_write(&k->adi, 0x40608298, 0);
 	adi_or(k, 0x40608c08, 8);
 	adi_or(k, 0x40608e40, 1);
 	adi_or(k, 0x40608c10, 8);
 	adi_or(k, EIC_DMSK, 1u << 1);
 }
 
-static void ukpd_poll(struct input_dev *input)
+static void ukpd_poll(struct work_struct *work)
 {
-	struct ukpd *k = input_get_drvdata(input);
+	struct ukpd *k = container_of(to_delayed_work(work), struct ukpd, poll_work);
+	struct input_dev *input = k->input;
 	u32 event, status;
-	bool red;
+	bool red, active = false;
 	int i;
+	unsigned int next_ms;
 
 	event = readl_relaxed(k->kpd + KPD_INT_RAW) & 0xff;
 	if (event) {
+		active = true;
 		status = readl_relaxed(k->kpd + KPD_STATUS);
 		writel_relaxed(0xfff, k->kpd + KPD_INT_CLR);
 		if (!(status & 8)) {
@@ -197,30 +179,54 @@ static void ukpd_poll(struct input_dev *input)
 		}
 	}
 
-	if (k->red_off)
+	if (k->red_backed_off && time_before(jiffies, k->red_retry_at))
 		goto out;
 	{
-		unsigned long before = k->adi_timeouts;
-		u32 eic = adi_read(k, EIC_DATA);
+		u32 eic;
 
-		/* a failed read costs up to 25 ms of busy wait: give up on the
-		 * red key after a few in a row rather than eat the CPU */
-		if (k->adi_timeouts != before) {
-			if (++k->red_fails >= 5) {
-				k->red_off = true;
-				dev_warn(k->dev, "ADI not answering, red key disabled\n");
+		/* Back off exponentially on repeated ADI timeouts rather than
+		 * hammering a contended bus every 20 ms, and recover
+		 * automatically once ADI answers again. */
+		if (ums9117_adi_read_checked(&k->adi, EIC_DATA, &eic)) {
+			if (k->red_fails < 32)
+				k->red_fails++;
+			if (k->red_fails >= 5) {
+				unsigned int shift = min(k->red_fails - 5, 4u);
+				unsigned int delay_ms = min(RED_BACKOFF_MIN_MS << shift,
+							    RED_BACKOFF_MAX_MS);
+
+				k->red_retry_at = jiffies + msecs_to_jiffies(delay_ms);
+				if (!k->red_backed_off) {
+					k->red_backed_off = true;
+					dev_warn(k->dev,
+						 "ADI not answering, backing off red key polling\n");
+				}
 			}
 			goto out;
+		}
+		if (k->red_backed_off) {
+			k->red_backed_off = false;
+			dev_info(k->dev, "ADI answered again, red key polling resumed\n");
 		}
 		k->red_fails = 0;
 		red = !(eic & 2);
 	}
 	if (red != k->red_down) {
 		k->red_down = red;
+		active = true;
 		input_report_key(input, KEY_ITEL_RED, red);
 	}
 out:
 	input_sync(input);
+	if (active || k->red_down)
+		k->last_activity = jiffies;
+	if (time_before(jiffies, k->last_activity + msecs_to_jiffies(KPD_IDLE_AFTER_MS)))
+		next_ms = KPD_POLL_ACTIVE_MS;
+	else if (time_before(jiffies, k->last_activity + msecs_to_jiffies(KPD_DEEP_AFTER_MS)))
+		next_ms = KPD_POLL_IDLE_MS;
+	else
+		next_ms = KPD_POLL_DEEP_MS;
+	schedule_delayed_work(&k->poll_work, msecs_to_jiffies(next_ms));
 }
 
 static void __iomem *map_reg(struct platform_device *pdev, int i)
@@ -245,8 +251,8 @@ static int ukpd_probe(struct platform_device *pdev)
 	k->dev = dev;
 	k->kpd = map_reg(pdev, 0);
 	k->apb = map_reg(pdev, 1);
-	k->adi = map_reg(pdev, 2);
-	if (!k->kpd || !k->apb || !k->adi)
+	k->adi.base = map_reg(pdev, 2);
+	if (!k->kpd || !k->apb || !k->adi.base)
 		return -ENOMEM;
 
 	input = devm_input_allocate_device(dev);
@@ -267,14 +273,15 @@ static int ukpd_probe(struct platform_device *pdev)
 
 	ukpd_hw_init(k);
 
-	ret = input_setup_polling(input, ukpd_poll);
-	if (ret)
-		return ret;
-	input_set_poll_interval(input, 20);
 	ret = input_register_device(input);
 	if (ret)
 		return ret;
-	dev_info(dev, "keypad ready (%lu ADI timeouts)\n", k->adi_timeouts);
+	k->last_activity = jiffies;
+	ret = devm_delayed_work_autocancel(dev, &k->poll_work, ukpd_poll);
+	if (ret)
+		return ret;
+	schedule_delayed_work(&k->poll_work, msecs_to_jiffies(KPD_POLL_ACTIVE_MS));
+	dev_info(dev, "keypad ready (%lu ADI timeouts)\n", k->adi.timeouts);
 	return 0;
 }
 

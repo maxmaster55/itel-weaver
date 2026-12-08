@@ -30,6 +30,8 @@ pub struct Internet {
     body: Option<alloc::vec::Vec<u8>>,
     /// The last https test failed on the certificate: offer to go on.
     cert_retry: bool,
+    /// The link's name and how it gets out (`Platform::net_via`).
+    via: (&'static str, &'static str),
 }
 
 impl Default for Internet {
@@ -49,6 +51,7 @@ impl Internet {
             result: None,
             body: None,
             cert_retry: false,
+            via: ("Mobile data", "through the SIM"),
         }
     }
 
@@ -89,6 +92,7 @@ impl Internet {
 impl Screen for Internet {
     fn tick(&mut self, sys: &mut Sys, p: &mut dyn Platform, _now: u32) {
         self.link = p.net_link();
+        self.via = p.net_via();
         if let Some((url, trust)) = self.queued {
             match self.link {
                 NetLink::Online => {
@@ -195,7 +199,7 @@ impl Screen for Internet {
         };
         let https_sub = if self.cert_retry { "go on without checking the certificate" } else { TEST_HTTPS };
         let rows = [
-            Row { title: "Mobile data", sub: "through the SIM", accent: colour, right: state },
+            Row { title: self.via.0, sub: self.via.1, accent: colour, right: state },
             Row { title: "Test plain HTTP", sub: TEST_HTTP, accent: P::accent(), right: "" },
             Row { title: "Test HTTPS", sub: https_sub, accent: P::accent(), right: "" },
         ];

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux for the itel IT9220: build the flashable UserImg (docs/40-linux.md).
+# Linux for the itel IT9220: build the flashable UserImg (docs/linux.md).
 #
 #   scripts/build-linux.sh            -> $OUT/user-linux.bin (+ sha256)
 #
@@ -17,21 +17,35 @@
 #               (arm-linux-gnueabihf-); the GUI also needs
 #               `rustup target add armv7-unknown-linux-gnueabihf`
 #   dump/backup-20261106-093440/user.bin   the phone's own UserImg
+#   STOCK_KEY   dual boot (docs/calls-and-sms.md route B): holding this stock key code in the
+#               first 8 s keeps the stock phone (calls, SMS, mobile data) for
+#               that boot. Default 0x30 = the 0 key; STOCK_KEY=none = Linux always
+#   LAUNCHER_ONLY=1  reuse $OUT/linux-ram.bin and redo only steps 6 and 7
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 out=${OUT:-/mnt/data/agent-scratch/linux}
-LINUX_SRC=${LINUX_SRC:-$root/../linux}
+# The kernel is PREEMPT_RT (itel.config): v6.12 + the RT patch set, from
+# scripts/linux-rt-tree.sh. LINUX_SRC=... builds another tree.
+if [ -z "${LINUX_SRC:-}" ]; then
+    LINUX_SRC=$root/../linux-rt
+    "$root/scripts/linux-rt-tree.sh" "$LINUX_SRC"
+fi
 CROSS=${CROSS:-arm-linux-gnueabihf-}
 BUSYBOX=${BUSYBOX:-$root/tools/busybox-armhf}
 ARM_EABI=${ARM_EABI:-}
+STOCK_KEY=${STOCK_KEY:-0x30}
+launch_cflags=()
+[ "$STOCK_KEY" = none ] || launch_cflags=(-DWOS_STOCK_KEY="$STOCK_KEY")
+# Wi-Fi firmware is 580 KB of RAM (the rootfs is a RAM disk) and nothing uses
+# Wi-Fi yet: WCN_FW=path to put it back
+wcn_fw=${WCN_FW:-none}
 eabi() { "${ARM_EABI:+$ARM_EABI/}arm-none-eabi-$1" "${@:2}"; }
 mkdir -p "$out"
 
+if [ "${LAUNCHER_ONLY:-0}" != 1 ]; then
 echo "=== 1. kernel tree ==="
-if [ ! -d "$LINUX_SRC" ]; then
-    git clone --depth 1 -b v6.12 https://github.com/torvalds/linux.git "$LINUX_SRC"
-fi
+[ -d "$LINUX_SRC" ] || { echo "no kernel tree at $LINUX_SRC"; exit 1; }
 rm -rf "$LINUX_SRC/drivers/itel"
 cp -r os/linux/kernel/drivers/itel "$LINUX_SRC/drivers/itel"
 grep -q 'drivers/itel/Kconfig' "$LINUX_SRC/drivers/Kconfig" ||
@@ -41,17 +55,59 @@ grep -q 'itel/' "$LINUX_SRC/drivers/Makefile" ||
 
 echo "=== 2. initramfs (busybox + t9keys + WeaverOS GUI) ==="
 [ -x "$BUSYBOX" ] || { echo "BUSYBOX=$BUSYBOX missing (static armhf busybox)"; exit 1; }
+BUSYBOX=$(realpath "$BUSYBOX")   # the kernel build reads the list from another folder
 rd="$out/initramfs"
 rm -rf "$rd"; mkdir -p "$rd"
 "${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/t9keys" os/linux/rootfs/src/t9keys.c
 "${CROSS}strip" "$rd/t9keys"
-# the WeaverOS interface (os/linux/gui), static armhf; clock fallback = build time
-(cd os/linux/gui &&
-    WOS_BUILD_TIME="$(TZ=${WOS_TZ:-Africa/Cairo} date +'%Y %m %d %H %M %S')" \
-    CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
-    RUSTFLAGS="-C target-feature=+crt-static" \
-    cargo build -q --release --target armv7-unknown-linux-gnueabihf)
-cp os/linux/gui/target/armv7-unknown-linux-gnueabihf/release/weaveros "$rd/weaveros"
+# wtui: the phone interface on tty1 (default; ui=gui on the command line for the old GUI).
+# Rust (os/linux/tui) on the weaver libraries: weaver-motion springs, weaver-color
+# theme, weaver-icons baked at build time. The C version in rootfs/src/wtui keeps
+# the console fonts (font.h) the Rust build reads.
+# CC_/AR_: ring (rustls' crypto, for the Agent screen's HTTPS) has C and asm parts.
+# Two programs (docs/design-rune-drawer-claude.md, section 1): the core `wtui`,
+# built without the `apps` feature so it cannot reach an app-only module, and
+# `wtui-apps`, the card apps it starts (found beside it, or in the card's bin/).
+wtui_cargo() {
+    (cd os/linux/tui &&
+        CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER="${CROSS}gcc" \
+        CC_armv7_unknown_linux_gnueabihf="${CROSS}gcc" AR_armv7_unknown_linux_gnueabihf="${CROSS}ar" \
+        RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=static" \
+        cargo build -q --release --target armv7-unknown-linux-gnueabihf "$@")
+}
+wtui_cargo --no-default-features --bin wtui
+cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui "$rd/wtui"
+wtui_cargo --bin wtui-apps
+# The rootfs is a RAM disk: every file in it stays in RAM. The core is in it
+# uncompressed as /bin/wtui and runs in place (the rootfs pages are its page
+# cache: no second copy; it mlockall()s itself); the zImage's own compression
+# (CONFIG_KERNEL_XZ) packs it in the image. Without the card it still does
+# calls and SMS. The card apps are on the card. Card files: $out/card/
+mkdir -p "$out/card/.weaveros/bin"
+cp os/linux/tui/target/armv7-unknown-linux-gnueabihf/release/wtui-apps "$out/card/.weaveros/bin/wtui-apps"
+ls -l "$rd/wtui" "$out/card/.weaveros/bin/wtui-apps"
+# atc: AT command client for the modem service's AT server (phoned, port 4750)
+"${CROSS}gcc" -static -Os -Wall -Wextra -o "$rd/atc" os/linux/rootfs/src/atc.c
+"${CROSS}strip" "$rd/atc"
+cp "$rd/atc" "$out/card/.weaveros/bin/atc"
+# gsmdspd: GSM DSP and memory remote control over the USB network (bring-up)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/gsmdspd" os/linux/rootfs/src/gsmdspd.c
+"${CROSS}strip" "$rd/gsmdspd"
+cp "$rd/gsmdspd" "$out/card/.weaveros/bin/gsmdspd"
+# wcnctl: raw access to the Marlin2 Wi-Fi/BT/FM chip through /dev/wcn (docs/connectivity.md)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnctl" os/linux/rootfs/src/wcnctl.c
+"${CROSS}strip" "$rd/wcnctl"
+cp "$rd/wcnctl" "$out/card/.weaveros/bin/wcnctl"
+# wcnd: Wi-Fi daemon (TAP wlan0, WPA2-PSK, udhcpc) on the same chip (docs/connectivity.md)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wcnd" os/linux/rootfs/src/wcnd.c
+"${CROSS}strip" "$rd/wcnd"
+cp "$rd/wcnd" "$out/card/.weaveros/bin/wcnd"
+# wota: read/verify (and, in a write-enabled kernel, rewrite) UserImg through /dev/userimg (docs/boot-flash-recovery.md)
+"${CROSS}gcc" -static -Os -Wall -Wextra -Werror -o "$rd/wota" os/linux/rootfs/src/wota.c
+"${CROSS}strip" "$rd/wota"
+cp "$rd/wota" "$out/card/.weaveros/bin/wota"
+# the chip's firmware and the phone's own calibration block: on the card, not in RAM
+[ -f dump/backup-20261106-093440/wcn.bin ] && scripts/wcn-card-files.sh "$out/card" >/dev/null
 list="$out/initramfs.list"
 {
     for d in /bin /sbin /usr /usr/bin /usr/sbin /etc /proc /sys /dev /tmp /run /root /mnt; do
@@ -62,7 +118,21 @@ list="$out/initramfs.list"
     echo "nod /dev/null 0666 0 0 c 1 3"
     echo "file /bin/busybox $BUSYBOX 0755 0 0"
     echo "file /bin/t9keys $rd/t9keys 0755 0 0"
-    echo "file /bin/weaveros $rd/weaveros 0755 0 0"
+    echo "file /bin/wtui $rd/wtui 0755 0 0"
+    # atc and gsmdspd are only used by phoned, which lives on the card too
+    echo "slink /bin/atc /sdcard/.weaveros/bin/atc 0777 0 0"
+    echo "file /bin/usbmode $root/os/linux/rootfs/usbmode 0755 0 0"
+    echo "slink /bin/gsmdspd /sdcard/.weaveros/bin/gsmdspd 0777 0 0"
+    echo "slink /bin/wcnctl /sdcard/.weaveros/bin/wcnctl 0777 0 0"
+    echo "slink /bin/wcnd /sdcard/.weaveros/bin/wcnd 0777 0 0"
+    echo "slink /bin/wota /sdcard/.weaveros/bin/wota 0777 0 0"
+    # wasm apps for wtui's Apps screen (os/linux/wapps)
+    echo "dir /usr/share 0755 0 0"
+    echo "dir /usr/share/weaveros 0755 0 0"
+    echo "dir /usr/share/weaveros/apps 0755 0 0"
+    for w in $(ls "$root"/os/linux/wapps/*.wasm 2>/dev/null); do
+        echo "file /usr/share/weaveros/apps/$(basename "$w") $w 0644 0 0"
+    done
     # sample files for the interface's Files and Reader (RAM only: lost at power off)
     echo "dir /sdcard 0755 0 0"
     echo "dir /sdcard/apps 0755 0 0"
@@ -72,7 +142,22 @@ list="$out/initramfs.list"
     done)
     echo "file /init $root/os/linux/rootfs/init 0755 0 0"
     echo "file /bin/getty-loop $root/os/linux/rootfs/getty-loop 0755 0 0"
+    echo "file /bin/otactl $root/os/linux/rootfs/otactl 0755 0 0"
     echo "file /bin/info $root/os/linux/rootfs/info 0755 0 0"
+    echo "file /bin/net $root/os/linux/rootfs/net 0755 0 0"
+    echo "file /etc/net.conf $root/os/linux/rootfs/net.conf 0644 0 0"
+    echo "file /etc/hosts $root/os/linux/rootfs/hosts 0644 0 0"
+    echo "file /etc/nsswitch.conf $root/os/linux/rootfs/nsswitch.conf 0644 0 0"
+    # Marlin2 firmware for ums9117-wcn (docs/connectivity.md): the phone's own WCNCODE
+    # partition, cut to the 0x90c00 bytes stock downloads. Not in the repo;
+    # without the backup the driver only reads the chip id. WCN_FW=none skips it.
+    if [ "$wcn_fw" != none ] && [ -f "$wcn_fw" ]; then
+        head -c $((0x90c00)) "$wcn_fw" > "$rd/wcn.bin"
+        echo "dir /lib 0755 0 0"
+        echo "dir /lib/firmware 0755 0 0"
+        echo "dir /lib/firmware/itel 0755 0 0"
+        echo "file /lib/firmware/itel/wcn.bin $rd/wcn.bin 0644 0 0"
+    fi
     echo "file /etc/profile $root/os/linux/rootfs/profile 0644 0 0"
     echo "file /etc/motd $root/os/linux/rootfs/motd 0644 0 0"
     # every applet as a symlink (busybox --list needs qemu-arm to run, so the
@@ -133,13 +218,15 @@ eabi ld -T os/linux/loader/loader.ld "$out/start.o" "$out/loader.o" "$out/payloa
 eabi objcopy -O binary "$out/loader.elf" "$out/linux-ram.bin"
 ls -la "$out/zImage" "$out/linux-ram.bin"
 
-echo "=== 6. launcher blob ==="
+fi   # LAUNCHER_ONLY
+
+echo "=== 6. launcher blob (stock key: $STOCK_KEY) ==="
 mkdir -p "$out/ram"
 cp "$out/linux-ram.bin" "$out/ram/weaveros-ram.bin"
 eabi gcc -c -mcpu=cortex-a7 -mthumb os/userimg/src/entry.s -o "$out/entry.o"
 eabi gcc -c -mcpu=cortex-a7 -I "$out/ram" os/userimg/src/launch_img.s -o "$out/launch_img.o"
-eabi gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -O2 -ffreestanding -fno-builtin \
-    -mno-unaligned-access -Wall -Wextra -Werror ${FW_CFLAGS:-} \
+eabi gcc -c -mcpu=cortex-a7 -mthumb -mfloat-abi=soft -Os -ffreestanding -fno-builtin \
+    -mno-unaligned-access -Wall -Wextra -Werror ${FW_CFLAGS:-} "${launch_cflags[@]}" \
     os/userimg/src/launch.c -o "$out/launch.o"
 eabi ld -T os/userimg/userimg.ld "$out/entry.o" "$out/launch.o" "$out/launch_img.o" -o "$out/launcher.elf"
 eabi objcopy -O binary "$out/launcher.elf" "$out/launcher.bin"

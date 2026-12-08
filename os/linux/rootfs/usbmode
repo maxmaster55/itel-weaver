@@ -1,0 +1,237 @@
+#!/bin/sh
+# usbmode MODE: what the phone is on the USB cable. Built with configfs
+# (kernel: CONFIG_USB_CONFIGFS_*, itel.config). Every mode but "charge"
+# keeps the PC link: the serial console ttyGS0 and the network usb0, with
+# the old g_cdc's USB ID (0525:a4aa), so scripts/usb-share-internet.sh and
+# telnet 192.168.7.2 keep working.
+#
+#   net       serial console + network (the default, started by init)
+#   charge    nothing on the bus (the cable only charges)
+#   files     + the SD card as a USB drive (the phone lets go of it:
+#               the modem service stops until you switch back)
+#   keyboard  + a USB keyboard at /dev/hidg0 (8-byte boot reports)
+#   mouse     + a USB mouse at /dev/hidg0 (buttons, x, y, wheel)
+#   status    print the current mode
+set -u
+CFG=${USBMODE_CFG:-/sys/kernel/config}
+G=$CFG/usb_gadget/weaver
+STATE=${USBMODE_STATE:-/run/usbmode}
+NEXT_STATE=${USBMODE_NEXT:-/run/usbmode.next}
+CARD=${USBMODE_CARD:-/dev/mmcblk0}
+CARD_DIR=${USBMODE_CARD_DIR:-/sdcard}
+PROC_MOUNTS=${USBMODE_MOUNTS:-/proc/mounts}
+PROC_SWAPS=${USBMODE_SWAPS:-/proc/swaps}
+KMSG=${USBMODE_KMSG:-/dev/kmsg}
+
+die() { echo "usbmode: $*" >&2; exit 1; }
+cur() { cat "$STATE" 2>/dev/null || echo none; }
+is_block() { [ -b "$1" ]; }
+card_mounted() { grep -q " $CARD_DIR " "$PROC_MOUNTS" 2>/dev/null; }
+
+# ---- the card: give it back to the phone, or take it away -----------------
+card_mount() {
+    card_mounted && return 0
+    # Match init: try the first partition before the whole disk (cards with a
+    # partition table expose mmcblk0p1; unpartitioned cards mount mmcblk0).
+    for d in "${CARD}p1" "$CARD"; do
+        is_block "$d" || continue
+        # no "flush" (see init): wtui's cardq writes and syncs the card at set points
+        if mount -t vfat -o noatime,utf8,shortname=mixed,errors=remount-ro "$d" "$CARD_DIR" 2>/dev/null ||
+           mount -t exfat -o noatime "$d" "$CARD_DIR" 2>/dev/null; then
+            return 0
+        fi
+    done
+    echo "usbmode: card did not mount" >&2
+    return 1
+}
+card_services_start() {
+    card_mounted || return 1
+    if [ -f "$CARD_DIR/.weaveros/swap" ] && ! grep -q "^$CARD_DIR/" "$PROC_SWAPS" 2>/dev/null; then
+        swapon "$CARD_DIR/.weaveros/swap" 2>/dev/null
+    fi
+    if [ -d /sys/class/net/usb0 ] && [ -x /bin/gsmdspd ] && ! pidof gsmdspd >/dev/null 2>&1; then
+        gsmdspd >"$KMSG" 2>&1 </dev/null &
+    fi
+    [ -f "$CARD_DIR/.weaveros/remote/link.conf" ] && [ -f "$CARD_DIR/.weaveros/remote/remote-link.sh" ] &&
+        sh "$CARD_DIR/.weaveros/remote/remote-link.sh" start >"$KMSG" 2>&1
+    [ -f "$CARD_DIR/.weaveros/mocord/phoned" ] && sh "$CARD_DIR/.weaveros/mocord/phoned" start >"$KMSG" 2>&1
+    return 0
+}
+card_to_phone() {
+    card_mount || return 1
+    card_services_start
+    return 0
+}
+stop_proc() {
+    name=$1
+    pidof "$name" >/dev/null 2>&1 || return 0
+    killall "$name" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pidof "$name" >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    killall -9 "$name" 2>/dev/null
+    for _ in 1 2 3 4; do
+        pidof "$name" >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    return 1
+}
+# wtui, the core, runs from RAM (/bin/wtui in the initramfs) but keeps its
+# data on the card (--data), and its card apps (wtui-apps) run from the
+# card: before the card goes it starts again with its data in RAM (the apps
+# end with it), and with its data on the card again when the card is back
+wtui_on_card() {
+    for p in $(pidof wtui 2>/dev/null); do
+        tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q " $CARD_DIR/" && return 0
+    done
+    return 1
+}
+wtui_restart() {
+    stop_proc wtui
+    stop_proc wtui-apps
+}
+card_from_phone() {
+    card_mounted || return 0
+    [ -f "$CARD_DIR/.weaveros/mocord/phoned" ] && sh "$CARD_DIR/.weaveros/mocord/phoned" stop >"$KMSG" 2>&1
+    [ -f "$CARD_DIR/.weaveros/remote/remote-link.sh" ] && sh "$CARD_DIR/.weaveros/remote/remote-link.sh" stop >"$KMSG" 2>&1
+    stop_proc mocord
+    stop_proc gsmdspd
+    stop_proc wcnd
+    stop_proc dbclient
+    was_wtui_on_card=0
+    if wtui_on_card; then
+        was_wtui_on_card=1
+        # wtui (our parent, reading our output) is about to go: carry on alone
+        trap '' HUP PIPE
+        [ "${USBMODE_NO_EXEC:-0}" = 1 ] || exec >"$KMSG" 2>&1 </dev/null
+        echo files > "$NEXT_STATE"
+        wtui_restart
+        # getty-loop starts it again, its data in RAM (/tmp) this time
+        for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+            [ -n "$(pidof wtui 2>/dev/null)" ] && ! wtui_on_card && break
+            sleep 0.5
+        done
+    else
+        stop_proc wtui-apps
+    fi
+    # swapoff needs the card writable; a card that went read-only on an
+    # error would refuse it
+    mount -o remount,rw "$CARD_DIR" 2>/dev/null
+    grep -q "^$CARD_DIR/" "$PROC_SWAPS" 2>/dev/null && swapoff "$CARD_DIR/.weaveros/swap"
+    sync
+    if ! umount "$CARD_DIR"; then
+        rm -f "$NEXT_STATE"
+        # Do not call card_mount (card is still mounted): restart swap/phoned directly
+        card_services_start
+        [ "$was_wtui_on_card" = 1 ] && ! wtui_on_card && wtui_restart
+        die "the card is busy (a program has a file open on it)"
+    fi
+}
+
+# ---- the extra function of a mode (the base stays: usb0 keeps its address)
+unbind() { [ -n "$(cat $G/UDC 2>/dev/null)" ] && echo "" > $G/UDC; return 0; }
+bind() {
+    udc=$(ls /sys/class/udc 2>/dev/null | head -1)
+    [ -n "$udc" ] || die "no USB device controller"
+    echo "$udc" > $G/UDC || die "gadget did not bind to $udc"
+}
+drop_extra() {
+    for f in mass_storage.0 hid.0; do
+        [ -L $G/configs/c.1/$f ] && rm $G/configs/c.1/$f
+        [ -d $G/functions/$f ] && rmdir $G/functions/$f
+    done
+    return 0
+}
+
+# ---- report descriptors ------------------------------------------------------
+# boot keyboard: modifiers, reserved, six keys; LEDs out
+KBD='\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x01\x95\x08\x81\x02\x95\x01\x75\x08\x81\x03\x95\x05\x75\x01\x05\x08\x19\x01\x29\x05\x91\x02\x95\x01\x75\x03\x91\x03\x95\x06\x75\x08\x15\x00\x25\x65\x05\x07\x19\x00\x29\x65\x81\x00\xc0'
+# mouse: three buttons, x, y, wheel (relative, -127..127)
+MOUSE='\x05\x01\x09\x02\xa1\x01\x09\x01\xa1\x00\x05\x09\x19\x01\x29\x03\x15\x00\x25\x01\x95\x03\x75\x01\x81\x02\x95\x01\x75\x05\x81\x03\x05\x01\x09\x30\x09\x31\x09\x38\x15\x81\x25\x7f\x75\x08\x95\x03\x81\x06\xc0\xc0'
+
+base() {
+    [ -d $G/configs/c.1 ] && return 0
+    mkdir -p $G || die "cannot make the gadget"
+    echo 0x0525 > $G/idVendor
+    echo 0xa4aa > $G/idProduct
+    echo 0x0200 > $G/bcdUSB
+    # several functions: interface association descriptors
+    echo 0xEF > $G/bDeviceClass
+    echo 0x02 > $G/bDeviceSubClass
+    echo 0x01 > $G/bDeviceProtocol
+    mkdir -p $G/strings/0x409
+    echo "WeaverOS" > $G/strings/0x409/manufacturer
+    echo "itel IT9220" > $G/strings/0x409/product
+    echo "WEAVER9220" > $G/strings/0x409/serialnumber
+    mkdir -p $G/configs/c.1/strings/0x409
+    echo "WeaverOS" > $G/configs/c.1/strings/0x409/configuration
+    echo 500 > $G/configs/c.1/MaxPower
+    mkdir -p $G/functions/acm.GS0 $G/functions/ecm.usb0
+    # Deterministic MACs so Linux hosts keep a stable enx029117922001 interface across reboots
+    echo 02:91:17:92:20:01 > $G/functions/ecm.usb0/host_addr 2>/dev/null || true
+    echo 02:91:17:92:20:02 > $G/functions/ecm.usb0/dev_addr 2>/dev/null || true
+    ln -s $G/functions/acm.GS0 $G/configs/c.1/
+    ln -s $G/functions/ecm.usb0 $G/configs/c.1/
+}
+
+extra() {
+    case "$1" in
+        files)
+            M=$G/functions/mass_storage.0
+            mkdir -p $M
+            echo 1 > $M/stall
+            echo 0 > $M/lun.0/cdrom
+            echo 0 > $M/lun.0/ro
+            echo 1 > $M/lun.0/removable
+            echo $CARD > $M/lun.0/file || die "card not exported"
+            ln -s $M $G/configs/c.1/
+            ;;
+        keyboard|mouse)
+            H=$G/functions/hid.0
+            mkdir -p $H
+            echo 1 > $H/subclass
+            echo 1 > $H/no_out_endpoint
+            if [ "$1" = keyboard ]; then
+                echo 1 > $H/protocol; echo 8 > $H/report_length
+                printf "$KBD" > $H/report_desc
+            else
+                echo 2 > $H/protocol; echo 4 > $H/report_length
+                printf "$MOUSE" > $H/report_desc
+            fi
+            ln -s $H $G/configs/c.1/
+            ;;
+    esac
+}
+
+# host tests load the functions only (scripts/test-usbmode.sh)
+[ "${USBMODE_LIB:-}" = 1 ] && return 0
+
+mode=${1:-status}
+case "$mode" in
+    status) cur; exit 0 ;;
+    net|charge|files|keyboard|mouse) ;;
+    *) die "modes: net charge files keyboard mouse status" ;;
+esac
+
+[ -d "$CFG/usb_gadget" ] || mount -t configfs none "$CFG" 2>/dev/null
+[ -d "$CFG/usb_gadget" ] || die "no USB gadget configfs in this kernel"
+
+old=$(cur)
+if [ "$old" = "$mode" ] && { [ "$mode" = charge ] || [ -n "$(cat "$G/UDC" 2>/dev/null)" ]; }; then
+    echo "$mode"; exit 0
+fi
+
+base
+[ "$mode" = files ] && card_from_phone
+unbind
+drop_extra
+[ "$old" = files ] && [ "$mode" != files ] && card_to_phone
+extra "$mode"
+[ "$mode" != charge ] && bind
+echo "$mode" > "$STATE"
+rm -f "$NEXT_STATE"
+# back from files mode: wtui keeps its data on the card again (and has its card apps)
+# Close inherited stdout/stderr so callers using Command::output() do not block.
+[ "$old" = files ] && [ "$mode" != files ] && ! wtui_on_card && (sleep 1; wtui_restart) >"$KMSG" 2>&1 </dev/null &
+echo "$mode"

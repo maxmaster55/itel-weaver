@@ -16,7 +16,7 @@ Steps, each one logged:
   5. Write the image (START_DATA / MIDST_DATA / END_DATA to 0x80000004).
   6. Read UserImg back and compare its sha256 with the image.
 
-Why a bad image is recoverable (docs/14-userimg-recovery.md): the hold-*
+Why a bad image is recoverable (docs/boot-flash-recovery.md): the hold-*
 download listener lives in KernelImg and runs before any UserImg code, so
 even a broken UserImg still lets you run this program again with the stock
 backup:

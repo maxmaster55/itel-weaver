@@ -140,7 +140,7 @@ What it does:
 
 `--restore` only accepts the stock UserImg (sha256 `efb33902…e8cf`). A bad
 image cannot block recovery: the hold-`*` listener is in KernelImg and runs
-before UserImg (docs/14), so you can always plug in holding `*` and restore.
+before UserImg (docs/boot-flash-recovery.md), so you can always plug in holding `*` and restore.
 
 Tested against the simulated phone (`python3 src/dumper/test_itel_flash.py`):
 write + read-back over the USB and COM-port framings, the backup, refusals

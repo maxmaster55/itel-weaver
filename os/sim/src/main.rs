@@ -355,6 +355,7 @@ impl Platform for SimPhone {
             storage_free_kb: Some(5_120_000),
             ram_kb: Some(65_536),
             base: "desktop simulator".into(),
+            network: String::new(),
         }
     }
     fn stk_menu(&mut self, slot: u8) -> Option<StkPage> {

@@ -3,7 +3,7 @@
 //! An app is one text file (`.wapp`). It is short enough for an agent to
 //! write in one go and for the phone to run with a tree-walking
 //! interpreter. The language and every built-in function are specified in
-//! `docs/34-weave-apps.md`; `apps/itel-hub/weave.py` is a second
+//! `docs/ui-and-apps.md`; `apps/itel-hub/weave.py` is a second
 //! implementation of the same spec that the app builder uses to check
 //! generated apps before they reach the phone. Keep the two in step: the
 //! shared examples in `apps/weave/` are run by both test suites.

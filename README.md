@@ -22,7 +22,7 @@ keypad), and the notes from getting it onto the device.
 
 Linux 6.12 boots on the real IT9220. Keys work. The WeaverOS UI works. A
 busybox shell with T9 typing works. Confirmed on device, 2026-11-13
-([docs/41](docs/41-linux-missing.md)).
+([docs/41](docs/linux.md)).
 
 ```mermaid
 flowchart TD
@@ -39,7 +39,7 @@ There was no mainline port of this chip. The AP is a single Cortex-A7 with
 an MMU (normal ARMv7 Linux, not uClinux). The interrupt controller is a
 plain ARM GICv2. The system timer is the Unisoc block mainline already
 drives (`timer-sprd.c`). LCD and keypad are small drivers ported from
-WeaverOS. Hardware facts and the boot chain: [docs/40-linux.md](docs/40-linux.md).
+WeaverOS. Hardware facts and the boot chain: [docs/linux.md](docs/linux.md).
 
 Build:
 
@@ -58,7 +58,7 @@ scripts/build-linux.sh
 | Sound, Wi-Fi, RTC, SD | not yet | stock |
 | RAM left for userspace | ~22 MB | stock |
 
-Missing Linux work, with where to start: [docs/41-linux-missing.md](docs/41-linux-missing.md).
+Missing Linux work, with where to start: [docs/linux.md](docs/linux.md).
 `gui=0` on the kernel command line skips the UI and drops to the console.
 
 ## Hosted WeaverOS (stock radio)
@@ -67,11 +67,11 @@ The hosted shell also boots, draws and navigates on the real phone
 (screen-wake/key-ownership build `edc9189b`). It keeps the stock kernel and
 radio. Calls, SMS and other stock services are still being integrated.
 Passing emulator tests do not mean the modem, audio or storage work.
-Handoff: [docs/18](docs/18-handoff.md), [docs/23](docs/23-phase2-continuation.md).
+Handoff: [docs/18](docs/handoff.md), [docs/23](docs/calls-and-sms.md).
 
 Earlier boot loops were strict-alignment bugs: our code and Rust's standard
 library must be built with strict alignment
-([docs/22](docs/22-hosted-reboot-findings.md)).
+([docs/22](docs/history.md)).
 
 ```sh
 scripts/build-weaveros-host.sh
@@ -113,7 +113,7 @@ RUSTFLAGS="-Clinker-features=-lld" cargo test -p wp-living -p wp-shell
 > Never write BOOT0, BOOT1 or KernelImg. The supported firmware experiment
 > is UserImg-only, from the phone's own backup. `scripts/userimg-write.sh IMAGE`
 > runs only after the owner approves the exact image/hash; it verifies the
-> write by readback. Recovery: [docs/14](docs/14-userimg-recovery.md).
+> write by readback. Recovery: [docs/14](docs/boot-flash-recovery.md).
 
 Holding `*` while reconnecting enters the stock download listener. RAM-mode
 experiments cannot supply the stock modem services.

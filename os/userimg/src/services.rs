@@ -231,9 +231,13 @@ pub fn parse_setup_ind(raw: &[u8]) -> Option<CallerInfo> {
 // ----------------------------------------------------------------------------
 
 extern "C" {
-    fn wos_mmi_make_call(dual_sys: u32, number_str: *const u8, number_len: u32);
+    fn wos_mmi_make_call(sim: u32, number_str: *const u8, number_len: u32) -> i32;
     fn wos_mmi_hangup_call(cause: u32) -> i32;
-    fn wos_mmi_answer_call();
+    fn wos_mmi_answer_call() -> i32;
+    fn wos_cc_state() -> u32;
+    fn wos_phone_sim_ok(sim: u32) -> i32;
+    fn wos_cc_send_dtmf(key: u32) -> i32;
+    fn wos_cc_set_speaker(on: i32) -> i32;
     fn wos_mmi_set_call_volume(volume: u32);
     fn wos_fm_open() -> i32;
     fn wos_fm_manual_seek(freq_100khz: u32) -> i32;
@@ -299,7 +303,7 @@ extern "C" {
 }
 
 // ----------------------------------------------------------------------------
-// 5b. Mobile data and HTTP(S) (net.c, docs/35)
+// 5b. Mobile data and HTTP(S) (net.c, docs/connectivity.md)
 // ----------------------------------------------------------------------------
 
 /// Vibration motor: 0 = off, 1..=7 drive strength.
@@ -593,15 +597,39 @@ pub fn network_name(sim: u32) -> Option<String> {
 // 6. Safe High-Level Rust API
 // ----------------------------------------------------------------------------
 
-/// Initiates an outgoing voice call via `MMIAPICC_MakeCall`.
-pub fn make_call(dual_sys: u32, number: &str) -> bool {
+/// SIM choice for a call when no SIM is ready: stock picks (this is what
+/// every stock dialer passes, and what an emergency call needs).
+pub const SIM_AUTO: u32 = 2;
+
+pub use crate::call_state::{pick_sim, reconcile_call, StockCall};
+
+/// Read stock's call state. A leaf getter: no side effects.
+pub fn stock_call() -> StockCall {
+    crate::call_state::stock_call_of(unsafe { wos_cc_state() })
+}
+
+/// Which SIM slots stock would dial on (present, read, not flight mode).
+pub fn sim_ok() -> [bool; 2] {
+    unsafe { [wos_phone_sim_ok(0) != 0, wos_phone_sim_ok(1) != 0] }
+}
+
+/// Initiates an outgoing voice call via `MMIAPICC_MakeCall`. `sim` is 0 or
+/// 1, or `SIM_AUTO`. False when stock refused the number.
+pub fn make_call(sim: u32, number: &str) -> bool {
     if number.is_empty() {
         return false;
     }
-    unsafe {
-        wos_mmi_make_call(dual_sys, number.as_ptr(), number.len() as u32);
-    }
-    true
+    unsafe { wos_mmi_make_call(sim, number.as_ptr(), number.len() as u32) != 0 }
+}
+
+/// One DTMF key into the active call.
+pub fn send_dtmf(key: char) -> bool {
+    matches!(key, '0'..='9' | '*' | '#' | 'A'..='D') && unsafe { wos_cc_send_dtmf(key as u32) == 0 }
+}
+
+/// Loudspeaker on or off for the current call.
+pub fn set_speaker(on: bool) -> bool {
+    unsafe { wos_cc_set_speaker(on as i32) != 0 }
 }
 
 /// Releases the active or incoming call via `MMIAPICC_HangUpCall`.
@@ -614,10 +642,7 @@ pub fn hangup_call(cause: u32) -> bool {
 
 /// Answers the ringing incoming call via `MMICC_AnswerCall`.
 pub fn answer_call() -> bool {
-    unsafe {
-        wos_mmi_answer_call();
-    }
-    true
+    unsafe { wos_mmi_answer_call() != 0 }
 }
 
 /// Sets the voice call speaker volume level (1..=7) via `MMIAPICC_SetCallVolume`.

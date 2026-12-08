@@ -1,0 +1,73 @@
+#!/bin/sh
+# Network set-up and checks for the Linux image (docs/linux.md).
+#   net up       address, default route and /etc/resolv.conf from net.conf
+#   net status   what is configured and what answers (cable, PC, internet, names)
+#   net probe    one line: "online", or "offline: <why>"; exit 0 when online
+#   net time     set the kernel clock (UTC) from a web server's Date line
+# NET_SYS, NET_CONF and NET_RESOLV move the files it reads and writes (tests).
+IF=usb0
+SYS=${NET_SYS:-/sys}
+RESOLV=${NET_RESOLV:-/etc/resolv.conf}
+for f in ${NET_CONF:-/etc/net.conf /sdcard/.weaveros/net.conf}; do
+    [ -r "$f" ] && . "$f"
+done
+: "${USB_IP:=192.168.7.2}" "${USB_MASK:=255.255.255.0}" "${PROBE:=1.1.1.1}"
+: "${TIME_URL:=http://example.com/}"
+
+carrier() { [ "$(cat "$SYS/class/net/$IF/carrier" 2>/dev/null)" = 1 ]; }
+
+up() {
+    [ -d "$SYS/class/net/$IF" ] || { echo "net: no $IF (USB device port not up)"; return 1; }
+    ifconfig lo 127.0.0.1 up
+    ifconfig $IF "$USB_IP" netmask "$USB_MASK" up || return 1
+    route del default 2>/dev/null
+    if [ -n "$GATEWAY" ]; then
+        route add default gw "$GATEWAY" $IF || return 1
+    fi
+    for d in $DNS; do echo "nameserver $d"; done >"$RESOLV"
+    # the resolver waits 5 s for each dead server by default; the PC may be one
+    [ -z "$DNS" ] || echo "options timeout:2 attempts:2" >>"$RESOLV"
+    echo "net: $IF $USB_IP, gateway ${GATEWAY:-none}, dns ${DNS:-none}"
+}
+
+probe() {
+    [ -d "$SYS/class/net/$IF" ] || { echo "offline: no USB network"; return 1; }
+    carrier || { echo "offline: the cable is not in a PC"; return 1; }
+    [ -n "$GATEWAY" ] || { echo "offline: no gateway set"; return 1; }
+    ping -c 1 -W 2 "$GATEWAY" >/dev/null 2>&1 ||
+        { echo "offline: the PC does not answer"; return 1; }
+    ping -c 1 -W 3 "$PROBE" >/dev/null 2>&1 ||
+        { echo "offline: the PC is not sharing its internet"; return 1; }
+    echo online
+}
+
+status() {
+    echo "$IF: $(ifconfig $IF 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') cable $(carrier && echo in || echo out)"
+    echo "gateway: $(route -n 2>/dev/null | awk '$1 == "0.0.0.0" { print $2 " " $8 }')"
+    echo "dns: $(sed -n 's/^nameserver //p' "$RESOLV" 2>/dev/null | tr '\n' ' ')"
+    probe || return 1
+    if nslookup example.com >/dev/null 2>&1; then echo "names: ok"; else echo "names: no answer"; fi
+}
+
+# The Date line of an HTTP answer is UTC: "Date: Fri, 13 Nov 2026 10:00:00 GMT".
+# This sets the kernel clock only. The interface keeps its own clock, the
+# time zone and the RTC (Settings, Date & time), and reads the kernel clock
+# when it starts and the RTC holds no date.
+nettime() {
+    d=$(wget -q -S --spider -T 8 "$TIME_URL" 2>&1 |
+        sed -n 's/^ *[Dd]ate: *[A-Za-z]*, *\(.*\) GMT.*/\1/p' | head -n 1)
+    [ -n "$d" ] || { echo "net time: no answer from $TIME_URL"; return 1; }
+    date -u -D '%d %b %Y %H:%M:%S' -s "$d" >/dev/null || { echo "net time: cannot use '$d'"; return 1; }
+    echo "clock set: $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+}
+
+case "${1:-status}" in
+up) up ;;
+probe) probe ;;
+status) status ;;
+time) nettime ;;
+*)
+    echo "usage: net up|status|probe|time"
+    exit 2
+    ;;
+esac

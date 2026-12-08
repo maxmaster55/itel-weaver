@@ -15,7 +15,7 @@
 # any image that does not pass `src/re/userimg_image.py check` (a stock-shaped
 # DHTB UserImg that fits the 0x1180000 partition).
 #
-# Why it is recoverable (docs/14-userimg-recovery.md): the hold-* listener is
+# Why it is recoverable (docs/boot-flash-recovery.md): the hold-* listener is
 # in KernelImg and runs before any UserImg code, so a broken UserImg still
 # lets this script (and the restore) reach download mode. Power the phone
 # fully off before plugging in again, and do not hold the red key.
@@ -60,11 +60,15 @@ if ! python3 -c 'import usb.core' >/dev/null 2>&1; then
     exec nix develop "$ROOT#kernel" -c bash "$0" "$@"
 fi
 SUDO=sudo; [ "${SPD_NOSUDO:-0}" = 1 ] && SUDO=
-VERIFY=/mnt/data/agent-scratch/userimg-verify-$(date +%Y%m%d-%H%M%S).bin
+# The read-back copy and log; VERIFY_DIR moves them off the laptop's scratch disk.
+VERIFY_DIR=${VERIFY_DIR:-/mnt/data/agent-scratch}
+mkdir -p "$VERIFY_DIR"
+VERIFY=$VERIFY_DIR/userimg-verify-$(date +%Y%m%d-%H%M%S).bin
 LOG="${VERIFY%.bin}.log"
 
 echo "==> step 1: plug in now, holding * (phone fully off first; not the red key)"
-$SUDO python3 -u "$PROBE" --autodl --enter
+# sudo resets PATH and drops PYTHONPATH, where the dev shell puts pyusb
+$SUDO env PYTHONPATH="${PYTHONPATH:-}" "$(command -v python3)" -u "$PROBE" --autodl --enter
 echo "==> step 2: writing UserImg (the erase inside the write can take a while)"
 # timeout 30000: FDL2 erases the whole partition inside START_DATA.
 $SUDO "$SPD" --wait 30 --verbose 1 \

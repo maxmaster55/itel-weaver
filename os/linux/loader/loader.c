@@ -1,7 +1,7 @@
 /* WeaverOS Linux loader for the itel IT9220 (UMS9117).
  *
  * Runs at 0x81000000 after the WeaverOS-only launcher has stopped the stock
- * kernel (docs/28). MMU and caches are off, so every access is uncached and
+ * kernel (docs/boot-flash-recovery.md). MMU and caches are off, so every access is uncached and
  * must be aligned (built with -mno-unaligned-access).
  *
  *  1. stop the PMIC and AP watchdogs (fpdoom sys_wdg_stop);
@@ -13,7 +13,7 @@
  *  4. copy zImage to 0x81c00000 and the tree to 0x82500000, wait for the
  *     last LCD frame, and jump to the zImage (r0 = 0, r1 = ~0, r2 = dtb).
  *
- * Linux (with os/linux/kernel's drivers) then uses RAM 0x81000000..0x82600000
+ * Linux (with os/linux/kernel's drivers) then uses RAM 0x81000000..0x83fe0000
  * only, the area the stock AP kernel owned.
  */
 #include <stdint.h>
@@ -26,7 +26,7 @@
 #define DTB_ADDR    0x82500000u
 #define FB_ADDR     0x82580000u	/* loader's own screen; Linux reuses the RAM */
 #define RAM_START   0x81000000u
-#define RAM_END     0x82600000u
+#define RAM_END     0x83fe0000u
 #define RATE_MARK   0xf7ee0001u
 
 #define LCD_W 240
@@ -534,10 +534,11 @@ void loader_main(void)
 	}
 	line(buf, GREEN);
 
+	extern uint8_t __bss_end[];
 	zsize = (uint32_t)(zimage_end - zimage_start);
 	if (be32(dtb) != 0xd00dfeedu || dsize > 0x10000 ||
 	    zsize < 0x10000 || ZIMAGE_ADDR + zsize > DTB_ADDR ||
-	    (uint32_t)dtb_arch_end > ZIMAGE_ADDR)	/* source must not overlap the copies */
+	    (uint32_t)__bss_end > ZIMAGE_ADDR)	/* loader + bss must not overlap the copies */
 		stop("4 payload is damaged");
 	copy_words(DTB_ADDR, dtb, dsize);
 	if (patch_rate((uint8_t *)DTB_ADDR, dsize, ra) < 1)

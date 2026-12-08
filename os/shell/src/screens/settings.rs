@@ -1377,7 +1377,7 @@ impl Screen for BatteryScreen {
 
 // ----------------------------------------------------------- census
 
-/// Debug page for docs/27: which stock signals arrive, from which task, and
+/// Debug page for docs/boot-flash-recovery.md: which stock signals arrive, from which task, and
 /// how often. Loads on open; 5 reloads (so scrolling is not reset).
 pub struct Census {
     reader: Option<crate::screens::reader::Reader>,
@@ -1490,6 +1490,9 @@ impl Screen for About {
             lines.push(("Model", i.model.clone()));
             if !i.base.is_empty() {
                 lines.push(("Base", i.base.clone()));
+            }
+            if !i.network.is_empty() {
+                lines.push(("Internet", i.network.clone()));
             }
             for (n, imei) in i.imei.iter().enumerate() {
                 lines.push((if n == 0 { "IMEI 1" } else { "IMEI 2" }, imei.clone()));

@@ -18,6 +18,7 @@ __pycache__/
 # os/ build outputs and device-specific inputs
 os/target/
 os/linux/gui/target/
+os/linux/tui/target/
 os/ramtest/obj/
 os/ramtest/living.bin
 os/ramtest/work/
@@ -28,3 +29,14 @@ os/userimg/ram/
 
 # itel-dump build output
 src/dumper/dist/
+
+# Machine-local agent/tool state (worktrees, IDA paths, nix-store symlinks)
+/.claude/
+/.agents/
+/.tools/
+/.mcp.json
+# IDA databases (contain disassembled stock firmware)
+*.i64
+*.idb
+# Simulator build output
+os/sim/target/

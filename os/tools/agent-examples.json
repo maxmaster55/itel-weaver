@@ -1,0 +1,86 @@
+{
+  "about": "Example requests a phone user can send to the Agent app, grouped by area. 'title' is the short label, 'request' is the text sent. Meant to be shown as suggestions in the Agent app.",
+  "groups": [
+    {
+      "id": "calls",
+      "title": "Calls",
+      "examples": [
+        { "title": "Who called today?", "request": "Show me every call I got today, with names, and which ones I missed." },
+        { "title": "Call back missed calls", "request": "Make an app that lists my missed calls from the last week and lets me call back with OK." },
+        { "title": "Call mum", "request": "Call the contact named Mum." }
+      ]
+    },
+    {
+      "id": "sms",
+      "title": "SMS",
+      "examples": [
+        { "title": "Read my newest text", "request": "Read me my newest text message." },
+        { "title": "Text: running late", "request": "Send a text to my last caller saying I am running late." },
+        { "title": "Find a code", "request": "Look through my texts for a verification code from today and show it." }
+      ]
+    },
+    {
+      "id": "contacts",
+      "title": "Contacts",
+      "examples": [
+        { "title": "Add a contact", "request": "Add a contact called Sam with the number I give you next." },
+        { "title": "Find duplicates", "request": "Find contacts that have the same number and list them." },
+        { "title": "Export contacts", "request": "Save all my contacts as a CSV file on the SD card." }
+      ]
+    },
+    {
+      "id": "files",
+      "title": "Files",
+      "examples": [
+        { "title": "Space left on SD card", "request": "How much space is left on my SD card?" },
+        { "title": "Biggest files", "request": "List the 10 biggest files on my SD card." },
+        { "title": "Pack my notes", "request": "Pack the Notes folder on my SD card into one file called notes.tar.gz." }
+      ]
+    },
+    {
+      "id": "audio",
+      "title": "Audio",
+      "examples": [
+        { "title": "Latest recording to MP3", "request": "Convert my latest recording to MP3 and keep it next to the original." },
+        { "title": "Trim a recording", "request": "Cut the first 30 seconds of my newest recording into a new file." },
+        { "title": "Shrink recordings", "request": "Make all my WAV recordings smaller by lowering the sample rate to 22 kHz." }
+      ]
+    },
+    {
+      "id": "network",
+      "title": "Network",
+      "examples": [
+        { "title": "Am I online?", "request": "Am I online? Show my signal, data state and IP address." },
+        { "title": "Weather in Cairo", "request": "Fetch the weather for Cairo and show it on a screen." },
+        { "title": "Download a file", "request": "Download https://example.com/file.pdf to my SD card." }
+      ]
+    },
+    {
+      "id": "apps",
+      "title": "Apps",
+      "examples": [
+        { "title": "Stopwatch app", "request": "Make me a stopwatch app with laps." },
+        { "title": "Habit tracker", "request": "Make an app that tracks three daily habits with OK and shows a streak." },
+        { "title": "Tip calculator", "request": "Make a tip calculator: bill amount, percent, split between people." }
+      ]
+    },
+    {
+      "id": "system",
+      "title": "System",
+      "examples": [
+        { "title": "Battery and memory", "request": "How is my battery, and how much free memory do I have?" },
+        { "title": "What uses memory?", "request": "Which programs use the most memory right now?" },
+        { "title": "Pasta timer", "request": "Set a timer for 9 minutes." }
+      ]
+    },
+    {
+      "id": "tools",
+      "title": "Tools",
+      "examples": [
+        { "title": "Decimal maths", "request": "What is 1234.5 divided by 7, to 4 decimals?" },
+        { "title": "Read a JSON file", "request": "Take /sdcard/data.json and show its keys in a readable way." },
+        { "title": "Count database rows", "request": "How many rows are in the notes table of /sdcard/notes.db?" }
+      ]
+    }
+  ]
+}

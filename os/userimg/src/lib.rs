@@ -20,6 +20,7 @@ use wp_shell::{
     Shell, SimInfo, StkPage, StkResponse, UsbMode, WallTime,
 };
 
+pub mod call_state;
 pub mod services;
 pub mod sms_codec;
 
@@ -209,6 +210,16 @@ pub struct MocorPhone {
     pub prefs: Option<Vec<u8>>,
     pub call_phase: CallPhase,
     pub active_call_number: Option<String>,
+    /// The SIM slot in use (0 or 1): the first one stock reports ready.
+    pub sim: u32,
+    /// Tick since which stock has reported "no call" while WeaverOS still
+    /// believes there is one (0 = not the case). See `sync_call`.
+    pub call_gone_at: u32,
+    /// Tick of the last check against stock's call state.
+    pub call_sync_at: u32,
+    /// Tick at which a signal last ended a call (0 = never). For a moment
+    /// after it stock's table may still show that call.
+    pub call_ended_at: u32,
     pub fm_power: bool,
     pub fm_khz: Option<u32>,
     pub fm_muted: bool,
@@ -275,7 +286,15 @@ impl MocorPhone {
             return;
         }
         self.radio_at = self.now | 1;
-        self.radio = services::radio_status(0);
+        // Use the slot that holds a ready SIM (the stock dialer does the
+        // same); calls, SMS and the status bar all follow it.
+        let sim = services::pick_sim(services::sim_ok());
+        if sim != self.sim {
+            self.sim = sim;
+            self.operator = None;
+            log(if sim == 0 { "WeaverOS: using SIM 1" } else { "WeaverOS: using SIM 2" });
+        }
+        self.radio = services::radio_status(self.sim);
         self.batt = services::battery();
         // The kernel clock is the phone's real (RTC-backed) time.
         if let Some(c) = services::clock() {
@@ -293,7 +312,7 @@ impl MocorPhone {
         if self.radio.registered() {
             if self.operator.is_none() || self.now.wrapping_sub(self.name_at) >= 5000 {
                 self.name_at = self.now | 1;
-                self.operator = services::network_name(0);
+                self.operator = services::network_name(self.sim);
             }
         } else {
             self.operator = None;
@@ -400,14 +419,24 @@ impl Platform for MocorPhone {
         }
     }
     fn dial(&mut self, number: &str) -> bool {
-        if services::make_call(0, number) {
+        if self.call_phase != CallPhase::Idle || services::stock_call() != services::StockCall::None {
+            log("WeaverOS: dial refused, a call exists");
+            return false;
+        }
+        // A ready SIM: dial on it. None: let stock pick, as its own dialer
+        // does (an emergency number still goes out without a SIM).
+        let ok = services::sim_ok();
+        let sim = if ok[0] || ok[1] { services::pick_sim(ok) } else { services::SIM_AUTO };
+        if services::make_call(sim, number) {
             self.active_call_number = Some(String::from(number));
             self.call_phase = CallPhase::Dialing;
+            self.call_gone_at = 0;
             let mut msg = String::from("WeaverOS: Dialing ");
             msg.push_str(number);
             log(&msg);
             true
         } else {
+            log("WeaverOS: stock refused the dial");
             false
         }
     }
@@ -425,15 +454,28 @@ impl Platform for MocorPhone {
         } else {
             services::CAUSE_NORMAL_CLEARING
         };
-        if self.call_phase == CallPhase::Idle || !services::hangup_call(cause) {
+        if self.call_phase == CallPhase::Idle {
+            return false;
+        }
+        if services::stock_call() == services::StockCall::None {
+            // Stock has no call (it refused the dial, or the call ended and
+            // the signal was missed): nothing to release, the call is over.
+            self.call_phase = CallPhase::Idle;
+            self.active_call_number = None;
+            self.call_gone_at = 0;
+            log("WeaverOS: hangup, stock has no call");
+            return true;
+        }
+        if !services::hangup_call(cause) {
+            log("WeaverOS: stock refused the hangup");
             return false;
         }
         // The modem indication confirms release; a queued request is not an ended call.
         log("WeaverOS: Hangup requested");
         true
     }
-    fn send_dtmf(&mut self, _digit: char) -> bool {
-        false
+    fn send_dtmf(&mut self, digit: char) -> bool {
+        self.call_phase == CallPhase::Active && services::send_dtmf(digit)
     }
     fn call_phase(&self) -> Option<CallPhase> {
         Some(self.call_phase)
@@ -441,9 +483,9 @@ impl Platform for MocorPhone {
     fn set_call_mute(&mut self, on: bool) -> bool {
         services::set_mic_mute(on)
     }
-    fn set_speaker(&mut self, _on: bool) -> bool {
-        // Downlink mute does not select the loudspeaker audio route.
-        false
+    fn set_speaker(&mut self, on: bool) -> bool {
+        // Stock's own audio-device switch (what its H-Free softkey calls).
+        self.call_phase != CallPhase::Idle && services::set_speaker(on)
     }
     fn fm_freq(&self) -> Option<u32> {
         if self.fm_power {
@@ -491,7 +533,7 @@ impl Platform for MocorPhone {
     }
     fn send_sms(&mut self, number: &str, text: &str) -> bool {
         self.sms_ref = self.sms_ref.wrapping_add(1);
-        match services::send_sms(0, number, text, self.sms_ref) {
+        match services::send_sms(self.sim, number, text, self.sms_ref) {
             Ok(parts) => {
                 let mut m = String::from("WeaverOS: SMS queued, parts ");
                 let _ = core::fmt::write(&mut m, format_args!("{}", parts));
@@ -545,6 +587,7 @@ impl Platform for MocorPhone {
             storage_free_kb: None,
             ram_kb: Some(65536),
             base: String::from("WeaverOS UserImg Stage 2"),
+            network: String::new(),
         }
     }
     fn stk_menu(&mut self, _slot: u8) -> Option<StkPage> {
@@ -764,6 +807,10 @@ pub extern "C" fn wos_init(now: u32, fb_ptr: *mut u16) -> *mut Os {
             prefs: None,
             call_phase: CallPhase::Idle,
             active_call_number: None,
+            sim: 0,
+            call_gone_at: 0,
+            call_sync_at: 0,
+            call_ended_at: 0,
             fm_power: false,
             fm_khz: Some(94900),
             fm_muted: false,
@@ -809,6 +856,10 @@ pub extern "C" fn wos_init_own(now: u32) -> *mut Os {
             prefs: None,
             call_phase: CallPhase::Idle,
             active_call_number: None,
+            sim: 0,
+            call_gone_at: 0,
+            call_sync_at: 0,
+            call_ended_at: 0,
             fm_power: false,
             fm_khz: Some(94900),
             fm_muted: false,
@@ -918,6 +969,10 @@ pub extern "C" fn wos_incoming_call(os_ptr: *mut Os, sig_ptr: *const u8) -> i32 
     }
 
     let raw = unsafe { core::slice::from_raw_parts(sig_ptr, sig_size.min(264)) };
+    if !call_state::setup_ind_rings(raw) {
+        log("WeaverOS: SETUP_IND that stock does not ring for");
+        return 0;
+    }
     if let Some(caller) = services::parse_setup_ind(raw) {
         let name = o.phone.contacts.iter()
             .find(|c| c.number == caller.number)
@@ -958,9 +1013,70 @@ pub extern "C" fn wos_call_signal(os_ptr: *mut Os, code: u16, _sig_ptr: *const u
         services::SIGNAL_APP_MN_CALL_DISCONNECTED_IND | services::SIGNAL_APP_MN_CALL_ERR_IND => {
             o.phone.call_phase = CallPhase::Idle;
             o.phone.active_call_number = None;
+            o.phone.call_gone_at = 0;
+            o.phone.call_ended_at = o.phone.now | 1;
             log("WeaverOS: Call disconnected indication");
         }
         _ => {}
+    }
+}
+
+/// How long stock may report "no call" before WeaverOS drops a call it
+/// believes in. A dial reaches stock's call table within one signal
+/// round-trip; 4 s is far above that and still short for a person.
+const CALL_GONE_MS: u32 = 4000;
+/// After a signal ended a call, how long stock's table is not trusted to
+/// start a new ringing screen.
+const CALL_QUIET_MS: u32 = 1000;
+
+/// Check WeaverOS's idea of the call against stock's call table (four
+/// times a second; the getter is a few loads). Signals stay the fast path.
+/// This makes the call screens correct even when a signal is missed, when
+/// stock refuses a dial, and for an incoming call whose SETUP_IND could not
+/// be parsed.
+fn sync_call(o: &mut Os) {
+    let now = o.phone.now;
+    if o.phone.call_sync_at != 0 && now.wrapping_sub(o.phone.call_sync_at) < 250 {
+        return;
+    }
+    o.phone.call_sync_at = now | 1;
+    let stock = services::stock_call();
+    let before = o.phone.call_phase;
+    if before != CallPhase::Idle && stock == services::StockCall::None {
+        if o.phone.call_gone_at == 0 {
+            o.phone.call_gone_at = now | 1;
+        }
+    } else {
+        o.phone.call_gone_at = 0;
+    }
+    let gone_for = if o.phone.call_gone_at == 0 { 0 } else { now.wrapping_sub(o.phone.call_gone_at) };
+    let after = services::reconcile_call(before, stock, gone_for, CALL_GONE_MS);
+    if after == before {
+        return;
+    }
+    // Right after a signal ended a call, do not ring from the table: stock
+    // handles that signal after WeaverOS has seen it. (Under emulation stock
+    // clears its table in the same pass; one second is caution.)
+    if before == CallPhase::Idle
+        && o.phone.call_ended_at != 0
+        && now.wrapping_sub(o.phone.call_ended_at) < CALL_QUIET_MS
+    {
+        return;
+    }
+    o.phone.call_phase = after;
+    o.phone.call_gone_at = 0;
+    match after {
+        CallPhase::Idle => {
+            o.phone.active_call_number = None;
+            log("WeaverOS: call ended (stock has no call)");
+        }
+        CallPhase::Incoming => {
+            // The signal was missed or unreadable: ring without a number.
+            log("WeaverOS: incoming call (from stock's call state)");
+            o.phone.active_call_number = None;
+            o.shell.show_incoming_call(String::from("Unknown"), None, &mut o.phone);
+        }
+        _ => log("WeaverOS: call connected (from stock's call state)"),
     }
 }
 
@@ -1001,6 +1117,7 @@ pub extern "C" fn wos_frame(os_ptr: *mut Os, now: u32) -> u32 {
         services::vibrate_set(0);
     }
     o.phone.refresh_radio();
+    sync_call(o);
     let f = o.shell.frame(now, &mut o.fb, &mut o.phone);
     (f.changed as u32) | (f.animating as u32) << 1 | (o.shell.is_asleep() as u32) << 2
 }

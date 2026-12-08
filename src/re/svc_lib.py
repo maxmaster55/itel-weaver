@@ -1,4 +1,4 @@
-"""Shared helpers for the MOCOR service survey (docs/17).
+"""Shared helpers for the MOCOR service survey (docs/modem.md).
 
 Exact phone images only: kernel.bin offset 0 = 0x80e65e00,
 user.bin offset 0 = 0x88000000. Builds cached indexes (Thumb BL callers,

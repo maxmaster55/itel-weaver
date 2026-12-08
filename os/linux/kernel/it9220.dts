@@ -2,7 +2,7 @@
 /*
  * itel IT9220 (Unisoc UMS9117) under the WeaverOS Linux loader.
  * Addresses and interrupt numbers come from the stock KernelImg
- * (docs/40-linux.md). Built twice by scripts/build-linux.sh:
+ * (docs/linux.md). Built twice by scripts/build-linux.sh:
  *   -DTIMER_SPRD  Unisoc AP timer (the stock kernel's own system timer)
  *   -DTIMER_ARCH  Cortex-A7 generic timer (fallback; the stock kernel never
  *                 uses it, so it may not count)
@@ -19,16 +19,19 @@
 	interrupt-parent = <&gic>;
 
 	chosen {
-		bootargs = "console=itellcd console=tty0 loglevel=7 rdinit=/init panic=0 fbcon=font:6x10 lpj=20000000";
+		bootargs = "console=itellcd console=tty0 loglevel=7 rdinit=/init panic=5 fbcon=font:6x10 lpj=20000000";
 	};
 
 	/*
-	 * Only RAM the stock AP kernel owned (code, data, bss): the modem side
-	 * keeps running after the hand-off and may use the rest.
+	 * RAM the stock AP kernel owned: code, data and bss up to 0x82600000,
+	 * and since 2026-11-14 its memory pools up to 0x83fe0000 (docs/modem.md:
+	 * nothing wrote there during a 20 s watch under Linux, and mocord needs
+	 * about 25 MB for stock's pools). Not Linux's: the DSP RAMs and stock
+	 * code below 0x81000000, and the top 128 KiB.
 	 */
 	memory@81000000 {
 		device_type = "memory";
-		reg = <0x81000000 0x01600000>;
+		reg = <0x81000000 0x02fe0000>;
 	};
 
 	cpus {
@@ -96,5 +99,127 @@
 		reg = <0x40250000 0x100>,	/* keypad controller */
 		      <0x402e0000 0x3000>,	/* APB enable/reset */
 		      <0x40600000 0x10000>;	/* ADI (PMIC: power key) */
+	};
+
+	/*
+	 * SC2720 PMIC behind the ADI bus: RTC, battery, flashlight, keypad
+	 * light, vibrator, power off and restart, headset jack (PMIC EIC 12)
+	 * and its button (EIC 3), polled (ums9117-pmic.c).
+	 */
+	pmic@40600000 {
+		compatible = "itel,ums9117-pmic";
+		reg = <0x40600000 0x10000>;	/* ADI */
+	};
+
+	/*
+	 * microSD on SDIO0 (Spreadtrum R11 SDHCI). The driver sets up its own
+	 * clock, pins and SD power (fixed addresses, fpdoom sdio_init) and polls:
+	 * the interrupt is listed for reference only.
+	 */
+	mmc@20300000 {
+		compatible = "itel,ums9117-mmc";
+		reg = <0x20300000 0x1000>;
+		interrupts = <0 57 4>;		/* SDIO0 */
+		bus-width = <4>;
+		cap-sd-highspeed;
+		broken-cd;
+		no-sdio;
+		no-mmc;
+	};
+
+	/*
+	 * SPI NAND controller (ums9117-nand.c, docs/boot-flash-recovery.md): /dev/userimg reads
+	 * the UserImg partition for OTA. Nothing is touched at probe; the
+	 * AHB block is only used for the controller's clock gate (bit 9).
+	 */
+	nand@21a00000 {
+		compatible = "itel,ums9117-nand";
+		reg = <0x21a00000 0x1000>,	/* SPI NAND controller */
+		      <0x20e00000 0x3000>;	/* AHB enable (set/clear) */
+	};
+
+	/*
+	 * SDIO1: the same controller, wired to the Marlin2 Wi-Fi/BT/FM chip
+	 * (docs/connectivity.md). The host driver powers the chip up (vddwcn, 32 kHz,
+	 * chip enable GPIO 14, reset GPIO 17); ums9117-wcn.c then reads the
+	 * chip id and loads the firmware. status = "disabled" removes all of
+	 * it if the phone misbehaves.
+	 */
+	mmc@20400000 {
+		compatible = "itel,ums9117-sdio-wcn";
+		reg = <0x20400000 0x1000>;
+		/* SDIO1 (not used: polled) and the GPIO block, for the chip's
+		 * interrupt line GPIO 18 (/dev/wcn, requested only on demand) */
+		interrupts = <0 58 4>, <0 35 4>;
+		bus-width = <4>;
+		non-removable;
+		no-sd;
+		no-mmc;
+	};
+
+	/*
+	 * USB device port: Mentor MUSB core (ums9117-musb.c glue, PIO). The
+	 * glue switches the clock, reset, PHY and its PMIC supply on as the
+	 * stock kernel does on plug-in (docs/linux.md).
+	 */
+	usb@20200000 {
+		compatible = "itel,ums9117-musb";
+		reg = <0x20200000 0x2000>,	/* MUSB */
+		      <0x20e00000 0x4000>,	/* AHB enable/reset, OTG PHY control */
+		      <0x402e0000 0x3000>,	/* AON APB: PHY power-down, enable */
+		      <0x40430000 0x2000>,	/* two enable bits (name unknown) */
+		      <0x403e0000 0x3000>,	/* PHY power-down bit (name unknown) */
+		      <0x40600000 0x10000>;	/* ADI (PMIC: vddusb, cable) */
+		interrupts = <0 55 4>;		/* OTG */
+	};
+
+	/*
+	 * Loudspeaker (ums9117-audio.c, docs/linux.md): VBC fed by the AP DMA, the
+	 * codec's digital part, and the SC2720 codec behind the ADI bus.
+	 */
+	audio@40020000 {
+		compatible = "itel,ums9117-audio";
+		reg = <0x40020000 0x2000>,	/* VBC and its FIFOs */
+		      <0x40000000 0x1000>,	/* codec digital part */
+		      <0x402e0000 0x3000>,	/* APB enable/reset */
+		      <0x20100000 0x3000>,	/* AP DMA */
+		      <0x20e00000 0x3000>,	/* AHB enable */
+		      <0x40600000 0x10000>;	/* ADI (PMIC: codec) */
+		interrupts = <0 50 4>;		/* AP DMA */
+	};
+
+	/*
+	 * GSM DSP (ums9117-gsmdsp.c, docs/gsm-dsp.md). Its RAM and the dual-port
+	 * area are outside the memory node above on purpose.
+	 */
+	gsmdsp@80100000 {
+		compatible = "itel,ums9117-gsmdsp";
+		reg = <0x402e0000 0x3000>,	/* AON APB: reset, boot vector */
+		      <0x402b0000 0x1000>,	/* PMU: power state (read) */
+		      <0x400a0000 0x100>,	/* mailbox, AP -> DSP */
+		      <0x400a8000 0x100>,	/* mailbox, DSP -> AP */
+		      <0x80100000 0x320000>,	/* DSP RAM: shared blocks, image */
+		      <0x00010c00 0x1000>;	/* dual-port area (internal RAM) */
+		interrupts = <0 68 4>,		/* MBOX_SRC_AP */
+			     <0 69 4>;		/* MBOX_TAR_AP */
+	};
+
+	/*
+	 * Modem interrupt lines for mocord (ums9117-irqfwd.c, docs/modem.md): stock
+	 * MOCOR's own handlers run in that process. Numbers as stock counts
+	 * them (SPI). The mailbox pair is shared with the node above: whoever
+	 * opens its device first has it.
+	 */
+	mocirq {
+		compatible = "itel,ums9117-irqfwd";
+		itel,lines = <68 69 113 115 10 13 93 54>;
+		interrupts = <0 68 4>,		/* MBOX_SRC_AP */
+			     <0 69 4>,		/* MBOX_TAR_AP */
+			     <0 113 4>,		/* WCDMA_INT (3G searcher; held masked) */
+			     <0 115 4>,		/* WCDMA_SLP_INT (held masked) */
+			     <0 10 4>,		/* SIM controller, slot 1 (0x70f00000) */
+			     <0 13 4>,		/* SIM controller, slot 2 (0x71000000) */
+			     <0 93 4>,		/* GPRS LLC cipher engine (0x21C00000, llc_cipher.c) */
+			     <0 54 4>;		/* LTE SEC engine (0x60810000, sec_phy.c 0x8183FA61) */
 	};
 };

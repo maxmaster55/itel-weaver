@@ -33,6 +33,7 @@ import test_itel_debug as tdbg  # noqa: E402
 BLOB_BASE, BLOB_SIZE = 0x88000000, 0x1180000
 RAM_BASE, RAM_SIZE = 0x80000000, 0x4000000      # FW_RAM_LO..HI
 USB_BASE = 0x20200000
+AHB_BASE = 0x20E00000
 HOST_ADDR = 0x83000000
 STACK_TOP = 0x83F00000
 STOP = 0x83F80000                                 # return address: emulation ends here
@@ -91,6 +92,9 @@ class Emu:
         mu.mem_map(USB_BASE, 0x1000)
         mu.hook_add(U.UC_HOOK_MEM_READ, self.usb_load, begin=USB_BASE, end=USB_BASE + 0xFFF)
         mu.hook_add(U.UC_HOOK_MEM_WRITE, self.usb_store, begin=USB_BASE, end=USB_BASE + 0xFFF)
+        # AHB_EB (0x20e00000): bit 4 (0x10) = USB clock enabled, bit 11 (0x800) = LCDC clock enabled.
+        mu.mem_map(AHB_BASE, 0x1000)
+        mu.mem_write(AHB_BASE, (0x810).to_bytes(4, "little"))
         # VFP on (the blob is built softfp with VFP instructions allowed)
         mu.reg_write(UC_ARM_REG_C1_C0_2, mu.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
         mu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
@@ -229,6 +233,15 @@ def main(argv):
                 check(f"{speed} speed: peek outside the windows refused", False)
             except dbg.DebugError:
                 check(f"{speed} speed: peek outside the windows refused", True)
+            # Simulate stock unplugging USB and clearing AHB_EB bit 4 (0x10):
+            # polling must not touch any 0x20200000.. MUSB register.
+            lib.sim_set_clocked(0)
+            emu.mu.mem_write(AHB_BASE, (0x800).to_bytes(4, "little"))
+            emu.poll(20_000, -1)
+            emu.poll(20_010, -1)
+            check(f"{speed} speed: AHB clock gated unplug touches no USB regs", lib.sim_bad_access() == 0)
+            lib.sim_set_clocked(1)
+            emu.mu.mem_write(AHB_BASE, (0x810).to_bytes(4, "little"))
         finally:
             lib.sim_set_poll_hook(ctypes.cast(None, type(hook)))
         check(f"{speed} speed: no stray, unaligned or stock accesses", not emu.problems,
